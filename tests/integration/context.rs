@@ -63,17 +63,18 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 .push(std::thread::current().id());
             let vertx = ctx.clone();
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("affinity")?
-                .handler(async move |env| {
+            let mut inbox = ctx.event_bus()?.consumer::<()>("affinity")?;
+            ctx.spawn_local(async move {
+                while let Some(env) = inbox.recv().await? {
                     samples.lock().unwrap().push(std::thread::current().id());
                     tokio::task::yield_now().await;
                     vertx.execute_blocking(|| 42).await?;
                     samples.lock().unwrap().push(std::thread::current().id());
                     count.set(count.get() + 1);
-                    env.reply(count.get())
-                })?;
+                    env.reply(count.get())?;
+                }
+                Ok(())
+            })?;
             Ok(())
         }
         async fn stop(&mut self, _: VertxHandle) -> Result<()> {
@@ -122,14 +123,15 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     vx.deploy(|| {
         local(|ctx| async move {
             let count = Cell::new(0u64);
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("inc")?
-                .handler(async move |env| {
+            let mut inbox = ctx.event_bus()?.consumer::<()>("inc")?;
+            ctx.spawn_local(async move {
+                while let Some(env) = inbox.recv().await? {
                     count.set(count.get() + 1);
                     let n = count.get();
-                    env.reply(n)
-                })?;
+                    env.reply(n)?;
+                }
+                Ok(())
+            })?;
             Ok(())
         })
     })
@@ -237,16 +239,17 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         vx.deploy(move || {
             local(move |ctx| async move {
                 let id = ctx.current_deployment().unwrap().id();
-                ctx.event_bus()
-                    .unwrap()
-                    .consumer::<()>(address)?
-                    .handler(async move |env| {
+                let mut inbox = ctx.event_bus()?.consumer::<()>(address)?;
+                ctx.spawn_local(async move {
+                    while let Some(env) = inbox.recv().await? {
                         for _ in 0..100 {
                             tokio::task::yield_now().await;
                             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, Some(id));
                         }
-                        env.reply(id)
-                    })?;
+                        env.reply(id)?;
+                    }
+                    Ok(())
+                })?;
                 Ok(())
             })
         })
@@ -284,7 +287,7 @@ async fn raw_tokio_spawn_has_no_logical_context(vx: Vertx) {
 }
 
 #[tokio::test]
-async fn local_spawn_and_consumer_binding_on_one_event_loop() {
+async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
@@ -292,33 +295,62 @@ async fn local_spawn_and_consumer_binding_on_one_event_loop() {
         .unwrap();
     let (first, _) = capture(&vx).await;
     let bus = vx.event_bus().unwrap();
-    let consumer = first
-        .spawn(async move { bus.consumer::<()>("first") })
+    let registration_bus = bus.clone();
+    let mut inbox = first
+        .spawn(async move { registration_bus.consumer::<()>("first") })
         .unwrap()
         .await
         .unwrap();
-    vx.deploy(move || {
-        local(move |ctx| async move {
-            assert!(matches!(
-                consumer.handler(async |_| Ok(())),
-                Err(VertxError::ContextMismatch)
-            ));
-            let current = ctx.current_execution().unwrap();
-            let state = Rc::new(Cell::new(0));
-            let result = ctx
-                .spawn_local(async move {
-                    tokio::task::yield_now().await;
-                    assert_eq!(ExecutionInfo::current(), Some(current));
-                    state.set(42);
-                    Ok(state)
-                })?
+    let second = vx
+        .deploy(|| {
+            local(move |ctx| async move {
+                let current = ctx.current_execution().unwrap();
+                let state = Rc::new(Cell::new(0));
+                let result = ctx
+                    .spawn_local(async move {
+                        tokio::task::yield_now().await;
+                        assert_eq!(ExecutionInfo::current(), Some(current));
+                        state.set(42);
+                        Ok(state)
+                    })?
+                    .await?;
+                assert_eq!(result.get(), 42);
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let owner = first.id();
+    let receiver = second.id();
+    let (processed, ready) = oneshot::channel();
+    let consumption = second
+        .spawn(async move {
+            let message = inbox
+                .recv()
+                .await?
+                .expect("the owner registered a live subscription");
+            let processing = message.processing();
+            processing
+                .run(async {
+                    assert_eq!(
+                        ExecutionInfo::current().unwrap().deployment_id,
+                        Some(receiver)
+                    );
+                    Ok(())
+                })
                 .await?;
-            assert_eq!(result.get(), 42);
+            processed.send(()).unwrap();
+            assert!(matches!(
+                inbox.recv().await,
+                Err(VertxError::DeploymentTerminated(id)) if id == owner
+            ));
             Ok(())
         })
-    })
-    .await
-    .unwrap();
+        .unwrap();
+    bus.send("first", ()).await.unwrap();
+    ready.await.unwrap();
+    first.stop().await.unwrap();
+    consumption.await.unwrap();
     assert!(matches!(
         vx.spawn_local(async { Ok(()) }),
         Err(VertxError::ContextMismatch)

@@ -122,16 +122,27 @@ impl Vertx {
     pub fn is_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()
     }
-    /// Sets the fallback exception hook for Contexts without a local hook.
-    /// A fully closed instance discards the hook.
-    pub fn set_exception_handler<F>(&self, handler: F)
+    /// Sets the fallback exception hook for this instance's managed work.
+    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
+    pub fn set_exception_handler<F>(&self, handler: F) -> Result<()>
     where
         F: Fn(&VertxError) + Send + Sync + 'static,
     {
-        self.inner.services.exception_handler.set(handler);
+        self.inner
+            .services
+            .exception_handler
+            .set(handler)
+            .then_some(())
+            .ok_or(VertxError::VertxClosed)
     }
     /// Removes the instance-wide fallback exception hook.
-    pub fn clear_exception_handler(&self) {
-        self.inner.services.exception_handler.clear();
+    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
+    pub fn clear_exception_handler(&self) -> Result<()> {
+        self.inner
+            .services
+            .exception_handler
+            .clear()
+            .then_some(())
+            .ok_or(VertxError::VertxClosed)
     }
 }

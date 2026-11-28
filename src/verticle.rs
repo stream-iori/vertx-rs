@@ -10,10 +10,14 @@ use std::future::{Future, ready};
 /// impl Verticle for Service {
 ///     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         vertx.event_bus()?.consumer::<String>("greet")?.handler(async move |message| {
-///             tokio::task::yield_now().await;
-///             let greeting = format!("{prefix} {}", message.body());
-///             message.reply(greeting)
+///         let mut inbox = vertx.event_bus()?.consumer::<String>("greet")?;
+///         vertx.spawn_local(async move {
+///             while let Some(message) = inbox.recv().await? {
+///                 tokio::task::yield_now().await;
+///                 let greeting = format!("{prefix} {}", message.body());
+///                 message.reply(greeting)?;
+///             }
+///             Ok(())
 ///         })?;
 ///         Ok(())
 ///     }

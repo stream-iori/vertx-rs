@@ -1,4 +1,4 @@
-use super::{Context, Target};
+use super::{Context, ExceptionHandler, Target};
 use crate::{Result, TaskHandle, TaskId, VertxError};
 use std::future::Future;
 
@@ -8,17 +8,23 @@ impl Context {
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
     {
-        self.spawn_local_with_id(TaskId::next(), future)
+        self.spawn_local_with_id(TaskId::next(), None, future)
     }
 
-    pub(crate) fn spawn_local_with_id<F, T>(&self, id: TaskId, future: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn_local_with_id<F, T>(
+        &self,
+        id: TaskId,
+        exception_handler: Option<ExceptionHandler>,
+        future: F,
+    ) -> Result<TaskHandle<T>>
     where
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
     {
         self.ensure_current_event_loop_context()?;
         let registration = self.scope().register_task(id)?;
-        let frame = self.frame(id);
+        let mut frame = self.frame(id);
+        frame.exception_handler = exception_handler;
         let task = self.clone().track_future(frame, registration, future);
         let handle = TaskHandle::from_tokio(id, tokio::task::spawn_local(task));
         self.scope().attach_task(id, handle.abort_handle());

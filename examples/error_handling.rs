@@ -1,4 +1,4 @@
-//! 业务拒绝、普通 Err、panic 的区别；deployment hook 优先于全局 hook。
+//! 对照业务拒绝、普通 Err 和 panic，演示订阅、部署与实例的异常回调。
 //! cargo run --example error_handling
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
@@ -11,19 +11,41 @@ enum Command {
     Error,
     Panic,
     Health,
+    ClearSubscriptionHook,
 }
-struct Service;
+struct Service {
+    reports: mpsc::UnboundedSender<(&'static str, &'static str)>,
+}
 impl Verticle for Service {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        vertx
-            .event_bus()?
-            .consumer::<Command>("service")?
-            .handler(async |env| match env.body() {
-                Command::Reject => env.fail(409, "business rejected"),
-                Command::Error => Err(VertxError::Other("handler error".into())),
-                Command::Panic => panic!("expected handler panic"),
-                Command::Health => env.reply("healthy".to_owned()),
-            })?;
+        let mut inbox = vertx.event_bus()?.consumer::<Command>("service")?;
+        let reports = self.reports.clone();
+        inbox.set_exception_handler(move |error| {
+            assert!(ExecutionInfo::current().is_some());
+            let _ = reports.send(("subscription", error.kind()));
+        });
+        vertx.spawn_local(async move {
+            while let Some(env) = inbox.recv().await? {
+                let processing = env.processing();
+                processing
+                    .run(async {
+                        match *env.body() {
+                            Command::Reject => env.fail(409, "business rejected"),
+                            Command::Error => {
+                                Err(VertxError::Other("message processing error".into()))
+                            }
+                            Command::Panic => panic!("expected message processing panic"),
+                            Command::Health => env.reply("healthy".to_owned()),
+                            Command::ClearSubscriptionHook => {
+                                inbox.clear_exception_handler();
+                                env.reply("cleared".to_owned())
+                            }
+                        }
+                    })
+                    .await?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }
@@ -33,8 +55,9 @@ async fn run(vx: &Vertx) -> Result<()> {
     vx.set_exception_handler(move |error| {
         assert!(ExecutionInfo::current().is_some());
         let _ = global.send(("global", error.kind()));
-    });
-    let deployment = vx.deploy(|| Service).await?;
+    })?;
+    let reports = events.clone();
+    let deployment = vx.deploy(move || Service { reports }).await?;
     deployment.set_exception_handler(move |error| {
         assert!(ExecutionInfo::current().is_some());
         let _ = events.send(("deployment", error.kind()));
@@ -55,13 +78,21 @@ async fn run(vx: &Vertx) -> Result<()> {
 
     let error: Result<String> = bus.request("service", Command::Error).await;
     assert!(matches!(error, Err(VertxError::ReplyClosed)));
+    assert_eq!(received.recv().await, Some(("subscription", "other")));
+    println!("message error reached subscription hook");
+    let cleared: String = bus
+        .request("service", Command::ClearSubscriptionHook)
+        .await?;
+    assert_eq!(cleared, "cleared");
+    let error: Result<String> = bus.request("service", Command::Error).await;
+    assert!(matches!(error, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("deployment", "other")));
-    println!("handler error: deployment hook");
+    println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
     let panic: Result<String> = bus.request("service", Command::Panic).await;
     assert!(matches!(panic, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("global", "panic")));
-    println!("handler panic: global hook");
+    println!("message panic reached instance hook");
     let healthy: String = bus.request("service", Command::Health).await?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(

@@ -181,7 +181,7 @@ async fn echo(request: IncomingRequest<u32, u32>) -> Result<()> {
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn handler_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Vertx) {
+async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Vertx) {
     const CANCEL: RequestAddress<(), ()> = RequestAddress::new("cancel");
     const KEEP: RequestAddress<u32, u32> = RequestAddress::new("keep");
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -189,24 +189,29 @@ async fn handler_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx:
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |ctx: VertxHandle| {
         let bus = ctx.event_bus().unwrap();
-        let mut state = Some((started, DropNotice(Some(destroyed))));
-        let wait = move |request: IncomingRequest<(), ()>| {
-            let (started, notice) = state.take().unwrap();
-            async move {
-                let _notice = notice;
-                let _request = request;
-                started.send(()).unwrap();
-                pending::<Result<()>>().await
+        let mut keep = KEEP.consumer(&bus)?;
+        let mut cancel = CANCEL.consumer(&bus)?;
+        let keep = async move {
+            while let Some(request) = keep.recv().await? {
+                echo(request).await?;
             }
+            Ok(())
         };
-        let keep = KEEP.consumer(&bus)?;
-        let cancel = CANCEL.consumer(&bus)?;
+        let wait = async move {
+            let _notice = DropNotice(Some(destroyed));
+            let _request = cancel
+                .recv()
+                .await?
+                .expect("request for the cancellable task");
+            started.send(()).unwrap();
+            pending::<Result<()>>().await
+        };
         let handle = if on_worker {
-            drop(keep.handler_worker(echo)?);
-            cancel.handler_worker(wait)?
+            drop(ctx.spawn(keep)?);
+            ctx.spawn(wait)?
         } else {
-            drop(keep.handler(echo)?);
-            cancel.handler(wait)?
+            drop(ctx.spawn_local(keep)?);
+            ctx.spawn_local(wait)?
         };
         ready_tx
             .send((handle, ctx.current_deployment().unwrap()))

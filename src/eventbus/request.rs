@@ -1,20 +1,18 @@
 use super::route::RouteKind;
 use super::{
-    Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, ReplyHandle,
-    RequestOptions,
+    Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, MessageProcessing,
+    ReplyHandle, RequestOptions,
 };
-use crate::{Result, TaskHandle, VertxError};
+use crate::{Result, VertxError};
 use futures::{Stream, StreamExt, stream::FusedStream};
-use std::future::Future;
 use std::marker::PhantomData;
-use std::ops::AsyncFnMut;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 // The route is registered against the exact TypeIds of both parameters.
 type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
-/// A fixed address shared by the requester and the handler, with one request
+/// A fixed address shared by requesters and consumers, with one request
 /// and reply type. Use these methods to access the address while its typed
 /// protocol is registered. Independent declarations are checked at runtime.
 ///
@@ -130,7 +128,7 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestAddress<Req, Resp> {
 }
 
 /// A request subscription with a fixed reply type. Dropping it unregisters
-/// the subscription. Handler tasks are managed by the owning deployment.
+/// the subscription.
 pub struct RequestConsumer<Req, Resp> {
     consumer: Consumer<Req>,
     types: RequestTypes<Req, Resp>,
@@ -147,41 +145,15 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
         self.next().await.transpose()
     }
 
-    /// Attaches a serial async handler on the owning EventLoop.
-    /// Abort and await the returned task to stop this subscription.
-    pub fn handler(
-        self,
-        mut handler: impl AsyncFnMut(IncomingRequest<Req, Resp>) -> Result<()> + 'static,
-    ) -> Result<TaskHandle<()>> {
-        self.consumer.handler(async move |envelope| {
-            let request = IncomingRequest::from_envelope(envelope)?;
-            handler(request).await
-        })
+    /// Sets the hook used when processing requests received after this call.
+    /// The hook is used by [`MessageProcessing::run`].
+    pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
+        self.consumer.set_exception_handler(handler);
     }
 
-    /// Attaches a serial Worker handler. The closure and its future must be `Send`.
-    /// Abort and await the returned task to stop this subscription.
-    ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::{RequestConsumer, Result, TaskHandle};
-    ///
-    /// fn register(consumer: RequestConsumer<(), usize>) -> Result<TaskHandle<()>> {
-    ///     consumer.handler_worker(|request| async move {
-    ///         let value = std::rc::Rc::new(42usize);
-    ///         tokio::task::yield_now().await;
-    ///         request.reply(*value)
-    ///     })
-    /// }
-    /// ```
-    pub fn handler_worker<F, Fut>(self, mut handler: F) -> Result<TaskHandle<()>>
-    where
-        F: FnMut(IncomingRequest<Req, Resp>) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        self.consumer.handler_worker(move |envelope| {
-            let future = IncomingRequest::from_envelope(envelope).map(&mut handler);
-            async move { future?.await }
-        })
+    /// Restores the deployment and instance fallback for later requests.
+    pub fn clear_exception_handler(&mut self) {
+        self.consumer.clear_exception_handler();
     }
 }
 
@@ -220,11 +192,12 @@ pub struct IncomingRequest<Req, Resp> {
     body: Req,
     headers: Headers,
     reply: TypedReplyHandle<Resp>,
+    processing: MessageProcessing,
 }
 
 impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
     fn from_envelope(envelope: Envelope<Req>) -> Result<Self> {
-        let (body, headers, reply) = envelope.into_parts();
+        let (body, headers, reply, processing) = envelope.into_parts_with_processing();
         let reply =
             reply.ok_or_else(|| VertxError::Other("typed request has no reply channel".into()))?;
         Ok(Self {
@@ -234,6 +207,7 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
                 reply,
                 response: PhantomData,
             },
+            processing,
         })
     }
 
@@ -245,6 +219,12 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
     /// Returns the request headers.
     pub fn headers(&self) -> &Headers {
         &self.headers
+    }
+
+    /// Captures the request's tracing and subscription hook for one operation.
+    /// This lets the operation own the request and reply with its declared type.
+    pub fn processing(&self) -> MessageProcessing {
+        self.processing.clone()
     }
 
     /// Consumes the request and replies with the declared response type.

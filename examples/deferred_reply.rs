@@ -1,6 +1,6 @@
-//! handler 拆出 TypedReplyHandle 并交给受管任务，稍后附带响应 headers 回复。
+//! 消费循环拆出 TypedReplyHandle 交给受管任务，稍后附带响应 headers 回复。
 //! cargo run --example deferred_reply
-//! handler 本身仍然串行；并发来自应用主动 spawn，输入固定为三个请求。
+//! 消费循环逐条接收。应用主动派发任务来并发处理三个请求。
 mod support;
 use vertx_rs::{
     DeliveryOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError,
@@ -18,17 +18,18 @@ fn transform(body: &str) -> String {
 struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        TRANSFORM
-            .consumer(&vertx.event_bus()?)?
-            .handler(async move |env| {
+        let mut inbox = TRANSFORM.consumer(&vertx.event_bus()?)?;
+        let runtime = vertx.clone();
+        vertx.spawn_local(async move {
+            while let Some(env) = inbox.recv().await? {
                 let (body, headers, reply) = env.into_parts();
                 // Headers/reply 不会自动转发，应用明确选择需要返回的关联字段。
                 let correlation = headers
                     .get("correlation-id")
                     .map(str::to_owned)
                     .ok_or_else(|| VertxError::Other("missing correlation-id".into()))?;
-                let task_vertx = vertx.clone();
-                vertx.spawn_local(async move {
+                let task_vertx = runtime.clone();
+                runtime.spawn_local(async move {
                     let response = task_vertx
                         .execute_blocking_unordered(move || transform(&body))
                         .await?;
@@ -37,8 +38,9 @@ impl Verticle for Transformer {
                         DeliveryOptions::new().header("correlation-id", correlation),
                     )
                 })?;
-                Ok(())
-            })?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }

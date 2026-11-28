@@ -5,7 +5,7 @@ mod future;
 mod spawn;
 
 pub(crate) use current::{ThreadIdentity, enter_thread, thread_identity};
-pub(crate) use exception_handler::ExceptionSlot;
+pub(crate) use exception_handler::{ExceptionHandler, ExceptionSlot, retire_exception_handler};
 pub(crate) use future::TaskResult;
 
 use crate::deployment::DeploymentScope;

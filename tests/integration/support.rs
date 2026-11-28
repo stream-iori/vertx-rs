@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Deployment, ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError, VertxHandle,
-    WorkerVerticle,
+    Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError,
+    VertxHandle, WorkerVerticle,
 };
 
 #[fixture]
@@ -17,6 +17,11 @@ pub(super) fn vx() -> Vertx {
         .shutdown_grace(Duration::from_millis(500))
         .build()
         .unwrap()
+}
+
+pub(super) async fn drain_consumer<T: Send + 'static>(mut inbox: Consumer<T>) -> Result<()> {
+    while inbox.recv().await?.is_some() {}
+    Ok(())
 }
 
 /// Gates a test body on running in a child that the parent can stop on deadlock.
@@ -124,12 +129,14 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
 pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
     vx.deploy(move || {
         local(move |ctx| async move {
-            ctx.event_bus()?
-                .consumer::<String>(address)?
-                .handler(async |env| {
+            let mut inbox = ctx.event_bus()?.consumer::<String>(address)?;
+            ctx.spawn_local(async move {
+                while let Some(env) = inbox.recv().await? {
                     let body = env.body().clone();
-                    env.reply(body)
-                })?;
+                    env.reply(body)?;
+                }
+                Ok(())
+            })?;
             Ok(())
         })
     })

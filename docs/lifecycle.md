@@ -20,7 +20,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
-- 部署在提交到执行器之前登记。成功返回的 `Deployment` 表示异步 `start` 已完成，消息循环可以用 `vertx.spawn_local` 或 EventBus handler 继续运行。
+- 部署在提交到执行器前登记。成功返回的 `Deployment` 表示异步 `start` 已完成。`start` 中已注册的订阅可以继续由 `spawn_local` 或 `spawn` 启动的消费任务读取。
 - 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - `deploy_with` 接收 `Fn(Arc<C>) -> V`，成功返回 `Vec<Deployment>`。中途失败时先请求停止本批已经启动的部署，再依次等待。返回的 `DeploymentFailed` 保留启动错误和回滚错误。取消等待时同时清理已启动和仍在启动的部署。
@@ -38,7 +38,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 `TaskHandle<T>` 等待得到 `Result<T>`。丢弃句柄会分离等待者，任务继续由作用域管理。
 调用 `abort()` 或共享 `abort_handle()` 可以请求中止，等待结果发生在用户 Future 析构之后。
 任务提交时分配一次 `TaskId`，诊断和执行器使用同一个 ID。提交失败释放登记，关闭期间迟到的取消句柄会收到已请求的中止。
-普通任务错误报告给异常 hook，Consumer 按消息处理错误及 panic，并继续接收。
+普通任务向部署或实例报告失败，等待句柄也能读到错误。消费任务可用 `MessageProcessing::run` 上报单条错误并继续接收。
 
 ## 停止部署
 
@@ -57,7 +57,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ## 关闭实例与服务
 
 - `TcpServer::request_shutdown(grace)` 通知服务停止接收、排空连接，调用后立即返回。服务可以在所属 Context 中发起关闭。首个有效请求确定期限，零宽限期会立即请求中止剩余连接。
-- 从外部或其他 Context 调用 `wait_closed()`，可以等到监听登记和连接清理完成。`shutdown(grace)` 同时发起关闭并等待到同一个期限，超时返回 `ShutdownTimeout`。清理继续在所属 EventLoop 执行，仍可用 `wait_closed()` 等结果。在所属 Context 中等待任一接口都会返回 `WouldDeadlock`。
+- 从外部或其他 Context 调用 `wait_closed()`，可以等到监听登记和连接清理完成，并读取终止接收的错误。`shutdown(grace)` 同时发起关闭并等待到同一个期限，超时返回 `ShutdownTimeout`。清理继续在所属 EventLoop 执行，仍可用 `wait_closed()` 等结果。在所属 Context 中等待任一接口都会返回 `WouldDeadlock`。
 - 如需在途 HTTP 请求继续访问 EventBus 等应用服务，先等待各服务排空，再调用 `Vertx::close()`。直接停止部署或实例时，服务走受管任务取消流程。启动等待被取消时，尚未交付的服务会撤销监听。
 - `Vertx::request_close()` 和 `VertxHandle::request_close()` 同步封住准入、发出取消并提交关闭任务。实例内的 EventLoop 和 Worker 都可以调用，重复请求共享一次关闭流程。弱句柄的实例已释放时返回 `VertxClosed`。
 - `Vertx::wait_closed().await` 等待最终结果，可以先开始等待，再由其他任务请求关闭。EventLoop 在清理期间继续驱动任务、I/O 和停止回调。所有 Worker 和 EventLoop 完成 join 后才返回成功。

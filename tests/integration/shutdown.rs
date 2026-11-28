@@ -1,6 +1,8 @@
 //! Stop/close ordering, deadlines, joins and deadlock rejection.
 
-use super::support::{capture, capture_worker, echo, local, report_on_thread_exit, vx};
+use super::support::{
+    capture, capture_worker, drain_consumer, echo, local, report_on_thread_exit, vx,
+};
 use rstest::rstest;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -314,10 +316,8 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, ctx: VertxHandle) -> Result<()> {
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("bad-stop")?
-                .handler(async |_| Ok(()))?;
+            let inbox = ctx.event_bus()?.consumer::<()>("bad-stop")?;
+            ctx.spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
         async fn stop(&mut self, _: VertxHandle) -> Result<()> {

@@ -1,4 +1,4 @@
-//! 字符串地址上传输四字节大端整数，调用方和 handler 各自编解码。
+//! 字符串地址上传输四字节大端整数，调用方和消费任务各自编解码。
 mod support;
 
 use vertx_rs::{Result, Verticle, Vertx, VertxError, VertxHandle};
@@ -17,18 +17,21 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        vertx
-            .event_bus()?
-            .consumer::<Vec<u8>>(ADDRESS)?
-            .handler(async |request| {
+        let mut inbox = vertx.event_bus()?.consumer::<Vec<u8>>(ADDRESS)?;
+        vertx.spawn_local(async move {
+            while let Some(request) = inbox.recv().await? {
                 let Some(value) = decode(request.body()) else {
-                    return request.fail(400, "expected exactly four bytes");
+                    request.fail(400, "expected exactly four bytes")?;
+                    continue;
                 };
                 let Some(doubled) = value.checked_mul(2) else {
-                    return request.fail(422, "result exceeds u32");
+                    request.fail(422, "result exceeds u32")?;
+                    continue;
                 };
-                request.reply(encode(doubled))
-            })?;
+                request.reply(encode(doubled))?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }

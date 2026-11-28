@@ -36,31 +36,34 @@ impl Verticle for Pinger {
             println!("heartbeat timer cancelled after 3 ticks");
             Ok(())
         })?;
-        vertx
-            .event_bus()?
-            .consumer::<String>("ping")?
-            .handler(async move |env| {
+        let mut inbox = vertx.event_bus()?.consumer::<String>("ping")?;
+        let task_vertx = vertx.clone();
+        vertx.spawn_local(async move {
+            while let Some(env) = inbox.recv().await? {
                 assert_eq!(std::thread::current().id(), thread);
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                 if env.body() == "fail" {
-                    return env.fail(400, "invalid ping");
+                    env.fail(400, "invalid ping")?;
+                    continue;
                 }
                 if env.body() == "slow" {
-                    vertx.timer(Duration::from_millis(40))?.await?;
+                    task_vertx.timer(Duration::from_millis(40))?.await?;
                     // 请求方已超时，迟到回复是可预期的 ReplyClosed。
                     assert!(matches!(
                         env.reply("late".to_owned()),
                         Err(VertxError::ReplyClosed)
                     ));
-                    return Ok(());
+                    continue;
                 }
                 assert_eq!(env.headers().get("caller"), Some("example"));
                 count.set(count.get() + 1);
                 env.reply_with(
                     format!("pong#{}", count.get()),
                     DeliveryOptions::new().header("served-by", id.to_string()),
-                )
-            })?;
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
     async fn stop(&mut self, vertx: VertxHandle) -> Result<()> {

@@ -5,7 +5,7 @@
 | 执行对象 | 线程保证 | 状态约束 |
 |---|---|---|
 | 普通 Verticle 的 factory/start/stop/析构 | 始终在部署时分配的同一个 OS 线程 | 不要求 Send，可持有 Rc/Cell/RefCell |
-| EventLoop Context 的受管任务和 handler | 同一 EventLoop；await 后仍在原线程 | 支持 !Send Future |
+| EventLoop Context 的受管任务 | await 后仍在同一 EventLoop 的 OS 线程 | 支持 !Send Future |
 | Worker Context 的普通执行 | 可以换线程；同 Context 的 poll 和任务析构串行 | Send |
 | execute_blocking | 与 Worker Future 共用固定线程池；保留来源逻辑 Context | 闭包和结果要求 Send |
 | 裸 tokio::spawn/spawn_local | 遵循 Tokio 自身规则，不继承逻辑 Context | 不受部署任务管理 |
@@ -49,7 +49,7 @@ Vertx
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
 Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
-同 Context 的其他任务可以在该 Future 等待期间执行；同消费者仍等待当前消息 Future 完成再取下一条。
+同 Context 的其他任务可在该 Future 等待时执行。消费循环在一次迭代中等当条消息处理完，再读取下一条。
 
 ```text
 poll(A): CURRENT=A → poll user A → restore
@@ -129,9 +129,10 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 `serve_tcp` 从应用直接调用时选择实例的 EventLoop，从普通 Verticle 调用时选择其 EventLoop。处理器要求 `Send`，它产生的连接 Future 在目标线程创建和执行，可以持有 `Rc`。`serve_tcp_local` 可以直接捕获该线程的 `Rc`。两者都让连接任务持有 socket，处理器通过 `TcpConnection` 借用 I/O、读取对端地址及关闭信号。Worker Context 调用返回 `ContextMismatch`。
 
 - 同一实例的同一绑定地址共用一个连接上限，默认 1024。服务先拿到许可，再等 `accept()`，许可一直保留到 socket 析构。容量耗尽时，新连接留在系统监听队列。
-- 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::max_connections` 控制框架的连接许可。
+- 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections` 设置框架的连接上限。
 - 同地址的服务必须设置相同上限。原始 `listen_tcp` 和 `serve_tcp` 在同地址互斥，冲突返回 `InvalidOptions`。最后一份注册退出就释放监听 socket，旧连接仍占用该地址的预算，使用相同上限的服务可重新绑定并复用预算。
 - 受管服务沿用同一监听器的 FIFO 等待顺序。领取连接的 EventLoop 负责该连接的 I/O 和处理任务。Axum 适配 crate 为请求提供 `ConnectInfo<SocketAddr>`，路由和中间件在该任务中运行。
+- `TcpServerOptions::with_exception_handler` 可为每个服务配置异常回调。同地址的服务独立上报。启动错误由启动 Future 返回，连接失败后服务仍接收新连接，终止接收的错误也可通过 `wait_closed()` 读取。
 - 单个服务的连接登记表只由所属 EventLoop 读写，使用 `Rc<RefCell<_>>`。`TcpServer` 可以跨线程传递关闭期限和取消信号，并接收最终结果。同地址的监听登记和连接预算由多个 EventLoop 共享，仍使用同步原语。
 
 [网络示例与运行命令](examples.md#tcp-与-http-示例) · [服务关闭](lifecycle.md#关闭实例与服务)

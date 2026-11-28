@@ -74,18 +74,23 @@ fn main() {
 }
 ```
 
-## EventBus 什么时候用 AsyncFnMut
+## EventBus 的异步循环如何持有状态
 
-`Consumer::handler` 用 `AsyncFnMut` 接收本地异步闭包。每条消息处理完才接收下一条，所以同一个回调可以把自己持有的状态可变借给当前 Future。
+`async move { ... }` 直接生成一个 Future。把它交给 `spawn_local` 后，计数器是这个任务的局部变量，循环里的每条消息都能读写它。
 
 ```rust
-let mut count = 0u64;
-ctx.event_bus().consumer::<()>("count")?.handler(async move |env| {
-    let count = &mut count;
-    tokio::task::yield_now().await;
-    *count += 1;
-    env.reply(*count)
+let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+vertx.spawn_local(async move {
+    let mut count = 0u64;
+    while let Some(message) = inbox.recv().await? {
+        tokio::task::yield_now().await;
+        count += 1;
+        message.reply(count)?;
+    }
+    Ok(())
 })?;
 ```
 
-`handler_worker` 用 `FnMut(Envelope<T>) -> Fut` 表达两条独立约束，闭包本身和每次调用返回的 `Fut` 都必须是 `Send`。 [EventBus 文档](../docs/eventbus.md#归属与竞态)
+普通 Verticle 的消费任务可持有 `Rc`。Worker 用 `spawn`，编译器要求任务 Future 中跨 `.await` 保存的状态满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环)
+
+`async move |connection| { ... }` 则先创建异步闭包，每次调用都产生一个 Future。受管 TCP 服务用 `AsyncFn`，因此可以通过共享引用反复调用服务函数，每次传入不同的连接。 [受管 TCP 服务](../docs/execution-model.md#受管-tcp-服务)

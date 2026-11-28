@@ -4,7 +4,7 @@ use crate::{Result, VertxError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, RwLock};
 
-type ExceptionHandler = Arc<dyn Fn(&VertxError) + Send + Sync>;
+pub(crate) type ExceptionHandler = Arc<dyn Fn(&VertxError) + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct ExceptionSlot(RwLock<State>);
@@ -37,7 +37,7 @@ impl ExceptionSlot {
                 (true, std::mem::replace(&mut state.handler, handler))
             }
         };
-        log_drop_failure(drop_handler(retired));
+        retire_exception_handler(retired);
         accepted
     }
 
@@ -52,11 +52,14 @@ impl ExceptionSlot {
 }
 
 fn drop_handler(handler: Option<ExceptionHandler>) -> Result<()> {
-    catch_unwind(AssertUnwindSafe(|| drop(handler))).map_err(panic_error)
+    if let Some(handler) = handler {
+        catch_unwind(AssertUnwindSafe(|| drop(handler))).map_err(panic_error)?;
+    }
+    Ok(())
 }
 
-fn log_drop_failure(result: Result<()>) {
-    if let Err(error) = result {
+pub(crate) fn retire_exception_handler(handler: Option<ExceptionHandler>) {
+    if let Err(error) = drop_handler(handler) {
         tracing::error!(error_kind = error.kind(), %error, "exception handler destructor panicked");
     }
 }
@@ -78,10 +81,17 @@ impl Context {
         self.data.exception_handler.seal()
     }
     pub(crate) fn report_error(&self, err: &VertxError) {
-        let handler = self
-            .data
-            .exception_handler
-            .snapshot()
+        self.report_error_with_handler(err, None);
+    }
+
+    pub(crate) fn report_error_with_handler(
+        &self,
+        err: &VertxError,
+        resource_handler: Option<&ExceptionHandler>,
+    ) {
+        let handler = resource_handler
+            .cloned()
+            .or_else(|| self.data.exception_handler.snapshot())
             .or_else(|| self.data.services.exception_handler.snapshot());
         let diagnostics = self.diagnostics();
         let instance_id = diagnostics.instance;

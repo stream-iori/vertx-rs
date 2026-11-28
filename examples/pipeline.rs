@@ -4,7 +4,7 @@
 //! LOG_FORMAT=json 输出结构化日志；预期：五个校验和，close 后 active_tasks=0。
 //! Source 使用 pipe_to，Sink 使用 Stream::take 定义有限传输；小容量队列向上游传递背压。
 //! ordered 只保证同来源 VertxHandle 的 blocking FIFO，不保证全流水线输出顺序。
-//! handler 等待上一条处理结束后才消费下一条；增加消费者才会增加消息并行度。
+//! 每个 Hasher 的循环等上一条处理完成，再取下一条。两个 Hasher 可以并行处理。
 //! deploy_with 用同一份强类型配置部署两个 Hasher；结果按 seed 排序后展示。
 mod support;
 use futures::{StreamExt, TryStreamExt};
@@ -41,19 +41,23 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
         let salt = self.salt;
-        vertx
-            .event_bus()?
-            .consumer_with::<u64>("hash", ConsumerOptions::new().with_capacity(1))?
-            .handler(async move |env| {
+        let bus = vertx.event_bus()?;
+        let mut inbox =
+            bus.consumer_with::<u64>("hash", ConsumerOptions::new().with_capacity(1))?;
+        let task_vertx = vertx.clone();
+        vertx.spawn_local(async move {
+            while let Some(env) = inbox.recv().await? {
                 let seed = env.into_body();
-                // 两个 Future 同时等待：有序与无序 blocking 都进同一个固定 Worker 池。
+                // 两个 blocking Future 共用固定 Worker 池并同时等待结果。
                 let (ordered, unordered) = futures::try_join!(
-                    vertx.execute_blocking(move || checksum(seed ^ salt)),
-                    vertx.execute_blocking_unordered(move || checksum(seed ^ salt)),
+                    task_vertx.execute_blocking(move || checksum(seed ^ salt)),
+                    task_vertx.execute_blocking_unordered(move || checksum(seed ^ salt)),
                 )?;
                 assert_eq!(ordered, unordered);
-                vertx.event_bus()?.send("sink", (seed, ordered)).await
-            })?;
+                bus.send("sink", (seed, ordered)).await?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }

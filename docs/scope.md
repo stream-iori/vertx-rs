@@ -11,7 +11,7 @@
 | executeBlocking ordered | 默认有序；与 Worker Future 共用固定 OS 线程池 |
 | send/publish/request/reply/fail | 提供；send 的有界背压和 pull Consumer 是 Rust 扩展 |
 | 固定请求地址 | 共享 RequestAddress，在编译期校验请求与回复类型 |
-| Consumer 注册时点 | consumer 调用立即注册，支持 recv；与 Java 在 handler 注册后生效有差异 |
+| Consumer | 调用 `consumer()` 立即注册，应用用 `recv()` 或 `Stream` 拉取消息 |
 | ReadStream / WriteStream / Pipe | 使用 futures::Stream / Sink 和 pipe_to 表达拉取、背压、结束及失败；无需另造 handler/pause/fetch 门面 |
 | TCP 共享监听 | 同实例内多部署共享同一绑定地址。普通 Verticle 按等待顺序领取原生 Tokio TCP 连接 |
 | 受管 TCP 服务 | 同地址连接上限和服务级排空。HTTP/1.1 由独立 Axum 适配 crate 提供 |

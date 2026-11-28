@@ -9,19 +9,21 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::Semaphore,
-};
-use vertx_rs::{ExecutionInfo, Result, TcpServerOptions, Verticle, Vertx, VertxHandle};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, mpsc};
+use vertx_rs::{ExecutionInfo, Result, TcpServerOptions, Verticle, Vertx, VertxError, VertxHandle};
 
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self, ctx: VertxHandle) -> Result<()> {
-        ctx.event_bus()?
-            .consumer::<()>("work")?
-            .handler(async |message| message.reply("pong".to_owned()))?;
+        let mut inbox = ctx.event_bus()?.consumer::<()>("work")?;
+        ctx.spawn_local(async move {
+            while let Some(message) = inbox.recv().await? {
+                message.reply("pong".to_owned())?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }
@@ -39,9 +41,7 @@ async fn graceful() {
         .build()
         .unwrap();
     vx.deploy(|| Echo).await.unwrap();
-    let options = TcpServerOptions {
-        max_connections: NonZeroUsize::new(8).unwrap(),
-    };
+    let options = TcpServerOptions::default().with_max_connections(NonZeroUsize::new(8).unwrap());
     let request_state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
@@ -72,7 +72,7 @@ async fn graceful() {
             ),
         )
         .with_state(request_state.clone());
-    let (first, ctx0) = support::deploy(&vx, support::loopback(), router, Some(options))
+    let (first, ctx0) = support::deploy(&vx, support::loopback(), router, Some(options.clone()))
         .await
         .unwrap();
     let addr = first.local_addr();
@@ -149,4 +149,44 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
     vertx.close().await.unwrap();
     server.wait_closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());
+}
+
+#[tokio::test]
+async fn http_connection_panic_uses_tcp_service_hook_and_router_keeps_serving() {
+    async fn broken() -> &'static str {
+        panic!("route failed");
+    }
+
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (reported, mut errors) = mpsc::unbounded_channel();
+    let opts = TcpServerOptions::default().with_exception_handler(move |error| {
+        reported.send(error.clone()).unwrap();
+    });
+    let router = Router::new()
+        .route("/broken", get(broken))
+        .route("/", get(|| async { "healthy" }));
+    let server = vertx_rs_axum::serve_axum_with_options(&vx, support::loopback(), router, opts)
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client
+        .write_all(b"GET /broken HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(2), errors.recv()).await.unwrap(),
+        Some(VertxError::Panic(message)) if message == "route failed")
+    );
+    assert_eq!(support::request(addr).await.unwrap(), "healthy");
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+    vx.close().await.unwrap();
+    assert!(matches!(
+        errors.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }

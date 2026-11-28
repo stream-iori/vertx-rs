@@ -7,7 +7,7 @@
 以下是整体行为要求，每次修改按涉及的风险选择回归场景；必跑检查见 [AGENTS.md](../AGENTS.md)。
 
 - 同一个 EventLoop 上多 Context 交替 await 不串线；跨 OS 线程 poll 后 TLS 不残留。
-- 普通 Verticle 的 factory/start/handler/受管任务/stop/析构始终位于所属 OS 线程与 Context。
+- 普通 Verticle 的 factory、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
 - Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 的逻辑 Context 和物理 Worker 身份正确；有序 FIFO、无序并发由共用线程数限制。
 - Worker 与 blocking 使用同一组实际 ThreadId；Pending 让出线程、跨线程恢复及 wake 合并不丢通知。
@@ -19,6 +19,9 @@
 - 初始化部分失败回收已创建线程；close 成功时全部 EventLoop 已 join，保留 VertxHandle、Deployment、任务句柄或 Waker 不阻止退出。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
 - 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。
+- EventBus 验证订阅回调快照、回退、业务失败直接回复、单条失败后继续接收、取消时的析构及追踪。
+- TCP 验证同端口服务各自接收连接错误，后续连接可用，终止接收的错误同时可从回调和 `wait_closed()` 观察。Axum 验证服务回调传递。
+- EventLoop 和 Worker 任务在各自的部署中报告失败，任务句柄仍返回错误。`execute_blocking` 将错误交给等待方。
 - 验证诊断回调重入准入、任务提交失败、abort 句柄迟到和 TCP 同地址重绑后的旧登记。
 - Deployment::stop 成功返回前受管用户状态已析构；不可中断工作超时返回错误，随后可继续关闭。
 - 路由注册/清扫/最后订阅注销竞争不残留路由；请求超时包含满队列等待。

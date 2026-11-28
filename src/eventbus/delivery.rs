@@ -192,7 +192,7 @@ impl EventBus {
             result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
         };
         response.trace.reply("received");
-        response.typed(address)
+        response.typed(address, None)
     }
 
     fn prepare<T: Send + 'static>(

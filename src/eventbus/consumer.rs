@@ -1,24 +1,19 @@
-use super::envelope::{ErasedEnvelope, MessageTrace};
+use super::envelope::ErasedEnvelope;
 use super::queue::QueueState;
 use super::route::{Registration, SubscriptionRegistration};
-use crate::context::Context;
-use crate::error::panic_error;
+use crate::context::{ExceptionHandler, retire_exception_handler};
 use crate::scope::ResourceOwner;
-use crate::task::TracedFuture;
-use crate::{Envelope, Result, TaskHandle, VertxError};
+use crate::{Envelope, Result, VertxError};
 use futures::stream::FusedStream;
-use futures::{FutureExt, Stream, StreamExt};
-use std::future::Future;
+use futures::{Stream, StreamExt};
 use std::marker::PhantomData;
-use std::ops::AsyncFnMut;
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::mpsc;
 
 /// A pull consumer. Drop unregisters; scope cancellation stops receiving even
-/// when messages remain buffered. Handler tasks are tracked by the owner scope.
+/// when messages remain buffered.
 /// Keeping a consumer does not keep the owning executors alive.
 pub struct Consumer<T> {
     rx: mpsc::Receiver<ErasedEnvelope>,
@@ -26,6 +21,7 @@ pub struct Consumer<T> {
     owner: Option<ResourceOwner>,
     queue: Arc<QueueState>,
     cancellation: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
+    exception_handler: Option<ExceptionHandler>,
     terminal: bool,
     _marker: PhantomData<T>,
 }
@@ -41,137 +37,61 @@ impl<T: Send + 'static> Consumer<T> {
             registration: subscription,
             owner,
             cancellation: queue.cancellation(),
+            exception_handler: None,
             terminal: false,
             queue,
             _marker: PhantomData,
         }
     }
-    /// Pull one message. EOF is None; cancellation and conversion failures are
-    /// errors, delivered once. After a terminal result the stream stays ended.
-    pub async fn recv(&mut self) -> Result<Option<Envelope<T>>> {
-        self.next().await.transpose()
-    }
-    async fn next_for_handler(&mut self, ctx: &Context) -> Option<Envelope<T>> {
-        match self.recv().await {
-            Ok(message) => message,
-            Err(error) => {
-                if !ctx.is_expected_cancellation(&error) {
-                    ctx.report_error(&error);
-                }
-                None
-            }
-        }
-    }
-    /// Returns the address this consumer was registered for.
-    pub fn address(&self) -> &str {
-        self.registration.address()
-    }
-    fn handler_context(&self) -> Result<Context> {
-        let owner = self.owner.as_ref().ok_or(VertxError::ContextMismatch)?;
-        let ctx = Context::current()
-            .filter(|ctx| ctx.id() == owner.context_id)
-            .ok_or(VertxError::ContextMismatch)?;
-        ctx.ensure_accepting_work()?;
-        Ok(ctx)
-    }
-    /// Attach an async handler on its owning EventLoop. Messages are processed
-    /// one at a time, so the handler can borrow its captured state across await.
-    /// Dropping the returned handle detaches it; abort and await it to stop this consumer.
+    /// Pulls one message. `None` marks the end of the stream. Cancellation and
+    /// conversion failures are returned once, followed by `None`.
+    ///
+    /// Register the consumer in `start` and move it into a managed task to keep
+    /// the receive loop alive after deployment readiness.
     ///
     /// ```
-    /// # use vertx_rs::{VertxHandle, Result, Verticle};
-    /// # struct Example;
-    /// # impl Verticle for Example {
-    /// # async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-    /// let mut count = 0u64;
-    /// vertx.event_bus()?.consumer::<()>("count")?.handler(async move |env| {
-    ///     let count = &mut count;
-    ///     tokio::task::yield_now().await;
-    ///     *count += 1;
-    ///     env.reply(*count)
-    /// })?;
-    /// # Ok(()) } }
-    /// ```
-    pub fn handler(
-        mut self,
-        mut handler: impl AsyncFnMut(Envelope<T>) -> Result<()> + 'static,
-    ) -> Result<TaskHandle<()>> {
-        let ctx = self.handler_context()?;
-        ctx.ensure_current_event_loop_context()?;
-        ctx.clone().spawn_local(async move {
-            while let Some(env) = self.next_for_handler(&ctx).await {
-                dispatch_message(&ctx, env.trace.clone(), async { handler(env).await }).await;
-            }
-            Ok(())
-        })
-    }
-    /// Worker counterpart of [`Self::handler`]. Both the closure and its future
-    /// must be `Send`. The returned task handle has the same cancellation behavior.
+    /// use std::rc::Rc;
+    /// use vertx_rs::{Result, Verticle, VertxHandle};
     ///
-    /// ```
-    /// use vertx_rs::{VertxHandle, Result, WorkerVerticle};
-    /// struct Worker;
-    /// impl WorkerVerticle for Worker {
+    /// struct Service;
+    /// impl Verticle for Service {
     ///     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-    ///         vertx.event_bus()?.consumer::<u32>("worker")?.handler_worker(|env| async move {
-    ///             let answer = *env.body() * 2;
-    ///             env.reply(answer)
+    ///         let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+    ///         let label = Rc::new(String::from("count"));
+    ///         vertx.spawn_local(async move {
+    ///             let mut count = 0u64;
+    ///             while let Some(message) = inbox.recv().await? {
+    ///                 tokio::task::yield_now().await;
+    ///                 count += 1;
+    ///                 message.reply(format!("{label}: {count}"))?;
+    ///             }
+    ///             Ok(())
     ///         })?;
     ///         Ok(())
     ///     }
     /// }
     /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::{Consumer, Result, TaskHandle};
-    ///
-    /// fn register(consumer: Consumer<()>) -> Result<TaskHandle<()>> {
-    ///     consumer.handler_worker(|env| async move {
-    ///         let value = std::rc::Rc::new(1u32);
-    ///         tokio::task::yield_now().await;
-    ///         env.reply(*value)
-    ///     })
-    /// }
-    /// ```
-    pub fn handler_worker<F, Fut>(mut self, mut handler: F) -> Result<TaskHandle<()>>
-    where
-        F: FnMut(Envelope<T>) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        let ctx = self.handler_context()?;
-        if ctx.event_loop_id().is_some() {
-            return Err(VertxError::ContextMismatch);
-        }
-        ctx.clone().spawn(async move {
-            while let Some(env) = self.next_for_handler(&ctx).await {
-                // Defer the closure call to the traced poll as it can panic.
-                dispatch_message(&ctx, env.trace.clone(), async { handler(env).await }).await;
-            }
-            Ok(())
-        })
+    pub async fn recv(&mut self) -> Result<Option<Envelope<T>>> {
+        self.next().await.transpose()
+    }
+    /// Returns the address this consumer was registered for.
+    pub fn address(&self) -> &str {
+        self.registration.address()
+    }
+
+    /// Sets the hook used when processing messages received after this call.
+    /// The hook is used by [`crate::MessageProcessing::run`].
+    pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
+        let retired = self.exception_handler.replace(Arc::new(handler));
+        retire_exception_handler(retired);
+    }
+
+    /// Restores the deployment and instance fallback for later messages.
+    pub fn clear_exception_handler(&mut self) {
+        retire_exception_handler(self.exception_handler.take());
     }
 }
 
-async fn dispatch_message(
-    ctx: &Context,
-    trace: MessageTrace,
-    future: impl Future<Output = Result<()>>,
-) {
-    let span = trace.handler_span(ctx);
-    let result = AssertUnwindSafe(TracedFuture::new(
-        future,
-        trace.dispatch.clone(),
-        span.clone(),
-    ))
-    .catch_unwind()
-    .await
-    .unwrap_or_else(|error| Err(panic_error(error)));
-    if let Err(error) = result {
-        tracing::dispatcher::with_default(&trace.dispatch, || {
-            span.in_scope(|| ctx.report_error(&error))
-        });
-    }
-}
 // T is only a type marker; no pinned T lives in this struct. The cancellation
 // future remains pinned in its Box even when the Consumer moves.
 impl<T> Unpin for Consumer<T> {}
@@ -213,7 +133,8 @@ impl<T: Send + 'static> Stream for Consumer<T> {
             Poll::Ready(Some(envelope)) => {
                 this.queue.dequeued();
                 envelope.trace.dequeue();
-                let result = envelope.typed(this.registration.address());
+                let result =
+                    envelope.typed(this.registration.address(), this.exception_handler.clone());
                 if result.is_err() {
                     this.terminate();
                 }
@@ -230,6 +151,7 @@ impl<T: Send + 'static> FusedStream for Consumer<T> {
 impl<T> Drop for Consumer<T> {
     fn drop(&mut self) {
         self.unregister();
+        retire_exception_handler(self.exception_handler.take());
     }
 }
 

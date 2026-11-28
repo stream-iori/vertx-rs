@@ -1,4 +1,5 @@
-use super::{DeliveryOptions, Headers};
+use super::{DeliveryOptions, Headers, MessageProcessing};
+use crate::context::ExceptionHandler;
 use crate::{Result, VertxError};
 use std::any::Any;
 use tokio::sync::oneshot;
@@ -48,19 +49,21 @@ impl MessageTrace {
             enqueued: None,
         }
     }
-    pub fn handler_span(&self, ctx: &crate::context::Context) -> tracing::Span {
+    pub(super) fn instance(&self) -> u64 {
+        self.instance
+    }
+
+    pub(super) fn processing_span(&self, ctx: &crate::context::Context) -> tracing::Span {
         if !self.enabled {
             return tracing::Span::none();
         }
-        let task_id = ctx
-            .diagnostics()
-            .current_task_id()
-            .expect("handler polls inside a managed task operation");
+        let task_id = ctx.diagnostics().current_task_id();
         tracing::dispatcher::with_default(&self.dispatch, || {
             // The message's parent may describe its sender. Name the receiving
             // execution explicitly so causal ancestry cannot masquerade as CURRENT.
             tracing::debug_span!(parent: &self.span, "message_handler", instance_id = self.instance,
-                deployment_id = ctx.deployment_id().as_ref().map(tracing::field::display), context_id = %ctx.id(), task_id = %task_id)
+                deployment_id = ctx.deployment_id().as_ref().map(tracing::field::display), context_id = %ctx.id(),
+                task_id = task_id.as_ref().map(tracing::field::display))
         })
     }
     pub fn mark_enqueued(&mut self) -> Option<Self> {
@@ -96,7 +99,11 @@ pub(crate) struct ErasedEnvelope {
     pub reply_to: Option<oneshot::Sender<Result<ErasedEnvelope>>>,
 }
 impl ErasedEnvelope {
-    pub fn typed<T: Send + 'static>(self, address: &str) -> Result<Envelope<T>> {
+    pub fn typed<T: Send + 'static>(
+        self,
+        address: &str,
+        exception_handler: Option<ExceptionHandler>,
+    ) -> Result<Envelope<T>> {
         let body = *self
             .body
             .downcast::<T>()
@@ -108,7 +115,7 @@ impl ErasedEnvelope {
                 tx,
                 trace: self.trace.clone(),
             }),
-            trace: self.trace,
+            processing: MessageProcessing::new(self.trace, exception_handler),
         })
     }
 }
@@ -163,7 +170,7 @@ impl ReplyHandle {
 }
 /// A typed message or reply with headers and optional one-shot reply capability.
 pub struct Envelope<T> {
-    pub(crate) trace: MessageTrace,
+    processing: MessageProcessing,
     body: T,
     headers: Headers,
     reply: Option<ReplyHandle>,
@@ -180,6 +187,11 @@ impl<T> Envelope<T> {
     /// Returns the headers attached by the sender.
     pub fn headers(&self) -> &Headers {
         &self.headers
+    }
+    /// Captures the message's tracing and subscription hook for one operation.
+    /// This lets the operation own the message, including its reply capability.
+    pub fn processing(&self) -> MessageProcessing {
+        self.processing.clone()
     }
     /// Reports whether this message originated from a request expecting a reply.
     pub fn has_reply(&self) -> bool {
@@ -209,6 +221,11 @@ impl<T> Envelope<T> {
     /// Extracts the body, headers and reply handle for independent use.
     pub fn into_parts(self) -> (T, Headers, Option<ReplyHandle>) {
         (self.body, self.headers, self.reply)
+    }
+    pub(super) fn into_parts_with_processing(
+        self,
+    ) -> (T, Headers, Option<ReplyHandle>, MessageProcessing) {
+        (self.body, self.headers, self.reply, self.processing)
     }
     /// Extracts the body and releases the headers and any pending reply handle.
     pub fn into_body(self) -> T {

@@ -296,7 +296,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
 
 #[rstest]
 #[tokio::test]
-async fn handler_destructor_uses_message_dispatch_even_when_consumer_has_another_subscriber(
+async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_receiver_dispatch(
     vx: Vertx,
 ) {
     use tracing::instrument::WithSubscriber;
@@ -312,17 +312,22 @@ async fn handler_destructor_uses_message_dispatch_even_when_consumer_has_another
     let (send, ready) = oneshot::channel();
     vx.deploy(move || {
         local(move |ctx| async move {
-            let mut send = Some(send);
             let id = ctx.current_execution().unwrap().context_id;
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("drop-trace")?
-                .handler(async move |_| {
-                    let _probe = DropProbe(id);
-                    send.take().unwrap().send(()).ok();
-                    futures::future::pending::<()>().await;
-                    Ok(())
-                })?;
+            let mut inbox = ctx.event_bus()?.consumer::<()>("drop-trace")?;
+            ctx.spawn_local(async move {
+                if let Some(message) = inbox.recv().await? {
+                    message
+                        .processing()
+                        .run(async move {
+                            let _probe = DropProbe(id);
+                            send.send(()).ok();
+                            futures::future::pending::<()>().await;
+                            Ok(())
+                        })
+                        .await?;
+                }
+                Ok(())
+            })?;
             Ok(())
         })
     })
@@ -352,14 +357,19 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         local(move |ctx| async move {
             let id = ctx.current_execution().unwrap().context_id;
             send.send(id).ok();
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("trace-hop")?
-                .handler(async move |env| {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                    tracing::info!("receiver execution probe");
-                    env.reply(())
-                })?;
+            let mut inbox = ctx.event_bus()?.consumer::<()>("trace-hop")?;
+            ctx.spawn_local(async move {
+                while let Some(env) = inbox.recv().await? {
+                    env.processing()
+                        .run(async move {
+                            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                            tracing::info!("receiver execution probe");
+                            env.reply(())
+                        })
+                        .await?;
+                }
+                Ok(())
+            })?;
             Ok(())
         })
     })

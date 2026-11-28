@@ -17,10 +17,11 @@ struct Instance {
 }
 impl Verticle for Instance {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        vertx
-            .event_bus()?
-            .consumer::<()>("batch")?
-            .handler(async |_| Ok(()))?;
+        let mut inbox = vertx.event_bus()?.consumer::<()>("batch")?;
+        vertx.spawn_local(async move {
+            while inbox.recv().await?.is_some() {}
+            Ok(())
+        })?;
         if self.fail {
             return Err(VertxError::StartFailed(format!(
                 "instance {} rejected configuration",

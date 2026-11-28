@@ -30,6 +30,10 @@ pub fn serve_axum(
 
 /// Serve HTTP/1.1 with explicit TCP service options.
 ///
+/// Use [`TcpServerOptions::with_exception_handler`] to observe failures from
+/// the listener and HTTP/1.1 connection tasks. Startup errors are returned by
+/// the future. An HTTP response status belongs to the router's response.
+///
 /// Await the returned server's shutdown before closing Vertx to keep application
 /// services available while in-flight HTTP requests finish.
 pub fn serve_axum_with_options(

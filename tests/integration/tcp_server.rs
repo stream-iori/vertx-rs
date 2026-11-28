@@ -10,7 +10,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
-use vertx_rs::{Deployment, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx, VertxError};
+use vertx_rs::{
+    Deployment, ExecutionInfo, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx,
+    VertxError,
+};
 
 const GRACE: Duration = Duration::from_secs(2);
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -20,9 +23,7 @@ fn ephemeral() -> SocketAddr {
 }
 
 fn options(max: usize) -> TcpServerOptions {
-    TcpServerOptions {
-        max_connections: NonZeroUsize::new(max).unwrap(),
-    }
+    TcpServerOptions::default().with_max_connections(NonZeroUsize::new(max).unwrap())
 }
 
 fn instance() -> Vertx {
@@ -76,8 +77,11 @@ async fn oversized_connection_limit_is_rejected_before_binding() {
 async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     let vx = instance();
     let (entered, mut connections) = mpsc::unbounded_channel();
+    let (reported, mut failures) = mpsc::unbounded_channel();
+    let (first_reports, second_reports) = (reported.clone(), reported.clone());
     let release = Arc::new(Semaphore::new(0));
-    let (_, first) = start(&vx, ephemeral(), options(1), {
+    let first_options = options(1).with_exception_handler(move |_| first_reports.send(1).unwrap());
+    let (_, first) = start(&vx, ephemeral(), first_options, {
         let entered = entered.clone();
         let release = release.clone();
         move || {
@@ -87,7 +91,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
                 entered.send(1).unwrap();
                 connection.shutdown_token().cancelled().await;
                 release.acquire().await.unwrap().forget();
-                Ok(())
+                Err(VertxError::Other("first connection failed".into()))
             }
         }
     })
@@ -117,23 +121,26 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     )
     .await;
     assert!(matches!(conflict, Err(VertxError::InvalidOptions(_))));
-    let (_, second) = start(&vx, addr, options(1), {
+    let second_options =
+        options(1).with_exception_handler(move |_| second_reports.send(2).unwrap());
+    let (_, second) = start(&vx, addr, second_options, {
         let entered = entered.clone();
         move || {
             async move |mut connection: TcpConnection<'_>| {
                 entered.send(2).unwrap();
                 connection.write_u8(42).await.unwrap();
-                Ok(())
+                Err(VertxError::Other("second connection failed".into()))
             }
         }
     })
     .await
     .unwrap();
-    let (_, third) = start(&vx, addr, options(1), move || {
+    let third_options = options(1).with_exception_handler(move |_| reported.send(3).unwrap());
+    let (_, third) = start(&vx, addr, third_options, move || {
         async move |mut connection: TcpConnection<'_>| {
             entered.send(3).unwrap();
             connection.write_u8(42).await.unwrap();
-            Ok(())
+            Err(VertxError::Other("third connection failed".into()))
         }
     })
     .await
@@ -146,15 +153,143 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     );
     release.add_permits(1);
     closing.await.unwrap();
-    assert!(matches!(
-        tokio::time::timeout(DEADLINE, connections.recv())
-            .await
-            .unwrap(),
-        Some(2 | 3)
-    ));
+    let serving = tokio::time::timeout(DEADLINE, connections.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(serving, 2 | 3));
     assert_eq!(waiting.read_u8().await.unwrap(), 42);
+    let mut reports = tokio::time::timeout(DEADLINE, async {
+        [
+            failures.recv().await.unwrap(),
+            failures.recv().await.unwrap(),
+        ]
+    })
+    .await
+    .unwrap();
+    reports.sort_unstable();
+    assert_eq!(reports, [1, serving]);
     drop(client);
     tokio::try_join!(second.shutdown(GRACE), third.shutdown(GRACE)).unwrap();
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn connection_panic_is_reported_to_its_service_and_later_connections_continue() {
+    let vx = instance();
+    let (reported, mut failures) = mpsc::unbounded_channel();
+    let (instance_reports, deployment_reports) = (reported.clone(), reported.clone());
+    vx.set_exception_handler(move |_| instance_reports.send(("instance", None, "")).unwrap())
+        .unwrap();
+    let opts = options(1).with_exception_handler(move |error| {
+        reported
+            .send(("service", ExecutionInfo::current(), error.kind()))
+            .unwrap();
+    });
+    let (deployment, server) = start(&vx, ephemeral(), opts, || {
+        async |mut connection: TcpConnection<'_>| {
+            let command = connection.read_u8().await.unwrap();
+            assert_ne!(command, 0, "connection failed");
+            connection.write_u8(command * 2).await.unwrap();
+            Ok(())
+        }
+    })
+    .await
+    .unwrap();
+    deployment
+        .set_exception_handler(move |_| deployment_reports.send(("deployment", None, "")).unwrap())
+        .unwrap();
+    let addr = server.local_addr();
+    let mut broken = TcpStream::connect(addr).await.unwrap();
+    broken.write_u8(0).await.unwrap();
+    let (scope, execution, error) = tokio::time::timeout(DEADLINE, failures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let execution = execution.unwrap();
+    assert_eq!(scope, "service");
+    assert_eq!(execution.deployment_id, Some(deployment.id()));
+    assert_eq!(error, "panic");
+    assert!(execution.event_loop_id.is_some());
+
+    let mut healthy = TcpStream::connect(addr).await.unwrap();
+    healthy.write_u8(21).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, healthy.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        42
+    );
+    server.shutdown(GRACE).await.unwrap();
+    server.wait_closed().await.unwrap();
+    assert!(matches!(
+        failures.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn connection_failures_use_deployment_then_instance_fallback_without_a_service_hook() {
+    let vx = instance();
+    let (reported, mut failures) = mpsc::unbounded_channel();
+    let instance_reports = reported.clone();
+    vx.set_exception_handler(move |_| instance_reports.send("instance").unwrap())
+        .unwrap();
+    let (deployment, server) = start(&vx, ephemeral(), options(1), || {
+        async |_: TcpConnection<'_>| Err(VertxError::Other("connection failed".into()))
+    })
+    .await
+    .unwrap();
+    deployment
+        .set_exception_handler(move |_| reported.send("deployment").unwrap())
+        .unwrap();
+
+    let addr = server.local_addr();
+    let _first = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, failures.recv())
+            .await
+            .unwrap(),
+        Some("deployment")
+    );
+    deployment.clear_exception_handler().unwrap();
+    let _second = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, failures.recv())
+            .await
+            .unwrap(),
+        Some("instance")
+    );
+    assert!(matches!(
+        failures.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    server.shutdown(GRACE).await.unwrap();
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn tcp_bind_error_is_returned_to_the_caller_without_reporting() {
+    let vx = instance();
+    let occupied = std::net::TcpListener::bind(ephemeral()).unwrap();
+    let addr = occupied.local_addr().unwrap();
+    let (reported, mut failures) = mpsc::unbounded_channel();
+    let instance_reports = reported.clone();
+    vx.set_exception_handler(move |_| instance_reports.send("instance").unwrap())
+        .unwrap();
+    let opts = options(1).with_exception_handler(move |_| reported.send("service").unwrap());
+    let result = vx
+        .serve_tcp(addr, opts, async |_: TcpConnection<'_>| Ok(()))
+        .await;
+    assert!(
+        matches!(result, Err(VertxError::TcpIo { operation: "bind", addr: actual, kind: std::io::ErrorKind::AddrInUse, .. }) if actual == addr)
+    );
+    assert!(matches!(
+        failures.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     vx.close().await.unwrap();
 }
 
@@ -354,7 +489,10 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let reserve = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = reserve.local_addr().unwrap();
     let opts = options(2);
-    let result = start(&vx, addr, opts, || async |_: TcpConnection<'_>| Ok(())).await;
+    let result = start(&vx, addr, opts.clone(), || {
+        async |_: TcpConnection<'_>| Ok(())
+    })
+    .await;
     assert!(matches!(
         result,
         Err(VertxError::TcpIo {

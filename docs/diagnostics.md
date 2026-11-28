@@ -47,7 +47,7 @@ Stopped 阶段按枚举移除部署记录。
 没有常驻监控线程，不抢占用户代码，不提供“已强制终止”的保证。
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
-错误提供稳定的 `VertxError::kind()`。消息 Span 随 handler 的每次 poll/drop 恢复，跨线程保留提交方 Dispatch。
+错误提供稳定的 `VertxError::kind()`。`MessageProcessing::run` 在消息 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。
 消息 Span 保留发送方的因果父链；`message_handler` 子 Span 单独标明接收方 Context/Task，不能把父链当作当前 Context。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
 默认摘要采集仍会在每次 poll 更新状态，并包装 Waker 跟踪就绪；轻量不等于零开销，可用 enabled=false 关闭采集。
@@ -58,16 +58,25 @@ Stopped 阶段按枚举移除部署记录。
 容量按消息数量计算，待发送 Future、单条消息大小及任务数量均没有全局上限，不能据此宣称整个进程内存有界。
 日志细节主要在 debug/trace；开启这些级别会增加开销，不承诺未经测量的性能提升。
 
-本项目对通用风格中限制 `catch_unwind` 的规则保留框架边界例外。`panic=unwind` 时隔离 factory、生命周期回调构造 Future、
-用户 Future 的 poll/drop、消息 handler、blocking 闭包和异常 hook 的调用及析构。遇到用户 panic 时会恢复 Context 并继续资源跟踪和清理。
-`panic=abort` 或进程终止时没有展开过程可供框架捕获。
-普通与 Worker 生命周期保留两个静态驱动，以保留 Send/!Send 差异；消息处理复用泛型循环，
-不额外装箱 Future，不改变逐消息串行、Span/Dispatch 恢复或异常报告次数。
+## 异常路由
 
-异常优先由 `Deployment::set_exception_handler` 设置的部署 hook 接收，再回退到 `Vertx::set_exception_handler` 设置的全局 hook。调用、替换和清除都先释放配置锁，hook 及其析构可以重设注册。
-框架错误事件独立于用户 hook，每个报告入口只输出一次。hook 自身的 panic 单独记录，避免递归。
-生命周期结束与实例关闭时封存 hook，在锁外释放并收集析构错误。部署 hook 封存后，后续设置或清除返回 `DeploymentTerminated`。
-受管任务自身的部署终止、实例关闭和显式取消不作为业务异常报告；读取其他部署的流而遇到终止，仍是失败并报告。
+| 失败位置 | API 使用者如何看到失败 | 异常回调优先级 |
+|---|---|---|
+| `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
+| `execute_blocking` | 等待得到结果，包括返回的 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
+| `MessageProcessing::run` | 报告该条消息的错误后返回 `Ok(())`，消费循环继续 | 订阅 → 部署 → 实例 |
+| 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
+| 受管 TCP 接收循环遇到终止错误 | `TcpServer::wait_closed()` 返回错误 | 服务 → 部署 → 实例 |
+| 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
+| 关闭时 Worker / EventLoop join | `Vertx::wait_closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
+
+每次报告只调用优先级最高的已配置回调。用 `Consumer` 或 `RequestConsumer` 的 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
+
+- EventLoop 和 Worker 都按当前逻辑 Context 查找回调。回调同步执行，可用 `ExecutionInfo::current()` 查看所属部署和物理线程。单个 EventLoop 的回调执行期间同线程的任务也在等待。
+- 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。
+- `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
+- 显式取消、所属部署停止或实例关闭产生的预期取消直接交给任务结果。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
+- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。按消息处理的失败由 `run` 消化，消费任务仍可正常完成。
 
 | 错误 | 用途 |
 |---|---|

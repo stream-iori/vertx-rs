@@ -34,6 +34,7 @@ fn accepted_socket_uses_the_accepting_runtime_after_the_binding_runtime_exits() 
                         socket: Some(socket),
                         turn: Arc::new(AsyncMutex::new(())),
                         registry: Weak::new(),
+                        fail_accept: Default::default(),
                     })
                     .unwrap_or_else(|_| panic!("listener receiver dropped"));
                 stopped.await.unwrap();
@@ -88,6 +89,7 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
         socket: Some(socket),
         turn: Arc::new(AsyncMutex::new(())),
         registry: Arc::downgrade(&registry.state),
+        fail_accept: Default::default(),
     });
     let id = ResourceId::next();
     let registration = ListenerRegistration {

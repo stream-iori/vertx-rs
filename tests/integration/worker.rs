@@ -13,17 +13,18 @@ use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
 async fn worker_verticle_processes_messages(vx: Vertx) {
     vx.deploy_worker(|| {
         worker(|ctx| async move {
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<u64>("worker")?
-                .handler_worker(|env| async move {
+            let mut inbox = ctx.event_bus()?.consumer::<u64>("worker")?;
+            ctx.spawn(async move {
+                while let Some(env) = inbox.recv().await? {
                     assert!(matches!(
                         ExecutionInfo::current().map(|info| info.thread),
                         Some(ExecutorThread::Worker)
                     ));
                     let n = *env.body() * 2;
-                    env.reply(n)
-                })?;
+                    env.reply(n)?;
+                }
+                Ok(())
+            })?;
             Ok(())
         })
     })

@@ -28,7 +28,7 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 EventBus Consumer 通常不会自然 EOF，可用 take(n) 等组合器定义有限操作；部署终止不能当正常 EOF。
 Envelope 的 body、headers、reply 能力必须显式处理；map_ok(into_body) 仅转发消息体，不自动传播 headers 或 reply。
 sink_with 的 timeout 与 send_with 一样仅用于 request API，不是排队 deadline；需要时由调用方包裹 timeout。
-同消费者的 Future handler 串行规则不变；同步慢操作仍应交给 execute_blocking。
+在消费循环里等待业务 Future 后再取下一条消息，即可逐条处理。同步慢操作交给 `execute_blocking`。
 
 ## 相关主题
 

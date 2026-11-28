@@ -1,6 +1,6 @@
 //! Deployment readiness, rollback, cancellation and resource ownership.
 
-use super::support::{Local, capture, capture_worker, echo, local, vx, worker};
+use super::support::{Local, capture, capture_worker, drain_consumer, echo, local, vx, worker};
 use rstest::rstest;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -153,7 +153,8 @@ async fn a_live_start_reports_deployment_terminated_as_failure(vx: Vertx, #[case
     let count = reports.clone();
     vx.set_exception_handler(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
-    });
+    })
+    .unwrap();
     let result = vx
         .deploy(move || {
             local(move |ctx| async move {
@@ -274,13 +275,14 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
         .deploy_with(
             |cfg: Arc<String>| {
                 local(move |ctx| async move {
-                    ctx.event_bus()
-                        .unwrap()
-                        .consumer::<String>("configured")?
-                        .handler(async move |env| {
+                    let mut inbox = ctx.event_bus()?.consumer::<String>("configured")?;
+                    ctx.spawn_local(async move {
+                        while let Some(env) = inbox.recv().await? {
                             let body = format!("{}:{}", cfg, env.body());
-                            env.reply(body)
-                        })?;
+                            env.reply(body)?;
+                        }
+                        Ok(())
+                    })?;
                     Ok(())
                 })
             },
@@ -310,10 +312,8 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let result = vx
         .deploy(|| {
             local(|ctx| async move {
-                ctx.event_bus()
-                    .unwrap()
-                    .consumer::<()>("failed")?
-                    .handler(async |_| Ok(()))?;
+                let inbox = ctx.event_bus()?.consumer::<()>("failed")?;
+                ctx.spawn_local(drain_consumer(inbox))?;
                 Err(VertxError::StartFailed("expected".into()))
             })
         })
@@ -411,10 +411,8 @@ async fn cancellation_of_pending_deploy_cleans_startup(vx: Vertx) {
     let deploy = tokio::spawn(async move {
         v.deploy(move || {
             local(move |ctx| async move {
-                ctx.event_bus()
-                    .unwrap()
-                    .consumer::<()>("startup")?
-                    .handler(async |_| Ok(()))?;
+                let inbox = ctx.event_bus()?.consumer::<()>("startup")?;
+                ctx.spawn_local(drain_consumer(inbox))?;
                 tx.send(ctx.current_deployment().unwrap()).ok();
                 std::future::pending::<Result<()>>().await
             })
@@ -440,10 +438,8 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
             if self.index == 2 {
                 return Err(VertxError::StartFailed("third instance".into()));
             }
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("group")?
-                .handler(async |_| Ok(()))?;
+            let inbox = ctx.event_bus()?.consumer::<()>("group")?;
+            ctx.spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
 
@@ -489,7 +485,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn undeploy_waits_for_inflight_handler_to_be_dropped(vx: Vertx) {
+async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     let (started_tx, started_rx) = oneshot::channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let d = dropped.clone();
@@ -503,16 +499,19 @@ async fn undeploy_waits_for_inflight_handler_to_be_dropped(vx: Vertx) {
     let id = vx
         .deploy(move || {
             local(move |ctx| async move {
-                let mut start = Some(started_tx);
-                ctx.event_bus()
-                    .unwrap()
-                    .consumer::<()>("hang")?
-                    .handler(async move |_| {
-                        let start = start.take().unwrap();
-                        let _guard = OnDrop(d.clone());
-                        start.send(()).ok();
-                        std::future::pending::<Result<()>>().await
-                    })?;
+                let mut inbox = ctx.event_bus()?.consumer::<()>("hang")?;
+                ctx.spawn_local(async move {
+                    if let Some(env) = inbox.recv().await? {
+                        env.processing()
+                            .run(async move {
+                                let _guard = OnDrop(d);
+                                started_tx.send(()).ok();
+                                std::future::pending::<Result<()>>().await
+                            })
+                            .await?;
+                    }
+                    Ok(())
+                })?;
                 Ok(())
             })
         })
@@ -531,10 +530,8 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vx: Vertx) {
     let result = vx
         .deploy_worker(|| {
             worker(|ctx| async move {
-                ctx.event_bus()
-                    .unwrap()
-                    .consumer::<()>("worker-start")?
-                    .handler_worker(|_| async { Ok(()) })?;
+                let inbox = ctx.event_bus()?.consumer::<()>("worker-start")?;
+                ctx.spawn(drain_consumer(inbox))?;
                 Err(VertxError::StartFailed("worker startup failed".into()))
             })
         })
@@ -557,10 +554,8 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
     }
     impl Verticle for Instance {
         async fn start(&mut self, ctx: VertxHandle) -> Result<()> {
-            ctx.event_bus()
-                .unwrap()
-                .consumer::<()>("cancel-group")?
-                .handler(async |_| Ok(()))?;
+            let inbox = ctx.event_bus()?.consumer::<()>("cancel-group")?;
+            ctx.spawn_local(drain_consumer(inbox))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;

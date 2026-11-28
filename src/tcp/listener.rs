@@ -277,10 +277,23 @@ struct BoundListener {
     socket: Option<TcpListener>,
     turn: Arc<AsyncMutex<()>>,
     registry: Weak<Mutex<State>>,
+    #[cfg(test)]
+    fail_accept: std::sync::atomic::AtomicBool,
 }
 
 impl BoundListener {
     fn poll_accept(&self, cx: &mut TaskContext<'_>) -> Poll<Result<(TcpStream, SocketAddr)>> {
+        #[cfg(test)]
+        if self
+            .fail_accept
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Poll::Ready(Err(io_error(
+                "accept",
+                self.addr,
+                io::Error::other("injected accept failure"),
+            )));
+        }
         self.socket
             .as_ref()
             .expect("registered listener has a socket")
@@ -425,6 +438,8 @@ impl TcpListeners {
                         socket: Some(socket),
                         turn: turn.clone(),
                         registry: Arc::downgrade(&self.state),
+                        #[cfg(test)]
+                        fail_accept: Default::default(),
                     });
                     entry.insert(Slot::Open(OpenListener {
                         bound,
@@ -451,6 +466,18 @@ impl TcpListeners {
 
     pub(crate) fn close_admission(&self) {
         self.state.lock().unwrap().closed = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_first_accept(&self, addr: SocketAddr) {
+        let state = self.state.lock().unwrap();
+        let Some(Slot::Open(listener)) = state.entries.get(&addr) else {
+            panic!("expected an open listener at {addr}");
+        };
+        listener
+            .bound
+            .fail_accept
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

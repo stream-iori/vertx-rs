@@ -16,7 +16,7 @@
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 请求服务 + 周期心跳 + 两个观察者 | request/reply/fail、headers、publish、periodic |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个校验节点 → Worker 汇总 | deploy_with、强类型配置、pipe_to、Stream、blocking、diagnostics |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 类型化服务组合与独立取消 handler | RequestAddress、try_join_all、join_all、select_ok、TaskHandle |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 类型化服务组合与单独取消消费任务 | RequestAddress、try_join_all、join_all、select_ok、TaskHandle |
 
 ### 消息与背压
 
@@ -33,14 +33,14 @@
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部 OS 线程派发实例级任务和指定部署的任务 | VertxHandle::spawn、Deployment::spawn、current_execution |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
-| [error_handling](../examples/error_handling.rs) | 业务失败、异常及 panic 隔离 | fail、set_exception_handler、clear_exception_handler |
+| [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | fail、MessageProcessing::run、set_exception_handler |
 
 ### TCP 与 HTTP 示例
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个 EventLoop 共用一个 TCP 端口并回显 | listen_tcp、local_addr、accept、spawn_local |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 应用与 Verticle 共用一个 HTTP/1.1 端口，路由返回 EventLoop ID | serve_axum、ConnectInfo、TcpServer::request_shutdown、wait_closed |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 应用与 Verticle 共用一个 HTTP/1.1 端口，路由返回 EventLoop ID | serve_axum_with_options、ConnectInfo、TcpServer::request_shutdown、wait_closed |
 
 ## 运行方式
 
@@ -91,7 +91,7 @@ main ── request ──→ Pinger（Rc<Cell> 状态）── reply ──→ 
 - 在 start 中创建 timer 和 bus，再直接移入心跳任务。三次 tick 后显式取消 Periodic。该任务结束不会撤销 Pinger，之后仍能请求服务。
 - 正常请求返回 `pong#1` 和响应 headers；非法输入返回 `RecipientFailure`。
 - 慢请求触发 timeout；随后发送一个排在慢请求后面的请求，确认迟到 reply 路径实际执行。
-- factory/start、handler 与 stop 的实际线程及 Context 保持一致，状态可用 `Rc<Cell>`。
+- factory、start、消息循环和 stop 的线程及 Context 保持一致，循环可使用 `Rc<Cell>`。
 
 广播是尽力投递。本例每订阅者默认容量为 256，仅发送三条消息；不代表满队列时也可靠投递。
 超时不会撤回已入队消息，迟到回复的 `ReplyClosed` 由服务显式处理。
@@ -133,7 +133,7 @@ main ──→ Caller ── select_ok ──→ Upper / Reject
 - `try_join_all` 等待全部成功；`join_all` 同时保留 Upper 成功结果和 Reject 的业务失败。
 - Caller 使用 `select_ok` 等待第一个成功，显式丢弃剩余请求 Future；服务允许预期的迟到回复。
 - 用共享的 `RequestAddress` 声明三个服务的地址和响应类型，调用时由编译器推断返回类型。
-- 单独取消 Caller 的 handler 并等待结束，再次请求 Caller 得到 `NoConsumer`。此时 Caller 部署仍接收工作，最后从外部调用 undeploy。
+- 单独取消 Caller 的消费任务并等待结束，再次请求 Caller 得到 `NoConsumer`。此时 Caller 部署仍能接收任务，最后从外部停止部署。
 
 abort 只能在执行器重新取得执行权后生效，不能抢占同步死循环或中断已开始的 blocking 闭包。
 取消时序由 channel 握手控制，没有依赖 sleep 猜测任务是否已经执行。
@@ -194,37 +194,34 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：显式移动响应能力
 
 ```text
-三个请求 → handler.into_parts → 每请求一个受管任务
-                                 → blocking 计算
-                                 → TypedReplyHandle.reply_with → 请求方
+三个请求 → request.into_parts() → 每请求一个受管任务
+                                → blocking 计算
+                                → TypedReplyHandle.reply_with() → 请求方
 ```
 
-handler 显式拆出消息体、headers 和 TypedReplyHandle，校验 `correlation-id`，
-再把工作交给 `spawn_local` 任务。任务通过共享 Worker 池做有限校验和计算，返回大写文本及校验和。
+消费循环拆出消息体、headers 和 `TypedReplyHandle`，校验 `correlation-id`，再把工作交给 `spawn_local` 任务。
+任务通过共享 Worker 池计算校验和，返回大写文本和校验和。
 使用 `request_message_with` 的调用方检查响应体和相同的关联 header；预期看到 `job-0` 至 `job-2` 的结果，输出顺序不固定。
 
-headers 不会自动传播。handler 自身仍然逐消息串行，并发来自应用主动派发受管任务；
-输入只有三个请求，本例不是一个无限并发、无限接收的后台任务服务。
+循环逐条接收，并把三个请求的工作分别交给受管任务，因此它们可以并发完成。应用显式设置响应 headers。
 
 ## eventbus_codec 字节编解码
 
-调用方把 `u32` 编码成四字节大端序的 `Vec<u8>`，handler 解码后将数值翻倍，再编码回复。示例断言 21 的回复解码为 42，并验证三字节的请求返回 `RecipientFailure`。编解码发生在应用层，EventBus 校验消息体类型并负责投递。
+调用方把 `u32` 编码成四字节大端序的 `Vec<u8>`。消费循环解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。应用负责编解码，EventBus 校验消息体类型并负责投递。
 
-## error_handling：三种失败的不同去向
+## error_handling 业务拒绝与异常
 
 ```text
-业务拒绝 → RecipientFailure → 请求方；不触发异常 hook
-handler Err → 部署 hook
-清除 部署 hook → handler panic → 全局 hook
-随后健康请求 → healthy
+业务拒绝              → 请求方收到 RecipientFailure
+第一次消息 Err        → 订阅回调
+清除订阅回调后 Err    → 部署回调
+清除部署回调后 panic  → 实例回调
+随后正常请求          → 请求方收到 healthy
 ```
 
-异常先交给部署 hook，清除它后会回退到全局 hook。handler 返回 Err 或 panic 没有回复时，
-请求方得到 `ReplyClosed`，异常详情由 hook 接收；业务拒绝则直接返回结构化 `RecipientFailure`。
-最后用正常请求作为串行处理屏障，检查消费者继续工作且没有重复异常通知。
-
-默认 Rust panic hook 仍可能在 stderr 打印 `expected handler panic`，框架也会记录 ERROR 日志；
-这些都是预期演示，最终程序应以退出码 0 结束。没有安装全局吞 panic 的 hook，也没有关闭诊断来隐藏失败。
+示例通过 `processing().run(...)` 隔离单条消息。发生 `Err` 或 panic 且回复句柄随消息释放时，请求方得到 `ReplyClosed`。
+最后用正常请求验证消费者继续工作，每次异常只通知一个回调。
+演示 panic 时默认 Rust panic hook 会打印 `expected message processing panic`，程序仍以退出码 0 结束。
 
 ## tcp_shared_listener：手动接收 TCP 连接
 
@@ -234,26 +231,25 @@ handler Err → 部署 hook
 
 ## axum_http1：在受管任务中运行 Axum Router
 
-应用直接用 `serve_axum(&vertx, ...)` 启动第一个服务，一个 Verticle 加入同一地址。内置客户端发起 HTTP/1.1 请求，
+应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调，一个 Verticle 加入同一地址。内置客户端发起 HTTP/1.1 请求，
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
 预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例用 `request_shutdown()` 向两个服务发出排空请求，用 `wait_closed()` 等待清理，再调用 `vx.close()`。
 
-需要自定义连接上限时，可从应用或 Verticle 调用 `serve_axum_with_options`。
+应用和 Verticle 可通过 `TcpServerOptions` 设置连接上限和服务异常回调。
 
 ```rust
-let options = TcpServerOptions {
-    max_connections: std::num::NonZeroUsize::new(256).unwrap(),
-};
+let options = TcpServerOptions::default()
+    .with_max_connections(std::num::NonZeroUsize::new(256).unwrap())
+    .with_exception_handler(|error| eprintln!("{error}"));
 let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, options).await?;
 ```
 
-共享这个地址的服务必须使用相同的上限。常驻服务应把返回的 `TcpServer` 交给部署外的控制任务，用于等待关闭。
+共享地址的服务使用相同的连接上限，各自可以设置异常回调。可将 `TcpServer` 交给部署外的任务等待关闭。
 [连接限额与线程归属](execution-model.md#受管-tcp-服务) · [关闭顺序](lifecycle.md#关闭实例与服务)
 
 ## 共享状态
 
-多 handler 共享状态优先级：单 handler 独占 → Rc<Cell> → 小作用域 Rc<RefCell> → 通过内部地址协调。
-若 stop 需要访问任务使用的状态，通过这些明确的所有权结构共享；不要跨 await 保存 RefCell guard。
+消费状态可由单个任务持有。需要在同一 EventLoop 的多个任务间共享时，简单值可用 `Rc<Cell<_>>`，复合值可用 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。
 
 ## 相关主题
 

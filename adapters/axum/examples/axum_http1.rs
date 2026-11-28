@@ -5,7 +5,7 @@ mod support;
 
 use axum::{Router, extract::ConnectInfo, routing::get};
 use std::{collections::HashSet, net::SocketAddr, time::Duration};
-use vertx_rs::{ExecutionInfo, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, Result, TcpServerOptions, Vertx, VertxError};
 
 async fn demo(vx: &Vertx) -> Result<()> {
     let router = Router::new().route(
@@ -18,7 +18,12 @@ async fn demo(vx: &Vertx) -> Result<()> {
             format!("{id:?}")
         }),
     );
-    let first = vertx_rs_axum::serve_axum(vx, support::loopback(), router.clone()).await?;
+    let options = TcpServerOptions::default().with_exception_handler(|error| {
+        eprintln!("HTTP service failed: {error}");
+    });
+    let first =
+        vertx_rs_axum::serve_axum_with_options(vx, support::loopback(), router.clone(), options)
+            .await?;
     let addr = first.local_addr();
     let (second, deployment) = support::deploy(vx, addr, router, None).await?;
     let mut owners = HashSet::new();

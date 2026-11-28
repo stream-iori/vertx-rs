@@ -18,7 +18,7 @@ struct Http {
 }
 impl Verticle for Http {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let server = match self.options {
+        let server = match self.options.take() {
             Some(options) => {
                 serve_axum_with_options(&vertx, self.addr, self.router.clone(), options).await?
             }
