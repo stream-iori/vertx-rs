@@ -292,7 +292,7 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
         )
         .await
         .unwrap();
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.members().len(), 3);
     for _ in 0..6 {
         assert_eq!(
             vx.event_bus()

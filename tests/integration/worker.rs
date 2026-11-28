@@ -158,7 +158,7 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
                         Some(ExecutorThread::Worker)
                     ));
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                    42
+                    Ok(42)
                 })
                 .await?;
             assert_eq!(result, 42);
@@ -211,6 +211,7 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
         vx.execute_blocking(move || {
             threads.lock().unwrap().insert(std::thread::current().id());
             barrier.wait();
+            Ok(())
         })
     });
     for result in futures::future::join_all(jobs).await {
@@ -285,6 +286,7 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
         c.execute_blocking(move || {
             entered.send(()).ok();
             wait.recv().unwrap();
+            Ok(())
         })
         .await
     });

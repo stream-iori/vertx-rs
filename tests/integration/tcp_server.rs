@@ -59,6 +59,190 @@ where
 }
 
 #[tokio::test]
+async fn instance_drains_only_the_selected_service_on_a_shared_port() {
+    let vx = instance();
+    let entered = Arc::new(Semaphore::new(0));
+    let stopping = Arc::new(Semaphore::new(0));
+    let (_, first) = start(&vx, ephemeral(), options(2), {
+        let entered = entered.clone();
+        let stopping = stopping.clone();
+        move || {
+            async move |mut connection: TcpConnection<'_>| {
+                entered.add_permits(1);
+                connection.shutdown_token().cancelled().await;
+                stopping.add_permits(1);
+                let value = connection.read_u8().await.unwrap();
+                connection.write_u8(value).await.unwrap();
+                Ok(())
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let addr = first.local_addr();
+    let mut in_flight = TcpStream::connect(addr).await.unwrap();
+    tokio::time::timeout(DEADLINE, entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let (_, second) = start(&vx, addr, options(2), || {
+        async |mut connection: TcpConnection<'_>| {
+            connection.write_u8(99).await.unwrap();
+            Ok(())
+        }
+    })
+    .await
+    .unwrap();
+
+    vx.handle()
+        .request_shutdown(&[first.clone(), first.clone()], GRACE)
+        .unwrap();
+    assert_eq!(vx.diagnostics().close_stage, "draining");
+    assert!(!vx.is_admission_closed());
+    vx.request_close().unwrap();
+    vx.request_shutdown(std::slice::from_ref(&second), Duration::ZERO)
+        .unwrap();
+    tokio::time::timeout(DEADLINE, stopping.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let closing = vx.close();
+    tokio::pin!(closing);
+    assert!(futures::poll!(&mut closing).is_pending());
+
+    assert!(matches!(
+        vx.deploy(|| local(|_| async { Ok(()) })).await,
+        Err(VertxError::VertxDraining)
+    ));
+    let opts = TcpServerOptions::default();
+    assert!(matches!(
+        vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
+        Err(VertxError::VertxDraining)
+    ));
+    let handle = vx.handle();
+    vx.spawn(async move {
+        assert!(matches!(
+            handle.listen_tcp(ephemeral()).await,
+            Err(VertxError::VertxDraining)
+        ));
+        Ok(())
+    })
+    .unwrap()
+    .await
+    .unwrap();
+
+    let mut new = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, new.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        99
+    );
+    in_flight.write_u8(42).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, in_flight.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        42
+    );
+    closing.await.unwrap();
+    first.wait_closed().await.unwrap();
+    second.wait_closed().await.unwrap();
+    assert!(vx.is_admission_closed());
+    assert_eq!(vx.diagnostics().close_stage, "closed");
+}
+
+#[tokio::test]
+async fn invalid_instance_drain_leaves_all_services_running() {
+    let vx = instance();
+    let other = instance();
+    let (_, server) = start(&vx, ephemeral(), options(1), || {
+        async |mut connection: TcpConnection<'_>| {
+            connection.write_u8(42).await.unwrap();
+            Ok(())
+        }
+    })
+    .await
+    .unwrap();
+    let (_, foreign) = start(&other, ephemeral(), options(1), || async |_| Ok(()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        vx.request_shutdown(&[server.clone(), foreign], GRACE),
+        Err(VertxError::InvalidOptions(_))
+    ));
+    assert!(matches!(
+        vx.request_shutdown(std::slice::from_ref(&server), Duration::MAX),
+        Err(VertxError::InvalidOptions(_))
+    ));
+    assert_eq!(vx.diagnostics().close_stage, "running");
+    let mut client = TcpStream::connect(server.local_addr()).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, client.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        42
+    );
+    vx.close().await.unwrap();
+    other.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn instance_drain_deadline_cancels_connections_and_records_timeout_after_cleanup() {
+    struct OnDrop(Arc<AtomicBool>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let vx = instance();
+    let entered = Arc::new(Semaphore::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (_, server) = start(&vx, ephemeral(), options(1), {
+        let entered = entered.clone();
+        let dropped = dropped.clone();
+        move || {
+            async move |_: TcpConnection<'_>| {
+                let _probe = OnDrop(dropped.clone());
+                entered.add_permits(1);
+                pending().await
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let addr = server.local_addr();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    tokio::time::timeout(DEADLINE, entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let grace = Duration::from_millis(30);
+    vx.request_shutdown(std::slice::from_ref(&server), grace)
+        .unwrap();
+    for _ in 0..2 {
+        assert!(
+            matches!(tokio::time::timeout(DEADLINE, vx.wait_closed()).await.unwrap(),
+            Err(VertxError::CleanupFailed(errors)) if matches!(errors.as_slice(),
+                [VertxError::ShutdownTimeout(actual)] if *actual == grace))
+        );
+    }
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(vx.diagnostics().active_tasks, 0);
+    assert!(vx.diagnostics().threads.is_empty());
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    drop(std::net::TcpListener::bind(addr).unwrap());
+    server.wait_closed().await.unwrap();
+}
+
+#[tokio::test]
 async fn oversized_connection_limit_is_rejected_before_binding() {
     let vx = instance();
     let occupied = std::net::TcpListener::bind(ephemeral()).unwrap();

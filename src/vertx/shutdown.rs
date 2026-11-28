@@ -1,20 +1,40 @@
 use super::{Vertx, VertxInner};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
-use crate::{Result, TaskId, VertxError};
+use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
+use futures::future::join_all;
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, ready};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
 
 impl Vertx {
-    /// Closes admission and requests instance shutdown without waiting.
+    /// Requests ordinary instance shutdown without waiting.
     /// This can be called from an EventLoop or Worker of the instance.
-    /// Repeated calls share one shutdown attempt. Use [`Self::wait_closed`]
+    /// If an earlier request chose a drain, this call shares that shutdown.
+    /// Use [`Self::wait_closed`]
     /// to observe the final result. The first call returns an error if it
     /// cannot schedule the shutdown task.
     pub fn request_close(&self) -> Result<()> {
         self.inner.request_close()
     }
 
-    /// Requests shutdown and waits up to the configured shutdown grace.
+    /// Stops accepting on the selected TCP services, then closes the instance.
+    /// All services must belong to this instance. Duplicate handles count once.
+    /// An empty list or zero grace requests ordinary shutdown. Invalid arguments
+    /// leave admission open. The first accepted shutdown request wins.
+    ///
+    /// During drain, existing connections can still use the EventBus and Worker
+    /// pool. New deployments and listeners return [`VertxError::VertxDraining`].
+    /// The common deadline requests abort of unfinished connections. Their cleanup,
+    /// any drain errors, and thread joins are observable with [`Self::wait_closed`].
+    pub fn request_shutdown(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
+        self.inner.request_shutdown(services, grace)
+    }
+
+    /// Requests shutdown, or waits for an earlier request to run its course,
+    /// up to the configured shutdown grace.
     /// After a timeout or cancellation of this waiter, cleanup continues.
     /// Use [`Self::wait_closed`] to observe the final result.
     ///
@@ -49,43 +69,147 @@ impl Vertx {
     }
 }
 
+enum CloseRequest {
+    Immediate(Vec<Arc<DeploymentScope>>),
+    Drain(DrainRequest),
+}
+
+struct DrainRequest {
+    services: Vec<TcpServer>,
+    deadline: Instant,
+    grace: Duration,
+}
+
 impl VertxInner {
     pub(super) fn request_close(self: &Arc<Self>) -> Result<()> {
-        let Some(scopes) = self.begin_close() else {
-            return Ok(());
+        self.request_shutdown(&[], Duration::ZERO)
+    }
+
+    pub(super) fn request_shutdown(
+        self: &Arc<Self>,
+        services: &[TcpServer],
+        grace: Duration,
+    ) -> Result<()> {
+        let request = {
+            let deployments = self.deployments.lock().unwrap();
+            let scope = &self.lifetime.scope;
+            let admission = scope.instance_admission();
+            if admission.ensure_open_for_ingress().is_err() {
+                return Ok(());
+            }
+
+            let deadline =
+                Instant::from_std(std::time::Instant::now().checked_add(grace).ok_or_else(
+                    || VertxError::InvalidOptions("instance drain deadline is out of range".into()),
+                )?);
+            if services
+                .iter()
+                .any(|service| service.instance_id() != self.services.diagnostics.instance)
+            {
+                return Err(VertxError::InvalidOptions(
+                    "TCP service belongs to another Vertx instance".into(),
+                ));
+            }
+            if services.is_empty() || grace.is_zero() {
+                scope.close_instance_admission();
+                CloseRequest::Immediate(roots(&deployments))
+            } else {
+                let mut seen = HashSet::new();
+                let services = services
+                    .iter()
+                    .filter(|service| seen.insert(service.task_id()))
+                    .cloned()
+                    .collect();
+                admission.begin_draining();
+                CloseRequest::Drain(DrainRequest {
+                    services,
+                    deadline,
+                    grace,
+                })
+            }
         };
-        // Cancellation and task submission can wake code that reenters Vertx.
-        let services = &self.services;
-        services.diagnostics.close_stage(CloseStage::Deployments);
-        services.tcp.close_admission();
-        // Existing EventBus reservations observe this root cancellation.
-        self.lifetime.scope.request_stop();
-        for scope in &scopes {
-            scope.work.request_stop();
+        // Cancellation and tracing may call code that reenters Vertx.
+        match &request {
+            CloseRequest::Immediate(scopes) => self.stop_work(scopes),
+            CloseRequest::Drain(drain) => {
+                self.services.diagnostics.close_stage(CloseStage::Draining);
+                for service in &drain.services {
+                    service.request_instance_drain(drain.deadline, drain.grace);
+                }
+            }
         }
 
         let owner = self.clone();
         let loops = &self.executors.event_loops;
         let control_loop = loops.pick();
-        if let Err(error) = loops.spawn_pinned(control_loop, TaskId::next(), move || {
-            owner.finish_close(scopes)
+        if let Err(error) = loops.spawn_pinned(control_loop, TaskId::next(), move || async move {
+            match request {
+                CloseRequest::Immediate(scopes) => {
+                    owner.finish_close(scopes, ready(Vec::new())).await
+                }
+                CloseRequest::Drain(drain) => owner.drain_then_close(drain).await,
+            }
         }) {
-            services.event_bus.close();
+            if !self.lifetime.scope.instance_admission_closed() {
+                self.stop_work(&self.close_after_drain());
+            }
+            self.services.event_bus.close();
             self.close_result.send_replace(Some(Err(error.clone())));
             return Err(error);
         }
         Ok(())
     }
 
-    fn begin_close(&self) -> Option<Vec<Arc<DeploymentScope>>> {
+    fn close_after_drain(&self) -> Vec<Arc<DeploymentScope>> {
         let deployments = self.deployments.lock().unwrap();
-        self.lifetime
-            .scope
-            .close_instance_admission()
-            .then(|| deployments.values().cloned().collect())
+        self.lifetime.scope.close_instance_admission();
+        roots(&deployments)
     }
 
-    async fn finish_close(self: Arc<Self>, scopes: Vec<Arc<DeploymentScope>>) -> Result<()> {
+    fn stop_work(&self, scopes: &[Arc<DeploymentScope>]) {
+        self.services
+            .diagnostics
+            .close_stage(CloseStage::Deployments);
+        self.services.tcp.close_admission();
+        // Existing EventBus reservations observe this root cancellation.
+        self.lifetime.scope.request_stop();
+        for scope in scopes {
+            scope.work.request_stop();
+        }
+    }
+
+    async fn drain_then_close(self: Arc<Self>, drain: DrainRequest) -> Result<()> {
+        let services = join_all(drain.services.iter().map(TcpServer::wait));
+        tokio::pin!(services);
+        let drained = tokio::time::timeout_at(drain.deadline, services.as_mut()).await;
+        if drained.is_err() {
+            for service in &drain.services {
+                service.force_if_open();
+            }
+        }
+        let scopes = self.close_after_drain();
+        self.stop_work(&scopes);
+
+        let wait_services = async {
+            let mut errors = Vec::new();
+            let outcomes = match drained {
+                Ok(outcomes) => outcomes,
+                Err(_) => {
+                    errors.push(VertxError::ShutdownTimeout(drain.grace));
+                    services.await
+                }
+            };
+            errors.extend(outcomes.into_iter().filter_map(Result::err));
+            errors
+        };
+        self.finish_close(scopes, wait_services).await
+    }
+
+    async fn finish_close(
+        self: Arc<Self>,
+        scopes: Vec<Arc<DeploymentScope>>,
+        wait_services: impl Future<Output = Vec<VertxError>>,
+    ) -> Result<()> {
         self.services.event_bus.close();
         let root = &self.lifetime.scope;
         root.unregister_resources();
@@ -98,10 +222,12 @@ impl VertxInner {
             }
             errors
         };
-        let (mut errors, ()) = tokio::join!(
+        let (deployment_errors, (), mut errors) = tokio::join!(
             wait_deployments,
             root.drain_tasks(self.lifetime.shutdown_grace),
+            wait_services,
         );
+        errors.extend(deployment_errors);
 
         let diagnostics = &self.services.diagnostics;
         diagnostics.close_stage(CloseStage::Blocking);
@@ -131,6 +257,14 @@ impl VertxInner {
                 .map_err(|_| VertxError::VertxClosed)?;
         }
     }
+}
+
+fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<DeploymentScope>> {
+    deployments
+        .values()
+        .filter(|scope| scope.parent_id().is_none())
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

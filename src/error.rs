@@ -35,6 +35,9 @@ pub enum VertxError {
     /// The instance no longer accepts ordinary work.
     #[error("Vertx has been closed")]
     VertxClosed,
+    /// The instance is draining selected services and rejects new deployments and listeners.
+    #[error("Vertx is draining TCP services")]
+    VertxDraining,
     /// The operation requires a different logical Context or physical thread.
     #[error("operation requires the owning Context and execution thread")]
     ContextMismatch,
@@ -151,6 +154,7 @@ impl VertxError {
             Self::ChannelClosed(_) => "channel_closed",
             Self::DeploymentTerminated(_) => "deployment_terminated",
             Self::VertxClosed => "vertx_closed",
+            Self::VertxDraining => "vertx_draining",
             Self::ContextMismatch => "context_mismatch",
             Self::WouldDeadlock => "would_deadlock",
             Self::ShutdownTimeout(_) => "shutdown_timeout",

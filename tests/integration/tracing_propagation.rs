@@ -266,6 +266,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
                         blocked.lock().unwrap().take().unwrap().send(()).ok();
                         wait.lock().unwrap().recv().unwrap();
                     }
+                    Ok(())
                 })
                 .await
         }));

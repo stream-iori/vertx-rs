@@ -40,11 +40,7 @@ async fn demo(vx: &Vertx) -> Result<()> {
     }
     assert_eq!(owners.len(), 2);
     assert!(owners.contains(&format!("{:?}", deployment.event_loop_id.unwrap())));
-    let grace = Duration::from_secs(1);
-    first.request_shutdown(grace)?;
-    second.request_shutdown(grace)?;
-    tokio::try_join!(first.wait_closed(), second.wait_closed())?;
-    Ok(())
+    vx.request_shutdown(&[first, second], Duration::from_secs(1))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -54,6 +50,10 @@ async fn main() -> Result<()> {
         .worker_threads(1)
         .build()?;
     let result = demo(&vx).await;
-    let closed = vx.close().await;
+    if result.is_err() {
+        let closed = vx.close().await;
+        return result.and(closed);
+    }
+    let closed = vx.wait_closed().await;
     result.and(closed)
 }

@@ -31,7 +31,7 @@ impl Verticle for Transformer {
                 let task_vertx = runtime.clone();
                 runtime.spawn_local(async move {
                     let response = task_vertx
-                        .execute_blocking_unordered(move || transform(&body))
+                        .execute_blocking_unordered(move || Ok(transform(&body)))
                         .await?;
                     reply.reply_with(
                         response,

@@ -152,6 +152,12 @@ impl Context {
     pub(crate) fn deployment_id(&self) -> Option<DeploymentId> {
         self.data.deployment.as_ref().map(|scope| scope.id)
     }
+    pub(crate) fn is_in_deployment_tree(&self, root: DeploymentId) -> bool {
+        self.data
+            .deployment
+            .as_ref()
+            .is_some_and(|scope| scope.is_in_tree(root))
+    }
     pub(crate) fn vertx_handle(&self) -> VertxHandle {
         VertxHandle::new(self.data.vertx.clone())
     }

@@ -246,6 +246,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
                 c.execute_blocking(move || {
                     entered.send(()).ok();
                     gate.recv().unwrap();
+                    Ok(())
                 })
                 .await
             })
@@ -256,7 +257,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let second = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                c.execute_blocking(|| ()).await
+                c.execute_blocking(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -265,7 +266,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let third = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                c.execute_blocking_unordered(|| ()).await
+                c.execute_blocking_unordered(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -362,6 +363,7 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vx:
             c.execute_blocking(move || {
                 send.send(()).ok();
                 wait.recv().unwrap();
+                Ok(())
             })
             .await
         })

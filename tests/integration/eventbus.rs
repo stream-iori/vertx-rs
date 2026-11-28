@@ -7,7 +7,81 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DeliveryOptions, ExecutionInfo, RequestOptions, Vertx, VertxError, VertxHandle};
+use vertx_rs::{
+    ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, RequestAddress,
+    RequestOptions, Vertx, VertxError, VertxHandle,
+};
+
+#[rstest]
+#[tokio::test]
+async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(vx: Vertx) {
+    use futures::SinkExt;
+
+    struct Reading(u32);
+    const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-reading");
+    const OTHER_TYPE: MessageAddress<u32> = MessageAddress::new("typed-reading");
+    const REQUEST: RequestAddress<Reading, u32> = RequestAddress::new("typed-reading");
+    let bus = vx.event_bus().unwrap();
+    let mut inbox = ADDRESS
+        .consumer_with(&bus, ConsumerOptions::new().with_capacity(1))
+        .unwrap();
+    assert!(
+        matches!(OTHER_TYPE.consumer(&bus), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+    );
+    assert!(
+        matches!(REQUEST.consumer(&bus), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+    );
+    ADDRESS
+        .try_send_with(
+            &bus,
+            Reading(1),
+            DeliveryOptions::new().header("path", "try_send"),
+        )
+        .unwrap();
+    assert!(matches!(
+        ADDRESS.try_send(&bus, Reading(2)),
+        Err(VertxError::QueueFull(_))
+    ));
+    let pending = ADDRESS.send(&bus, Reading(2));
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+    let first = inbox.recv().await.unwrap().unwrap();
+    assert_eq!(first.body().0, 1);
+    assert_eq!(first.headers().get("path"), Some("try_send"));
+    pending.await.unwrap();
+    assert_eq!(inbox.recv().await.unwrap().unwrap().into_body().0, 2);
+
+    let mut sink = ADDRESS
+        .sink_with(&bus, DeliveryOptions::new().header("path", "sink"))
+        .unwrap();
+    sink.send(Reading(3)).await.unwrap();
+    let third = inbox.recv().await.unwrap().unwrap();
+    assert_eq!(third.body().0, 3);
+    assert_eq!(third.headers().get("path"), Some("sink"));
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn typed_publish_preserves_headers_and_skips_the_full_subscriber(vx: Vertx) {
+    const ADDRESS: MessageAddress<u32> = MessageAddress::new("typed-broadcast");
+    let bus = vx.event_bus().unwrap();
+    let mut full = ADDRESS
+        .consumer_with(&bus, ConsumerOptions::new().with_capacity(1))
+        .unwrap();
+    let mut ready = ADDRESS.consumer(&bus).unwrap();
+    ADDRESS.publish(&bus, 1).unwrap();
+    assert_eq!(ready.recv().await.unwrap().unwrap().into_body(), 1);
+    ADDRESS
+        .publish_with(&bus, 2, DeliveryOptions::new().header("path", "publish"))
+        .unwrap();
+    let message = ready.recv().await.unwrap().unwrap();
+    assert_eq!(*message.body(), 2);
+    assert_eq!(message.headers().get("path"), Some("publish"));
+    assert_eq!(full.recv().await.unwrap().unwrap().into_body(), 1);
+    assert_eq!(vx.diagnostics().broadcast_dropped, 1);
+    vx.close().await.unwrap();
+}
 
 #[rstest]
 #[tokio::test]

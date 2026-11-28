@@ -13,8 +13,8 @@ Deployment::spawn  → 指定部署的执行环境
 | 文档 | 阅读用途 |
 |---|---|
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
-| [生命周期与关闭](lifecycle.md) | start/stop、受管任务、部署、撤销与关闭 |
-| [EventBus](eventbus.md) | 消费循环、消息 API、消费者归属及路由竞态 |
+| [生命周期与关闭](lifecycle.md) | 父子部署、部署组、受管任务、排空与关闭 |
+| [EventBus](eventbus.md) | 消费循环、类型化地址、消费者归属及路由竞态 |
 | [Stream、Sink 与背压传输](streams.md) | Consumer Stream、MessageSink、pipe 与背压 |
 | [Timer 与配置](timers-and-config.md) | Timer、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |

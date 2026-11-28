@@ -50,8 +50,8 @@ impl Verticle for Hasher {
                 let seed = env.into_body();
                 // 两个 blocking Future 共用固定 Worker 池并同时等待结果。
                 let (ordered, unordered) = futures::try_join!(
-                    task_vertx.execute_blocking(move || checksum(seed ^ salt)),
-                    task_vertx.execute_blocking_unordered(move || checksum(seed ^ salt)),
+                    task_vertx.execute_blocking(move || Ok(checksum(seed ^ salt))),
+                    task_vertx.execute_blocking_unordered(move || Ok(checksum(seed ^ salt))),
                 )?;
                 assert_eq!(ordered, unordered);
                 bus.send("sink", (seed, ordered)).await?;
@@ -97,10 +97,10 @@ async fn run(vx: &Vertx) -> Result<()> {
                 .config(config),
         )
         .await?;
-    assert_eq!(hashers.len(), 2);
+    assert_eq!(hashers.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
-        hashers.len()
+        hashers.members().len()
     );
     vx.deploy(|| Source).await?;
     print_snapshot("running", vx);
@@ -113,6 +113,7 @@ async fn run(vx: &Vertx) -> Result<()> {
         assert_eq!(checksum(seed ^ salt), hash);
     }
     println!("sink got: {results:?}");
+    hashers.stop().await?;
     Ok(())
 }
 fn print_snapshot(label: &str, vx: &Vertx) {

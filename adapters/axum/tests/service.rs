@@ -12,7 +12,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
-use vertx_rs::{ExecutionInfo, Result, TcpServerOptions, Verticle, Vertx, VertxError, VertxHandle};
+use vertx_rs::{
+    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError,
+    VertxHandle,
+};
 
 struct Echo;
 impl Verticle for Echo {
@@ -124,6 +127,72 @@ async fn http_drain_keeps_context_and_event_bus_alive() {
     tokio::time::timeout(Duration::from_secs(8), graceful())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    vx.deploy(|| Echo).await.unwrap();
+    let state = Arc::new(RequestState {
+        entered: Semaphore::new(0),
+        finish: Semaphore::new(0),
+        vertx: vx.handle(),
+    });
+    let router = Router::new()
+        .route(
+            "/",
+            get(|State(state): State<Arc<RequestState>>| async move {
+                let origin = ExecutionInfo::current().unwrap();
+                state.entered.add_permits(1);
+                state.finish.acquire().await.unwrap().forget();
+                let text: String = state
+                    .vertx
+                    .event_bus()
+                    .unwrap()
+                    .request("work", ())
+                    .await
+                    .unwrap();
+                let response = state
+                    .vertx
+                    .execute_blocking(move || {
+                        let execution = ExecutionInfo::current().unwrap();
+                        assert_eq!(execution.context_id, origin.context_id);
+                        assert_eq!(execution.thread, ExecutorThread::Worker);
+                        Ok(text.to_uppercase())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(ExecutionInfo::current(), Some(origin));
+                response
+            }),
+        )
+        .with_state(state.clone());
+    let server = vertx_rs_axum::serve_axum(&vx, support::loopback(), router)
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    let deadline = Duration::from_secs(5);
+    let response = tokio::spawn(support::request(addr));
+    tokio::time::timeout(deadline, state.entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    vx.request_shutdown(std::slice::from_ref(&server), deadline)
+        .unwrap();
+    assert_eq!(vx.diagnostics().close_stage, "draining");
+    state.finish.add_permits(1);
+    assert_eq!(response.await.unwrap().unwrap(), "PONG");
+    tokio::time::timeout(deadline, vx.wait_closed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(vx.diagnostics().threads.is_empty());
+    drop(std::net::TcpListener::bind(addr).unwrap());
 }
 
 #[tokio::test]

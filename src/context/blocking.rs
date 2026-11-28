@@ -25,7 +25,7 @@ impl Context {
     /// admitted only during the actual stop callback.
     pub async fn execute_blocking<F, R>(&self, f: F) -> Result<R>
     where
-        F: FnOnce() -> R + Send + 'static,
+        F: FnOnce() -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
         self.execute_blocking_with(f, BlockingOrder::Ordered).await
@@ -38,7 +38,7 @@ impl Context {
     /// interrupted. Dropping the waiter does not retract submitted work.
     pub async fn execute_blocking_unordered<F, R>(&self, f: F) -> Result<R>
     where
-        F: FnOnce() -> R + Send + 'static,
+        F: FnOnce() -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
         self.execute_blocking_with(f, BlockingOrder::Unordered)
@@ -47,7 +47,7 @@ impl Context {
 
     async fn execute_blocking_with<F, R>(&self, f: F, order: BlockingOrder) -> Result<R>
     where
-        F: FnOnce() -> R + Send + 'static,
+        F: FnOnce() -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
         if matches!(order, BlockingOrder::Ordered) && ORDERED_CONTEXT.get() == Some(self.id()) {
@@ -132,7 +132,7 @@ impl BlockingTask {
 
     fn run<R>(
         self,
-        f: impl FnOnce() -> R,
+        f: impl FnOnce() -> Result<R>,
         order: Option<OwnedMutexGuard<()>>,
         queued_at: Instant,
     ) -> Result<R> {
@@ -178,14 +178,14 @@ impl BlockingTask {
     }
 }
 
-fn call_blocking<R>(ctx: &Context, f: impl FnOnce() -> R) -> Result<R> {
+fn call_blocking<R>(ctx: &Context, f: impl FnOnce() -> Result<R>) -> Result<R> {
     catch_unwind(AssertUnwindSafe(|| {
         if !ctx.stopping && ctx.scope().cancel.is_cancelled() {
             // Drop skipped work under the same Context and panic boundary.
             drop(f);
             Err(ctx.scope().terminated())
         } else {
-            Ok(f())
+            f()
         }
     }))
     .unwrap_or_else(|error| Err(panic_error(error)))

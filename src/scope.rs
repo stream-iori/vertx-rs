@@ -1,9 +1,10 @@
+use crate::deployment::DeploymentScope;
 use crate::eventbus::SubscriptionRegistration;
 use crate::task::ActiveTasks;
 use crate::tcp::ListenerRegistration;
 use crate::{ContextId, DeploymentId, Result, TaskAbortHandle, TaskId, VertxError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -57,15 +58,41 @@ impl ResourceOwner {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct InstanceAdmission(Arc<AtomicBool>);
+pub(crate) struct InstanceAdmission(Arc<AtomicU8>);
+
+#[repr(u8)]
+enum InstancePhase {
+    Open = 0,
+    Draining,
+    Closed,
+}
 
 impl InstanceAdmission {
     fn close(&self) -> bool {
-        !self.0.swap(true, Ordering::AcqRel)
+        self.0.swap(InstancePhase::Closed as u8, Ordering::AcqRel) != InstancePhase::Closed as u8
+    }
+
+    pub fn begin_draining(&self) {
+        self.0
+            .compare_exchange(
+                InstancePhase::Open as u8,
+                InstancePhase::Draining as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .expect("draining starts only after claiming instance shutdown");
+    }
+
+    pub fn ensure_open_for_ingress(&self) -> Result<()> {
+        match self.0.load(Ordering::Acquire) {
+            phase if phase == InstancePhase::Open as u8 => Ok(()),
+            phase if phase == InstancePhase::Draining as u8 => Err(VertxError::VertxDraining),
+            _ => Err(VertxError::VertxClosed),
+        }
     }
 
     pub fn is_closed(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == InstancePhase::Closed as u8
     }
 }
 
@@ -93,6 +120,7 @@ struct ScopeState {
     phase: Phase,
     tasks: ActiveTasks,
     resources: HashMap<ResourceId, ResourceRegistration>,
+    children: HashMap<DeploymentId, Arc<DeploymentScope>>,
 }
 
 pub(crate) struct ScopeAdmission<'a> {
@@ -154,6 +182,7 @@ impl WorkScope {
                 phase,
                 tasks: ActiveTasks::default(),
                 resources: HashMap::new(),
+                children: HashMap::new(),
             }),
             tracker: TaskTracker::new(),
             blocking: TaskTracker::new(),
@@ -225,6 +254,35 @@ impl WorkScope {
         if abort {
             handle.abort();
         }
+    }
+
+    pub fn register_child(&self, child: &Arc<DeploymentScope>) -> Result<()> {
+        let mut state = self.admit()?;
+        assert!(
+            state.children.insert(child.id, child.clone()).is_none(),
+            "duplicate child deployment"
+        );
+        Ok(())
+    }
+
+    pub fn forget_finished_child(&self, id: DeploymentId) {
+        let removed = {
+            let mut state = self.state.lock().unwrap();
+            // A stopping parent keeps completed children for its cleanup result.
+            if self.ensure_admitted(state.phase).is_ok() {
+                state.children.remove(&id)
+            } else {
+                None
+            }
+        };
+        drop(removed);
+    }
+
+    pub fn take_children(&self) -> Vec<Arc<DeploymentScope>> {
+        let children = std::mem::take(&mut self.state.lock().unwrap().children);
+        let mut children: Vec<_> = children.into_values().collect();
+        children.sort_unstable_by_key(|scope| scope.id.0);
+        children
     }
 
     pub fn forget_resource(&self, id: ResourceId) {

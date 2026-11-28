@@ -68,7 +68,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 while let Some(env) = inbox.recv().await? {
                     samples.lock().unwrap().push(std::thread::current().id());
                     tokio::task::yield_now().await;
-                    vertx.execute_blocking(|| 42).await?;
+                    vertx.execute_blocking(|| Ok(42)).await?;
                     samples.lock().unwrap().push(std::thread::current().id());
                     count.set(count.get() + 1);
                     env.reply(count.get())?;

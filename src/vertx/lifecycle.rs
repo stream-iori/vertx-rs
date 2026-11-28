@@ -3,6 +3,7 @@ use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
 use crate::error::{panic_error, retain_failure};
 use crate::{Result, Verticle, VertxError, WorkerVerticle};
+use futures::future::join_all;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
@@ -134,6 +135,7 @@ struct Lifecycle<'a> {
     scope: &'a DeploymentScope,
     ready: Option<ReadySender>,
     outcome: Result<()>,
+    child_failures: Vec<VertxError>,
     startup_cancellation: Option<VertxError>,
 }
 
@@ -144,6 +146,7 @@ impl<'a> Lifecycle<'a> {
             scope: ctx.deployment_scope(),
             ready: Some(ready),
             outcome: Ok(()),
+            child_failures: Vec::new(),
             startup_cancellation: None,
         };
         lifecycle.stage(DeploymentStage::Starting);
@@ -205,13 +208,23 @@ impl<'a> Lifecycle<'a> {
         }
     }
 
-    async fn quiesce(&self) {
+    async fn quiesce(&mut self) {
         self.stage(DeploymentStage::Quiescing);
         let scope = self.ctx.scope();
         scope.request_stop();
+        let children = scope.take_children();
+        for child in &children {
+            child.work.request_stop();
+        }
         scope.unregister_resources();
-        scope.drain_tasks(self.ctx.shutdown_grace()).await;
-        scope.wait_blocking().await;
+        let own_work = async {
+            scope.drain_tasks(self.ctx.shutdown_grace()).await;
+            scope.wait_blocking().await;
+        };
+        let child_results = join_all(children.iter().map(|child| child.wait()));
+        let ((), results) = tokio::join!(own_work, child_results);
+        self.child_failures
+            .extend(results.into_iter().filter_map(Result::err));
     }
 
     fn stop_context(&self) -> Context {
@@ -250,6 +263,7 @@ impl<'a> Lifecycle<'a> {
             scope,
             ready,
             mut outcome,
+            child_failures,
             startup_cancellation,
         } = self;
         let id = scope.id;
@@ -260,7 +274,11 @@ impl<'a> Lifecycle<'a> {
             tracing::error!(deployment = %id, error_kind = error.kind(), %error, "exception handler destructor panicked");
             retain_failure(&mut outcome, error);
         }
-        ctx.diagnostics().deployment(id, DeploymentStage::Stopped);
+        for error in child_failures {
+            retain_failure(&mut outcome, error);
+        }
+        ctx.diagnostics()
+            .deployment(id, scope.parent_id(), DeploymentStage::Stopped);
         if let Some(instance) = ctx.instance() {
             instance.forget_deployment(id);
         }
@@ -286,6 +304,8 @@ impl<'a> Lifecycle<'a> {
     }
 
     fn stage(&self, stage: DeploymentStage) {
-        self.ctx.diagnostics().deployment(self.scope.id, stage);
+        self.ctx
+            .diagnostics()
+            .deployment(self.scope.id, self.scope.parent_id(), stage);
     }
 }

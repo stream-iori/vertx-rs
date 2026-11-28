@@ -38,6 +38,8 @@ pub struct ThreadSnapshot {
 pub struct DeploymentSnapshot {
     /// Identity assigned before the factory was dispatched.
     pub deployment_id: DeploymentId,
+    /// Deployment that owns this child. Root deployments have no parent.
+    pub parent_id: Option<DeploymentId>,
     /// Current stage from queueing through cleanup.
     pub stage: &'static str,
 }
@@ -140,9 +142,10 @@ impl Diagnostics {
             out.deployments = state
                 .deployments
                 .iter()
-                .map(|(&deployment_id, &stage)| DeploymentSnapshot {
+                .map(|(&deployment_id, record)| DeploymentSnapshot {
                     deployment_id,
-                    stage: stage.as_str(),
+                    parent_id: record.parent_id,
+                    stage: record.stage.as_str(),
                 })
                 .collect();
             let tasks = state.tasks.values().cloned().collect::<Vec<_>>();

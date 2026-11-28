@@ -1,0 +1,389 @@
+//! Ownership of nested deployments and multi-instance batches.
+
+use super::support::{capture, local, vx, worker};
+use rstest::rstest;
+use std::cell::Cell;
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread::ThreadId;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use vertx_rs::{
+    Deployment, DeploymentOptions, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx,
+    VertxError, VertxHandle, WorkerVerticle,
+};
+
+#[tokio::test]
+async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
+    type Events = mpsc::UnboundedSender<&'static str>;
+
+    struct WorkerChild {
+        root: Deployment,
+        events: Events,
+    }
+    impl WorkerVerticle for WorkerChild {
+        async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+            assert_eq!(
+                vertx.current_execution().unwrap().threading_model,
+                ThreadingModel::Worker
+            );
+            assert!(matches!(
+                self.root.stop().await,
+                Err(VertxError::WouldDeadlock)
+            ));
+            assert!(matches!(
+                self.root.wait_stopped().await,
+                Err(VertxError::WouldDeadlock)
+            ));
+            Ok(())
+        }
+    }
+    impl Drop for WorkerChild {
+        fn drop(&mut self) {
+            assert_eq!(
+                ExecutionInfo::current().unwrap().threading_model,
+                ThreadingModel::Worker
+            );
+            self.events.send("worker dropped").unwrap();
+        }
+    }
+
+    struct Child {
+        state: Rc<Cell<u32>>,
+        thread: ThreadId,
+        root: Deployment,
+        events: Events,
+    }
+    impl Verticle for Child {
+        async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+            let root = self.root.clone();
+            let events = self.events.clone();
+            vertx
+                .deploy_worker(move || WorkerChild { root, events })
+                .await?;
+            assert_eq!(std::thread::current().id(), self.thread);
+            self.state.set(42);
+            Ok(())
+        }
+
+        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+            assert_eq!(self.state.get(), 42);
+            assert_eq!(std::thread::current().id(), self.thread);
+            self.events.send("child stop").unwrap();
+            Ok(())
+        }
+    }
+    impl Drop for Child {
+        fn drop(&mut self) {
+            assert_eq!(std::thread::current().id(), self.thread);
+            self.events.send("child dropped").unwrap();
+        }
+    }
+
+    struct Parent(Events);
+    impl Verticle for Parent {
+        async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+            let events = self.0.clone();
+            let root = vertx.current_deployment().unwrap();
+            let thread = std::thread::current().id();
+            vertx
+                .deploy(move || Child {
+                    state: Rc::new(Cell::new(0)),
+                    thread,
+                    root,
+                    events,
+                })
+                .await?;
+            Ok(())
+        }
+
+        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+            self.0.send("parent stop").unwrap();
+            Ok(())
+        }
+    }
+
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let root = tokio::time::timeout(Duration::from_secs(2), vx.deploy(move || Parent(events)))
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = vx.diagnostics();
+    let child = snapshot
+        .deployments
+        .iter()
+        .find(|entry| entry.parent_id == Some(root.id()))
+        .unwrap();
+    assert!(
+        snapshot
+            .deployments
+            .iter()
+            .any(|entry| entry.parent_id == Some(child.deployment_id))
+    );
+    root.stop().await.unwrap();
+
+    for expected in [
+        "worker dropped",
+        "child stop",
+        "child dropped",
+        "parent stop",
+    ] {
+        assert_eq!(observed.try_recv().unwrap(), expected);
+    }
+    assert_eq!(vx.diagnostics().active_deployments, 0);
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(vx: Vertx) {
+    let (parent, _) = capture(&vx).await;
+    let vertx = vx.clone();
+    let pending = parent
+        .spawn(async move {
+            Ok(vertx.deploy(|| local(|_| async { panic!("factory start after parent stopped") })))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    parent.stop().await.unwrap();
+    assert!(
+        matches!(pending.await, Err(VertxError::DeploymentTerminated(id)) if id == parent.id())
+    );
+    assert_eq!(vx.diagnostics().active_deployments, 0);
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_different_instance_deploys_a_root(vx: Vertx) {
+    let (parent, _) = capture(&vx).await;
+    let other = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let handle = other.handle();
+    let independent = parent
+        .spawn(async move { handle.deploy(|| local(|_| async { Ok(()) })).await })
+        .unwrap()
+        .await
+        .unwrap();
+    parent.stop().await.unwrap();
+    assert_eq!(other.diagnostics().deployments[0].parent_id, None);
+    independent.spawn(async { Ok(()) }).unwrap().await.unwrap();
+    vx.close().await.unwrap();
+    other.close().await.unwrap();
+}
+
+#[rstest]
+#[case::failed_start(false)]
+#[case::cancelled_start(true)]
+#[tokio::test]
+async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
+    let (ready, child) = oneshot::channel();
+    let deployment = vx.deploy(move || {
+        local(move |vertx| async move {
+            let child = vertx.deploy(|| local(|_| async { Ok(()) })).await?;
+            ready.send(child).unwrap();
+            if cancel {
+                std::future::pending::<()>().await;
+            }
+            Err(VertxError::StartFailed("parent start failed".into()))
+        })
+    });
+    let parent = tokio::spawn(deployment);
+    let child = child.await.unwrap();
+    if cancel {
+        parent.abort();
+        assert!(parent.await.unwrap_err().is_cancelled());
+    } else {
+        assert!(
+            matches!(parent.await.unwrap(), Err(VertxError::StartFailed(reason)) if reason == "parent start failed")
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(2), child.wait_stopped())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        child.spawn(async { Ok(()) }),
+        Err(VertxError::DeploymentTerminated(_))
+    ));
+    vx.close().await.unwrap();
+    assert_eq!(vx.diagnostics().active_deployments, 0);
+}
+
+#[rstest]
+#[tokio::test]
+async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
+    let (parent, _) = capture(&vx).await;
+    let (entered, started) = oneshot::channel();
+    let handle = vx.handle();
+    let pending = parent
+        .spawn(async move {
+            Ok(handle.deploy(move || {
+                local(move |vertx| async move {
+                    entered.send(vertx.current_deployment().unwrap()).unwrap();
+                    std::future::pending::<Result<()>>().await
+                })
+            }))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let startup = tokio::spawn(pending);
+    let child = started.await.unwrap();
+    parent.stop().await.unwrap();
+    assert!(
+        matches!(startup.await.unwrap(), Err(VertxError::DeploymentTerminated(id)) if id == child.id())
+    );
+    child.wait_stopped().await.unwrap();
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
+    struct BadChild;
+    impl Verticle for BadChild {
+        async fn start(&mut self, _: VertxHandle) -> Result<()> {
+            Ok(())
+        }
+        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+            Err(VertxError::Other("child cleanup failed".into()))
+        }
+    }
+
+    let (report, mut reports) = mpsc::unbounded_channel();
+    vx.set_exception_handler(move |error| report.send(error.to_string()).unwrap())
+        .unwrap();
+    let root = vx
+        .deploy(|| {
+            local(|vertx| async move {
+                vertx.deploy(|| BadChild).await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(vx.close().await, Err(VertxError::CleanupFailed(errors))
+        if matches!(errors.as_slice(), [VertxError::Other(reason)] if reason == "child cleanup failed"))
+    );
+    assert!(
+        matches!(root.wait_stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
+    );
+    assert!(reports.try_recv().unwrap().contains("child cleanup failed"));
+    assert!(matches!(
+        reports.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+#[rstest]
+#[tokio::test]
+async fn worker_group_shares_config_and_rejects_member_waits(vx: Vertx) {
+    let (ready, mut members) = mpsc::unbounded_channel();
+    let group = vx
+        .handle()
+        .deploy_worker_with(
+            move |config: Arc<u32>| {
+                let ready = ready.clone();
+                worker(move |vertx| async move {
+                    let execution = vertx.current_execution().unwrap();
+                    ready.send((config, execution)).unwrap();
+                    Ok(())
+                })
+            },
+            DeploymentOptions::new()
+                .instances(NonZeroUsize::new(2).unwrap())
+                .config(42),
+        )
+        .await
+        .unwrap();
+    let (a, first) = members.try_recv().unwrap();
+    let (b, second) = members.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    assert_eq!(*a, 42);
+    assert_eq!(first.threading_model, ThreadingModel::Worker);
+    assert_eq!(second.threading_model, ThreadingModel::Worker);
+    assert_ne!(first.context_id, second.context_id);
+    assert_eq!(first.deployment_id, Some(group.members()[0].id()));
+    let copy = group.clone();
+    group.members()[1]
+        .spawn(async move {
+            assert!(matches!(copy.stop().await, Err(VertxError::WouldDeadlock)));
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    group.stop().await.unwrap();
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
+    struct Member {
+        entering: mpsc::UnboundedSender<()>,
+        exit: Arc<tokio::sync::Semaphore>,
+    }
+    impl Verticle for Member {
+        async fn start(&mut self, _: VertxHandle) -> Result<()> {
+            Ok(())
+        }
+        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+            self.entering.send(()).unwrap();
+            self.exit.acquire().await.unwrap().forget();
+            Err(VertxError::Other("member cleanup failed".into()))
+        }
+    }
+
+    let grace = Duration::from_secs(1);
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .shutdown_grace(grace)
+        .build()
+        .unwrap();
+    let (entering, mut stopping) = mpsc::unbounded_channel();
+    let exit = Arc::new(tokio::sync::Semaphore::new(0));
+    let gate = exit.clone();
+    let group = vx
+        .deploy_with(
+            move |_| Member {
+                entering: entering.clone(),
+                exit: gate.clone(),
+            },
+            DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap()),
+        )
+        .await
+        .unwrap();
+    let stop = group.stop();
+    tokio::pin!(stop);
+    tokio::time::pause();
+    assert!(futures::poll!(&mut stop).is_pending());
+    tokio::time::advance(grace).await;
+    assert!(matches!(stop.await, Err(VertxError::ShutdownTimeout(actual)) if actual == grace));
+    tokio::time::resume();
+    for _ in 0..2 {
+        tokio::time::timeout(grace, stopping.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    exit.add_permits(2);
+    assert!(
+        matches!(group.wait_stopped().await, Err(VertxError::CleanupFailed(errors))
+        if matches!(errors.as_slice(), [VertxError::Other(first), VertxError::Other(second)]
+            if first == "member cleanup failed" && second == first))
+    );
+    vx.close().await.unwrap();
+}

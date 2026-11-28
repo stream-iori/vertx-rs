@@ -26,7 +26,7 @@ impl VertxHandle {
         Self { inner }
     }
 
-    fn instance(&self) -> Result<Arc<VertxInner>> {
+    pub(super) fn instance(&self) -> Result<Arc<VertxInner>> {
         self.inner.upgrade().ok_or(VertxError::VertxClosed)
     }
 
@@ -59,11 +59,17 @@ impl VertxHandle {
         Ok(self.instance()?.lifetime.scope.clone())
     }
 
-    /// Requests shutdown of this instance without waiting. This can be called
-    /// from its own EventLoop or Worker. See [`Vertx::request_close`].
+    /// Requests shutdown without waiting. See [`Vertx::request_close`].
     /// Returns [`VertxError::VertxClosed`] if the instance has been dropped.
     pub fn request_close(&self) -> Result<()> {
         self.instance()?.request_close()
+    }
+
+    /// Requests shutdown after draining the selected TCP services.
+    /// Can be called from the instance's own EventLoop or Worker.
+    /// See [`Vertx::request_shutdown`] for validation and deadlines.
+    pub fn request_shutdown(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
+        self.instance()?.request_shutdown(services, grace)
     }
 
     /// Returns the instance's bus. Consumer ownership is decided at registration.
@@ -142,6 +148,7 @@ impl VertxHandle {
     }
 
     /// Runs a blocking closure on the shared Worker pool, FIFO per source Context.
+    /// The closure's result, dispatch failure, or panic is returned to the waiter.
     /// Independent external calls each have their own source Context.
     /// Already-started closures run to completion even when the waiter is dropped.
     /// First polling a nested ordered call on the thread already running an
@@ -152,7 +159,7 @@ impl VertxHandle {
         operation: F,
     ) -> impl Future<Output = Result<T>> + Send + 'static + use<F, T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let ctx = self.execution_context();
@@ -160,13 +167,14 @@ impl VertxHandle {
     }
 
     /// Runs a blocking closure without taking the source Context's FIFO slot.
+    /// Results follow the same rules as [`Self::execute_blocking`].
     /// Parallel execution is bounded by the shared Worker thread count.
     pub fn execute_blocking_unordered<F, T>(
         &self,
         operation: F,
     ) -> impl Future<Output = Result<T>> + Send + 'static + use<F, T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let ctx = self.execution_context();
@@ -317,7 +325,7 @@ impl Vertx {
         operation: F,
     ) -> impl Future<Output = Result<T>> + Send + 'static + use<F, T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         self.handle().execute_blocking(operation)
@@ -329,7 +337,7 @@ impl Vertx {
         operation: F,
     ) -> impl Future<Output = Result<T>> + Send + 'static + use<F, T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         self.handle().execute_blocking_unordered(operation)

@@ -26,6 +26,7 @@ address → Route { protocol, subscribers, round-robin cursor }
 | sink / sink_with | 地址绑定的 MessageSink<T>，实现 futures::Sink；后者配置固定 headers |
 | request / request_with | 返回响应体；默认 30 秒；一个 deadline 覆盖入队和回复 |
 | request_message / request_message_with | 返回完整响应 Envelope，可读取响应 headers |
+| `MessageAddress<T>` | 用同一个声明约束发送、广播、消费和 Sink 的消息体类型 |
 | RequestAddress<Req, Resp> | 共享固定地址及请求和回复类型。通过地址本身请求和订阅 |
 | `Consumer::set_exception_handler` / `clear_exception_handler` | 设置或清除该订阅的异常回调，`RequestConsumer` 提供相同入口 |
 | `message.processing().run(future)` | 应用选择按消息隔离错误和 panic，恢复发送方追踪 |
@@ -36,6 +37,17 @@ address → Route { protocol, subscribers, round-robin cursor }
 `DeliveryOptions` 给发送、广播、Sink 和回复配置 headers。请求用 `RequestOptions`，其中 timeout 覆盖入队和回复等待。
 请求取消或超时后，已入队的消息仍可被消费。迟到 reply 返回 `ReplyClosed`。
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
+
+## 固定消息地址
+
+```rust
+use vertx_rs::MessageAddress;
+
+const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
+```
+
+发布者调用 `HEARTBEAT.publish(&bus, tick)`，订阅者用 `HEARTBEAT.consumer(&bus)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
+广播要求消息体实现 `Clone`。这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#ping_pong请求与心跳广播)
 
 ## 固定请求地址
 
@@ -53,7 +65,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 在同一实例中，把同一个字符串用于两种入口，或者独立声明了不同请求或回复类型，都会在注册或入队前得到 `TypeMismatch`。
 最后一个订阅注销后可以重新绑定地址。队列和请求超时使用同一套规则，等待超时后已入队的消息仍可被消费。
 
-字节协议的编码和解码可以由应用完成。可运行示例把 `Vec<u8>` 作为普通消息体，并显式检查字节长度。 [eventbus_codec](examples.md#eventbus_codec-字节编解码)
+应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。已有字节数据也可以直接用 `Vec<u8>` 投递。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_codec-字节编解码)
 
 ## 消费循环
 
@@ -107,7 +119,7 @@ impl Verticle for Service {
 - EventBus 路由表拥有订阅和队列。受管消费者在作用域登记地址和注册 ID，生命周期可以按登记准确注销。
 - 受管 `Consumer` 记录所属 Context 的 ID，并弱引用作用域。保留消费者时，实例仍可关闭并回收执行器。取消后，`recv()` 或 Stream 最多返回一次终止错误，后续读取结束。
 - 注册受管消费者时，在同一次准入内写入路由和作用域登记。进入 Stopping 后拒绝新订阅。
-- 撤销部署只处理属于它的登记。关闭 EventBus 清除所有路由，包括框架外的注册。发送始终按地址查表。
+- 停止部署会清除该部署及其子树分别拥有的订阅。关闭 EventBus 清除所有路由，包括框架外的注册。发送始终按地址查表。
 - Consumer Drop 按地址和订阅 ID 注销单条记录。每次移除都和路由更新原子进行，移除地址下最后一个订阅时同时清除轮询状态。
 - 注销先在路由锁内标记失活、移除目标并更新计数，再释放相关注册表锁，取消并释放 sender；Waker 可重入路由。
 

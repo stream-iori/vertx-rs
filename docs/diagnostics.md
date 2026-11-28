@@ -21,7 +21,7 @@
 | 累计计数 | 任务成功/失败/取消、请求超时、广播丢弃、队列满事件；用户状态析构后才完成任务记录 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、操作及开始时间；只列正在执行的受管 poll/drop/blocking |
-| 清理进度 | 部署 queued/starting/running/quiescing/stopping；close 的 deployments/blocking/worker_join/event_loop_join/closed/failed |
+| 清理进度 | 部署 `queued` / `starting` / `running` / `quiescing` / `stopping`，快照带 `parent_id`。实例阶段含 `draining` / `deployments` / `blocking` / `worker_join` / `event_loop_join` / `closed` / `failed` |
 
 部署与关闭的诊断阶段在内部使用私有枚举；只在快照与日志输出时转换为既有字符串。
 Stopped 阶段按枚举移除部署记录。
@@ -42,9 +42,8 @@ Stopped 阶段按枚举移除部署记录。
 | `synchronous_elapsed` | 单次同步 poll/drop 或 blocking 执行 |
 | `total_elapsed` | 任务提交到用户状态析构，包含异步等待；不能当成线程阻塞时间 |
 
-慢操作阈值：EventLoop poll/drop 默认 100ms，Worker poll/drop 与 blocking 默认 1s，均可配置。
-警告只会在同步操作返回后发出；操作尚未返回时，外部线程可以读取当前操作及 started_at。
-没有常驻监控线程，不抢占用户代码，不提供“已强制终止”的保证。
+EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。两者均可配置。
+框架在同步操作返回后发警告。要在操作仍运行时采样，可从外部读 `diagnostics().threads`，对每条记录用 `started_at.elapsed()` 计算时长，再按应用阈值筛选。记录包含任务 ID、逻辑 Context 和实际线程。 [外部采样示例](examples.md#external_dispatch-外部派发)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
 错误提供稳定的 `VertxError::kind()`。`MessageProcessing::run` 在消息 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。
@@ -63,7 +62,7 @@ Stopped 阶段按枚举移除部署记录。
 | 失败位置 | API 使用者如何看到失败 | 异常回调优先级 |
 |---|---|---|
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
-| `execute_blocking` | 等待得到结果，包括返回的 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
+| `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
 | `MessageProcessing::run` | 报告该条消息的错误后返回 `Ok(())`，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::wait_closed()` 返回错误 | 服务 → 部署 → 实例 |
@@ -83,7 +82,7 @@ Stopped 阶段按枚举移除部署记录。
 | 原始错误 | 只有一个失败时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `DeploymentFailed { cause, rollback }` | 仅用于多实例部署失败后的回滚 |
-| `CleanupFailed` | close 汇总部署清理和 Worker/EventLoop join 错误 |
+| `CleanupFailed` | 部署组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
 
 两个聚合错误的 cause 均实现标准 Error::source 链。Worker join 失败不能静默丢弃。
 任务取消、业务失败、类型错误、请求超时、panic、关闭超时仍保持各自的结构化错误类型。

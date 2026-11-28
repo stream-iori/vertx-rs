@@ -1,12 +1,45 @@
 //! 外部 OS 线程可以派发实例级任务，也可以指定部署。
 //! cargo run --example external_dispatch
 mod support;
+use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
 use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, VertxHandle};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
+}
+
+async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
+    let (entered, started) = oneshot::channel();
+    let (release, gate) = mpsc::channel();
+    let vertx = vx.handle();
+    let task = vx.spawn(async move {
+        vertx
+            .execute_blocking(move || {
+                let execution = ExecutionInfo::current().expect("managed blocking work");
+                entered
+                    .send(execution.context_id)
+                    .map_err(|_| VertxError::ReplyClosed)?;
+                gate.recv().map_err(|_| VertxError::ReplyClosed)
+            })
+            .await
+    })?;
+    let context_id = started.await.map_err(|_| VertxError::ReplyClosed)?;
+    let snapshot = vx.diagnostics();
+    let worker = snapshot
+        .threads
+        .iter()
+        .find(|thread| thread.context_id == context_id && thread.operation == "blocking")
+        .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
+    println!(
+        "task {} on {:?} currently blocking for {:?}",
+        worker.task_id,
+        worker.thread_id,
+        worker.started_at.elapsed()
+    );
+    release.send(()).map_err(|_| VertxError::ReplyClosed)?;
+    task.await
 }
 impl Verticle for Service {
     async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
@@ -51,6 +84,7 @@ async fn run(vx: &Vertx, external: &mut Option<JoinHandle<()>>) -> Result<()> {
         deployment.spawn(async { Ok(()) }),
         Err(VertxError::DeploymentTerminated(_))
     ));
+    sample_blocking_work(vx).await?;
     Ok(())
 }
 fn main() -> Result<()> {

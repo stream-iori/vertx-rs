@@ -8,12 +8,12 @@ use vertx_rs::{DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, Vertx,
 #[tokio::test]
 async fn blocking_future_uses_the_scope_where_it_was_created(vx: Vertx) {
     let (deployment, execution) = capture(&vx).await;
-    let external = vx.execute_blocking(|| ExecutionInfo::current().unwrap());
+    let external = vx.execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
     let handle = vx.handle();
     let (root, from_deployment) = deployment
         .spawn(async move {
             let root = external.await?;
-            let deferred = handle.execute_blocking(|| ExecutionInfo::current().unwrap());
+            let deferred = handle.execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
             Ok((root, deferred))
         })
         .unwrap()

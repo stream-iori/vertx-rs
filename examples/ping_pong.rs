@@ -12,9 +12,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 use vertx_rs::{
-    DeliveryOptions, ExecutionInfo, RequestOptions, Result, Verticle, Vertx, VertxError,
-    VertxHandle,
+    DeliveryOptions, ExecutionInfo, MessageAddress, RequestOptions, Result, Verticle, Vertx,
+    VertxError, VertxHandle,
 };
+
+const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 struct Pinger {
     count: Rc<Cell<u64>>,
 }
@@ -29,7 +31,7 @@ impl Verticle for Pinger {
         vertx.spawn_local(async move {
             for tick in 1..=3u32 {
                 timer.tick().await?;
-                heartbeat_bus.publish("heartbeat", tick)?;
+                HEARTBEAT.publish(&heartbeat_bus, tick)?;
             }
             timer.cancel();
             assert!(timer.is_cancelled());
@@ -79,8 +81,8 @@ impl Verticle for Pinger {
 async fn run(vx: &Vertx) -> Result<()> {
     // 先订阅再启动生产者。publish 不等待空位；此处容量足以容纳全部三条。
     let bus = vx.event_bus()?;
-    let monitor = bus.consumer::<u32>("heartbeat")?;
-    let audit = bus.consumer::<u32>("heartbeat")?;
+    let monitor = HEARTBEAT.consumer(&bus)?;
+    let audit = HEARTBEAT.consumer(&bus)?;
     vx.deploy(|| Pinger {
         count: Rc::new(Cell::new(0)),
     })

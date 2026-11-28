@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, ThreadingModel, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, ThreadingModel, Vertx, VertxError};
 
 #[tokio::test]
 async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
@@ -17,12 +17,11 @@ async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
     }
     let vertx = vx();
     let handle = vertx.handle();
-    let result = vertx
+    let result: Result<()> = vertx
         .execute_blocking(move || {
             futures::executor::block_on(handle.execute_blocking(|| panic!("nested job ran")))
         })
-        .await
-        .unwrap();
+        .await;
     assert!(matches!(result, Err(VertxError::WouldDeadlock)));
     vertx.close().await.unwrap();
 }
@@ -34,8 +33,9 @@ async fn ordered_blocking_created_in_a_closure_can_be_polled_later(vx: Vertx) {
     let (context_id, deferred) = vx
         .execute_blocking(move || {
             let context_id = ExecutionInfo::current().unwrap().context_id;
-            let deferred = handle.execute_blocking(|| ExecutionInfo::current().unwrap().context_id);
-            (context_id, deferred)
+            let deferred =
+                handle.execute_blocking(|| Ok(ExecutionInfo::current().unwrap().context_id));
+            Ok((context_id, deferred))
         })
         .await
         .unwrap();
@@ -61,7 +61,7 @@ async fn execute_blocking_from_event_loop_verticle(vx: Vertx) {
                         ExecutionInfo::current().map(|info| info.thread),
                         Some(ExecutorThread::Worker)
                     ));
-                    42
+                    Ok(42)
                 })
                 .await?;
             assert_eq!(result, 42);
@@ -81,7 +81,9 @@ async fn execute_blocking_after_undeploy_returns_terminated(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
     let vertx = vx.handle();
     let blocking = deployment
-        .spawn(async move { Ok(vertx.execute_blocking(|| panic!("stopped work ran"))) })
+        .spawn(async move {
+            Ok(vertx.execute_blocking(|| -> Result<()> { panic!("stopped work ran") }))
+        })
         .unwrap()
         .await
         .unwrap();
@@ -105,12 +107,15 @@ async fn execute_blocking_is_fifo_by_default(vx: Vertx) {
                 ctx.execute_blocking(move || {
                     a.lock().unwrap().push(0);
                     std::thread::sleep(Duration::from_millis(5));
+                    Ok(())
                 }),
                 ctx.execute_blocking(move || {
                     b.lock().unwrap().push(1);
+                    Ok(())
                 }),
                 ctx.execute_blocking(move || {
                     c.lock().unwrap().push(2);
+                    Ok(())
                 })
             );
             x?;
@@ -149,6 +154,7 @@ async fn unordered_blocking_obeys_configured_limit_and_can_overlap(vx: Vertx) {
                         m.fetch_max(n, Ordering::SeqCst);
                         b.wait();
                         a.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
                     };
                     ctx.execute_blocking_unordered(operation).await
                 }
@@ -183,6 +189,7 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
                     c.execute_blocking(move || {
                         started_tx.send(()).ok();
                         release_rx.recv().unwrap();
+                        Ok(())
                     })
                     .await?;
                     Ok(())
@@ -218,7 +225,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
                 .execute_blocking_unordered(move || {
                     entered.send(()).ok();
                     wait.recv().unwrap();
-                    42
+                    Ok(42)
                 })
                 .await
         })
@@ -239,6 +246,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
             let job = vertx.execute_blocking_unordered(move || {
                 let _probe = probe;
                 count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             });
             tokio::pin!(job);
             assert!(futures::poll!(&mut job).is_pending());

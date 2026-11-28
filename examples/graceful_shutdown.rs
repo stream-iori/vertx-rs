@@ -44,9 +44,9 @@ impl Verticle for Service {
                 release
                     .recv()
                     .map_err(|_| VertxError::Other("cleanup gate closed".into()))?;
-                Ok::<_, VertxError>(42)
+                Ok(42)
             })
-            .await??;
+            .await?;
         assert_eq!(value, 42);
         self.cleaned
             .take()

@@ -155,6 +155,29 @@ impl TcpServer {
         self.control.stop.cancel();
     }
 
+    pub(crate) fn instance_id(&self) -> u64 {
+        self.control.instance_id
+    }
+
+    pub(crate) fn task_id(&self) -> TaskId {
+        self.control.task_id
+    }
+
+    pub(crate) fn request_instance_drain(&self, deadline: Instant, grace: Duration) {
+        self.control.begin_drain(Drain {
+            deadline,
+            grace,
+            coordinator: DrainCoordinator::Instance,
+        });
+    }
+
+    pub(crate) fn force_if_open(&self) {
+        let open = self.control.done.borrow().is_none();
+        if open {
+            self.control.force.cancel();
+        }
+    }
+
     /// Returns the bound address, including any OS-assigned port.
     pub fn local_addr(&self) -> SocketAddr {
         self.control.addr
@@ -173,7 +196,8 @@ impl TcpServer {
 
     /// Requests shutdown and waits until the drain deadline set by the first
     /// successful request. Cancelling a waiter leaves cleanup running.
-    /// A timeout requests abort; use [`Self::wait_closed`] to await actual cleanup.
+    /// At the deadline, the service or its instance requests abort. Use
+    /// [`Self::wait_closed`] to await actual cleanup.
     /// The owning Context may use [`Self::request_shutdown`] instead of waiting.
     pub async fn shutdown(&self, grace: Duration) -> Result<()> {
         self.check_waiter()?;
@@ -188,7 +212,9 @@ impl TcpServer {
                 }
             }
             Err(_) => {
-                self.control.force.cancel();
+                if drain.coordinator == DrainCoordinator::Server {
+                    self.control.force.cancel();
+                }
                 Err(VertxError::ShutdownTimeout(drain.grace))
             }
         }
@@ -200,6 +226,10 @@ impl TcpServer {
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
     pub async fn wait_closed(&self) -> Result<()> {
         self.check_waiter()?;
+        self.wait().await
+    }
+
+    pub(crate) async fn wait(&self) -> Result<()> {
         let mut result = self.control.done.subscribe();
         loop {
             if let Some(outcome) = result.borrow().as_ref() {
@@ -237,9 +267,12 @@ impl Context {
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
     {
         let (incoming, budget) = listen_managed(self, addr, options.max_connections).await?;
+        let task_id = TaskId::next();
         let control = Arc::new(Control {
             addr: incoming.local_addr(),
             owner: self.id(),
+            instance_id: self.diagnostics().instance,
+            task_id,
             drain: OnceLock::new(),
             stop: CancellationToken::new(),
             force: CancellationToken::new(),
@@ -257,7 +290,7 @@ impl Context {
             }),
         };
         self.spawn_local_with_id(
-            TaskId::next(),
+            task_id,
             options.exception_handler.take(),
             run_server(self.clone(), task, budget),
         )?;
@@ -289,6 +322,8 @@ impl Drop for ConnectionRegistration {
 struct Control {
     owner: ContextId,
     addr: SocketAddr,
+    instance_id: u64,
+    task_id: TaskId,
     drain: OnceLock<Drain>,
     stop: CancellationToken,
     force: CancellationToken,
@@ -299,21 +334,35 @@ struct Control {
 struct Drain {
     deadline: Instant,
     grace: Duration,
+    coordinator: DrainCoordinator,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrainCoordinator {
+    Server,
+    Instance,
 }
 
 impl Control {
     fn request_shutdown(&self, grace: Duration) -> Result<Drain> {
-        let drain = match self.drain.get() {
-            Some(drain) => *drain,
-            None => {
-                let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
-                    VertxError::InvalidOptions("TCP shutdown deadline is out of range".into())
-                })?;
-                *self.drain.get_or_init(|| Drain { deadline, grace })
-            }
-        };
+        if let Some(&drain) = self.drain.get() {
+            self.stop.cancel();
+            return Ok(drain);
+        }
+        let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
+            VertxError::InvalidOptions("TCP shutdown deadline is out of range".into())
+        })?;
+        Ok(self.begin_drain(Drain {
+            deadline,
+            grace,
+            coordinator: DrainCoordinator::Server,
+        }))
+    }
+
+    fn begin_drain(&self, drain: Drain) -> Drain {
+        let drain = *self.drain.get_or_init(|| drain);
         self.stop.cancel();
-        Ok(drain)
+        drain
     }
 }
 
@@ -423,7 +472,7 @@ where
             _ = cleaned.as_mut() => return outcome,
             _ = control.force.cancelled() => {}
             _ = ctx.scope().cancel.cancelled() => {}
-            _ = tokio::time::sleep_until(drain.deadline) => {}
+            _ = tokio::time::sleep_until(drain.deadline), if drain.coordinator == DrainCoordinator::Server => {}
         }
     }
     task.state.abort_connections();
@@ -535,7 +584,12 @@ mod tests {
             Some(("service", VertxError::TcpIo { operation: "accept", addr: failed_addr, .. })) if failed_addr == addr)
         );
         drop(std::net::TcpListener::bind(addr).unwrap());
-        vx.close().await.unwrap();
+        vx.request_shutdown(&[server.clone(), server], deadline)
+            .unwrap();
+        assert!(
+            matches!(vx.wait_closed().await, Err(VertxError::CleanupFailed(failures))
+            if matches!(failures.as_slice(), [VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }] if *failed_addr == addr))
+        );
         assert!(matches!(
             errors.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)

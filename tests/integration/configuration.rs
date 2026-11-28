@@ -45,7 +45,7 @@ async fn deployment_options_default_to_one_instance(vx: Vertx) {
         .deploy_with(|_| local(|_| async { Ok(()) }), DeploymentOptions::new())
         .await
         .unwrap();
-    assert_eq!(ids.len(), 1);
+    assert_eq!(ids.members().len(), 1);
     vx.close().await.unwrap();
 }
 

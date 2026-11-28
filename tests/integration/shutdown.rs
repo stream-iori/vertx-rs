@@ -52,7 +52,7 @@ async fn stop_can_execute_blocking_cleanup_during_global_close(vx: Vertx) {
             Ok(())
         }
         async fn stop(&mut self, ctx: VertxHandle) -> Result<()> {
-            assert_eq!(ctx.execute_blocking(|| 42).await?, 42);
+            assert_eq!(ctx.execute_blocking(|| Ok(42)).await?, 42);
             assert!(matches!(
                 ctx.timer(Duration::ZERO),
                 Err(VertxError::VertxClosed)
@@ -83,6 +83,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
                 result = ctx.execute_blocking(move || {
                     started.send(()).unwrap();
                     let _ = release.recv();
+                    Ok(())
                 }) => {
                     result?;
                     panic!("blocking cleanup must wait for release");
@@ -427,7 +428,7 @@ async fn blocking_created_during_stop_cannot_be_admitted_by_an_external_task(vx:
             self.tx
                 .take()
                 .unwrap()
-                .send(Box::pin(ctx.execute_blocking(|| 42)))
+                .send(Box::pin(ctx.execute_blocking(|| Ok(42))))
                 .ok();
             self.release.take().unwrap().await.ok();
             Ok(())
@@ -498,6 +499,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
                     Some(ExecutorThread::Worker)
                 ));
                 assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                Ok(())
             })
             .await?;
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);

@@ -43,6 +43,7 @@ pub(crate) enum CloseStage {
     #[default]
     Running,
     Disabled,
+    Draining,
     Deployments,
     Blocking,
     WorkerJoin,
@@ -55,6 +56,7 @@ impl CloseStage {
         match self {
             Self::Running => "running",
             Self::Disabled => "disabled",
+            Self::Draining => "draining",
             Self::Deployments => "deployments",
             Self::Blocking => "blocking",
             Self::WorkerJoin => "worker_join",
@@ -123,8 +125,13 @@ struct State {
     tasks: HashMap<TaskId, (TaskSnapshot, Instant)>,
     queues: HashMap<u64, Weak<QueueStats>>,
     threads: HashMap<std::thread::ThreadId, ThreadSnapshot>,
-    deployments: HashMap<DeploymentId, DeploymentStage>,
+    deployments: HashMap<DeploymentId, DeploymentRecord>,
     close_stage: CloseStage,
+}
+
+struct DeploymentRecord {
+    parent_id: Option<DeploymentId>,
+    stage: DeploymentStage,
 }
 pub(crate) struct Diagnostics {
     pub instance: u64,
@@ -139,12 +146,22 @@ impl Diagnostics {
             state: Mutex::new(State::default()),
         })
     }
-    pub fn deployment(&self, id: DeploymentId, stage: DeploymentStage) {
-        self.record_deployment(id, stage);
-        self.trace_deployment(id, stage);
+    pub fn deployment(
+        &self,
+        id: DeploymentId,
+        parent_id: Option<DeploymentId>,
+        stage: DeploymentStage,
+    ) {
+        self.record_deployment(id, parent_id, stage);
+        self.trace_deployment(id, parent_id, stage);
     }
 
-    pub fn record_deployment(&self, id: DeploymentId, stage: DeploymentStage) {
+    pub fn record_deployment(
+        &self,
+        id: DeploymentId,
+        parent_id: Option<DeploymentId>,
+        stage: DeploymentStage,
+    ) {
         if !self.options.enabled {
             return;
         }
@@ -152,13 +169,20 @@ impl Diagnostics {
         if stage == DeploymentStage::Stopped {
             state.deployments.remove(&id);
         } else {
-            state.deployments.insert(id, stage);
+            state
+                .deployments
+                .insert(id, DeploymentRecord { parent_id, stage });
         }
     }
 
-    pub fn trace_deployment(&self, id: DeploymentId, stage: DeploymentStage) {
+    pub fn trace_deployment(
+        &self,
+        id: DeploymentId,
+        parent_id: Option<DeploymentId>,
+        stage: DeploymentStage,
+    ) {
         if self.options.enabled {
-            tracing::debug!(instance_id = self.instance, deployment_id = %id, stage = stage.as_str(), "deployment stage");
+            tracing::debug!(instance_id = self.instance, deployment_id = %id, parent_id = parent_id.as_ref().map(tracing::field::display), stage = stage.as_str(), "deployment stage");
         }
     }
     pub fn close_stage(&self, stage: CloseStage) {

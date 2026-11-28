@@ -4,6 +4,7 @@
 
 mod context;
 mod deployment;
+mod deployment_group;
 mod deployment_options;
 mod diagnostics;
 mod error;
@@ -22,6 +23,7 @@ mod worker_pool;
 
 pub use context::ContextId;
 pub use deployment::{Deployment, DeploymentId};
+pub use deployment_group::DeploymentGroup;
 pub use deployment_options::DeploymentOptions;
 pub use diagnostics::{
     DeploymentSnapshot, DiagnosticsOptions, DiagnosticsSnapshot, QueueSnapshot, TaskSnapshot,
@@ -30,8 +32,8 @@ pub use diagnostics::{
 pub use error::{Result, VertxError};
 pub use eventbus::{
     Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, IncomingRequest,
-    MessageProcessing, MessageSink, ReplyHandle, RequestAddress, RequestConsumer, RequestOptions,
-    TypedReplyHandle,
+    MessageAddress, MessageProcessing, MessageSink, ReplyHandle, RequestAddress, RequestConsumer,
+    RequestOptions, TypedReplyHandle,
 };
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};

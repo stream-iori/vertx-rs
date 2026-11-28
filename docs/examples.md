@@ -14,8 +14,8 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [ping_pong](../examples/ping_pong.rs) | 请求服务 + 周期心跳 + 两个观察者 | request/reply/fail、headers、publish、periodic |
-| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个校验节点 → Worker 汇总 | deploy_with、强类型配置、pipe_to、Stream、blocking、diagnostics |
+| [ping_pong](../examples/ping_pong.rs) | 请求服务、类型化心跳和两个观察者 | MessageAddress、request/reply/fail、headers、periodic |
+| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个校验节点 → Worker 汇总 | DeploymentGroup、强类型配置、pipe_to、Stream、blocking |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 类型化服务组合与单独取消消费任务 | RequestAddress、try_join_all、join_all、select_ok、TaskHandle |
 
 ### 消息与背压
@@ -31,7 +31,8 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
-| [external_dispatch](../examples/external_dispatch.rs) | 外部 OS 线程派发实例级任务和指定部署的任务 | VertxHandle::spawn、Deployment::spawn、current_execution |
+| [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | VertxHandle::deploy_worker、Deployment::stop |
+| [external_dispatch](../examples/external_dispatch.rs) | 外部派发及在途 Worker 操作采样 | Deployment::spawn、diagnostics、ThreadSnapshot |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | fail、MessageProcessing::run、set_exception_handler |
 
@@ -40,7 +41,8 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个 EventLoop 共用一个 TCP 端口并回显 | listen_tcp、local_addr、accept、spawn_local |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 应用与 Verticle 共用一个 HTTP/1.1 端口，路由返回 EventLoop ID | serve_axum_with_options、ConnectInfo、TcpServer::request_shutdown、wait_closed |
+| [tcp_framed_request](../examples/tcp_framed_request.rs) | TCP 分帧后发起类型化请求 | TcpConnection、LengthDelimitedCodec、RequestAddress |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | ConnectInfo、Vertx::request_shutdown、wait_closed |
 
 ## 运行方式
 
@@ -58,6 +60,8 @@ cargo run --example deferred_reply
 cargo run --example eventbus_codec
 cargo run --example error_handling
 cargo run --example tcp_shared_listener
+cargo run --example nested_deployment
+cargo run --example tcp_framed_request
 ```
 
 独立的 Axum 适配 crate 提供共享端口的 HTTP/1.1 示例。
@@ -87,7 +91,7 @@ main ── request ──→ Pinger（Rc<Cell> 状态）── reply ──→ 
                   monitor    audit
 ```
 
-- 两个观察者先注册，随后启动生产者，分别收集同样的 `[1, 2, 3]` 心跳序列。
+- 两个观察者先注册，随后启动生产者。三者共享 `MessageAddress<u32>`，两个观察者分别收集 `[1, 2, 3]`。
 - 在 start 中创建 timer 和 bus，再直接移入心跳任务。三次 tick 后显式取消 Periodic。该任务结束不会撤销 Pinger，之后仍能请求服务。
 - 正常请求返回 `pong#1` 和响应 headers；非法输入返回 `RecipientFailure`。
 - 慢请求触发 timeout；随后发送一个排在慢请求后面的请求，确认迟到 reply 路径实际执行。
@@ -107,7 +111,7 @@ main ── request ──→ Pinger（Rc<Cell> 状态）── reply ──→ 
                             固定两个 OS Worker
 ```
 
-- 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher 实例。
+- 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 每个消息队列容量为 1，Sink 接收慢时，等待沿流水线传回数据源。
 - 同一个 seed 分别通过 `execute_blocking` 和 `execute_blocking_unordered` 计算校验和，并核对结果。
 - Sink 用 `take(5)` 定义结束条件。收集结果按 seed 排序，再在调用方复算校验。
@@ -165,6 +169,11 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 确认 rollback 错误列表为空、只创建了两个实例、两者 stop 各执行一次、地址路由已注销。
 预期看到启动失败 ERROR 日志和 `created=2, stopped=[0, 1], routes removed`，最后退出码为 0。
 
+## nested_deployment 父子部署
+
+应用部署 `Application`。其 `start` 用 `VertxHandle::deploy_worker()` 启动 `Lookup` 子部署，子部署通过类型化地址回复 `42`。
+应用只停止父部署，父 `stop` 断言子状态已经析构。随后请求同一地址得到 `NoConsumer`。
+
 ## external_dispatch 外部派发
 
 ```text
@@ -174,6 +183,7 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 
 外部线程提交两类任务，再把结果句柄交给异步调用方等待。实例级任务的部署 ID 为 `None`。
 定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
+示例用通道暂时留住一次 blocking 操作。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 主线程在 Tokio runtime 外 join 提交线程，并保留业务、关闭及 join 的错误。
 
 ## graceful_shutdown：超时停止等待，不停止清理
@@ -229,11 +239,20 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 任务接收一条连接并回显一个字节。示例内置客户端，向同一端口发送 `41` 和 `42`，并核对回显。
 预期输出同一个本地地址和两个不同的 `EventLoopId`，端口及处理顺序由实际调度决定。
 
+## tcp_framed_request TCP 分帧与类型化请求
+
+```text
+TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> → 编码回复
+```
+
+示例限制帧体为 4 字节，帧头使用大端 `u32` 长度。客户端跨两次写入发送第一帧的长度前缀，并将余下字节和第二帧一起发送，验证 `21` 和 `7` 得到 `42` 和 `14`。
+随示例提供的内存流测试验证未完成的帧会等待、多个帧逐条产出，以及超长帧在读取消息体前失败。
+
 ## axum_http1：在受管任务中运行 Axum Router
 
 应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调，一个 Verticle 加入同一地址。内置客户端发起 HTTP/1.1 请求，
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
-预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例用 `request_shutdown()` 向两个服务发出排空请求，用 `wait_closed()` 等待清理，再调用 `vx.close()`。
+预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::request_shutdown()`，用 `Vertx::wait_closed()` 等待实例清理和线程退出。
 
 应用和 Verticle 可通过 `TcpServerOptions` 设置连接上限和服务异常回调。
 

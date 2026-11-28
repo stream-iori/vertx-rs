@@ -73,6 +73,7 @@ async fn open_tcp(
     mode: ListenMode,
 ) -> Result<(TcpIncoming, Option<Arc<PortBudget>>)> {
     ctx.ensure_current_event_loop_context()?;
+    ctx.scope().instance_admission().ensure_open_for_ingress()?;
     if let ListenMode::Managed(limit) = mode
         && limit.get() > Semaphore::MAX_PERMITS
     {
@@ -388,6 +389,7 @@ impl TcpListeners {
         let scope = ctx.scope();
         scope.with_admission(|mut admission| {
             let mut state = self.state.lock().unwrap();
+            scope.instance_admission().ensure_open_for_ingress()?;
             if state.closed {
                 return Err(VertxError::VertxClosed);
             }
