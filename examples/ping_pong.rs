@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use vertx_rs::{
     DeliveryOptions, ExecutionInfo, MessageAddress, RequestOptions, Result, Verticle, Vertx,
-    VertxError, current,
+    VertxError, managed,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -26,10 +26,10 @@ impl Verticle for Pinger {
         let thread = std::thread::current().id();
         let id = ExecutionInfo::current().expect("managed start").context_id;
         println!("start {id} on {thread:?}");
-        let bus = current::event_bus()?;
+        let bus = managed::event_bus()?;
         let mut inbox = bus.consumer::<String>("ping")?;
-        let mut timer = current::periodic(Duration::ZERO, Duration::from_millis(10))?;
-        current::spawn_local(async move {
+        let mut timer = managed::periodic(Duration::ZERO, Duration::from_millis(10))?;
+        managed::spawn_local(async move {
             for tick in 1..=3u32 {
                 timer.tick().await?;
                 HEARTBEAT.publish(&bus, tick)?;
@@ -39,7 +39,7 @@ impl Verticle for Pinger {
             println!("heartbeat timer cancelled after 3 ticks");
             Ok(())
         })?;
-        current::spawn_local(async move {
+        managed::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 assert_eq!(std::thread::current().id(), thread);
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
@@ -48,7 +48,7 @@ impl Verticle for Pinger {
                     continue;
                 }
                 if env.body() == "slow" {
-                    current::sleep(Duration::from_millis(40)).await?;
+                    managed::sleep(Duration::from_millis(40)).await?;
                     // 请求方已超时，迟到回复是可预期的 ReplyClosed。
                     assert!(matches!(
                         env.reply("late".to_owned()),

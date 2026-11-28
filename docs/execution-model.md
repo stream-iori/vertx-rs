@@ -29,20 +29,20 @@ Vertx
 
 ## 业务入口和资源归属
 
-应用通过 `Vertx` 构建、部署、等待实例关闭，也可直接调用业务 API。Verticle 的 `start` 和 `stop` 只接收 `&mut self`，用 `vertx_rs::current` 调用所属实例的服务。受管任务可在自己的每次 poll 中使用同一入口。
+应用通过 `Vertx` 构建、部署、等待实例关闭，也可直接调用业务 API。Verticle 的 `start` 和 `stop` 只接收 `&mut self`，用 `vertx_rs::managed` 调用所属实例的服务。受管任务可在自己的每次 poll 中使用同一入口。
 
 | 调用位置 | 执行目标 | 资源随谁停止 |
 |---|---|---|
-| 部署内调用 `current` 或本实例的 `Vertx` | 当前部署的 EventLoop 或 Worker | 当前部署 |
-| 实例级任务调用 `current` 或本实例的 `Vertx` | 当前任务的执行环境 | 实例 |
+| 部署内调用 `managed` 或本实例的 `Vertx` | 当前部署的 EventLoop 或 Worker | 当前部署 |
+| 实例级任务调用 `managed` 或本实例的 `Vertx` | 当前任务的执行环境 | 实例 |
 | 框架外、裸 Tokio 任务或从其他实例调用 `Vertx` | `spawn` 和 `serve_tcp` 选择目标实例的 EventLoop。blocking 交给目标实例的 Worker | 调用目标实例 |
 | `Deployment::spawn` | 指定部署的 EventLoop 或 Worker | 指定部署 |
 
-`current` 从调用时的受管执行取得归属。在框架外或裸 Tokio 任务中，业务操作返回 `NoCurrentExecution`。返回 Future 的入口在 poll 时交付这个错误。
+`managed` 从调用时的受管执行取得归属。在框架外或裸 Tokio 任务中，业务操作返回 `NoCurrentExecution`。返回 Future 的入口在 poll 时交付这个错误。
 `Context` 是框架内部执行状态。应用持有实例的 `Vertx`，`Deployment` 通过弱引用指向部署执行目标。
 普通任务与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。子部署分配自己的 Context，随父部署清理。
 同实例的部署进入停止阶段后，普通操作返回 `DeploymentTerminated`。实例关闭准入后返回 `VertxClosed`。
-`current::spawn_local`、`current::serve_tcp_local` 和 `current::listen_tcp` 要求当前执行在所属 EventLoop 的线程上。执行位置不匹配时返回 `ContextMismatch`。
+`managed::spawn_local`、`managed::serve_tcp_local` 和 `managed::listen_tcp` 要求当前执行在所属 EventLoop 的线程上。执行位置不匹配时返回 `ContextMismatch`。
 
 ## Context 隔离
 
@@ -57,7 +57,7 @@ poll(B): CURRENT=B → poll user B → restore
 poll(A): CURRENT=A → poll user A → restore
 ```
 
-`ExecutionInfo::current()` 读取当前受管执行的诊断信息。`current::deployment()` 取得所属部署的句柄，实例级执行返回 `None`。两种查询在框架外和裸 Tokio 任务中都返回 `None`。
+`ExecutionInfo::current()` 读取当前受管执行的诊断信息。`managed::deployment()` 取得所属部署的句柄，实例级执行返回 `None`。两种查询在框架外和裸 Tokio 任务中都返回 `None`。
 blocking 闭包沿用来源 Context，物理线程在 Worker 池上。
 
 | 字段 | EventLoop 任务 | 它的 blocking 闭包 | await 返回后 |
@@ -99,15 +99,15 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 ## 共享 TCP 监听
 
 同一 Vertx 实例对同一个 `SocketAddr` 只绑定一次。普通 Verticle 用
-`current::listen_tcp(addr).await` 注册，用 `incoming.accept().await` 领取连接。
+`managed::listen_tcp(addr).await` 注册，用 `incoming.accept().await` 领取连接。
 端口 `0` 每次申请新地址，其他部署用 `incoming.local_addr()` 返回的地址加入。
 每个作用域在同一地址可以登记一次，重复登记返回 `InvalidOptions`。
 
 | 入口 | 适用场景 | 谁持有连接 |
 |---|---|---|
-| `current::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
-| `Vertx::serve_tcp` / `current::serve_tcp` / `current::serve_tcp_local` | 需要统一的连接限额、关闭信号和服务句柄 | 框架为每条连接启动受管任务，处理函数借用 `TcpConnection` |
-| `vertx_rs_axum::serve_axum` / `vertx_rs_axum::current::serve_axum` | 已有 Axum Router，需要在 EventLoop 提供 HTTP 服务 | TCP 任务持有连接，Hyper 驱动 HTTP/1.1，Axum 执行路由 |
+| `managed::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
+| `Vertx::serve_tcp` / `managed::serve_tcp` / `managed::serve_tcp_local` | 需要统一的连接限额、关闭信号和服务句柄 | 框架为每条连接启动受管任务，处理函数借用 `TcpConnection` |
+| `vertx_rs_axum::serve_axum` / `vertx_rs_axum::managed::serve_axum` | 已有 Axum Router，需要在 EventLoop 提供 HTTP 服务 | TCP 任务持有连接，Hyper 驱动 HTTP/1.1，Axum 执行路由 |
 
 ```text
 共享 TcpListener → FIFO 等待队列 → 最早等待的 EventLoop → 原生 TcpStream
@@ -126,7 +126,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 `tcp.rs` 导出 TCP 类型。`listener.rs` 管共享监听、作用域登记和按地址复用的连接预算。
 `server.rs` 使用监听登记和连接许可来派发任务，并等待连接排空。
 
-`Vertx::serve_tcp` 从应用调用时选择指定实例的 EventLoop。从普通 Verticle 调用 `current::serve_tcp` 时使用所属 EventLoop。两者的处理器要求 `Send`，它产生的连接 Future 在目标线程创建和执行，可以持有 `Rc`。`current::serve_tcp_local` 的处理器可以直接捕获该线程的 `Rc`。连接任务持有 socket，处理器通过 `TcpConnection` 借用 I/O、读取对端地址及关闭信号。受管入口在 Worker Context 中返回 `ContextMismatch`。
+`Vertx::serve_tcp` 从应用调用时选择指定实例的 EventLoop。从普通 Verticle 调用 `managed::serve_tcp` 时使用所属 EventLoop。两者的处理器要求 `Send`，它产生的连接 Future 在目标线程创建和执行，可以持有 `Rc`。`managed::serve_tcp_local` 的处理器可以直接捕获该线程的 `Rc`。连接任务持有 socket，处理器通过 `TcpConnection` 借用 I/O、读取对端地址及关闭信号。受管入口在 Worker Context 中返回 `ContextMismatch`。
 
 - 同一实例的同一绑定地址共用一个连接上限，默认 1024。服务先拿到许可，再等 `accept()`，许可一直保留到 socket 析构。容量耗尽时，新连接留在系统监听队列。
 - 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections` 设置框架的连接上限。

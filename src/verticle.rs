@@ -2,16 +2,16 @@ use crate::Result;
 use std::future::{Future, ready};
 
 /// A deployment whose construction, lifecycle, tasks and destruction stay on
-/// one OS thread. Start message loops with [`crate::current::spawn_local`].
+/// one OS thread. Start message loops with [`crate::managed::spawn_local`].
 ///
 /// ```
-/// use vertx_rs::{Result, Verticle, current};
+/// use vertx_rs::{Result, Verticle, managed};
 /// struct Service(std::rc::Rc<String>);
 /// impl Verticle for Service {
 ///     async fn start(&mut self) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         let mut inbox = current::event_bus()?.consumer::<String>("greet")?;
-///         current::spawn_local(async move {
+///         let mut inbox = managed::event_bus()?.consumer::<String>("greet")?;
+///         managed::spawn_local(async move {
 ///             while let Some(message) = inbox.recv().await? {
 ///                 tokio::task::yield_now().await;
 ///                 let greeting = format!("{prefix} {}", message.body());

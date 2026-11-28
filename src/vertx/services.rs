@@ -72,7 +72,7 @@ impl Vertx {
 
     /// Runs a closure on the Worker pool, FIFO per source execution.
     /// Independent external calls each have their own source.
-    /// See [`crate::current::execute_blocking`] for cancellation and reentry.
+    /// See [`crate::managed::execute_blocking`] for cancellation and reentry.
     pub fn execute_blocking<F, T>(
         &self,
         operation: F,
@@ -176,7 +176,7 @@ fn startup_ticket(server: TcpServer) -> DropGuard<TcpServer, impl FnOnce(TcpServ
 #[cfg(test)]
 mod tests {
     use super::{TcpConnection, TcpServerOptions, Vertx, startup_ticket};
-    use crate::current;
+    use crate::managed;
     use std::time::Duration;
 
     #[tokio::test]
@@ -188,7 +188,7 @@ mod tests {
             .unwrap();
         let (ticket, server) = vertx
             .spawn(async {
-                let server = current::serve_tcp_local(
+                let server = managed::serve_tcp_local(
                     "127.0.0.1:0".parse().unwrap(),
                     TcpServerOptions::default(),
                     async |_: TcpConnection<'_>| Ok(()),

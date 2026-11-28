@@ -5,7 +5,7 @@
 | 能力 | 对齐情况 / Rust 选择 |
 |---|---|
 | EventLoop 线程亲和性 | 对齐；支持 !Send 状态 |
-| 业务入口和 Context | 应用通过 `Vertx` 选择实例，受管代码用 `current` 自动取得归属。Context 在库内管理 |
+| 业务入口和 Context | 应用通过 `Vertx` 选择实例，受管代码用 `managed` 自动取得归属。Context 在库内管理 |
 | Worker 普通执行串行 | 对齐；允许线程迁移 |
 | start/stop 就绪与关闭 | 异步钩子、父子部署归属、受管任务取消及等待超时 |
 | executeBlocking ordered | 默认有序，与 Worker Future 共用固定 OS 线程池，闭包返回一层 `Result` |

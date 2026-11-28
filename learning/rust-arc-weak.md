@@ -20,9 +20,9 @@ Deployment ─────────── Weak ──→ ContextData
 
 - `VertxInner` 和 `ContextData` 通过 `Arc` 共用执行器、实例服务和关闭状态。
 - 创建 `ContextData` 时，用 `Arc::downgrade()` 保存对 `VertxInner` 的弱引用。
-- Verticle 用 `current` 访问当前受管执行。需要实例服务时，框架临时升级 `ContextData` 的弱引用。实例的所有者由应用持有。
+- Verticle 用 `managed` 访问当前受管执行。需要实例服务时，框架临时升级 `ContextData` 的弱引用。实例的所有者由应用持有。
 
-[内部 Context](../src/context.rs) · [受管调用入口](../src/vertx/current.rs) · [构建实例](../src/vertx/builder.rs)
+[内部 Context](../src/context.rs) · [受管调用入口](../src/vertx/managed.rs) · [构建实例](../src/vertx/builder.rs)
 
 ## Clone 的复制深度
 
@@ -47,7 +47,7 @@ stop_ctx.data      ──┘
 
 `ContextData`、`ExceptionSlot` 和 `RwLock` 都无需实现 `Clone`，因为 `Arc<T>` 的 `Clone` 实现无需克隆 `T`。通过其中一个 `Context` 设置异常回调，另一个也会读到同一个槽位。可以把这次 `Context::clone()` 称为浅克隆，判断依据是 `data` 字段的具体类型。
 
-`ping_pong` 的心跳任务直接移入定时器和 EventBus。消费任务在处理慢请求时调用 `current::sleep(...).await?`，框架从这次执行取得定时器的归属，因此任务无需额外持有 `Vertx`。
+`ping_pong` 的心跳任务直接移入定时器和 EventBus。消费任务在处理慢请求时调用 `managed::sleep(...).await?`，框架从这次执行取得定时器的归属，因此任务无需额外持有 `Vertx`。
 
 [心跳任务](../examples/ping_pong.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
 

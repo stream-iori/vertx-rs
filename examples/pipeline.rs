@@ -13,15 +13,15 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeploymentOptions, DiagnosticsOptions, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle, current, pipe_to,
+    WorkerVerticle, managed, pipe_to,
 };
 struct Source;
 impl Verticle for Source {
     async fn start(&mut self) -> Result<()> {
-        let bus = current::event_bus()?;
+        let bus = managed::event_bus()?;
         // Finite source: EOF flushes and closes only this address-bound adapter.
         let source = futures::stream::iter((1..=5u64).map(Ok));
-        let handle = current::spawn_local(pipe_to(source, bus.sink("hash")?))?;
+        let handle = managed::spawn_local(pipe_to(source, bus.sink("hash")?))?;
         println!("source task={}", handle.id()); // 丢弃句柄只分离等待者，部署继续管理任务。
         Ok(())
     }
@@ -41,16 +41,16 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self) -> Result<()> {
         let salt = self.salt;
-        let bus = current::event_bus()?;
+        let bus = managed::event_bus()?;
         let mut inbox =
             bus.consumer_with::<u64>("hash", ConsumerOptions::new().with_capacity(1))?;
-        current::spawn_local(async move {
+        managed::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let seed = env.into_body();
                 // 两个 blocking Future 共用固定 Worker 池并同时等待结果。
                 let (ordered, unordered) = futures::try_join!(
-                    current::execute_blocking(move || Ok(checksum(seed ^ salt))),
-                    current::execute_blocking_unordered(move || Ok(checksum(seed ^ salt))),
+                    managed::execute_blocking(move || Ok(checksum(seed ^ salt))),
+                    managed::execute_blocking_unordered(move || Ok(checksum(seed ^ salt))),
                 )?;
                 assert_eq!(ordered, unordered);
                 bus.send("sink", (seed, ordered)).await?;
@@ -66,9 +66,9 @@ struct Sink {
 impl WorkerVerticle for Sink {
     async fn start(&mut self) -> Result<()> {
         let done = self.done.take().expect("start is called once");
-        let consumer = current::event_bus()?
+        let consumer = managed::event_bus()?
             .consumer_with::<(u64, u64)>("sink", ConsumerOptions::new().with_capacity(1))?;
-        current::spawn(async move {
+        managed::spawn(async move {
             // EventBus has no natural EOF: take(5) defines this operation's end.
             // Only one-way bodies are collected; headers/reply are not forwarded.
             let results = consumer

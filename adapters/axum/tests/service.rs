@@ -13,14 +13,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError, current,
+    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError, managed,
 };
 
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self) -> Result<()> {
-        let mut inbox = current::event_bus()?.consumer::<()>("work")?;
-        current::spawn_local(async move {
+        let mut inbox = managed::event_bus()?.consumer::<()>("work")?;
+        managed::spawn_local(async move {
             while let Some(message) = inbox.recv().await? {
                 message.reply("pong".to_owned())?;
             }
@@ -57,7 +57,7 @@ async fn graceful() {
                     let thread = std::thread::current().id();
                     state.entered.add_permits(1);
                     state.finish.acquire().await.unwrap().forget();
-                    let response: String = current::event_bus()
+                    let response: String = managed::event_bus()
                         .unwrap()
                         .request("work", ())
                         .await
@@ -143,12 +143,12 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                 let origin = ExecutionInfo::current().unwrap();
                 state.entered.add_permits(1);
                 state.finish.acquire().await.unwrap().forget();
-                let text: String = current::event_bus()
+                let text: String = managed::event_bus()
                     .unwrap()
                     .request("work", ())
                     .await
                     .unwrap();
-                let response = current::execute_blocking(move || {
+                let response = managed::execute_blocking(move || {
                     let execution = ExecutionInfo::current().unwrap();
                     assert_eq!(execution.context_id, origin.context_id);
                     assert_eq!(execution.thread, ExecutorThread::Worker);

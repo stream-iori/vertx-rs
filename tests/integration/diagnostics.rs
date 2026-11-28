@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError, managed};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -157,8 +157,8 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
             deployment
                 .spawn(async move {
                     let handle = match submission {
-                        TaskSubmission::Local => current::spawn_local(task),
-                        _ => current::spawn(task),
+                        TaskSubmission::Local => managed::spawn_local(task),
+                        _ => managed::spawn(task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
                     Ok(())
@@ -241,7 +241,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let (release, gate) = std::sync::mpsc::channel();
         let first = ctx
             .spawn(async move {
-                current::execute_blocking(move || {
+                managed::execute_blocking(move || {
                     entered.send(()).ok();
                     gate.recv().unwrap();
                     Ok(())
@@ -254,7 +254,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let second = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                current::execute_blocking(|| Ok(())).await
+                managed::execute_blocking(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -262,7 +262,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let third = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                current::execute_blocking_unordered(|| Ok(())).await
+                managed::execute_blocking_unordered(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -355,7 +355,7 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vx:
     let (release, wait) = std::sync::mpsc::channel();
     let task = ctx
         .spawn(async move {
-            current::execute_blocking(move || {
+            managed::execute_blocking(move || {
                 send.send(()).ok();
                 wait.recv().unwrap();
                 Ok(())

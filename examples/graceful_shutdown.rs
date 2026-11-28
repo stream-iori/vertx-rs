@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError, managed};
 
 struct Service {
     task_started: Option<oneshot::Sender<()>>,
@@ -20,8 +20,8 @@ impl Verticle for Service {
     async fn start(&mut self) -> Result<()> {
         let cancelled = self.cancelled.take().expect("start called once");
         let task_started = self.task_started.take().expect("start called once");
-        let stopping = current::stopping()?;
-        current::spawn_local(async move {
+        let stopping = managed::stopping()?;
+        managed::spawn_local(async move {
             task_started.send(()).map_err(|_| VertxError::ReplyClosed)?;
             stopping.await;
             cancelled.send(()).map_err(|_| VertxError::ReplyClosed)?;
@@ -33,7 +33,7 @@ impl Verticle for Service {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let release = self.release.take().expect("stop called once");
         let started = self.blocking_started.take().expect("stop called once");
-        let value = current::execute_blocking(move || {
+        let value = managed::execute_blocking(move || {
             assert!(matches!(
                 ExecutionInfo::current().map(|info| info.thread),
                 Some(ExecutorThread::Worker)
@@ -85,7 +85,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     })?;
     instance_ready.await.map_err(|_| VertxError::ReplyClosed)?;
 
-    vx.spawn(async { current::request_close() })?.await?;
+    vx.spawn(async { managed::request_close() })?.await?;
     println!("instance task requested shutdown");
     let first = vx.close().await;
     assert!(matches!(first, Err(VertxError::ShutdownTimeout(_))));

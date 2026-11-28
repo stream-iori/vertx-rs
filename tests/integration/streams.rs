@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DeliveryOptions, ExecutionInfo, Vertx, VertxError, current};
+use vertx_rs::{DeliveryOptions, ExecutionInfo, Vertx, VertxError, managed};
 
 #[rstest]
 #[tokio::test]
@@ -364,7 +364,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
                                 Ok(value)
                             }
                         });
-                        current::spawn_local(async move {
+                        managed::spawn_local(async move {
                             vertx_rs::pipe_to(source, sink).await?;
                             assert_eq!(local.get(), 4);
                             assert_eq!(*probe.values.lock().unwrap(), vec![1, 2]);
@@ -531,7 +531,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
     );
     let observer = vx.clone();
     vx.spawn(async move {
-        current::request_close()?;
+        managed::request_close()?;
         // The close task can sweep routes after this poll returns.
         assert_eq!(observer.diagnostics().active_consumers, 1);
         assert!(matches!(

@@ -3,7 +3,7 @@
 use super::support::{capture, vx};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{Vertx, VertxError, current};
+use vertx_rs::{Vertx, VertxError, managed};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
@@ -63,16 +63,16 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
     let (timer, mut periodic, sleep) = first
         .spawn(async {
             Ok((
-                current::timer(Duration::from_secs(99))?,
-                current::periodic(Duration::ZERO, Duration::from_secs(1))?,
-                current::sleep(Duration::from_secs(99)),
+                managed::timer(Duration::from_secs(99))?,
+                managed::periodic(Duration::ZERO, Duration::from_secs(1))?,
+                managed::sleep(Duration::from_secs(99)),
             ))
         })
         .unwrap()
         .await
         .unwrap();
     let other = second
-        .spawn(async { current::timer(Duration::from_secs(99)) })
+        .spawn(async { managed::timer(Duration::from_secs(99)) })
         .unwrap()
         .await
         .unwrap();
@@ -92,9 +92,9 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn current_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
+async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
     let sleep = vx
-        .spawn(async { Ok(current::sleep(Duration::from_secs(60))) })
+        .spawn(async { Ok(managed::sleep(Duration::from_secs(60))) })
         .unwrap()
         .await
         .unwrap();
@@ -167,7 +167,7 @@ async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
     let check = async move {
         assert!(matches!(
-            current::timer(Duration::MAX),
+            managed::timer(Duration::MAX),
             Err(VertxError::InvalidOptions(_))
         ));
         for (initial, period) in [
@@ -175,11 +175,11 @@ async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
             (Duration::ZERO, Duration::MAX),
         ] {
             assert!(matches!(
-                current::periodic(initial, period),
+                managed::periodic(initial, period),
                 Err(VertxError::InvalidOptions(_))
             ));
         }
-        current::timer(Duration::ZERO)?.await
+        managed::timer(Duration::ZERO)?.await
     };
     assert!(matches!(
         vx.timer(Duration::MAX),

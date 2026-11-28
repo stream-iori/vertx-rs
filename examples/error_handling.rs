@@ -3,7 +3,7 @@
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
 use tokio::sync::mpsc;
-use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, managed};
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -18,13 +18,13 @@ struct Service {
 }
 impl Verticle for Service {
     async fn start(&mut self) -> Result<()> {
-        let mut inbox = current::event_bus()?.consumer::<Command>("service")?;
+        let mut inbox = managed::event_bus()?.consumer::<Command>("service")?;
         let reports = self.reports.clone();
         inbox.set_exception_handler(move |error| {
             assert!(ExecutionInfo::current().is_some());
             let _ = reports.send(("subscription", error.kind()));
         });
-        current::spawn_local(async move {
+        managed::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let processing = env.processing();
                 processing

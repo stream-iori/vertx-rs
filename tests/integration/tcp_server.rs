@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Deployment, ExecutionInfo, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError, current,
+    VertxError, managed,
 };
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -49,7 +49,7 @@ where
     let id = vx
         .deploy(move || {
             local(move || async move {
-                let server = current::serve_tcp_local(addr, opts, factory()).await?;
+                let server = managed::serve_tcp_local(addr, opts, factory()).await?;
                 tx.send(server).map_err(|_| VertxError::ReplyClosed)
             })
         })
@@ -96,7 +96,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     .unwrap();
 
     let services = [first.clone(), first.clone()];
-    vx.spawn(async move { current::request_shutdown(&services, GRACE) })
+    vx.spawn(async move { managed::request_shutdown(&services, GRACE) })
         .unwrap()
         .await
         .unwrap();
@@ -125,7 +125,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     ));
     vx.spawn(async move {
         assert!(matches!(
-            current::listen_tcp(ephemeral()).await,
+            managed::listen_tcp(ephemeral()).await,
             Err(VertxError::VertxDraining)
         ));
         Ok(())
@@ -693,7 +693,7 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
         .unwrap();
     id.spawn(async move {
         assert!(matches!(
-            current::listen_tcp(addr).await,
+            managed::listen_tcp(addr).await,
             Err(VertxError::InvalidOptions(_))
         ));
         Ok(())
@@ -709,13 +709,13 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
 }
 
 #[tokio::test]
-async fn current_server_uses_its_creation_scope_when_polled_in_another_instance() {
+async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance() {
     let origin = instance();
     let poller = instance();
     let (deployment, execution) = capture(&origin).await;
     let startup = deployment
         .spawn(async move {
-            Ok(current::serve_tcp(
+            Ok(managed::serve_tcp(
                 ephemeral(),
                 options(1),
                 async move |mut connection: TcpConnection<'_>| {

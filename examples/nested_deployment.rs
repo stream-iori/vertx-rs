@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, WorkerVerticle, current};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, WorkerVerticle, managed};
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
@@ -12,8 +12,8 @@ struct Lookup(Arc<AtomicBool>);
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self) -> Result<()> {
-        let mut requests = LOOKUP.consumer(&current::event_bus()?)?;
-        current::spawn(async move {
+        let mut requests = LOOKUP.consumer(&managed::event_bus()?)?;
+        managed::spawn(async move {
             while let Some(request) = requests.recv().await? {
                 request.reply(42)?;
             }
@@ -36,7 +36,7 @@ struct Application {
 impl Verticle for Application {
     async fn start(&mut self) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
-        current::deploy_worker(move || Lookup(dropped)).await?;
+        managed::deploy_worker(move || Lookup(dropped)).await?;
         Ok(())
     }
 

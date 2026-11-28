@@ -14,7 +14,7 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [ping_pong](../examples/ping_pong.rs) | 请求服务、类型化心跳和两个观察者 | MessageAddress、request/reply/fail、current::sleep、current::periodic |
+| [ping_pong](../examples/ping_pong.rs) | 请求服务、类型化心跳和两个观察者 | MessageAddress、request/reply/fail、managed::sleep、managed::periodic |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个校验节点 → Worker 汇总 | DeploymentGroup、强类型配置、pipe_to、Stream、blocking |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 类型化服务组合与单独取消消费任务 | RequestAddress、try_join_all、join_all、select_ok、TaskHandle |
 
@@ -31,7 +31,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
-| [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | current::deploy_worker、Deployment::stop |
+| [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | managed::deploy_worker、Deployment::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部派发及在途 Worker 操作采样 | Deployment::spawn、diagnostics、ThreadSnapshot |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | fail、MessageProcessing::run、set_exception_handler |
@@ -94,7 +94,7 @@ main ── request ──→ Pinger（Rc<Cell> 状态）── reply ──→ 
 - 两个观察者先注册，随后启动生产者。三者共享 `MessageAddress<u32>`，两个观察者分别收集 `[1, 2, 3]`。
 - 在 start 中创建 timer 和 bus，再直接移入心跳任务。三次 tick 后显式取消 Periodic。该任务结束不会撤销 Pinger，之后仍能请求服务。
 - 正常请求返回 `pong#1` 和响应 headers；非法输入返回 `RecipientFailure`。
-- 慢请求在消费任务里调用 `current::sleep`，请求方先超时。随后发送一个排在慢请求后面的请求，确认迟到回复路径实际执行。
+- 慢请求在消费任务里调用 `managed::sleep`，请求方先超时。随后发送一个排在慢请求后面的请求，确认迟到回复路径实际执行。
 - factory、start、消息循环和 stop 的线程及 Context 保持一致，循环可使用 `Rc<Cell>`。
 
 广播是尽力投递。本例每订阅者默认容量为 256，仅发送三条消息；不代表满队列时也可靠投递。
@@ -171,7 +171,7 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 
 ## nested_deployment 父子部署
 
-应用部署 `Application`。其 `start` 用 `current::deploy_worker()` 启动 `Lookup` 子部署，子部署通过类型化地址回复 `42`。
+应用部署 `Application`。其 `start` 用 `managed::deploy_worker()` 启动 `Lookup` 子部署，子部署通过类型化地址回复 `42`。
 应用只停止父部署，父 `stop` 断言子状态已经析构。随后请求同一地址得到 `NoConsumer`。
 
 ## external_dispatch 外部派发
@@ -193,7 +193,7 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 外部 close().await → ShutdownTimeout → 放行 gate → wait_closed().await
 ```
 
-部署任务和实例级任务就绪后，实例任务通过 `current::request_close()` 发出关闭请求。
+部署任务和实例级任务就绪后，实例任务通过 `managed::request_close()` 发出关闭请求。
 `stop` 中的 blocking 闭包通过 channel 等待放行，外部调用 `close()` 得到 `ShutdownTimeout`。
 等到协作任务退出且 blocking 已启动后，确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `wait_closed()` 确认全部执行器线程退出。
@@ -250,7 +250,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 ## axum_http1：在受管任务中运行 Axum Router
 
-应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调，一个 Verticle 用 `vertx_rs_axum::current::serve_axum` 加入同一地址。内置客户端发起 HTTP/1.1 请求，
+应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调，一个 Verticle 用 `vertx_rs_axum::managed::serve_axum` 加入同一地址。内置客户端发起 HTTP/1.1 请求，
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
 预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::request_shutdown()`，用 `Vertx::wait_closed()` 等待实例清理和线程退出。
 

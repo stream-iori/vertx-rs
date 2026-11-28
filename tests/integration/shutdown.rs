@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError,
-    WorkerVerticle, current,
+    WorkerVerticle, managed,
 };
 
 #[tokio::test]
@@ -52,9 +52,9 @@ async fn stop_can_execute_blocking_cleanup_during_global_close(vx: Vertx) {
             Ok(())
         }
         async fn stop(&mut self) -> Result<()> {
-            assert_eq!(current::execute_blocking(|| Ok(42)).await?, 42);
+            assert_eq!(managed::execute_blocking(|| Ok(42)).await?, 42);
             assert!(matches!(
-                current::timer(Duration::ZERO),
+                managed::timer(Duration::ZERO),
                 Err(VertxError::VertxClosed)
             ));
             Ok(())
@@ -80,7 +80,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
             let (started, running) = oneshot::channel();
             let release = self.release.take().unwrap();
             tokio::select! {
-                result = current::execute_blocking(move || {
+                result = managed::execute_blocking(move || {
                     started.send(()).unwrap();
                     let _ = release.recv();
                     Ok(())
@@ -188,7 +188,7 @@ async fn managed_task_can_request_close_with_an_external_waiter(#[case] model: T
         .spawn(async move {
             assert_eq!(ExecutionInfo::current().unwrap().threading_model, model);
             report_on_thread_exit(report);
-            current::request_close()
+            managed::request_close()
         })
         .unwrap()
         .await
@@ -250,8 +250,8 @@ async fn own_context_waiting_shutdown_is_rejected_and_request_stop_works(vx: Ver
     let deployment = vx
         .deploy(move || {
             local(move || async move {
-                let current = current::deployment().unwrap();
-                current::spawn_local(async move {
+                let current = managed::deployment().unwrap();
+                managed::spawn_local(async move {
                     assert!(matches!(
                         current.stop().await,
                         Err(VertxError::WouldDeadlock)
@@ -315,8 +315,8 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self) -> Result<()> {
-            let inbox = current::event_bus()?.consumer::<()>("bad-stop")?;
-            current::spawn_local(drain_consumer(inbox))?;
+            let inbox = managed::event_bus()?.consumer::<()>("bad-stop")?;
+            managed::spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
         async fn stop(&mut self) -> Result<()> {
@@ -426,7 +426,7 @@ async fn blocking_created_during_stop_cannot_be_admitted_by_an_external_task(vx:
             self.tx
                 .take()
                 .unwrap()
-                .send(Box::pin(current::execute_blocking(|| Ok(42))))
+                .send(Box::pin(managed::execute_blocking(|| Ok(42))))
                 .ok();
             self.release.take().unwrap().await.ok();
             Ok(())
@@ -491,7 +491,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
         }
         async fn stop(&mut self) -> Result<()> {
             let id = ExecutionInfo::current().unwrap().deployment_id;
-            current::execute_blocking(move || {
+            managed::execute_blocking(move || {
                 assert!(matches!(
                     ExecutionInfo::current().map(|info| info.thread),
                     Some(ExecutorThread::Worker)

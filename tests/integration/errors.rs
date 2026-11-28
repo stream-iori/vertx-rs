@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError, managed};
 
 struct OnDrop<F: FnOnce()>(Option<F>);
 
@@ -53,9 +53,9 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[c
 
     let task = deployment
         .spawn(async move {
-            let business: Result<()> = current::execute_blocking_unordered(|| Err(VertxError::Other("blocking rejected input".into()))).await;
+            let business: Result<()> = managed::execute_blocking_unordered(|| Err(VertxError::Other("blocking rejected input".into()))).await;
             assert!(matches!(business, Err(VertxError::Other(message)) if message == "blocking rejected input"));
-            let result: Result<()> = current::execute_blocking(|| panic!("blocking failed")).await;
+            let result: Result<()> = managed::execute_blocking(|| panic!("blocking failed")).await;
             assert!(
                 matches!(result, Err(VertxError::Panic(message)) if message == "blocking failed")
             );
@@ -81,7 +81,7 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consume
     let deployment = vx
         .deploy(move || {
             local(move || async move {
-                let consumer = current::event_bus()?.consumer::<()>("retained-hook-owner")?;
+                let consumer = managed::event_bus()?.consumer::<()>("retained-hook-owner")?;
                 ready.send(consumer).ok().unwrap();
                 Ok(())
             })
@@ -177,8 +177,8 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
     .unwrap();
     vx.deploy(|| {
         local(|| async move {
-            let mut inbox = current::event_bus()?.consumer::<()>("error")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("error")?;
+            managed::spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
                         .processing()
@@ -218,7 +218,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     })
     .unwrap();
     let start = move || {
-        let mut inbox = current::event_bus()?.consumer::<bool>("panic")?;
+        let mut inbox = managed::event_bus()?.consumer::<bool>("panic")?;
         let consume = async move {
             while let Some(env) = inbox.recv().await? {
                 env.processing()
@@ -234,9 +234,9 @@ async fn message_error_and_panic_preserve_context_and_subscription(
             Ok(())
         };
         if worker_context {
-            current::spawn(consume)?;
+            managed::spawn(consume)?;
         } else {
-            current::spawn_local(consume)?;
+            managed::spawn_local(consume)?;
         }
         Ok(())
     };
@@ -303,19 +303,19 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
     .unwrap();
     vx.deploy(move || {
         local(move || async move {
-            let deployment = current::deployment().unwrap();
+            let deployment = managed::deployment().unwrap();
             let deployment_reports = reports.clone();
             deployment.set_exception_handler(move |error| {
                 deployment_reports
                     .send(("deployment", error.clone()))
                     .unwrap();
             })?;
-            let mut inbox = ADDRESS.consumer(&current::event_bus()?)?;
+            let mut inbox = ADDRESS.consumer(&managed::event_bus()?)?;
             inbox.set_exception_handler(move |error| {
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
             });
-            current::spawn_local(async move {
+            managed::spawn_local(async move {
                 while let Some(request) = inbox.recv().await? {
                     let command = *request.body();
                     let processing = request.processing();
@@ -459,7 +459,7 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
     vx.deploy(move || {
         local(move || async move {
             let tx = Mutex::new(Some(tx));
-            let deployment = current::deployment().unwrap();
+            let deployment = managed::deployment().unwrap();
             let own = deployment.clone();
             deployment.set_exception_handler(move |_| {
                 own.clear_exception_handler().unwrap();
@@ -467,8 +467,8 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
                     tx.send(()).ok();
                 }
             })?;
-            let mut inbox = current::event_bus()?.consumer::<()>("fail")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("fail")?;
+            managed::spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
                         .processing()

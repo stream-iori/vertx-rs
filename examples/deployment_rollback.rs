@@ -5,7 +5,7 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use vertx_rs::{DeploymentOptions, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{DeploymentOptions, Result, Verticle, Vertx, VertxError, managed};
 
 struct Config {
     fail_at: usize,
@@ -17,8 +17,8 @@ struct Instance {
 }
 impl Verticle for Instance {
     async fn start(&mut self) -> Result<()> {
-        let mut inbox = current::event_bus()?.consumer::<()>("batch")?;
-        current::spawn_local(async move {
+        let mut inbox = managed::event_bus()?.consumer::<()>("batch")?;
+        managed::spawn_local(async move {
             while inbox.recv().await?.is_some() {}
             Ok(())
         })?;

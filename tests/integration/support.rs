@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
     Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle, current,
+    WorkerVerticle, managed,
 };
 
 #[fixture]
@@ -129,8 +129,8 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
 pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
     vx.deploy(move || {
         local(move || async move {
-            let mut inbox = current::event_bus()?.consumer::<String>(address)?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<String>(address)?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     let body = env.body().clone();
                     env.reply(body)?;

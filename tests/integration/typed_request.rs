@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, IncomingRequest, RequestAddress, RequestOptions, Result,
-    Vertx, VertxError, current,
+    Vertx, VertxError, managed,
 };
 
 #[rstest]
@@ -188,7 +188,7 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (started, entered) = oneshot::channel();
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move || {
-        let bus = current::event_bus().unwrap();
+        let bus = managed::event_bus().unwrap();
         let mut keep = KEEP.consumer(&bus)?;
         let mut cancel = CANCEL.consumer(&bus)?;
         let keep = async move {
@@ -207,14 +207,14 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
             pending::<Result<()>>().await
         };
         let handle = if on_worker {
-            drop(current::spawn(keep)?);
-            current::spawn(wait)?
+            drop(managed::spawn(keep)?);
+            managed::spawn(wait)?
         } else {
-            drop(current::spawn_local(keep)?);
-            current::spawn_local(wait)?
+            drop(managed::spawn_local(keep)?);
+            managed::spawn_local(wait)?
         };
         ready_tx
-            .send((handle, current::deployment().unwrap()))
+            .send((handle, managed::deployment().unwrap()))
             .map_err(|_| VertxError::ReplyClosed)
     };
     if on_worker {

@@ -1,4 +1,4 @@
-//! Operations for the current managed Vertx execution.
+//! Business APIs for code running in a managed Vertx execution.
 //!
 //! A lifecycle callback, managed task, or blocking closure uses its own
 //! instance and scope. Calls outside managed execution, including from raw
@@ -62,13 +62,13 @@ where
 ///
 /// ```
 /// use std::rc::Rc;
-/// use vertx_rs::{Result, Verticle, current};
+/// use vertx_rs::{Result, Verticle, managed};
 ///
 /// struct Service;
 /// impl Verticle for Service {
 ///     async fn start(&mut self) -> Result<()> {
 ///         let local = Rc::new(42);
-///         let task = current::spawn_local(async move {
+///         let task = managed::spawn_local(async move {
 ///             tokio::task::yield_now().await;
 ///             Ok(local)
 ///         })?;

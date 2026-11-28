@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Verticle, Vertx, VertxError};
-use vertx_rs_axum::current::{serve_axum, serve_axum_with_options};
+use vertx_rs_axum::managed::{serve_axum, serve_axum_with_options};
 
 struct Http {
     addr: SocketAddr,

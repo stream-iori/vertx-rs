@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, RequestAddress,
-    RequestOptions, Vertx, VertxError, current,
+    RequestOptions, Vertx, VertxError, managed,
 };
 
 #[rstest]
@@ -89,9 +89,9 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     echo(&vx, "upstream").await;
     vx.deploy(|| {
         local(|| async move {
-            let bus = current::event_bus().unwrap();
+            let bus = managed::event_bus().unwrap();
             let mut inbox = bus.consumer::<String>("caller")?;
-            current::spawn_local(async move {
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     let response: String = bus.request("upstream", env.body().clone()).await?;
                     env.reply(response)?;
@@ -123,9 +123,9 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
             Ok(())
         }
         async fn stop(&mut self) -> vertx_rs::Result<()> {
-            let deployment = current::deployment().unwrap();
+            let deployment = managed::deployment().unwrap();
             assert!(matches!(
-                current::event_bus()?.consumer::<()>("late"),
+                managed::event_bus()?.consumer::<()>("late"),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
             Ok(())
@@ -293,9 +293,9 @@ async fn consumer_handler_unregisters_on_undeploy(vx: Vertx) {
 async fn message_passing_between_consumer_tasks(vx: Vertx) {
     vx.deploy(|| {
         local(|| async move {
-            let bus = current::event_bus()?;
+            let bus = managed::event_bus()?;
             let mut double = bus.consumer::<u32>("double")?;
-            current::spawn_local(async move {
+            managed::spawn_local(async move {
                 while let Some(env) = double.recv().await? {
                     let n = *env.body() * 2;
                     env.reply(n)?;
@@ -303,7 +303,7 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
                 Ok(())
             })?;
             let mut forward = bus.consumer::<u32>("forward")?;
-            current::spawn_local(async move {
+            managed::spawn_local(async move {
                 while let Some(env) = forward.recv().await? {
                     let n: u32 = bus.request("double", *env.body()).await?;
                     env.reply(n)?;
@@ -331,8 +331,8 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
 async fn delivery_options_headers_round_trip(vx: Vertx) {
     vx.deploy(|| {
         local(|| async move {
-            let mut inbox = current::event_bus()?.consumer::<()>("headers")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("headers")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(
                         env.headers().get_all("tag").collect::<Vec<_>>(),
@@ -393,8 +393,8 @@ async fn request_timeout_includes_waiting_for_full_queue(vx: Vertx) {
 async fn recipient_failure_and_late_reply_are_explicit(vx: Vertx) {
     vx.deploy(|| {
         local(|| async move {
-            let mut inbox = current::event_bus()?.consumer::<()>("business")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("business")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.fail(409, "conflict")?;
                 }
@@ -502,8 +502,8 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
             let mut history = Vec::<Rc<u8>>::new();
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
-            let mut inbox = current::event_bus()?.consumer::<u8>("serial-future")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<u8>("serial-future")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                     assert_eq!(std::thread::current().id(), thread);

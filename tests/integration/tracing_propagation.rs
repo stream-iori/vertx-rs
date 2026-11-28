@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, RequestOptions, Result, Vertx, VertxError, current};
+use vertx_rs::{ExecutionInfo, RequestOptions, Result, Vertx, VertxError, managed};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -30,7 +30,7 @@ async fn span_creation_can_reenter_deployment_admission() {
         ) {
             if attributes.metadata().name() == "context_task" && ExecutionInfo::current().is_some()
             {
-                current::timer(Duration::ZERO).unwrap();
+                managed::timer(Duration::ZERO).unwrap();
                 self.reentries.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -46,7 +46,7 @@ async fn span_creation_can_reenter_deployment_admission() {
         reentries: reentries.clone(),
     }))
     .unwrap();
-    vx.deploy(|| local(|| async move { current::spawn_local(async { Ok(()) })?.await }))
+    vx.deploy(|| local(|| async move { managed::spawn_local(async { Ok(()) })?.await }))
         .await
         .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
@@ -306,8 +306,8 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(move || {
         local(move || async move {
             let id = ExecutionInfo::current().unwrap().context_id;
-            let mut inbox = current::event_bus()?.consumer::<()>("drop-trace")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("drop-trace")?;
+            managed::spawn_local(async move {
                 if let Some(message) = inbox.recv().await? {
                     message
                         .processing()
@@ -350,8 +350,8 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         local(move || async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            let mut inbox = current::event_bus()?.consumer::<()>("trace-hop")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("trace-hop")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.processing()
                         .run(async move {

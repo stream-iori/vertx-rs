@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError, current,
+    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError, managed,
 };
 
 #[rstest]
@@ -22,7 +22,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
         tokio::spawn(async move {
             assert!(ExecutionInfo::current().is_none());
             assert!(matches!(
-                current::spawn_local(async { Ok(()) }),
+                managed::spawn_local(async { Ok(()) }),
                 Err(VertxError::NoCurrentExecution)
             ));
             assert_eq!(std::thread::current().id(), thread);
@@ -66,12 +66,12 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 .unwrap()
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let mut inbox = current::event_bus()?.consumer::<()>("affinity")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("affinity")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     samples.lock().unwrap().push(std::thread::current().id());
                     tokio::task::yield_now().await;
-                    current::execute_blocking(|| Ok(42)).await?;
+                    managed::execute_blocking(|| Ok(42)).await?;
                     samples.lock().unwrap().push(std::thread::current().id());
                     count.set(count.get() + 1);
                     env.reply(count.get())?;
@@ -126,8 +126,8 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     vx.deploy(|| {
         local(|| async move {
             let count = Cell::new(0u64);
-            let mut inbox = current::event_bus()?.consumer::<()>("inc")?;
-            current::spawn_local(async move {
+            let mut inbox = managed::event_bus()?.consumer::<()>("inc")?;
+            managed::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     count.set(count.get() + 1);
                     let n = count.get();
@@ -241,9 +241,9 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
     for address in ["a", "b"] {
         vx.deploy(move || {
             local(move || async move {
-                let id = current::deployment().unwrap().id();
-                let mut inbox = current::event_bus()?.consumer::<()>(address)?;
-                current::spawn_local(async move {
+                let id = managed::deployment().unwrap().id();
+                let mut inbox = managed::event_bus()?.consumer::<()>(address)?;
+                managed::spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         for _ in 0..100 {
                             tokio::task::yield_now().await;
@@ -309,7 +309,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
             local(move || async move {
                 let current = ExecutionInfo::current().unwrap();
                 let state = Rc::new(Cell::new(0));
-                let result = current::spawn_local(async move {
+                let result = managed::spawn_local(async move {
                     tokio::task::yield_now().await;
                     assert_eq!(ExecutionInfo::current(), Some(current));
                     state.set(42);
@@ -362,7 +362,7 @@ async fn spawn_local_requires_the_event_loop() {
     vx.deploy_worker(|| {
         worker(|| async {
             assert!(matches!(
-                current::spawn_local(async { Ok(()) }),
+                managed::spawn_local(async { Ok(()) }),
                 Err(VertxError::ContextMismatch)
             ));
             Ok(())

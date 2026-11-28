@@ -3,26 +3,26 @@ use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, Vertx, VertxError, current,
+    DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, Vertx, VertxError, managed,
 };
 
 #[rstest]
 #[tokio::test]
-async fn current_futures_require_an_owner_when_called(vx: Vertx) {
-    assert!(current::deployment().is_none());
-    let Err(error) = current::event_bus() else {
-        panic!("current event bus requires an owner");
+async fn managed_futures_require_an_owner_when_called(vx: Vertx) {
+    assert!(managed::deployment().is_none());
+    let Err(error) = managed::event_bus() else {
+        panic!("managed event bus requires an owner");
     };
     assert!(matches!(error, VertxError::NoCurrentExecution));
     assert_eq!(error.kind(), "no_current_execution");
     assert!(matches!(
-        current::request_close(),
+        managed::request_close(),
         Err(VertxError::NoCurrentExecution)
     ));
 
-    let startup = current::deploy(|| local(|| async { panic!("unexpected start") }));
-    let blocking = current::execute_blocking(|| -> Result<()> { panic!("unexpected blocking") });
-    let sleep = current::sleep(Duration::ZERO);
+    let startup = managed::deploy(|| local(|| async { panic!("unexpected start") }));
+    let blocking = managed::execute_blocking(|| -> Result<()> { panic!("unexpected blocking") });
+    let sleep = managed::sleep(Duration::ZERO);
     vx.spawn(async move {
         assert!(matches!(startup.await, Err(VertxError::NoCurrentExecution)));
         assert!(matches!(
@@ -48,7 +48,7 @@ async fn blocking_future_uses_the_scope_where_it_was_created(vx: Vertx) {
     let (root, from_deployment) = deployment
         .spawn(async move {
             let root = external.await?;
-            let deferred = current::execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
+            let deferred = managed::execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
             Ok((root, deferred))
         })
         .unwrap()
@@ -84,7 +84,7 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
     let origin_id = deployment.id();
     let (timer, info) = deployment
         .spawn(async move {
-            assert_eq!(current::deployment().unwrap().id(), origin_id);
+            assert_eq!(managed::deployment().unwrap().id(), origin_id);
             let received = other
                 .spawn(async { Ok(ExecutionInfo::current().expect("destination execution")) })?
                 .await?;
@@ -117,7 +117,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     let (ready, registered) = oneshot::channel();
     let task = vx
         .spawn(async move {
-            let consumer = current::event_bus()?.consumer::<u32>("instance")?;
+            let consumer = managed::event_bus()?.consumer::<u32>("instance")?;
             let info = ExecutionInfo::current().unwrap();
             ready.send((consumer, info)).ok();
             std::future::pending::<Result<()>>().await
@@ -167,8 +167,8 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
             let _guard = Dropped(Some(destroyed));
             ready
                 .send((
-                    current::event_bus()?,
-                    current::timer(Duration::from_secs(60))?,
+                    managed::event_bus()?,
+                    managed::timer(Duration::from_secs(60))?,
                 ))
                 .ok();
             std::future::pending::<Result<()>>().await
@@ -207,7 +207,7 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
     let mut consumer = vx
         .spawn(async move {
             report_on_thread_exit(report);
-            current::event_bus()?.consumer::<()>("retained")
+            managed::event_bus()?.consumer::<()>("retained")
         })
         .unwrap()
         .await

@@ -4,7 +4,7 @@ mod support;
 use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, current};
+use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, managed};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
@@ -14,7 +14,7 @@ async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     let (entered, started) = oneshot::channel();
     let (release, gate) = mpsc::channel();
     let task = vx.spawn(async move {
-        current::execute_blocking(move || {
+        managed::execute_blocking(move || {
             let execution = ExecutionInfo::current().expect("managed blocking work");
             entered
                 .send(execution.context_id)

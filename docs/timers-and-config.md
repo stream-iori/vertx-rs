@@ -4,8 +4,8 @@
 
 | 入口 | 用途 |
 |---|---|
-| `current::sleep(delay).await?` | 在受管任务中等待一次延迟 |
-| `current::timer(delay)?` / `current::periodic(initial_delay, period)?` | 取得当前作用域的定时器，可单独取消 |
+| `managed::sleep(delay).await?` | 在受管任务中等待一次延迟 |
+| `managed::timer(delay)?` / `managed::periodic(initial_delay, period)?` | 取得当前作用域的定时器，可单独取消 |
 | `vertx.timer(delay)?` / `vertx.periodic(initial_delay, period)?` | 为指定实例创建定时器，也可从应用代码调用 |
 
 Timer 创建时记录绝对 deadline，首次 poll 再晚也不会重新计算延迟。
@@ -14,7 +14,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 一次性 Timer 在 poll 得到结果时记录最终状态。正常完成后，后续关闭或取消不会改变状态。
 在部署中创建的 Timer 随部署停止取消，实例级 Timer 随 Vertx 关闭取消。
 创建接口返回 `Result`。零周期或初始 deadline 无法表示时返回 `InvalidOptions`，关闭后返回相应生命周期错误。受管入口要求当前执行，缺失时返回 `NoCurrentExecution`。
-如果使用 `current::sleep`，调用时确定期限和作用域，创建错误和取消结果都由 `.await` 返回。
+如果使用 `managed::sleep`，调用时确定期限和作用域，创建错误和取消结果都由 `.await` 返回。
 等待 Timer/tick 需要 Tokio 时间驱动；Timer 对象不会把调用方 Future 派发到其他 Context。
 
 | 配置 | 默认 |

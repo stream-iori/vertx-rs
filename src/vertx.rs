@@ -1,7 +1,7 @@
 mod builder;
-pub mod current;
 mod deploy;
 mod lifecycle;
+pub mod managed;
 mod services;
 mod shutdown;
 
