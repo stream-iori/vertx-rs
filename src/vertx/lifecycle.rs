@@ -20,14 +20,12 @@ pub(super) async fn drive_local<V: Verticle>(
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start(ctx.vertx_handle())).await;
+        let startup = lifecycle.start(|| verticle.start()).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle
-                .stop(&stop_ctx, || verticle.stop(stop_ctx.vertx_handle()))
-                .await;
+            lifecycle.stop(&stop_ctx, || verticle.stop()).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;
@@ -44,14 +42,12 @@ pub(super) async fn drive_worker<V: WorkerVerticle>(
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start(ctx.vertx_handle())).await;
+        let startup = lifecycle.start(|| verticle.start()).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle
-                .stop(&stop_ctx, || verticle.stop(stop_ctx.vertx_handle()))
-                .await;
+            lifecycle.stop(&stop_ctx, || verticle.stop()).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;

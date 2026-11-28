@@ -3,7 +3,7 @@
 use super::support::{capture, vx};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{Vertx, VertxError};
+use vertx_rs::{Vertx, VertxError, current};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
@@ -47,29 +47,63 @@ async fn vertx_periodic_ticks_multiple_times(vx: Vertx) {
     vx.close().await.unwrap();
 }
 
-#[rstest]
 #[tokio::test]
-async fn bound_timer_cancels_on_undeploy(vx: Vertx) {
-    let (deployment, _) = capture(&vx).await;
-    let vertx = vx.handle();
-    let (timer, mut periodic) = deployment
-        .spawn(async move {
+async fn timers_follow_their_deployment_on_a_shared_event_loop() {
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (first, first_execution) = capture(&vx).await;
+    let (second, second_execution) = capture(&vx).await;
+    assert_eq!(
+        first_execution.event_loop_id,
+        second_execution.event_loop_id
+    );
+    let (timer, mut periodic, sleep) = first
+        .spawn(async {
             Ok((
-                vertx.timer(Duration::from_secs(99))?,
-                vertx.periodic(Duration::ZERO, Duration::from_secs(1))?,
+                current::timer(Duration::from_secs(99))?,
+                current::periodic(Duration::ZERO, Duration::from_secs(1))?,
+                current::sleep(Duration::from_secs(99)),
             ))
         })
         .unwrap()
         .await
         .unwrap();
-    deployment.stop().await.unwrap();
+    let other = second
+        .spawn(async { current::timer(Duration::from_secs(99)) })
+        .unwrap()
+        .await
+        .unwrap();
+    first.stop().await.unwrap();
+    assert!(!other.is_cancelled());
     assert!(timer.is_cancelled());
     assert!(periodic.is_cancelled());
     assert!(matches!(timer.await, Err(VertxError::TimerCancelled)));
+    assert!(matches!(sleep.await, Err(VertxError::TimerCancelled)));
     assert!(matches!(
         periodic.tick().await,
         Err(VertxError::TimerCancelled)
     ));
+    vx.close().await.unwrap();
+    assert!(other.is_cancelled());
+}
+
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn current_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
+    let sleep = vx
+        .spawn(async { Ok(current::sleep(Duration::from_secs(60))) })
+        .unwrap()
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::timeout(Duration::from_millis(1), sleep)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::resume();
     vx.close().await.unwrap();
 }
 
@@ -131,10 +165,9 @@ async fn completed_timer_does_not_become_cancelled_on_close(vx: Vertx) {
 #[tokio::test]
 async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
-    let vertx = vx.handle();
     let check = async move {
         assert!(matches!(
-            vertx.timer(Duration::MAX),
+            current::timer(Duration::MAX),
             Err(VertxError::InvalidOptions(_))
         ));
         for (initial, period) in [
@@ -142,11 +175,11 @@ async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
             (Duration::ZERO, Duration::MAX),
         ] {
             assert!(matches!(
-                vertx.periodic(initial, period),
+                current::periodic(initial, period),
                 Err(VertxError::InvalidOptions(_))
             ));
         }
-        vertx.timer(Duration::ZERO)?.await
+        current::timer(Duration::ZERO)?.await
     };
     assert!(matches!(
         vx.timer(Duration::MAX),

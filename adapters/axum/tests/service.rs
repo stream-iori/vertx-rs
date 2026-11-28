@@ -13,15 +13,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError,
-    VertxHandle,
+    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError, current,
 };
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self, ctx: VertxHandle) -> Result<()> {
-        let mut inbox = ctx.event_bus()?.consumer::<()>("work")?;
-        ctx.spawn_local(async move {
+    async fn start(&mut self) -> Result<()> {
+        let mut inbox = current::event_bus()?.consumer::<()>("work")?;
+        current::spawn_local(async move {
             while let Some(message) = inbox.recv().await? {
                 message.reply("pong".to_owned())?;
             }
@@ -34,7 +33,6 @@ impl Verticle for Echo {
 struct RequestState {
     entered: Semaphore,
     finish: Semaphore,
-    vertx: VertxHandle,
 }
 
 async fn graceful() {
@@ -48,7 +46,6 @@ async fn graceful() {
     let request_state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
-        vertx: vx.handle(),
     });
     let router = Router::new()
         .route(
@@ -60,9 +57,7 @@ async fn graceful() {
                     let thread = std::thread::current().id();
                     state.entered.add_permits(1);
                     state.finish.acquire().await.unwrap().forget();
-                    let response: String = state
-                        .vertx
-                        .event_bus()
+                    let response: String = current::event_bus()
                         .unwrap()
                         .request("work", ())
                         .await
@@ -140,7 +135,6 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
     let state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
-        vertx: vx.handle(),
     });
     let router = Router::new()
         .route(
@@ -149,23 +143,19 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                 let origin = ExecutionInfo::current().unwrap();
                 state.entered.add_permits(1);
                 state.finish.acquire().await.unwrap().forget();
-                let text: String = state
-                    .vertx
-                    .event_bus()
+                let text: String = current::event_bus()
                     .unwrap()
                     .request("work", ())
                     .await
                     .unwrap();
-                let response = state
-                    .vertx
-                    .execute_blocking(move || {
-                        let execution = ExecutionInfo::current().unwrap();
-                        assert_eq!(execution.context_id, origin.context_id);
-                        assert_eq!(execution.thread, ExecutorThread::Worker);
-                        Ok(text.to_uppercase())
-                    })
-                    .await
-                    .unwrap();
+                let response = current::execute_blocking(move || {
+                    let execution = ExecutionInfo::current().unwrap();
+                    assert_eq!(execution.context_id, origin.context_id);
+                    assert_eq!(execution.thread, ExecutorThread::Worker);
+                    Ok(text.to_uppercase())
+                })
+                .await
+                .unwrap();
                 assert_eq!(ExecutionInfo::current(), Some(origin));
                 response
             }),

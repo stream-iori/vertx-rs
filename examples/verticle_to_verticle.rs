@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     Deployment, ExecutionInfo, RequestAddress, RequestOptions, Result, TaskHandle, Verticle, Vertx,
-    VertxError, VertxHandle,
+    VertxError, current,
 };
 
 const UPPER: RequestAddress<String, String> = RequestAddress::new("upper");
@@ -31,9 +31,9 @@ fn allow_late_reply(result: Result<()>) -> Result<()> {
 }
 struct Upper;
 impl Verticle for Upper {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut inbox = UPPER.consumer(&vertx.event_bus()?)?;
-        vertx.spawn_local(async move {
+    async fn start(&mut self) -> Result<()> {
+        let mut inbox = UPPER.consumer(&current::event_bus()?)?;
+        current::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let response = env.body().to_uppercase();
                 allow_late_reply(env.reply(response))?;
@@ -45,9 +45,9 @@ impl Verticle for Upper {
 }
 struct Reject;
 impl Verticle for Reject {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut inbox = REJECT.consumer(&vertx.event_bus()?)?;
-        vertx.spawn_local(async move {
+    async fn start(&mut self) -> Result<()> {
+        let mut inbox = REJECT.consumer(&current::event_bus()?)?;
+        current::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 allow_late_reply(env.fail(503, "service unavailable"))?;
             }
@@ -60,10 +60,10 @@ struct Caller {
     ready: Option<oneshot::Sender<TaskHandle<()>>>,
 }
 impl Verticle for Caller {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let bus = vertx.event_bus()?;
+    async fn start(&mut self) -> Result<()> {
+        let bus = current::event_bus()?;
         let mut inbox = CALLER.consumer(&bus)?;
-        let task = vertx.spawn_local(async move {
+        let task = current::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let processing = env.processing();
                 processing

@@ -4,16 +4,16 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, VertxHandle, WorkerVerticle};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, WorkerVerticle, current};
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
 struct Lookup(Arc<AtomicBool>);
 
 impl WorkerVerticle for Lookup {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut requests = LOOKUP.consumer(&vertx.event_bus()?)?;
-        vertx.spawn(async move {
+    async fn start(&mut self) -> Result<()> {
+        let mut requests = LOOKUP.consumer(&current::event_bus()?)?;
+        current::spawn(async move {
             while let Some(request) = requests.recv().await? {
                 request.reply(42)?;
             }
@@ -34,13 +34,13 @@ struct Application {
 }
 
 impl Verticle for Application {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
-        vertx.deploy_worker(move || Lookup(dropped)).await?;
+        current::deploy_worker(move || Lookup(dropped)).await?;
         Ok(())
     }
 
-    async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+    async fn stop(&mut self) -> Result<()> {
         assert!(self.lookup_dropped.load(Ordering::Acquire));
         println!("lookup was cleaned up before its parent stopped");
         Ok(())

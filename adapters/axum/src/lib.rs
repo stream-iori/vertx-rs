@@ -1,4 +1,6 @@
 //! Axum routing on vertx-rs managed HTTP/1.1 connections.
+pub mod current;
+
 use axum::{Extension, Router, extract::ConnectInfo};
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -6,7 +8,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use std::{future::Future, net::SocketAddr, pin::pin, time::Duration};
-use vertx_rs::{Result, TcpConnection, TcpServer, TcpServerOptions, VertxError, VertxHandle};
+use vertx_rs::{Result, TcpConnection, TcpServer, TcpServerOptions, Vertx, VertxError};
 
 /// Serve a router on the owning EventLoop with the default TCP options.
 ///
@@ -21,10 +23,10 @@ use vertx_rs::{Result, TcpConnection, TcpServer, TcpServerOptions, VertxError, V
 /// }
 /// ```
 pub fn serve_axum(
-    vertx: impl Into<VertxHandle>,
+    vertx: &Vertx,
     addr: SocketAddr,
     router: Router,
-) -> impl Future<Output = Result<TcpServer>> + Send + 'static {
+) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<> {
     serve_axum_with_options(vertx, addr, router, TcpServerOptions::default())
 }
 
@@ -37,32 +39,35 @@ pub fn serve_axum(
 /// Await the returned server's shutdown before closing Vertx to keep application
 /// services available while in-flight HTTP requests finish.
 pub fn serve_axum_with_options(
-    vertx: impl Into<VertxHandle>,
+    vertx: &Vertx,
     addr: SocketAddr,
     router: Router,
     options: TcpServerOptions,
-) -> impl Future<Output = Result<TcpServer>> + Send + 'static {
-    vertx
-        .into()
-        .serve_tcp(addr, options, async move |connection: TcpConnection<'_>| {
-            let router = router
-                .clone()
-                .layer(Extension(ConnectInfo(connection.peer_addr())));
-            let shutdown = connection.shutdown_token();
-            let mut http = http1::Builder::new();
-            http.timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(30));
-            let mut http = pin!(
-                http.serve_connection(TokioIo::new(connection), TowerToHyperService::new(router))
-            );
-            let result = tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => {
-                    http.as_mut().graceful_shutdown();
-                    http.await
-                }
-                result = http.as_mut() => result,
-            };
-            result.map_err(|error| VertxError::Other(format!("HTTP/1.1 connection: {error}")))
-        })
+) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<> {
+    vertx.serve_tcp(addr, options, connection_handler(router))
+}
+
+fn connection_handler(
+    router: Router,
+) -> impl for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static {
+    async move |connection: TcpConnection<'_>| {
+        let router = router
+            .clone()
+            .layer(Extension(ConnectInfo(connection.peer_addr())));
+        let shutdown = connection.shutdown_token();
+        let mut http = http1::Builder::new();
+        http.timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(30));
+        let mut http =
+            pin!(http.serve_connection(TokioIo::new(connection), TowerToHyperService::new(router)));
+        let result = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {
+                http.as_mut().graceful_shutdown();
+                http.await
+            }
+            result = http.as_mut() => result,
+        };
+        result.map_err(|error| VertxError::Other(format!("HTTP/1.1 connection: {error}")))
+    }
 }

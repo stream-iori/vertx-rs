@@ -79,7 +79,9 @@ struct BlockingTask {
 impl BlockingTask {
     fn admit(ctx: &Context) -> Result<Self> {
         let in_stop_callback = ctx.stopping
-            && Context::current().is_some_and(|current| current.stopping && current.same(ctx));
+            && Context::with_current(|current| {
+                current.is_some_and(|current| current.stopping && current.same(ctx))
+            });
         // Track queued work before the first await.
         let scope_token = ctx.scope().admit_blocking(in_stop_callback)?;
         let diagnostics = ctx.diagnostics();

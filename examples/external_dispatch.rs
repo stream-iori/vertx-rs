@@ -4,7 +4,7 @@ mod support;
 use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, VertxHandle};
+use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, current};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
@@ -13,17 +13,15 @@ struct Service {
 async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     let (entered, started) = oneshot::channel();
     let (release, gate) = mpsc::channel();
-    let vertx = vx.handle();
     let task = vx.spawn(async move {
-        vertx
-            .execute_blocking(move || {
-                let execution = ExecutionInfo::current().expect("managed blocking work");
-                entered
-                    .send(execution.context_id)
-                    .map_err(|_| VertxError::ReplyClosed)?;
-                gate.recv().map_err(|_| VertxError::ReplyClosed)
-            })
-            .await
+        current::execute_blocking(move || {
+            let execution = ExecutionInfo::current().expect("managed blocking work");
+            entered
+                .send(execution.context_id)
+                .map_err(|_| VertxError::ReplyClosed)?;
+            gate.recv().map_err(|_| VertxError::ReplyClosed)
+        })
+        .await
     })?;
     let context_id = started.await.map_err(|_| VertxError::ReplyClosed)?;
     let snapshot = vx.diagnostics();
@@ -42,12 +40,12 @@ async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     task.await
 }
 impl Verticle for Service {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         self.ready
             .take()
             .expect("start called once")
             .send((
-                vertx.current_execution().expect("managed start"),
+                ExecutionInfo::current().expect("managed start"),
                 std::thread::current().id(),
             ))
             .map_err(|_| VertxError::ReplyClosed)
@@ -59,9 +57,9 @@ async fn run(vx: &Vertx, external: &mut Option<JoinHandle<()>>) -> Result<()> {
     let (execution, owner_thread) = context.await.map_err(|_| VertxError::ReplyClosed)?;
     let (submitted, tasks) = oneshot::channel();
     let target = deployment.clone();
-    let instance = vx.handle();
+    let instance = vx.clone();
     *external = Some(std::thread::spawn(move || {
-        assert!(instance.current_execution().is_none());
+        assert!(ExecutionInfo::current().is_none());
         let instance_task = instance.spawn(async {
             let current = ExecutionInfo::current().expect("managed task");
             assert_eq!(current.deployment_id, None);

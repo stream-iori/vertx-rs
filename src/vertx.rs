@@ -1,11 +1,11 @@
 mod builder;
+pub mod current;
 mod deploy;
-mod handle;
 mod lifecycle;
+mod services;
 mod shutdown;
 
 pub use builder::VertxBuilder;
-pub use handle::VertxHandle;
 
 use crate::context::ExceptionSlot;
 use crate::deployment::DeploymentScope;
@@ -77,12 +77,6 @@ pub struct Vertx {
 }
 
 impl Vertx {
-    /// Returns a weak handle for business operations and shutdown requests.
-    /// Callbacks and tasks can retain it without extending the instance's lifetime.
-    pub fn handle(&self) -> VertxHandle {
-        VertxHandle::new(Arc::downgrade(&self.inner))
-    }
-
     /// Creates an instance using default pool sizes and shutdown grace.
     /// Returns a construction error after joining any threads created during startup.
     pub fn try_new() -> Result<Self> {

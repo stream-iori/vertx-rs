@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use vertx_rs::{
     DeliveryOptions, ExecutionInfo, MessageAddress, RequestOptions, Result, Verticle, Vertx,
-    VertxError, VertxHandle,
+    VertxError, current,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -21,26 +21,25 @@ struct Pinger {
     count: Rc<Cell<u64>>,
 }
 impl Verticle for Pinger {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         let count = self.count.clone();
         let thread = std::thread::current().id();
-        let id = vertx.current_execution().expect("managed start").context_id;
+        let id = ExecutionInfo::current().expect("managed start").context_id;
         println!("start {id} on {thread:?}");
-        let heartbeat_bus = vertx.event_bus()?;
-        let mut timer = vertx.periodic(Duration::ZERO, Duration::from_millis(10))?;
-        vertx.spawn_local(async move {
+        let bus = current::event_bus()?;
+        let mut inbox = bus.consumer::<String>("ping")?;
+        let mut timer = current::periodic(Duration::ZERO, Duration::from_millis(10))?;
+        current::spawn_local(async move {
             for tick in 1..=3u32 {
                 timer.tick().await?;
-                HEARTBEAT.publish(&heartbeat_bus, tick)?;
+                HEARTBEAT.publish(&bus, tick)?;
             }
             timer.cancel();
             assert!(timer.is_cancelled());
             println!("heartbeat timer cancelled after 3 ticks");
             Ok(())
         })?;
-        let mut inbox = vertx.event_bus()?.consumer::<String>("ping")?;
-        let task_vertx = vertx.clone();
-        vertx.spawn_local(async move {
+        current::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 assert_eq!(std::thread::current().id(), thread);
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
@@ -49,7 +48,7 @@ impl Verticle for Pinger {
                     continue;
                 }
                 if env.body() == "slow" {
-                    task_vertx.timer(Duration::from_millis(40))?.await?;
+                    current::sleep(Duration::from_millis(40)).await?;
                     // 请求方已超时，迟到回复是可预期的 ReplyClosed。
                     assert!(matches!(
                         env.reply("late".to_owned()),
@@ -68,10 +67,10 @@ impl Verticle for Pinger {
         })?;
         Ok(())
     }
-    async fn stop(&mut self, vertx: VertxHandle) -> Result<()> {
+    async fn stop(&mut self) -> Result<()> {
         println!(
             "stop {} on {:?}, count={}",
-            vertx.current_execution().expect("managed stop").context_id,
+            ExecutionInfo::current().expect("managed stop").context_id,
             std::thread::current().id(),
             self.count.get()
         );

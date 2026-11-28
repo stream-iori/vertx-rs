@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError, current};
 
 #[rstest]
 #[tokio::test]
 async fn worker_verticle_processes_messages(vx: Vertx) {
     vx.deploy_worker(|| {
-        worker(|ctx| async move {
-            let mut inbox = ctx.event_bus()?.consumer::<u64>("worker")?;
-            ctx.spawn(async move {
+        worker(|| async move {
+            let mut inbox = current::event_bus()?.consumer::<u64>("worker")?;
+            current::spawn(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert!(matches!(
                         ExecutionInfo::current().map(|info| info.thread),
@@ -53,12 +53,12 @@ async fn worker_context_serializes_all_ordinary_executions() {
     let (tx, rx) = oneshot::channel();
     let (a, m) = (active.clone(), maximum.clone());
     vx.deploy_worker(move || {
-        worker(move |ctx| async move {
-            let id = ctx.current_execution().unwrap().deployment_id;
+        worker(move || async move {
+            let id = ExecutionInfo::current().unwrap().deployment_id;
             let mut handles = Vec::new();
             for _ in 0..32 {
                 let (a, m) = (a.clone(), m.clone());
-                handles.push(ctx.spawn(async move {
+                handles.push(current::spawn(async move {
                     for _ in 0..5 {
                         let n = a.fetch_add(1, Ordering::SeqCst) + 1;
                         m.fetch_max(n, Ordering::SeqCst);
@@ -70,7 +70,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
                     Ok(())
                 })?);
             }
-            ctx.spawn(async move {
+            current::spawn(async move {
                 for handle in handles {
                     handle.await?;
                 }
@@ -104,7 +104,7 @@ async fn worker_contexts_can_execute_in_parallel() {
         let b = barrier.clone();
         jobs.push(tokio::spawn(async move {
             v.deploy_worker(move || {
-                worker(move |_| async move {
+                worker(move || async move {
                     b.wait();
                     Ok(())
                 })
@@ -142,7 +142,6 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
         })
         .unwrap();
     let thread = started.await.unwrap();
-    let c = vx.handle();
     let second = ctx
         .spawn(async move {
             assert_eq!(std::thread::current().id(), thread);
@@ -150,17 +149,16 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
                 tokio::runtime::Handle::current().runtime_flavor(),
                 tokio::runtime::RuntimeFlavor::CurrentThread
             );
-            let result = c
-                .execute_blocking(move || {
-                    assert_eq!(std::thread::current().id(), thread);
-                    assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
-                        Some(ExecutorThread::Worker)
-                    ));
-                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                    Ok(42)
-                })
-                .await?;
+            let result = current::execute_blocking(move || {
+                assert_eq!(std::thread::current().id(), thread);
+                assert!(matches!(
+                    ExecutionInfo::current().map(|info| info.thread),
+                    Some(ExecutorThread::Worker)
+                ));
+                assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                Ok(42)
+            })
+            .await?;
             assert_eq!(result, 42);
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             release.send(()).ok();
@@ -192,7 +190,7 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
         let (v, threads, barrier) = (vx.clone(), threads.clone(), barrier.clone());
         deployments.push(tokio::spawn(async move {
             v.deploy_worker(move || {
-                worker(move |_| async move {
+                worker(move || async move {
                     threads.lock().unwrap().insert(std::thread::current().id());
                     barrier.wait();
                     Ok(())
@@ -239,8 +237,8 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
         socket.write_all(&[byte[0] + 1]).await.unwrap();
     });
     vx.deploy_worker(move || {
-        worker(move |ctx| async move {
-            let id = ctx.current_execution().unwrap().deployment_id;
+        worker(move || async move {
+            let id = ExecutionInfo::current().unwrap().deployment_id;
             let thread = std::thread::current().id();
             let mut socket = tokio::time::timeout(
                 Duration::from_secs(2),
@@ -253,8 +251,8 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
             let mut byte = [0];
             socket.read_exact(&mut byte).await.unwrap();
             assert_eq!(byte, [42]);
-            ctx.timer(Duration::from_millis(1))?.await?;
-            let mut periodic = ctx.periodic(Duration::ZERO, Duration::from_millis(1))?;
+            current::timer(Duration::from_millis(1))?.await?;
+            let mut periodic = current::periodic(Duration::ZERO, Duration::from_millis(1))?;
             periodic.tick().await?;
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             assert_eq!(std::thread::current().id(), thread);
@@ -281,15 +279,11 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
     let (ctx, _) = capture_worker(&vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let c = vx.handle();
-    let blocker = tokio::spawn(async move {
-        c.execute_blocking(move || {
-            entered.send(()).ok();
-            wait.recv().unwrap();
-            Ok(())
-        })
-        .await
-    });
+    let blocker = tokio::spawn(vx.execute_blocking(move || {
+        entered.send(()).ok();
+        wait.recv().unwrap();
+        Ok(())
+    }));
     started.await.unwrap();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {

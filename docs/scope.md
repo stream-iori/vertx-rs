@@ -5,7 +5,7 @@
 | 能力 | 对齐情况 / Rust 选择 |
 |---|---|
 | EventLoop 线程亲和性 | 对齐；支持 !Send 状态 |
-| 业务入口和 Context | 参考 Vert.x 的自动归属。Vertx 与 VertxHandle 提供业务入口，Context 在库内管理 |
+| 业务入口和 Context | 应用通过 `Vertx` 选择实例，受管代码用 `current` 自动取得归属。Context 在库内管理 |
 | Worker 普通执行串行 | 对齐；允许线程迁移 |
 | start/stop 就绪与关闭 | 异步钩子、父子部署归属、受管任务取消及等待超时 |
 | executeBlocking ordered | 默认有序，与 Worker Future 共用固定 OS 线程池，闭包返回一层 `Result` |
@@ -20,7 +20,7 @@
 | Future/Promise | Rust Future、Result、oneshot；不重复实现 Java 类型 |
 | 任意成功的 Future 组合 | futures::future::select_ok；tokio::select! 等待先完成，不能等同 Future.any |
 | 配置 | factory 接收 Arc<C> 强类型配置；不提供动态 Context KV |
-| 外部调用 | current_execution() 返回 None。可提交实例级任务，或通过 Deployment 显式选定部署 |
+| 外部调用 | `ExecutionInfo::current()` 返回 `None`。可通过 `Vertx` 提交实例级任务，或通过 `Deployment` 显式选定部署 |
 | SharedData | 使用 std/Tokio 共享原语；不提供框架门面 |
 
 本轮不包含 TCP 客户端门面、TCP/WebSocket/FileSystem/DNS 流适配、公开 reserve、字节预算、批量传输、集群 EventBus、EventBus 编解码器注册表、命名 WorkerExecutor、

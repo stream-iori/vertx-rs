@@ -3,8 +3,7 @@
 //! 消费循环逐条接收。应用主动派发任务来并发处理三个请求。
 mod support;
 use vertx_rs::{
-    DeliveryOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError,
-    VertxHandle,
+    DeliveryOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError, current,
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
@@ -17,10 +16,9 @@ fn transform(body: &str) -> String {
 }
 struct Transformer;
 impl Verticle for Transformer {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut inbox = TRANSFORM.consumer(&vertx.event_bus()?)?;
-        let runtime = vertx.clone();
-        vertx.spawn_local(async move {
+    async fn start(&mut self) -> Result<()> {
+        let mut inbox = TRANSFORM.consumer(&current::event_bus()?)?;
+        current::spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let (body, headers, reply) = env.into_parts();
                 // Headers/reply 不会自动转发，应用明确选择需要返回的关联字段。
@@ -28,11 +26,9 @@ impl Verticle for Transformer {
                     .get("correlation-id")
                     .map(str::to_owned)
                     .ok_or_else(|| VertxError::Other("missing correlation-id".into()))?;
-                let task_vertx = runtime.clone();
-                runtime.spawn_local(async move {
-                    let response = task_vertx
-                        .execute_blocking_unordered(move || Ok(transform(&body)))
-                        .await?;
+                current::spawn_local(async move {
+                    let response =
+                        current::execute_blocking_unordered(move || Ok(transform(&body))).await?;
                     reply.reply_with(
                         response,
                         DeliveryOptions::new().header("correlation-id", correlation),

@@ -2,18 +2,53 @@ use super::support::{capture, local, report_on_thread_exit, vx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
+use vertx_rs::{
+    DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, Vertx, VertxError, current,
+};
+
+#[rstest]
+#[tokio::test]
+async fn current_futures_require_an_owner_when_called(vx: Vertx) {
+    assert!(current::deployment().is_none());
+    let Err(error) = current::event_bus() else {
+        panic!("current event bus requires an owner");
+    };
+    assert!(matches!(error, VertxError::NoCurrentExecution));
+    assert_eq!(error.kind(), "no_current_execution");
+    assert!(matches!(
+        current::request_close(),
+        Err(VertxError::NoCurrentExecution)
+    ));
+
+    let startup = current::deploy(|| local(|| async { panic!("unexpected start") }));
+    let blocking = current::execute_blocking(|| -> Result<()> { panic!("unexpected blocking") });
+    let sleep = current::sleep(Duration::ZERO);
+    vx.spawn(async move {
+        assert!(matches!(startup.await, Err(VertxError::NoCurrentExecution)));
+        assert!(matches!(
+            blocking.await,
+            Err(VertxError::NoCurrentExecution)
+        ));
+        assert!(matches!(sleep.await, Err(VertxError::NoCurrentExecution)));
+        Ok(())
+    })
+    .unwrap()
+    .await
+    .unwrap();
+    vx.close().await.unwrap();
+}
 
 #[rstest]
 #[tokio::test]
 async fn blocking_future_uses_the_scope_where_it_was_created(vx: Vertx) {
+    let other = super::support::vx();
     let (deployment, execution) = capture(&vx).await;
+    let (poller, poll_execution) = capture(&other).await;
     let external = vx.execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
-    let handle = vx.handle();
     let (root, from_deployment) = deployment
         .spawn(async move {
             let root = external.await?;
-            let deferred = handle.execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
+            let deferred = current::execute_blocking(|| Ok(ExecutionInfo::current().unwrap()));
             Ok((root, deferred))
         })
         .unwrap()
@@ -22,32 +57,38 @@ async fn blocking_future_uses_the_scope_where_it_was_created(vx: Vertx) {
 
     assert_eq!(root.deployment_id, None);
     assert_eq!(root.thread, ExecutorThread::Worker);
-    let blocking = from_deployment.await.unwrap();
+    let blocking = poller
+        .spawn(async move {
+            let blocking = from_deployment.await?;
+            assert_eq!(ExecutionInfo::current(), Some(poll_execution));
+            Ok(blocking)
+        })
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(blocking.context_id, execution.context_id);
     assert_eq!(blocking.deployment_id, Some(deployment.id()));
     assert_eq!(blocking.threading_model, execution.threading_model);
     assert_eq!(blocking.thread, ExecutorThread::Worker);
     deployment.stop().await.unwrap();
     vx.close().await.unwrap();
+    other.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn calls_to_another_instance_use_the_destination_lifetime() {
     let origin = vx();
     let target = vx();
-    let handle = target.handle();
+    let other = target.clone();
     let (deployment, _) = capture(&origin).await;
+    let origin_id = deployment.id();
     let (timer, info) = deployment
         .spawn(async move {
-            assert!(handle.current_execution().is_none());
-            assert!(handle.current_deployment().is_none());
-            let target = handle.clone();
-            let received = handle
-                .spawn(
-                    async move { Ok(target.current_execution().expect("destination execution")) },
-                )?
+            assert_eq!(current::deployment().unwrap().id(), origin_id);
+            let received = other
+                .spawn(async { Ok(ExecutionInfo::current().expect("destination execution")) })?
                 .await?;
-            Ok((handle.timer(Duration::from_secs(60))?, received))
+            Ok((other.timer(Duration::from_secs(60))?, received))
         })
         .unwrap()
         .await
@@ -74,11 +115,10 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         .unwrap();
     let (deployment, _) = capture(&vx).await;
     let (ready, registered) = oneshot::channel();
-    let handle = vx.handle();
     let task = vx
         .spawn(async move {
-            let consumer = handle.event_bus()?.consumer::<u32>("instance")?;
-            let info = handle.current_execution().unwrap();
+            let consumer = current::event_bus()?.consumer::<u32>("instance")?;
+            let info = ExecutionInfo::current().unwrap();
             ready.send((consumer, info)).ok();
             std::future::pending::<Result<()>>().await
         })
@@ -111,7 +151,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
 }
 
 #[tokio::test]
-async fn retaining_weak_handles_does_not_keep_pending_runtime_tasks_alive() {
+async fn resources_from_current_do_not_keep_the_instance_alive() {
     struct Dropped(Option<oneshot::Sender<()>>);
     impl Drop for Dropped {
         fn drop(&mut self) {
@@ -122,26 +162,29 @@ async fn retaining_weak_handles_does_not_keep_pending_runtime_tasks_alive() {
     let vx = vx();
     let (ready, started) = oneshot::channel();
     let (destroyed, observed) = oneshot::channel();
-    let handle = vx.handle();
-    let captured = handle.clone();
     let task = vx
         .spawn(async move {
             let _guard = Dropped(Some(destroyed));
-            ready.send(()).ok();
-            std::future::pending::<Result<()>>().await?;
-            assert!(captured.current_execution().is_some());
-            Ok(())
+            ready
+                .send((
+                    current::event_bus()?,
+                    current::timer(Duration::from_secs(60))?,
+                ))
+                .ok();
+            std::future::pending::<Result<()>>().await
         })
         .unwrap();
-    started.await.unwrap();
+    let (bus, timer) = started.await.unwrap();
 
-    let retained = vx.deploy(|| local(|_| async { Ok(()) })).await.unwrap();
+    let retained = vx.deploy(|| local(|| async { Ok(()) })).await.unwrap();
+    let pending = vx.deploy(|| local(|| async { Ok(()) }));
     drop(vx);
-    assert!(matches!(handle.event_bus(), Err(VertxError::VertxClosed)));
+    assert!(timer.is_cancelled());
     assert!(matches!(
-        handle.request_close(),
+        bus.consumer::<()>("closed"),
         Err(VertxError::VertxClosed)
     ));
+    assert!(matches!(pending.await, Err(VertxError::VertxClosed)));
     tokio::time::timeout(Duration::from_secs(3), observed)
         .await
         .unwrap()
@@ -161,11 +204,10 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
         .build()
         .unwrap();
     let (report, exited) = oneshot::channel();
-    let handle = vx.handle();
     let mut consumer = vx
         .spawn(async move {
             report_on_thread_exit(report);
-            handle.event_bus()?.consumer::<()>("retained")
+            current::event_bus()?.consumer::<()>("retained")
         })
         .unwrap()
         .await

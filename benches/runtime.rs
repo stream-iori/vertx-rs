@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxHandle};
+use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx};
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;
@@ -13,7 +13,7 @@ const SNAPSHOTS: u32 = 128;
 struct Idle;
 
 impl Verticle for Idle {
-    async fn start(&mut self, _: VertxHandle) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         Ok(())
     }
 }

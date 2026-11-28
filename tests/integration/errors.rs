@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError, VertxHandle};
+use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError, current};
 
 struct OnDrop<F: FnOnce()>(Option<F>);
 
@@ -51,12 +51,11 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[c
         })
         .unwrap();
 
-    let handle = vx.handle();
     let task = deployment
         .spawn(async move {
-            let business: Result<()> = handle.execute_blocking_unordered(|| Err(VertxError::Other("blocking rejected input".into()))).await;
+            let business: Result<()> = current::execute_blocking_unordered(|| Err(VertxError::Other("blocking rejected input".into()))).await;
             assert!(matches!(business, Err(VertxError::Other(message)) if message == "blocking rejected input"));
-            let result: Result<()> = handle.execute_blocking(|| panic!("blocking failed")).await;
+            let result: Result<()> = current::execute_blocking(|| panic!("blocking failed")).await;
             assert!(
                 matches!(result, Err(VertxError::Panic(message)) if message == "blocking failed")
             );
@@ -81,8 +80,8 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consume
     let (ready, registered) = oneshot::channel();
     let deployment = vx
         .deploy(move || {
-            local(move |vertx| async move {
-                let consumer = vertx.event_bus()?.consumer::<()>("retained-hook-owner")?;
+            local(move || async move {
+                let consumer = current::event_bus()?.consumer::<()>("retained-hook-owner")?;
                 ready.send(consumer).ok().unwrap();
                 Ok(())
             })
@@ -177,9 +176,9 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
     })
     .unwrap();
     vx.deploy(|| {
-        local(|ctx| async move {
-            let mut inbox = ctx.event_bus()?.consumer::<()>("error")?;
-            ctx.spawn_local(async move {
+        local(|| async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("error")?;
+            current::spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
                         .processing()
@@ -218,8 +217,8 @@ async fn message_error_and_panic_preserve_context_and_subscription(
         .ok();
     })
     .unwrap();
-    let start = move |ctx: VertxHandle| {
-        let mut inbox = ctx.event_bus()?.consumer::<bool>("panic")?;
+    let start = move || {
+        let mut inbox = current::event_bus()?.consumer::<bool>("panic")?;
         let consume = async move {
             while let Some(env) = inbox.recv().await? {
                 env.processing()
@@ -235,18 +234,18 @@ async fn message_error_and_panic_preserve_context_and_subscription(
             Ok(())
         };
         if worker_context {
-            ctx.spawn(consume)?;
+            current::spawn(consume)?;
         } else {
-            ctx.spawn_local(consume)?;
+            current::spawn_local(consume)?;
         }
         Ok(())
     };
     let id = if worker_context {
-        vx.deploy_worker(move || worker(move |ctx| std::future::ready(start(ctx))))
+        vx.deploy_worker(move || worker(move || std::future::ready(start())))
             .await
             .unwrap()
     } else {
-        vx.deploy(move || local(move |ctx| std::future::ready(start(ctx))))
+        vx.deploy(move || local(move || std::future::ready(start())))
             .await
             .unwrap()
     };
@@ -303,20 +302,20 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
     })
     .unwrap();
     vx.deploy(move || {
-        local(move |vertx| async move {
-            let deployment = vertx.current_deployment().unwrap();
+        local(move || async move {
+            let deployment = current::deployment().unwrap();
             let deployment_reports = reports.clone();
             deployment.set_exception_handler(move |error| {
                 deployment_reports
                     .send(("deployment", error.clone()))
                     .unwrap();
             })?;
-            let mut inbox = ADDRESS.consumer(&vertx.event_bus()?)?;
+            let mut inbox = ADDRESS.consumer(&current::event_bus()?)?;
             inbox.set_exception_handler(move |error| {
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
             });
-            vertx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(request) = inbox.recv().await? {
                     let command = *request.body();
                     let processing = request.processing();
@@ -458,9 +457,9 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
     .unwrap();
     let (tx, rx) = oneshot::channel();
     vx.deploy(move || {
-        local(move |ctx| async move {
+        local(move || async move {
             let tx = Mutex::new(Some(tx));
-            let deployment = ctx.current_deployment().unwrap();
+            let deployment = current::deployment().unwrap();
             let own = deployment.clone();
             deployment.set_exception_handler(move |_| {
                 own.clear_exception_handler().unwrap();
@@ -468,8 +467,8 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
                     tx.send(()).ok();
                 }
             })?;
-            let mut inbox = ctx.event_bus()?.consumer::<()>("fail")?;
-            ctx.spawn_local(async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("fail")?;
+            current::spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
                         .processing()
@@ -502,10 +501,10 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(vx: Vertx) {
         }
     }
     impl Verticle for Broken {
-        async fn start(&mut self, _: VertxHandle) -> Result<()> {
+        async fn start(&mut self) -> Result<()> {
             Err(VertxError::StartFailed("start failure".into()))
         }
-        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+        async fn stop(&mut self) -> Result<()> {
             Err(VertxError::Other("stop failure".into()))
         }
     }

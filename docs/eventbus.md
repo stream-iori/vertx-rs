@@ -73,16 +73,16 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 循环每次等上一条处理完成才读取下一条，可以直接使用任务里的 `mut` 局部变量。
 
 ```rust
-use vertx_rs::{RequestAddress, Result, Verticle, VertxHandle};
+use vertx_rs::{RequestAddress, Result, Verticle, current};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 struct Service;
 impl Verticle for Service {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut inbox = DOUBLE.consumer(&vertx.event_bus()?)?;
+    async fn start(&mut self) -> Result<()> {
+        let mut inbox = DOUBLE.consumer(&current::event_bus()?)?;
         inbox.set_exception_handler(|error| eprintln!("{error}"));
-        vertx.spawn_local(async move {
+        current::spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 request.processing().run(async move {
                     let Some(value) = request.body().checked_mul(2) else {
@@ -98,7 +98,7 @@ impl Verticle for Service {
 }
 ```
 
-- 普通 Verticle 用 `spawn_local`，可持有 `Rc` 和其他 `!Send` 状态。Worker Verticle 用 `spawn`，由编译器检查 Future 和结果可跨线程移动。
+- 普通 Verticle 用 `current::spawn_local`，可持有 `Rc` 和其他 `!Send` 状态。Worker Verticle 用 `current::spawn`，由编译器检查 Future 和结果可跨线程移动。
 - `processing()` 可在移走完整消息前取得。它的 `run()` 在本实例的受管执行中恢复消息追踪，把本条的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的回调，随后返回 `Ok(())`。
 - 订阅回调在取出消息时确定。设置、清除只影响之后取出的消息。部署和实例回调在报告时查找。`run()` 会返回作用域准入、执行位置错误及正常取消。
 - 可直接在循环里处理消息。此时 `?` 会退出循环，普通任务边界报告失败，订阅随任务释放。需要让循环继续时，可在循环里处理结果，或使用 `processing().run(...)`。

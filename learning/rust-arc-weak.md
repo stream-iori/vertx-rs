@@ -14,15 +14,15 @@
 
 ```text
 Vertx ────────── Arc ──→ VertxInner
-VertxHandle ──── Weak ─→ VertxInner
 Context ── Arc ─→ ContextData ── Weak ─→ VertxInner
+Deployment ─────────── Weak ──→ ContextData
 ```
 
 - `VertxInner` 和 `ContextData` 通过 `Arc` 共用执行器、实例服务和关闭状态。
 - 创建 `ContextData` 时，用 `Arc::downgrade()` 保存对 `VertxInner` 的弱引用。
-- Verticle 接收的 `VertxHandle` 用弱引用访问实例。需要实例资源时才临时调用 `upgrade()`。应用可以把句柄克隆进任务，实例的强引用仍由 `Vertx` 持有。
+- Verticle 用 `current` 访问当前受管执行。需要实例服务时，框架临时升级 `ContextData` 的弱引用。实例的所有者由应用持有。
 
-[内部 Context](../src/context.rs) · [VertxHandle](../src/vertx/handle.rs) · [构建实例](../src/vertx/builder.rs)
+[内部 Context](../src/context.rs) · [受管调用入口](../src/vertx/current.rs) · [构建实例](../src/vertx/builder.rs)
 
 ## Clone 的复制深度
 
@@ -34,6 +34,7 @@ Rust 的 `Clone` 没有统一的深浅规则。类型自己决定怎样克隆。
 | `String` | 复制字符串内容，新旧字符串可以各自修改 |
 | 同样派生了 `Clone` 的内层结构体 | 继续逐字段调用内层字段的 `clone()` |
 | `Arc<T>` | 新建一个共享句柄，强引用计数加一，两个句柄指向同一个 `T` |
+| `Weak<T>` | 新建一个弱句柄，弱引用计数加一，强引用计数保持不变 |
 | `Vec<Arc<T>>` | 新建一个向量，各元素克隆 `Arc` 句柄，底层的 `T` 仍共享 |
 
 例如内部的 `Context::for_stop()` 先克隆一个 `Context`，再把副本的 `stopping` 设为 true。两个值各有一份 `stopping: bool`，通过各自的 `Arc` 共享同一份 `ContextData`。
@@ -46,7 +47,7 @@ stop_ctx.data      ──┘
 
 `ContextData`、`ExceptionSlot` 和 `RwLock` 都无需实现 `Clone`，因为 `Arc<T>` 的 `Clone` 实现无需克隆 `T`。通过其中一个 `Context` 设置异常回调，另一个也会读到同一个槽位。可以把这次 `Context::clone()` 称为浅克隆，判断依据是 `data` 字段的具体类型。
 
-`ping_pong` 的心跳任务直接移动 timer 和 EventBus 句柄。业务代码需要在任务内继续调用框架时，可以克隆 `VertxHandle`，这会克隆弱引用。
+`ping_pong` 的心跳任务直接移入定时器和 EventBus。消费任务在处理慢请求时调用 `current::sleep(...).await?`，框架从这次执行取得定时器的归属，因此任务无需额外持有 `Vertx`。
 
 [心跳任务](../examples/ping_pong.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
 

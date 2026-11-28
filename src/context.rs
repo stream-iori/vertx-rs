@@ -13,7 +13,7 @@ use crate::diagnostics::Diagnostics;
 use crate::eventloop::EventLoopId;
 use crate::scope::WorkScope;
 use crate::tcp::TcpListeners;
-use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxHandle, VertxInner};
+use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
 use crate::{Deployment, DeploymentId, EventBus, Result, VertxError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -135,8 +135,8 @@ impl Context {
     pub(crate) fn instance_admission_closed(&self) -> bool {
         self.scope().instance_admission_closed()
     }
-    pub(crate) fn belongs_to(&self, vertx: &Weak<VertxInner>) -> bool {
-        Weak::ptr_eq(&self.data.vertx, vertx)
+    pub(crate) fn belongs_to(&self, vertx: &Arc<VertxInner>) -> bool {
+        std::ptr::eq(self.data.vertx.as_ptr(), Arc::as_ptr(vertx))
     }
     pub(crate) fn for_stop(&self) -> Self {
         let mut c = self.clone();
@@ -158,8 +158,8 @@ impl Context {
             .as_ref()
             .is_some_and(|scope| scope.is_in_tree(root))
     }
-    pub(crate) fn vertx_handle(&self) -> VertxHandle {
-        VertxHandle::new(self.data.vertx.clone())
+    pub(crate) fn weak_instance(&self) -> &Weak<VertxInner> {
+        &self.data.vertx
     }
     pub(crate) fn instance(&self) -> Option<Arc<VertxInner>> {
         self.data.vertx.upgrade()

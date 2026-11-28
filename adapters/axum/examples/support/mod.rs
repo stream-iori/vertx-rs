@@ -5,10 +5,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    ExecutionInfo, Result, TcpServer, TcpServerOptions, Verticle, Vertx, VertxError, VertxHandle,
-};
-use vertx_rs_axum::{serve_axum, serve_axum_with_options};
+use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Verticle, Vertx, VertxError};
+use vertx_rs_axum::current::{serve_axum, serve_axum_with_options};
 
 struct Http {
     addr: SocketAddr,
@@ -17,17 +15,17 @@ struct Http {
     ready: Option<oneshot::Sender<(TcpServer, ExecutionInfo)>>,
 }
 impl Verticle for Http {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         let server = match self.options.take() {
             Some(options) => {
-                serve_axum_with_options(&vertx, self.addr, self.router.clone(), options).await?
+                serve_axum_with_options(self.addr, self.router.clone(), options).await?
             }
-            None => serve_axum(&vertx, self.addr, self.router.clone()).await?,
+            None => serve_axum(self.addr, self.router.clone()).await?,
         };
         self.ready
             .take()
             .unwrap()
-            .send((server, vertx.current_execution().expect("managed start")))
+            .send((server, ExecutionInfo::current().expect("managed start")))
             .map_err(|_| VertxError::ReplyClosed)
     }
 }

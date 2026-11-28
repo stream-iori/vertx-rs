@@ -37,7 +37,8 @@ impl Context {
         T: Send + 'static,
     {
         if let Some(id) = self.event_loop_id()
-            && !(self.data.executors.event_loops.check_thread(id) && Self::current().is_some())
+            && !(self.data.executors.event_loops.check_thread(id)
+                && Self::with_current(|current| current.is_some()))
         {
             return self.spawn_pinned(move || future);
         }

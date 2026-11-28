@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, RequestAddress,
-    RequestOptions, Vertx, VertxError, VertxHandle,
+    RequestOptions, Vertx, VertxError, current,
 };
 
 #[rstest]
@@ -88,10 +88,10 @@ async fn typed_publish_preserves_headers_and_skips_the_full_subscriber(vx: Vertx
 async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     echo(&vx, "upstream").await;
     vx.deploy(|| {
-        local(|ctx| async move {
-            let bus = ctx.event_bus().unwrap();
+        local(|| async move {
+            let bus = current::event_bus().unwrap();
             let mut inbox = bus.consumer::<String>("caller")?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     let response: String = bus.request("upstream", env.body().clone()).await?;
                     env.reply(response)?;
@@ -119,13 +119,13 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
 async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
     struct LateConsumer;
     impl vertx_rs::Verticle for LateConsumer {
-        async fn start(&mut self, _: VertxHandle) -> vertx_rs::Result<()> {
+        async fn start(&mut self) -> vertx_rs::Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, vertx: VertxHandle) -> vertx_rs::Result<()> {
-            let deployment = vertx.current_deployment().unwrap();
+        async fn stop(&mut self) -> vertx_rs::Result<()> {
+            let deployment = current::deployment().unwrap();
             assert!(matches!(
-                vertx.event_bus()?.consumer::<()>("late"),
+                current::event_bus()?.consumer::<()>("late"),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
             Ok(())
@@ -177,7 +177,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
     let (registered, ready) = oneshot::channel();
     let id = vx
         .deploy(move || {
-            local(move |_| async move {
+            local(move || async move {
                 let bound = own_bus.consumer::<u32>("owned")?;
                 let unbound = other_bus.consumer::<u32>("foreign")?;
                 registered.send((bound, unbound)).ok();
@@ -292,10 +292,10 @@ async fn consumer_handler_unregisters_on_undeploy(vx: Vertx) {
 #[tokio::test]
 async fn message_passing_between_consumer_tasks(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
-            let bus = ctx.event_bus()?;
+        local(|| async move {
+            let bus = current::event_bus()?;
             let mut double = bus.consumer::<u32>("double")?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = double.recv().await? {
                     let n = *env.body() * 2;
                     env.reply(n)?;
@@ -303,7 +303,7 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
                 Ok(())
             })?;
             let mut forward = bus.consumer::<u32>("forward")?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = forward.recv().await? {
                     let n: u32 = bus.request("double", *env.body()).await?;
                     env.reply(n)?;
@@ -330,9 +330,9 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
 #[tokio::test]
 async fn delivery_options_headers_round_trip(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
-            let mut inbox = ctx.event_bus()?.consumer::<()>("headers")?;
-            ctx.spawn_local(async move {
+        local(|| async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("headers")?;
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(
                         env.headers().get_all("tag").collect::<Vec<_>>(),
@@ -392,9 +392,9 @@ async fn request_timeout_includes_waiting_for_full_queue(vx: Vertx) {
 #[tokio::test]
 async fn recipient_failure_and_late_reply_are_explicit(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
-            let mut inbox = ctx.event_bus()?.consumer::<()>("business")?;
-            ctx.spawn_local(async move {
+        local(|| async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("business")?;
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.fail(409, "conflict")?;
                 }
@@ -496,14 +496,14 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
     let seen = Arc::new(AtomicUsize::new(0));
     let observed = seen.clone();
     vx.deploy(move || {
-        local(move |ctx| async move {
+        local(move || async move {
             let mut first = Some((entered, wait));
             let mut done = Some(done);
             let mut history = Vec::<Rc<u8>>::new();
-            let context_id = ctx.current_execution().unwrap().context_id;
+            let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
-            let mut inbox = ctx.event_bus()?.consumer::<u8>("serial-future")?;
-            ctx.spawn_local(async move {
+            let mut inbox = current::event_bus()?.consumer::<u8>("serial-future")?;
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                     assert_eq!(std::thread::current().id(), thread);

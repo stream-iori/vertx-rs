@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError, VertxHandle};
+use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError, current};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -154,12 +154,11 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     let handle = match submission {
         TaskSubmission::Local | TaskSubmission::SameEventLoop => {
             let (send, recv) = oneshot::channel();
-            let target = vx.handle();
             deployment
                 .spawn(async move {
                     let handle = match submission {
-                        TaskSubmission::Local => target.spawn_local(task),
-                        _ => target.spawn(task),
+                        TaskSubmission::Local => current::spawn_local(task),
+                        _ => current::spawn(task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
                     Ok(())
@@ -240,10 +239,9 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let (ctx, _) = capture(&vx).await;
         let (entered, ready) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
-        let c = vx.handle();
         let first = ctx
             .spawn(async move {
-                c.execute_blocking(move || {
+                current::execute_blocking(move || {
                     entered.send(()).ok();
                     gate.recv().unwrap();
                     Ok(())
@@ -252,21 +250,19 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
             })
             .unwrap();
         ready.await.unwrap();
-        let c = vx.handle();
         let (submitted, observed) = oneshot::channel();
         let second = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                c.execute_blocking(|| Ok(())).await
+                current::execute_blocking(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
-        let c = vx.handle();
         let (submitted, observed) = oneshot::channel();
         let third = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                c.execute_blocking_unordered(|| Ok(())).await
+                current::execute_blocking_unordered(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -314,10 +310,10 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for StopGate {
-        async fn start(&mut self, _: VertxHandle) -> Result<()> {
+        async fn start(&mut self) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+        async fn stop(&mut self) -> Result<()> {
             self.entered.take().unwrap().send(()).ok();
             self.release
                 .take()
@@ -357,10 +353,9 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vx:
     let (ctx, _) = capture(&vx).await;
     let (send, ready) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let c = vx.handle();
     let task = ctx
         .spawn(async move {
-            c.execute_blocking(move || {
+            current::execute_blocking(move || {
                 send.send(()).ok();
                 wait.recv().unwrap();
                 Ok(())

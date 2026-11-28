@@ -1,5 +1,6 @@
 //! Pull-based transfers executed by the caller's Future. No tasks or threads
-//! are created here; use VertxHandle::spawn_local or VertxHandle::spawn to manage the transfer.
+//! are created here. Use [`crate::current::spawn_local`] or [`crate::current::spawn`]
+//! to manage a transfer within the current execution.
 use crate::{Result, VertxError};
 use futures::{Sink, Stream};
 use std::future::poll_fn;

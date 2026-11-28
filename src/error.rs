@@ -38,6 +38,9 @@ pub enum VertxError {
     /// The instance is draining selected services and rejects new deployments and listeners.
     #[error("Vertx is draining TCP services")]
     VertxDraining,
+    /// The operation requires a managed Vertx execution.
+    #[error("operation requires a managed Vertx execution")]
+    NoCurrentExecution,
     /// The operation requires a different logical Context or physical thread.
     #[error("operation requires the owning Context and execution thread")]
     ContextMismatch,
@@ -155,6 +158,7 @@ impl VertxError {
             Self::DeploymentTerminated(_) => "deployment_terminated",
             Self::VertxClosed => "vertx_closed",
             Self::VertxDraining => "vertx_draining",
+            Self::NoCurrentExecution => "no_current_execution",
             Self::ContextMismatch => "context_mismatch",
             Self::WouldDeadlock => "would_deadlock",
             Self::ShutdownTimeout(_) => "shutdown_timeout",

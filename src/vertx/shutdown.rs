@@ -1,4 +1,5 @@
 use super::{Vertx, VertxInner};
+use crate::context::Context;
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
@@ -61,7 +62,9 @@ impl Vertx {
 
     fn check_close_waiter(&self) -> Result<()> {
         if self.inner.executors.event_loops.owns_current_thread()
-            || self.handle().current_context().is_some()
+            || Context::with_current(|current| {
+                current.is_some_and(|ctx| ctx.belongs_to(&self.inner))
+            })
         {
             return Err(VertxError::WouldDeadlock);
         }

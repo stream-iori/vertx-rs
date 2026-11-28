@@ -28,6 +28,6 @@ impl ExecutionInfo {
     /// Returns metadata for the current managed operation, regardless of its
     /// Vertx instance. Returns `None` outside managed execution.
     pub fn current() -> Option<Self> {
-        crate::context::Context::current()?.execution_info()
+        crate::context::Context::with_current(|current| current?.execution_info())
     }
 }

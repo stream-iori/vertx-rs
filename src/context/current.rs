@@ -26,8 +26,14 @@ pub(crate) fn thread_identity() -> Option<ThreadIdentity> {
 }
 
 impl Context {
+    // Inspect or copy framework state under the TLS borrow. Run work that can
+    // enter a Context or invoke user code after this borrow has been released.
+    pub(crate) fn with_current<T>(inspect: impl FnOnce(Option<&Self>) -> T) -> T {
+        CURRENT.with(|current| inspect(current.borrow().as_ref()))
+    }
+
     pub(crate) fn current() -> Option<Self> {
-        CURRENT.with(|c| c.borrow().clone())
+        Self::with_current(|current| current.cloned())
     }
     pub(crate) fn execution_info(&self) -> Option<ExecutionInfo> {
         let thread = match thread_identity()? {
@@ -54,7 +60,9 @@ impl Context {
     }
     pub(crate) fn ensure_current_event_loop_context(&self) -> Result<()> {
         self.ensure_accepting_work()?;
-        if self.is_on_event_loop() && Self::current().is_some_and(|current| self.same(&current)) {
+        if self.is_on_event_loop()
+            && Self::with_current(|current| current.is_some_and(|current| self.same(current)))
+        {
             return Ok(());
         }
         Err(VertxError::ContextMismatch)

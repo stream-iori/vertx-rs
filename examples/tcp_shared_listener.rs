@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopId, ExecutionInfo, Result, TaskHandle, Verticle, Vertx, VertxError, VertxHandle,
+    EventLoopId, ExecutionInfo, Result, TaskHandle, Verticle, Vertx, VertxError, current,
 };
 
 struct Echo {
@@ -18,12 +18,12 @@ struct Echo {
     served: Option<oneshot::Sender<EventLoopId>>,
 }
 impl Verticle for Echo {
-    async fn start(&mut self, vertx: VertxHandle) -> Result<()> {
-        let mut incoming = vertx.listen_tcp(self.addr).await?;
+    async fn start(&mut self) -> Result<()> {
+        let mut incoming = current::listen_tcp(self.addr).await?;
         let addr = incoming.local_addr();
         let served = self.served.take().expect("start called once");
         // start 完成监听注册，后续接收和读写由部署的受管任务负责。
-        let task = vertx.spawn_local(async move {
+        let task = current::spawn_local(async move {
             let (mut socket, peer) = incoming.accept().await?;
             let mut byte = [0];
             socket.read_exact(&mut byte).await.map_err(io_error)?;

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError, VertxHandle,
+    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError, current,
 };
 
 #[rstest]
@@ -21,6 +21,10 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
         let id = execution.context_id;
         tokio::spawn(async move {
             assert!(ExecutionInfo::current().is_none());
+            assert!(matches!(
+                current::spawn_local(async { Ok(()) }),
+                Err(VertxError::NoCurrentExecution)
+            ));
             assert_eq!(std::thread::current().id(), thread);
             target
                 .spawn(async move {
@@ -56,19 +60,18 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
         }
     }
     impl Verticle for Affinity {
-        async fn start(&mut self, ctx: VertxHandle) -> Result<()> {
+        async fn start(&mut self) -> Result<()> {
             self.samples
                 .lock()
                 .unwrap()
                 .push(std::thread::current().id());
-            let vertx = ctx.clone();
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let mut inbox = ctx.event_bus()?.consumer::<()>("affinity")?;
-            ctx.spawn_local(async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("affinity")?;
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     samples.lock().unwrap().push(std::thread::current().id());
                     tokio::task::yield_now().await;
-                    vertx.execute_blocking(|| Ok(42)).await?;
+                    current::execute_blocking(|| Ok(42)).await?;
                     samples.lock().unwrap().push(std::thread::current().id());
                     count.set(count.get() + 1);
                     env.reply(count.get())?;
@@ -77,7 +80,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
             })?;
             Ok(())
         }
-        async fn stop(&mut self, _: VertxHandle) -> Result<()> {
+        async fn stop(&mut self) -> Result<()> {
             tokio::task::yield_now().await;
             self.samples
                 .lock()
@@ -121,10 +124,10 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
 #[tokio::test]
 async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
+        local(|| async move {
             let count = Cell::new(0u64);
-            let mut inbox = ctx.event_bus()?.consumer::<()>("inc")?;
-            ctx.spawn_local(async move {
+            let mut inbox = current::event_bus()?.consumer::<()>("inc")?;
+            current::spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     count.set(count.get() + 1);
                     let n = count.get();
@@ -165,7 +168,7 @@ async fn context_introspection_event_loop_full(vx: Vertx) {
         info.thread,
         ExecutorThread::EventLoop(info.event_loop_id.unwrap())
     );
-    assert!(vx.current_execution().is_none());
+    assert!(ExecutionInfo::current().is_none());
     vx.close().await.unwrap();
 }
 
@@ -173,15 +176,15 @@ async fn context_introspection_event_loop_full(vx: Vertx) {
 #[tokio::test]
 async fn context_introspection_worker_full(vx: Vertx) {
     vx.deploy_worker(|| {
-        worker(|ctx| async move {
-            let current = ctx.current_execution().unwrap();
+        worker(|| async move {
+            let current = ExecutionInfo::current().unwrap();
             assert_eq!(current.threading_model, ThreadingModel::Worker);
             assert!(current.event_loop_id.is_none());
             assert!(matches!(
                 ExecutionInfo::current().map(|info| info.thread),
                 Some(ExecutorThread::Worker)
             ));
-            let id = ctx.current_execution().unwrap().deployment_id;
+            let id = ExecutionInfo::current().unwrap().deployment_id;
             tokio::task::yield_now().await;
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             Ok(())
@@ -237,10 +240,10 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         .unwrap();
     for address in ["a", "b"] {
         vx.deploy(move || {
-            local(move |ctx| async move {
-                let id = ctx.current_deployment().unwrap().id();
-                let mut inbox = ctx.event_bus()?.consumer::<()>(address)?;
-                ctx.spawn_local(async move {
+            local(move || async move {
+                let id = current::deployment().unwrap().id();
+                let mut inbox = current::event_bus()?.consumer::<()>(address)?;
+                current::spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         for _ in 0..100 {
                             tokio::task::yield_now().await;
@@ -269,8 +272,8 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
 #[tokio::test]
 async fn raw_tokio_spawn_has_no_logical_context(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
-            let own = ctx.current_execution().unwrap().deployment_id;
+        local(|| async move {
+            let own = ExecutionInfo::current().unwrap().deployment_id;
             let thread = std::thread::current().id();
             tokio::spawn(async move {
                 assert!(ExecutionInfo::current().is_none());
@@ -303,17 +306,16 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         .unwrap();
     let second = vx
         .deploy(|| {
-            local(move |ctx| async move {
-                let current = ctx.current_execution().unwrap();
+            local(move || async move {
+                let current = ExecutionInfo::current().unwrap();
                 let state = Rc::new(Cell::new(0));
-                let result = ctx
-                    .spawn_local(async move {
-                        tokio::task::yield_now().await;
-                        assert_eq!(ExecutionInfo::current(), Some(current));
-                        state.set(42);
-                        Ok(state)
-                    })?
-                    .await?;
+                let result = current::spawn_local(async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(ExecutionInfo::current(), Some(current));
+                    state.set(42);
+                    Ok(state)
+                })?
+                .await?;
                 assert_eq!(result.get(), 42);
                 Ok(())
             })
@@ -351,22 +353,16 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     ready.await.unwrap();
     first.stop().await.unwrap();
     consumption.await.unwrap();
-    assert!(matches!(
-        vx.spawn_local(async { Ok(()) }),
-        Err(VertxError::ContextMismatch)
-    ));
     vx.close().await.unwrap();
 }
 
 #[tokio::test]
-async fn spawn_local_rejects_another_vertx_instance() {
-    let a = vx();
-    let b = vx();
-    let ctx = a.handle();
-    b.deploy(move || {
-        local(move |_| async move {
+async fn spawn_local_requires_the_event_loop() {
+    let vx = vx();
+    vx.deploy_worker(|| {
+        worker(|| async {
             assert!(matches!(
-                ctx.spawn_local(async { Ok(()) }),
+                current::spawn_local(async { Ok(()) }),
                 Err(VertxError::ContextMismatch)
             ));
             Ok(())
@@ -374,8 +370,7 @@ async fn spawn_local_rejects_another_vertx_instance() {
     })
     .await
     .unwrap();
-    a.close().await.unwrap();
-    b.close().await.unwrap();
+    vx.close().await.unwrap();
 }
 
 #[tokio::test]

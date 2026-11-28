@@ -1,5 +1,5 @@
 use super::lifecycle::{ReadySender, drive_local, drive_worker};
-use super::{Vertx, VertxHandle, VertxInner};
+use super::{Vertx, VertxInner};
 use crate::context::Context;
 use crate::deployment::DeploymentScope;
 use crate::deployment_group::{cleanup_failures, request_stop_all};
@@ -10,12 +10,18 @@ use crate::{
 };
 use std::future::Future;
 use std::mem::DropGuard;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
 impl Vertx {
-    /// Starts a Verticle. See [`VertxHandle::deploy`] for ownership and readiness.
+    /// Constructs a Verticle on an EventLoop and waits for its start.
+    /// The factory is Send. The Verticle and its lifecycle futures may be local.
+    ///
+    /// Calls from this instance's deployments create children. Other calls
+    /// create root deployments. Submission occurs on first poll. Keep a
+    /// `Vertx` owner alive while waiting for startup.
+    /// Dropping the waiter after submission requests cleanup.
     pub fn deploy<F, V>(
         &self,
         factory: F,
@@ -24,10 +30,10 @@ impl Vertx {
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        self.handle().deploy(factory)
+        self.deployment_target().deploy(factory)
     }
 
-    /// Starts a Worker Verticle. See [`VertxHandle::deploy_worker`].
+    /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
     pub fn deploy_worker<F, V>(
         &self,
         factory: F,
@@ -36,10 +42,12 @@ impl Vertx {
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        self.handle().deploy_worker(factory)
+        self.deployment_target().deploy_worker(factory)
     }
 
-    /// Starts a group of Verticles. See [`VertxHandle::deploy_with`].
+    /// Starts a group of Verticles in order with shared typed configuration.
+    /// All members use the parent captured at the call, as in [`Self::deploy`].
+    /// Startup failure waits for rollback and retains cleanup errors.
     pub fn deploy_with<F, V, C>(
         &self,
         factory: F,
@@ -50,10 +58,10 @@ impl Vertx {
         V: Verticle,
         C: Send + Sync + 'static,
     {
-        self.handle().deploy_with(factory, options)
+        self.deployment_target().deploy_with(factory, options)
     }
 
-    /// Starts a group of Worker Verticles. See [`VertxHandle::deploy_worker_with`].
+    /// Worker version of [`Self::deploy_with`]. Each member has its own execution.
     pub fn deploy_worker_with<F, V, C>(
         &self,
         factory: F,
@@ -64,107 +72,96 @@ impl Vertx {
         V: WorkerVerticle,
         C: Send + Sync + 'static,
     {
-        self.handle().deploy_worker_with(factory, options)
+        self.deployment_target()
+            .deploy_worker_with(factory, options)
+    }
+
+    fn deployment_target(&self) -> DeploymentTarget {
+        let parent = Context::with_current(|current| {
+            current
+                .filter(|ctx| ctx.belongs_to(&self.inner))
+                .and_then(Context::deployment_id)
+        });
+        DeploymentTarget {
+            instance: Arc::downgrade(&self.inner),
+            parent,
+        }
     }
 }
 
-impl VertxHandle {
-    /// Constructs a Verticle on its assigned EventLoop and awaits its start.
-    /// The factory is Send. The constructed Verticle and its futures can be non-Send.
-    ///
-    /// A call from a deployment of this instance captures that deployment as parent.
-    /// Other calls create a root deployment. Submission occurs on first poll.
-    /// Keep a `Vertx` owner alive while waiting for startup.
-    /// Stopping a parent cancels and cleans up its children before its stop callback.
-    /// Dropping the waiter after submission requests cleanup of the new deployment.
-    pub fn deploy<F, V>(
-        &self,
-        factory: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+pub(super) struct DeploymentTarget {
+    instance: Weak<VertxInner>,
+    parent: Option<DeploymentId>,
+}
+
+impl DeploymentTarget {
+    pub(super) fn from_context(ctx: &Context) -> Self {
+        Self {
+            instance: ctx.weak_instance().clone(),
+            parent: ctx.deployment_id(),
+        }
+    }
+
+    fn instance(&self) -> Result<Arc<VertxInner>> {
+        self.instance.upgrade().ok_or(VertxError::VertxClosed)
+    }
+
+    pub(super) async fn deploy<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        let parent_id = self.current_context().and_then(|ctx| ctx.deployment_id());
-        let vertx = self.clone();
-        async move {
-            let pending = vertx.instance()?.submit_local(parent_id, factory)?;
-            pending.wait_ready().await
-        }
+        let pending = self.instance()?.submit_local(self.parent, factory)?;
+        pending.wait_ready().await
     }
 
-    /// Constructs a Worker Verticle and awaits its start. The same Context's
-    /// polls are serialized and may run on different Worker threads.
-    /// Ownership and cancellation follow [`Self::deploy`].
-    pub fn deploy_worker<F, V>(
-        &self,
-        factory: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+    pub(super) async fn deploy_worker<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        let parent_id = self.current_context().and_then(|ctx| ctx.deployment_id());
-        let vertx = self.clone();
-        async move {
-            let pending = vertx.instance()?.submit_worker(parent_id, factory)?;
-            pending.wait_ready().await
-        }
+        let pending = self.instance()?.submit_worker(self.parent, factory)?;
+        pending.wait_ready().await
     }
 
-    /// Starts instances sequentially with shared typed configuration.
-    /// All instances use the parent captured at the call, as in [`Self::deploy`].
-    /// On failure, the operation waits for rollback and retains cleanup errors.
-    /// Dropping the waiter requests rollback in the background.
-    pub fn deploy_with<F, V, C>(
-        &self,
+    pub(super) async fn deploy_with<F, V, C>(
+        self,
         factory: F,
         options: DeploymentOptions<C>,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V, C>
+    ) -> Result<DeploymentGroup>
     where
         F: Fn(Arc<C>) -> V + Send + Sync + 'static,
         V: Verticle,
         C: Send + Sync + 'static,
     {
-        let parent_id = self.current_context().and_then(|ctx| ctx.deployment_id());
-        let vertx = self.clone();
-        async move {
-            let grace = vertx.instance()?.lifetime.shutdown_grace;
-            let factory = Arc::new(factory);
-            deploy_group(options, grace, |config| {
-                let factory = factory.clone();
-                vertx
-                    .instance()?
-                    .submit_local(parent_id, move || factory(config))
-            })
-            .await
-        }
+        let grace = self.instance()?.lifetime.shutdown_grace;
+        let factory = Arc::new(factory);
+        deploy_group(options, grace, |config| {
+            let factory = factory.clone();
+            self.instance()?
+                .submit_local(self.parent, move || factory(config))
+        })
+        .await
     }
 
-    /// Worker version of [`Self::deploy_with`]. Each member has its own Worker Context.
-    pub fn deploy_worker_with<F, V, C>(
-        &self,
+    pub(super) async fn deploy_worker_with<F, V, C>(
+        self,
         factory: F,
         options: DeploymentOptions<C>,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V, C>
+    ) -> Result<DeploymentGroup>
     where
         F: Fn(Arc<C>) -> V + Send + Sync + 'static,
         V: WorkerVerticle,
         C: Send + Sync + 'static,
     {
-        let parent_id = self.current_context().and_then(|ctx| ctx.deployment_id());
-        let vertx = self.clone();
-        async move {
-            let grace = vertx.instance()?.lifetime.shutdown_grace;
-            let factory = Arc::new(factory);
-            deploy_group(options, grace, |config| {
-                let factory = factory.clone();
-                vertx
-                    .instance()?
-                    .submit_worker(parent_id, move || factory(config))
-            })
-            .await
-        }
+        let grace = self.instance()?.lifetime.shutdown_grace;
+        let factory = Arc::new(factory);
+        deploy_group(options, grace, |config| {
+            let factory = factory.clone();
+            self.instance()?
+                .submit_worker(self.parent, move || factory(config))
+        })
+        .await
     }
 }
 
@@ -313,7 +310,7 @@ async fn deploy_group<C>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Result, Verticle, Vertx, VertxError, VertxHandle};
+    use crate::{Result, Verticle, Vertx, VertxError};
     use tokio::sync::oneshot;
 
     #[tokio::test]
@@ -356,7 +353,7 @@ mod tests {
     async fn parent_stop_covers_child_registered_before_executor_submission() {
         struct Parent;
         impl Verticle for Parent {
-            async fn start(&mut self, _: VertxHandle) -> Result<()> {
+            async fn start(&mut self) -> Result<()> {
                 Ok(())
             }
         }

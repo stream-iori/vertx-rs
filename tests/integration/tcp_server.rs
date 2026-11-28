@@ -1,4 +1,4 @@
-use super::support::local;
+use super::support::{capture, local};
 use std::future::pending;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Deployment, ExecutionInfo, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError,
+    VertxError, current,
 };
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -48,8 +48,8 @@ where
     let (tx, rx) = oneshot::channel();
     let id = vx
         .deploy(move || {
-            local(move |ctx| async move {
-                let server = ctx.serve_tcp_local(addr, opts, factory()).await?;
+            local(move || async move {
+                let server = current::serve_tcp_local(addr, opts, factory()).await?;
                 tx.send(server).map_err(|_| VertxError::ReplyClosed)
             })
         })
@@ -95,8 +95,10 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     .await
     .unwrap();
 
-    vx.handle()
-        .request_shutdown(&[first.clone(), first.clone()], GRACE)
+    let services = [first.clone(), first.clone()];
+    vx.spawn(async move { current::request_shutdown(&services, GRACE) })
+        .unwrap()
+        .await
         .unwrap();
     assert_eq!(vx.diagnostics().close_stage, "draining");
     assert!(!vx.is_admission_closed());
@@ -113,7 +115,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     assert!(futures::poll!(&mut closing).is_pending());
 
     assert!(matches!(
-        vx.deploy(|| local(|_| async { Ok(()) })).await,
+        vx.deploy(|| local(|| async { Ok(()) })).await,
         Err(VertxError::VertxDraining)
     ));
     let opts = TcpServerOptions::default();
@@ -121,10 +123,9 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
         Err(VertxError::VertxDraining)
     ));
-    let handle = vx.handle();
     vx.spawn(async move {
         assert!(matches!(
-            handle.listen_tcp(ephemeral()).await,
+            current::listen_tcp(ephemeral()).await,
             Err(VertxError::VertxDraining)
         ));
         Ok(())
@@ -690,10 +691,9 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let (id, server) = start(&vx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
         .await
         .unwrap();
-    let ctx = vx.handle();
     id.spawn(async move {
         assert!(matches!(
-            ctx.listen_tcp(addr).await,
+            current::listen_tcp(addr).await,
             Err(VertxError::InvalidOptions(_))
         ));
         Ok(())
@@ -706,6 +706,43 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
     vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn current_server_uses_its_creation_scope_when_polled_in_another_instance() {
+    let origin = instance();
+    let poller = instance();
+    let (deployment, execution) = capture(&origin).await;
+    let startup = deployment
+        .spawn(async move {
+            Ok(current::serve_tcp(
+                ephemeral(),
+                options(1),
+                async move |mut connection: TcpConnection<'_>| {
+                    assert_eq!(ExecutionInfo::current(), Some(execution));
+                    connection.write_u8(42).await.unwrap();
+                    Ok(())
+                },
+            ))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let server = poller.spawn(startup).unwrap().await.unwrap();
+    let addr = server.local_addr();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, client.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        42
+    );
+
+    deployment.stop().await.unwrap();
+    server.wait_closed().await.unwrap();
+    origin.close().await.unwrap();
+    poller.close().await.unwrap();
 }
 
 #[tokio::test]

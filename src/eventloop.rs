@@ -141,7 +141,7 @@ impl EventLoopPool {
         };
         let admission = self.loops[loop_id.0].admission.lock().unwrap();
         let sender = admission.as_ref().ok_or(VertxError::VertxClosed)?;
-        if self.check_thread(loop_id) && Context::current().is_some() {
+        if self.check_thread(loop_id) && Context::with_current(|current| current.is_some()) {
             // Defer the factory as well: user code never executes inline.
             drop(admission);
             return Ok(TaskHandle::from_tokio(

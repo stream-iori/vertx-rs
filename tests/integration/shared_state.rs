@@ -6,26 +6,26 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::Vertx;
+use vertx_rs::{Vertx, current};
 
 #[rstest]
 #[tokio::test]
 async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
+        local(|| async move {
             let values = Rc::new(RefCell::new(Vec::<u32>::new()));
             let writer = values.clone();
-            let bus = ctx.event_bus()?;
+            let bus = current::event_bus()?;
             let mut put = bus.consumer::<u32>("put")?;
             let mut get = bus.consumer::<()>("get")?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = put.recv().await? {
                     writer.borrow_mut().push(*env.body());
                     env.reply(())?;
                 }
                 Ok(())
             })?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = get.recv().await? {
                     let n = values.borrow().len();
                     env.reply(n)?;
@@ -57,20 +57,20 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
 #[tokio::test]
 async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
     vx.deploy(|| {
-        local(|ctx| async move {
+        local(|| async move {
             let value = Rc::new(Cell::new(0u32));
             let writer = value.clone();
-            let bus = ctx.event_bus()?;
+            let bus = current::event_bus()?;
             let mut put = bus.consumer::<u32>("put")?;
             let mut get = bus.consumer::<()>("get")?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = put.recv().await? {
                     writer.set(*env.body());
                     env.reply(())?;
                 }
                 Ok(())
             })?;
-            ctx.spawn_local(async move {
+            current::spawn_local(async move {
                 while let Some(env) = get.recv().await? {
                     env.reply(value.get())?;
                 }
@@ -104,9 +104,9 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
     for _ in 0..3 {
         let count = count.clone();
         vx.deploy(move || {
-            local(move |ctx| async move {
-                let mut inbox = ctx.event_bus()?.consumer::<()>("count")?;
-                ctx.spawn_local(async move {
+            local(move || async move {
+                let mut inbox = current::event_bus()?.consumer::<()>("count")?;
+                current::spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let n = count.fetch_add(1, Ordering::SeqCst) + 1;
                         env.reply(n)?;
@@ -139,9 +139,9 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
     for _ in 0..2 {
         let snapshot = snapshot.clone();
         vx.deploy(move || {
-            local(move |ctx| async move {
-                let mut inbox = ctx.event_bus()?.consumer::<()>("snapshot")?;
-                ctx.spawn_local(async move {
+            local(move || async move {
+                let mut inbox = current::event_bus()?.consumer::<()>("snapshot")?;
+                current::spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let values = (*snapshot).clone();
                         env.reply(values)?;
