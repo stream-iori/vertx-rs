@@ -5196,17 +5196,16 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <div class="pulse-dot"></div>
         <h1>实例与部署的所有权</h1>
       </div>
-      <p class="subtitle">父部署管理子部署的清理，部署组提供批量停止和等待。</p>
     </div>
 
-    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/stream-iori/vertx-rs","revision":"24ee26f8e6163037c750c59b74daa81f7e565999","shortRevision":"24ee26f","label":"stream-iori/vertx-rs","linkMode":"local-only"},"referenceCount":15,"nodes":{"vertx":[{"path":"src/vertx.rs","line":73,"endLine":84,"label":"实例句柄"}],"handle":[{"path":"src/vertx/handle.rs","line":14,"endLine":30,"label":"弱句柄"}],"group":[{"path":"src/deployment_group.rs","line":5,"endLine":21,"label":"部署组与成员"},{"path":"src/deployment_group.rs","line":23,"endLine":43,"label":"批量停止与等待"}],"inner":[{"path":"src/vertx.rs","line":35,"endLine":46,"label":"实例与部署注册表"},{"path":"src/vertx/deploy.rs","line":213,"endLine":240,"label":"部署登记与准入"},{"path":"src/vertx/shutdown.rs","line":181,"endLine":205,"label":"排空后关闭"}],"context":[{"path":"src/context.rs","line":22,"endLine":32,"label":"Context 字段"}],"deployment":[{"path":"src/deployment.rs","line":25,"endLine":39,"label":"部署句柄"}],"instance":[{"path":"src/vertx.rs","line":35,"endLine":38,"label":"实例范围"}],"deployment_scope":[{"path":"src/deployment.rs","line":127,"endLine":159,"label":"父部署的弱引用"},{"path":"src/vertx/lifecycle.rs","line":211,"endLine":228,"label":"等待子部署退出"}],"state":[{"path":"src/scope.rs","line":119,"endLine":124,"label":"子部署表"},{"path":"src/scope.rs","line":259,"endLine":285,"label":"登记与取出子部署"}],"work":[{"path":"src/scope.rs","line":143,"endLine":150,"label":"工作范围"}]}}</script>
+    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/stream-iori/vertx-rs","revision":"263fad46e515efb73842ec8fefcfb862cc4eba19","shortRevision":"263fad4","label":"stream-iori/vertx-rs","linkMode":"local-only"},"referenceCount":17,"nodes":{"vertx":[{"path":"src/vertx.rs","line":73,"endLine":88,"label":"持有实例和构建入口"}],"execution":[{"path":"src/context.rs","line":40,"endLine":46,"label":"Context 字段"},{"path":"src/context/current.rs","line":28,"endLine":37,"label":"短暂借读当前 Context"}],"group":[{"path":"src/deployment_group.rs","line":5,"endLine":25,"label":"部署组的成员"},{"path":"src/deployment_group.rs","line":28,"endLine":44,"label":"批量停止与等待"}],"inner":[{"path":"src/vertx.rs","line":35,"endLine":46,"label":"实例与部署注册表"},{"path":"src/vertx/deploy.rs","line":210,"endLine":238,"label":"子部署登记与准入"},{"path":"src/vertx/shutdown.rs","line":184,"endLine":208,"label":"排空后关闭实例"}],"context_data":[{"path":"src/context.rs","line":22,"endLine":32,"label":"执行状态字段"},{"path":"src/vertx/current.rs","line":22,"endLine":48,"label":"受管操作按需查找实例"}],"deployment":[{"path":"src/deployment.rs","line":25,"endLine":41,"label":"部署句柄"}],"instance":[{"path":"src/vertx.rs","line":35,"endLine":38,"label":"实例作用域"}],"deployment_scope":[{"path":"src/deployment.rs","line":127,"endLine":159,"label":"父部署的弱引用"},{"path":"src/vertx/lifecycle.rs","line":207,"endLine":229,"label":"等待子部署清理"}],"scope_state":[{"path":"src/scope.rs","line":119,"endLine":124,"label":"子部署表"},{"path":"src/scope.rs","line":259,"endLine":285,"label":"登记与取出子部署"}],"work":[{"path":"src/scope.rs","line":143,"endLine":150,"label":"工作作用域"}]}}</script>
     <script id="archify-i18n-data" type="application/json">{"locale":"zh-CN","messages":{"viewer.kind.frontend":"前端","viewer.kind.backend":"后端","viewer.kind.database":"数据库","viewer.kind.cloud":"云服务","viewer.kind.security":"安全","viewer.kind.messagebus":"消息总线","viewer.kind.external":"外部系统","viewer.kind.neutral":"中性","viewer.kind.node":"节点","viewer.kind.start":"开始","viewer.kind.active":"活动","viewer.kind.waiting":"等待","viewer.kind.decision":"决策","viewer.kind.success":"成功","viewer.kind.failure":"失败","viewer.toolbar.actions":"图表操作","viewer.theme.toggle.title":"切换主题（T）","viewer.theme.toggle":"切换颜色主题","viewer.theme.dark":"深色","viewer.theme.light":"浅色","viewer.preset.choose.title":"选择视觉风格（S 循环切换）","viewer.preset.choose":"选择视觉风格","viewer.preset.style":"风格","viewer.preset.menu":"视觉风格","viewer.preset.identity":"视觉表达","viewer.preset.cycles":"循环切换","viewer.preset.classic":"经典","viewer.preset.classic.short":"经典","viewer.preset.classic.hint":"稳定的技术默认风格","viewer.preset.flow":"信号流","viewer.preset.flow.short":"流动","viewer.preset.flow.hint":"突出动态流向","viewer.preset.blueprint":"蓝图","viewer.preset.blueprint.hint":"工程评审","viewer.preset.editorial":"编辑风格","viewer.preset.editorial.hint":"适合发布与上线说明","viewer.preset.badge.signalFlow":"信号流","viewer.preset.badge.blueprint":"蓝图 / 修订 01","viewer.preset.badge.editorial":"编辑风格 / 现场笔记","viewer.preset.badge.editorialPlate":"ARCHIFY / 图版 04","viewer.preset.current":"当前视觉风格：{style}。选择视觉风格","viewer.motion.live":"动态","viewer.motion.still":"静态","viewer.motion.pause":"暂停动效","viewer.motion.resume":"恢复动效","viewer.motion.reduced":"已根据减少动态效果偏好暂停动效","viewer.motion.hidden":"页面不可见时已暂停动效","viewer.motion.yielding":"暂停动效；当前让位于{owner}","viewer.motion.yielding.title":"动态预览已启用 · 正在让位于{owner}","viewer.owner.route":"路径探测","viewer.owner.lens":"语义透镜","viewer.owner.relationship":"关系预览","viewer.owner.intent":"意图追踪","viewer.owner.focus":"语义聚焦","viewer.owner.legend":"图例预览","viewer.owner.reader":"读者交互","viewer.present.enter":"进入演示模式","viewer.present.enter.title":"演示模式（F）","viewer.present.exit":"退出演示模式","viewer.present.exit.title":"退出演示模式（F 或 Escape）","viewer.present.present":"演示","viewer.present.exit.label":"退出","viewer.export.button":"导出","viewer.export.button.title":"导出图表（E）","viewer.export.diagram":"导出图表","viewer.export.menu":"导出","viewer.export.subtitle":"便携、整洁的输出","viewer.export.share":"分享","viewer.export.shareCard":"分享卡片","viewer.export.routeShareCard":"路径分享卡片","viewer.export.reachShareCard":"可达范围分享卡片","viewer.export.copyDiagram":"复制图表","viewer.export.clipboardPng":"复制 PNG 到剪贴板","viewer.export.raster":"位图","viewer.export.image":"图像","viewer.export.lossless":"无损图像","viewer.export.compact":"紧凑图像","viewer.export.modern":"现代图像格式","viewer.export.vectorMotion":"矢量与动效","viewer.export.vectorMotion.heading":"矢量与动效","viewer.export.editable":"可编辑矢量图","viewer.export.svg.auto":"SVG · 自动","viewer.export.svg.auto.hint":"匹配宿主主题","viewer.export.svg.light":"SVG · 浅色","viewer.export.svg.light.hint":"始终浅色","viewer.export.svg.dark":"SVG · 深色","viewer.export.svg.dark.hint":"始终深色","viewer.export.motion6s":"6 秒动效","viewer.export.unsupported":"当前浏览器不支持","viewer.export.clipboardUnsupported":"当前浏览器不支持写入图片剪贴板","viewer.export.clipboardUnsupported.short":"此浏览器不支持写入图片剪贴板。","viewer.export.motionUnavailable":"当前浏览器无法录制动效","viewer.export.webmUnavailable":"当前浏览器不支持 WebM","viewer.export.failed":"导出失败：{message}","viewer.export.unknownVariant":"未知的分享卡片类型：{variant}","viewer.export.routeRequired":"请先追踪路径，再导出路径分享卡片","viewer.export.reachRequired":"请先追踪编写可达范围，再导出可达范围分享卡片","viewer.export.unknown":"未知错误","viewer.export.routeFailed":"路径分享卡片导出失败：{message}","viewer.export.reachFailed":"可达范围分享卡片导出失败：{message}","viewer.export.copyFailed":"复制失败：{message}","viewer.export.copiedPng":"已将 PNG 复制到剪贴板","viewer.export.downloadedRoute":"已下载路径分享卡片","viewer.export.downloadedReach":"已下载可达范围分享卡片","viewer.export.downloadedWebm":"已下载 WebM","viewer.export.recording":"正在录制 6 秒动效…","viewer.export.card.routeSummary.one":"路径：{source} → {target} · {count} 步","viewer.export.card.routeSummary.other":"路径：{source} → {target} · {count} 步","viewer.export.card.reachSummary":"从{origin}开始的编写{direction} · {nodes} · {links} · 最深 {hops}","viewer.export.card.node.one":"{count} 个节点","viewer.export.card.node.other":"{count} 个节点","viewer.export.card.link.one":"{count} 条连接","viewer.export.card.link.other":"{count} 条连接","viewer.export.card.hop.one":"{count} 跳","viewer.export.card.hop.other":"{count} 跳","viewer.export.card.routeBadge":"ARCHIFY · 路径 · {hops}","viewer.export.card.reachBadge":"ARCHIFY · {direction}可达范围","viewer.export.direction.upstream":"上游","viewer.export.direction.downstream":"下游","viewer.export.error.canvasUnavailable":"无法为{label}使用画布","viewer.export.error.contextUnavailable":"无法为{label}创建二维画布上下文","viewer.export.error.toBlobUnavailable":"{label}无法使用 canvas.toBlob","viewer.export.error.toBlobNull":"{label}的 canvas.toBlob 未返回数据","viewer.export.error.variantsCombined":"无法同时组合多种分享卡片类型","viewer.export.error.viewerState":"分享卡片导出无法移除临时 Viewer 状态","viewer.export.error.routeState":"路径卡片导出无法安全保留已解析路径","viewer.export.error.reachState":"可达范围卡片导出无法安全保留编写的可达范围","viewer.export.error.webmRequirements":"WebM 动效导出需要追踪动画及浏览器 MediaRecorder 支持","viewer.export.error.mediaRecorder":"MediaRecorder 录制失败","viewer.export.error.emptyWebm":"MediaRecorder 生成了空的 WebM","viewer.export.error.webmBackground":"无法为 WebM 导出加载 SVG 背景","viewer.guide.title":"探索此系统","viewer.focus.selectedNodes":"已选择 {count} 个节点","viewer.guide.eyebrow":"图表指南","viewer.guide.close":"关闭图表指南","viewer.guide.inspecting":"正在检查已编译语义","viewer.guide.actions":"图表探索操作","viewer.guide.find":"查找任意节点","viewer.guide.find.hint":"搜索标签、职责、类型和稳定 ID。","viewer.guide.route":"追踪路径","viewer.guide.route.aria":"追踪有向路径","viewer.guide.route.hint":"查看两个语义节点如何按编写方向连接。","viewer.guide.map":"查看完整系统","viewer.guide.map.hint":"打开带实时视口和稳定节点的语义雷达。","viewer.guide.lens":"比较语义类型","viewer.guide.lens.hint":"统计角色、显示流量并比较直接编写的连接。","viewer.guide.present":"进入演示模式","viewer.guide.present.hint":"让实时图表占满视口，同时不改变导出。","viewer.guide.shortcuts":"其他键盘快捷键","viewer.guide.shortcut.export":"导出","viewer.guide.shortcut.theme":"主题","viewer.guide.shortcut.style":"风格","viewer.guide.shortcut.reset":"重置","viewer.guide.shortcut.zoomIn":"放大","viewer.guide.shortcut.zoomOut":"缩小","viewer.guide.shortcut.close":"关闭","viewer.guide.credit":"觉得好用？在 GitHub 给 Archify 点个 Star","viewer.guide.star":"Star","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} 个语义节点","viewer.guide.fact.node.other":"{count} 个语义节点","viewer.guide.fact.relationship.one":"{count} 条关系","viewer.guide.fact.relationship.other":"{count} 条关系","viewer.guide.open":"打开图表指南","viewer.finder.title":"查找节点","viewer.finder.close":"关闭节点查找器","viewer.finder.placeholder":"搜索标签或 ID","viewer.finder.search":"搜索图表节点","viewer.finder.results":"图表节点","viewer.finder.empty":"没有匹配的节点","viewer.finder.result.focus":"聚焦{label}","viewer.finder.result.routeStart":"选择{label}作为路径起点","viewer.finder.result.routeTarget":"选择{label}作为路径终点，{links}","viewer.finder.status.empty":"没有匹配的节点","viewer.finder.status.count.one":"{count} 个匹配节点","viewer.finder.status.count.other":"{count} 个匹配节点","viewer.finder.noun.nodes":"个节点","viewer.finder.link.one":"{count} 条连接","viewer.finder.link.other":"{count} 条连接","viewer.finder.result.focus.one":"聚焦{label}，{count} 条相关连接","viewer.finder.result.focus.other":"聚焦{label}，{count} 条相关连接","viewer.finder.status.filtered":"{visible}/{available} {noun}","viewer.finder.status.all":"{available} {noun}","viewer.passport.eyebrow":"语义护照","viewer.passport.metadata":"节点元数据","viewer.passport.evidence":"已验证的源代码证据","viewer.passport.verified":"已验证来源","viewer.passport.verificationScope":"已按固定修订版本验证本地 Git 证据，未检查远程访问权限。","viewer.passport.reach":"编写可达范围","viewer.passport.reach.trace":"追踪编写的可达性","viewer.passport.upstream":"上游","viewer.passport.downstream":"下游","viewer.passport.upstream.trace":"追踪上游编写可达性","viewer.passport.downstream.trace":"追踪下游编写可达性","viewer.passport.close":"关闭语义护照","viewer.passport.move":"移动语义护照。可拖动、使用方向键移动，或按 Home 恢复自动位置。","viewer.passport.copy":"复制链接","viewer.passport.copy.focus":"复制聚焦节点的链接","viewer.passport.relations":"关系","viewer.passport.relations.show":"显示关联关系","viewer.passport.relations.hide":"隐藏关联关系","viewer.passport.relations.list":"关联关系","viewer.passport.copyRelation":"复制关系","viewer.passport.copyNode":"复制节点","viewer.passport.copyPinned":"复制固定关系的链接","viewer.passport.copySource":"复制来源节点的链接","viewer.passport.copy.focused.success":"已复制聚焦节点链接","viewer.passport.copy.pinned.success":"已复制固定关系链接","viewer.passport.copy.focused.failed":"无法复制聚焦节点链接","viewer.passport.copy.pinned.failed":"无法复制固定关系链接","viewer.passport.relationship.none":"没有关联关系","viewer.passport.relationship.count.one":"{count} 条关系","viewer.passport.relationship.count.other":"{count} 条关系","viewer.passport.relationship.show.one":"显示 {count} 条关联关系","viewer.passport.relationship.show.other":"显示 {count} 条关联关系","viewer.passport.relationship.summary":"{out} 条出向 · {in} 条入向{loops}","viewer.passport.relationship.loops":" · {count} 条自环","viewer.passport.relationship.explorer":"直接关系浏览器","viewer.passport.relationship.help":"使用方向键浏览关系。按 Enter 或空格键固定详情；按 Escape 清除。","viewer.passport.relationship.loopsBack":"回环","viewer.passport.relationship.connectsTo":"连接到","viewer.passport.relationship.connectsFrom":"连接自","viewer.passport.relationship.pinned":"已固定关系 · {from} → {to} · {label}","viewer.passport.relationship.inspect":"检查第 {index}/{total} 条关系：{from} 到 {to}，{label}。按 Enter 查看详情。","viewer.passport.relationship.group.out":"出向","viewer.passport.relationship.group.in":"入向","viewer.passport.relationship.group.loop":"自环","viewer.passport.relationship.row":"{group}：{relationship}，{neighbor}","viewer.passport.relationship.direction.out":"出 →","viewer.passport.relationship.direction.in":"← 入","viewer.passport.relationship.direction.loop":"自环","viewer.passport.sourceCount.one":"{count} 个已验证来源引用","viewer.passport.sourceCount.other":"{count} 个已验证来源引用","viewer.passport.repository.open":"打开已验证的仓库修订版本 {revision}","viewer.passport.source.open":"打开修订版本 {revision} 中已验证的来源 {path}","viewer.passport.source.openLink":"打开 ↗","viewer.passport.reach.upstream.one":"追踪 {count} 个上游编写节点","viewer.passport.reach.upstream.other":"追踪 {count} 个上游编写节点","viewer.passport.reach.downstream.one":"追踪 {count} 个下游编写节点","viewer.passport.reach.downstream.other":"追踪 {count} 个下游编写节点","viewer.passport.reach.noUpstream":"没有上游编写节点","viewer.passport.reach.noDownstream":"没有下游编写节点","viewer.passport.reach.status":"{direction} · {nodes} 个节点 · {links} 条连接 · 最深 {hops} 跳","viewer.route.eyebrow":"路径","viewer.route.start":"点击路径的起点","viewer.route.start.find":"查找起点","viewer.route.start.find.aria":"查找路径起点","viewer.route.copy":"复制链接","viewer.route.copy.aria":"复制已追踪路径的链接","viewer.route.clear":"清除","viewer.route.clear.aria":"清除路径探测","viewer.route.traced":"路径","viewer.route.pickTwo":"在图上点两个节点","viewer.route.pickOne":"在图上点一个节点","viewer.route.controls":"路径旅程控制","viewer.route.previous":"上一个路径位置","viewer.route.play":"播放路径旅程","viewer.route.pause":"暂停路径旅程","viewer.route.replay":"重播路径旅程","viewer.route.next":"下一个路径位置","viewer.route.journey":"旅程","viewer.route.pause.label":"暂停","viewer.route.replay.label":"重播","viewer.route.overview":"总览","viewer.route.overview.aria":"显示完整路径总览","viewer.route.instructions":"先点起点，再点终点，沿箭头方向找路。","viewer.route.destination":"从{label}出发，走到哪里？","viewer.route.destination.find":"查找目标","viewer.route.destination.find.aria":"查找可达的路径目标","viewer.route.differentDestination":"选择其他目标","viewer.route.distinct":"请选两个不同的节点。","viewer.route.unreachable":"走不到{label}","viewer.route.unreachable.detail":"沿箭头方向，从{source}走不到{target}。请选一个高亮节点。","viewer.route.start.instructions":"接着选终点，能走到的节点会亮起。","viewer.route.copy.success":"已复制路径链接","viewer.route.copy.failed":"无法复制路径链接","viewer.route.position":"路径位置 {index}/{total}：{label}","viewer.route.step":"第 {index}/{total} 步 · {phase} · {label}","viewer.route.motionRequired":"自动旅程需要动态模式","viewer.route.trigger.clear":"清除已追踪路径","viewer.route.overview.status":"{nodes} · {hops} · 最短路径","viewer.route.overview.node.one":"{count} 个节点","viewer.route.overview.node.other":"{count} 个节点","viewer.route.overview.hop.one":"{count} 步","viewer.route.overview.hop.other":"{count} 步","viewer.route.phase.playing":"播放中","viewer.route.phase.complete":"已完成","viewer.route.phase.inspecting":"检查中","viewer.route.destination.count.one":"有 {count} 个能走到的节点已高亮，点一下。","viewer.route.destination.count.other":"有 {count} 个能走到的节点已高亮，点一个。","viewer.route.noOutgoing":"这个节点没有向外的箭头。清除后换一个起点。","viewer.route.result.title":"{source} 到 {target}","viewer.route.finder.source.title":"选择路径起点","viewer.route.finder.source.placeholder":"搜索路径来源","viewer.route.finder.source.empty":"没有匹配的路径来源","viewer.route.finder.source.results":"可作为路径起点的节点","viewer.route.finder.source.noun":"个路径来源","viewer.route.finder.source.badge":"起点","viewer.route.finder.target.title":"从{label}出发的目标","viewer.route.finder.target.placeholder":"搜索可达目标","viewer.route.finder.target.empty":"没有匹配的可达目标","viewer.route.finder.target.results":"可达路径目标","viewer.route.finder.target.noun":"个可达目标","viewer.route.hop.one":"{count} 跳","viewer.route.hop.other":"{count} 跳","viewer.lens.eyebrow":"语义透镜","viewer.lens.title":"比较系统角色","viewer.lens.close":"关闭语义透镜","viewer.lens.instruction":"最多选择两种语义类型。选择一种可显示其真实流量；选择两种只比较直接编写的关系。","viewer.lens.kinds":"语义类型","viewer.lens.choose":"选择一种类型以检查其节点和相连关系。","viewer.lens.copy":"复制语义透镜链接","viewer.lens.clear":"清除语义透镜","viewer.lens.open":"打开语义透镜","viewer.lens.openActive":"打开当前语义透镜","viewer.lens.legend":"语义图例","viewer.lens.legend.inspect.one":"检查{label}，{count} 个节点","viewer.lens.legend.inspect.other":"检查{label}，{count} 个节点","viewer.lens.kind.count.one":"{label}，{count} 个节点","viewer.lens.kind.count.other":"{label}，{count} 个节点","viewer.lens.compare.one":"{first} → {second}：{forward} · {second} → {first}：{reverse} · 共 {count} 条直接关系","viewer.lens.compare.other":"{first} → {second}：{forward} · {second} → {first}：{reverse} · 共 {count} 条直接关系","viewer.lens.single":"{nodes} · {relationships} · 已连接节点保持可见","viewer.lens.node.one":"{count} 个{label}节点","viewer.lens.node.other":"{count} 个{label}节点","viewer.lens.relationship.one":"{count} 条相连关系","viewer.lens.relationship.other":"{count} 条相连关系","viewer.radar.title":"语义雷达","viewer.radar.building":"正在构建总览","viewer.radar.openFull":"打开完整语义雷达","viewer.radar.open":"打开雷达","viewer.radar.close":"关闭语义雷达","viewer.radar.surface":"图表总览。点击节点进行聚焦，或使用方向键平移。","viewer.radar.click":"点击节点","viewer.radar.drag":"拖动平移","viewer.radar.space":"语义雷达需要更多地图可见空间。","viewer.radar.nodes":"语义图表雷达节点","viewer.radar.focus":"从语义雷达聚焦{label}","viewer.radar.status":"{count} 个节点 · {viewport}","viewer.radar.fullMap":"{count} 个节点 · 完整地图","viewer.radar.compacted":"已收紧雷达，避免遮挡语义护照或地图控件。","viewer.radar.cancelWaiting":"取消等待更多地图空间的语义雷达","viewer.radar.needsSpace":"语义雷达需要更多可见地图空间","viewer.radar.viewport.full":"完整地图","viewer.radar.viewport.width":"宽度 {percent}%","viewer.radar.viewport.scale":"视口 {percent}%","viewer.nav.controls":"图表视图控制","viewer.nav.route":"追踪有向路径","viewer.nav.route.title":"追踪路径（R）","viewer.nav.route.short":"路径","viewer.nav.radar":"打开语义雷达","viewer.nav.radar.title":"语义雷达（M）","viewer.nav.radar.short":"地图","viewer.nav.lens":"打开语义透镜","viewer.nav.lens.title":"语义透镜（L）","viewer.nav.lens.short":"透镜","viewer.nav.find":"查找节点","viewer.nav.find.title":"查找节点（/）","viewer.outline.title":"节点索引","viewer.rail.show":"要点与索引","viewer.rail.controls":"侧栏","viewer.rail.collapse":"收起侧栏","viewer.rail.bottom":"移到图下方","viewer.rail.right":"移到图右侧","viewer.nav.guide":"打开图表指南","viewer.nav.guide.title":"图表指南（?）","viewer.nav.zoomOut":"缩小","viewer.nav.zoomOut.title":"缩小（-）","viewer.nav.reset":"重置图表视图","viewer.nav.reset.title":"重置视图（0）","viewer.nav.read":"阅读","viewer.nav.zoomIn":"放大","viewer.nav.zoomIn.title":"放大（+）","viewer.nav.camera":"{hint}。重置图表视图","viewer.nav.camera.title":"{semantic}{hint} · 重置视图（0）","viewer.nav.camera.semantic":"语义相机已启用 · ","viewer.nav.level.map":"概览","viewer.nav.level.read":"阅读","viewer.nav.level.full":"完整","viewer.nav.level.auto":"自动","viewer.nav.detail.map":"放大以显示关系标签和节点上下文","viewer.nav.detail.read":"再次放大以显示标签和注释","viewer.nav.detail.full":"完整图表详情","viewer.intent.summary":"{label}。{out} 条出向，{in} 条入向{loops}。共 {total} 条连接。按 Enter 查看详情。","viewer.intent.loops":"，{count} 条自环","viewer.common.copied":"已复制","viewer.common.copyFailed":"复制失败","viewer.common.copyLink":"复制链接","viewer.common.clear":"清除","viewer.common.close":"关闭"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / 图版 04">
-      <svg viewBox="0 0 1062 688" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-class-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5">
+      <svg viewBox="0 0 1062 708" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-class-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5">
         <title id="archify-diagram-title">实例与部署的所有权</title>
-        <desc id="archify-diagram-description">父部署管理子部署的清理，部署组提供批量停止和等待。</desc>
+        <desc id="archify-diagram-description">由 Archify 生成的类与接口图。</desc>
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -5278,41 +5277,41 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Relationships (before types for correct z-order) -->
-        <path data-edge-from="vertx" data-edge-to="inner" data-edge-label="inner" data-edge-key="0" data-edge-id="vertx_inner" data-class-relationship="aggregation" data-composition-points="150,114;150,212" d="M 150 114 L 150 212" class="a-default cl-relationship" data-animate="edge" style="--step:0" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-        <path data-edge-from="handle" data-edge-to="inner" data-edge-label="inner" data-edge-key="1" data-edge-id="handle_inner" data-class-relationship="dependency" data-composition-points="408,77;338,77;338,236;268,236" d="M 408 77 L 346 77 Q 338 77 338 85 L 338 228 Q 338 236 330 236 L 268 236" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="group" data-edge-to="deployment" data-edge-label="members" data-edge-key="2" data-edge-id="group_members" data-class-relationship="composition" data-composition-points="900.5,114;900.5,212" d="M 900.5 114 L 900.5 212" class="a-default cl-relationship" data-animate="edge" style="--step:2" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="inner" data-edge-to="instance" data-edge-label="lifetime" data-edge-key="3" data-edge-id="inner_lifetime" data-class-relationship="aggregation" data-composition-points="150,286;150,394" d="M 150 286 L 150 394" class="a-default cl-relationship" data-animate="edge" style="--step:3" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-        <path data-edge-from="context" data-edge-to="inner" data-edge-label="vertx" data-edge-key="4" data-edge-id="context_inner" data-class-relationship="dependency" data-composition-points="378,262;268,262" d="M 378 262 L 268 262" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="context" data-edge-to="deployment_scope" data-edge-label="deployment" data-edge-key="5" data-edge-id="context_scope" data-class-relationship="aggregation" data-composition-points="515.5,306;515.5,384" d="M 515.5 306 L 515.5 384" class="a-default cl-relationship" data-animate="edge" style="--step:5" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-        <path data-edge-from="deployment" data-edge-to="context" data-edge-label="target" data-edge-key="6" data-edge-id="deployment_context" data-class-relationship="dependency" data-composition-points="793,249;653,249" d="M 793 249 L 653 249" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="instance" data-edge-to="work" data-edge-label="scope" data-edge-key="7" data-edge-id="instance_work" data-class-relationship="aggregation" data-composition-points="257.5,431;332.75,431;332.75,593;408,593" d="M 257.5 431 L 324.75 431 Q 332.75 431 332.75 439 L 332.75 585 Q 332.75 593 340.75 593 L 408 593" class="a-default cl-relationship" data-animate="edge" style="--step:7" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-        <path data-edge-from="deployment_scope" data-edge-to="work" data-edge-label="work" data-edge-key="8" data-edge-id="deployment_work" data-class-relationship="aggregation" data-composition-points="515.5,478;515.5,556" d="M 515.5 478 L 515.5 556" class="a-default cl-relationship" data-animate="edge" style="--step:8" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-        <path data-edge-from="work" data-edge-to="state" data-edge-label="state" data-edge-key="9" data-edge-id="work_state" data-class-relationship="composition" data-composition-points="623,593;693,593;693,444;763,444" d="M 623 593 L 685 593 Q 693 593 693 585 L 693 452 Q 693 444 701 444 L 763 444" class="a-default cl-relationship" data-animate="edge" style="--step:9" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="state" data-edge-to="deployment_scope" data-edge-label="子部署" data-edge-key="10" data-edge-id="scope_children" data-class-relationship="aggregation" data-composition-points="763,418;637,418" d="M 763 418 L 637 418" class="a-default cl-relationship" data-animate="edge" style="--step:10" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="vertx" data-edge-to="inner" data-edge-label="inner" data-edge-key="0" data-edge-id="vertx_inner" data-class-relationship="aggregation" data-composition-points="150,124;150,232" d="M 150 124 L 150 232" class="a-default cl-relationship" data-animate="edge" style="--step:0" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="execution" data-edge-to="context_data" data-edge-label="data" data-edge-key="1" data-edge-id="execution_data" data-class-relationship="aggregation" data-composition-points="515.5,134;515.5,212" d="M 515.5 134 L 515.5 212" class="a-default cl-relationship" data-animate="edge" style="--step:1" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="group" data-edge-to="deployment" data-edge-label="members" data-edge-key="2" data-edge-id="group_members" data-class-relationship="composition" data-composition-points="900.5,124;900.5,232" d="M 900.5 124 L 900.5 232" class="a-default cl-relationship" data-animate="edge" style="--step:2" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="inner" data-edge-to="instance" data-edge-label="lifetime" data-edge-key="3" data-edge-id="inner_lifetime" data-class-relationship="aggregation" data-composition-points="150,306;150,414" d="M 150 306 L 150 414" class="a-default cl-relationship" data-animate="edge" style="--step:3" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="context_data" data-edge-to="inner" data-edge-label="vertx" data-edge-key="4" data-edge-id="data_vertx" data-class-relationship="dependency" data-composition-points="378,269;268,269" d="M 378 269 L 268 269" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="context_data" data-edge-to="deployment_scope" data-edge-label="deployment" data-edge-key="5" data-edge-id="data_scope" data-class-relationship="aggregation" data-composition-points="515.5,326;515.5,404" d="M 515.5 326 L 515.5 404" class="a-default cl-relationship" data-animate="edge" style="--step:5" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="deployment" data-edge-to="context_data" data-edge-label="target" data-edge-key="6" data-edge-id="deployment_data" data-class-relationship="dependency" data-composition-points="793,269;653,269" d="M 793 269 L 653 269" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="instance" data-edge-to="work" data-edge-label="scope" data-edge-key="7" data-edge-id="instance_work" data-class-relationship="aggregation" data-composition-points="257.5,451;332.75,451;332.75,613;408,613" d="M 257.5 451 L 324.75 451 Q 332.75 451 332.75 459 L 332.75 605 Q 332.75 613 340.75 613 L 408 613" class="a-default cl-relationship" data-animate="edge" style="--step:7" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="deployment_scope" data-edge-to="work" data-edge-label="work" data-edge-key="8" data-edge-id="deployment_work" data-class-relationship="aggregation" data-composition-points="515.5,498;515.5,576" d="M 515.5 498 L 515.5 576" class="a-default cl-relationship" data-animate="edge" style="--step:8" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+        <path data-edge-from="work" data-edge-to="scope_state" data-edge-label="state" data-edge-key="9" data-edge-id="work_state" data-class-relationship="composition" data-composition-points="623,613;693,613;693,464;763,464" d="M 623 613 L 685 613 Q 693 613 693 605 L 693 472 Q 693 464 701 464 L 763 464" class="a-default cl-relationship" data-animate="edge" style="--step:9" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="scope_state" data-edge-to="deployment_scope" data-edge-label="子部署" data-edge-key="10" data-edge-id="scope_children" data-class-relationship="aggregation" data-composition-points="763,438;637,438" d="M 763 438 L 637 438" class="a-default cl-relationship" data-animate="edge" style="--step:10" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
 
         <!-- Types -->
-        <g id="node-vertx" data-node-id="vertx" data-node-label="Vertx" tabindex="0" role="button" aria-label="聚焦Vertx，实例句柄, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="实例句柄" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
-          <title>Vertx · 实例句柄 · 记录类型</title>
-          <rect x="42.5" y="40" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="42.5" y="40" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:1" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 50.5 40 H 249.5 A 8 8 0 0 1 257.5 48 V 84 H 42.5 V 48 A 8 8 0 0 1 50.5 40 Z"/>
-          <path class="cl-cap" d="M 54.5 41.4 H 245.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+        <g id="node-vertx" data-node-id="vertx" data-node-label="Vertx" tabindex="0" role="button" aria-label="聚焦Vertx，应用持有的实例, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="应用持有的实例" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
+          <title>Vertx · 应用持有的实例 · 记录类型</title>
+          <rect x="42.5" y="50" width="215" height="74" rx="8" class="c-mask"/>
+          <rect x="42.5" y="50" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:1" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 50.5 50 H 249.5 A 8 8 0 0 1 257.5 58 V 94 H 42.5 V 58 A 8 8 0 0 1 50.5 50 Z"/>
+          <path class="cl-cap" d="M 54.5 51.4 H 245.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="54.5" y="54" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="62.5" y="65.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="54.5" y="64" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="62.5" y="75.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="150" y="56" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="150" y="74" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Vertx</text>
+          <text x="150" y="66" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="150" y="84" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Vertx</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="42.5" y1="84" x2="257.5" y2="84" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="54.5" y="104" class="t-primary cl-member" font-size="11">inner</text><text data-detail="context" x="245.5" y="104" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;VertxInner&gt;</text>
+            <line x1="42.5" y1="94" x2="257.5" y2="94" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="54.5" y="114" class="t-primary cl-member" font-size="11">inner</text><text data-detail="context" x="245.5" y="114" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;VertxInner&gt;</text>
           </g>
         </g>
 
-        <g id="node-handle" data-node-id="handle" data-node-label="VertxHandle" tabindex="0" role="button" aria-label="聚焦VertxHandle，业务操作与关闭请求, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="业务操作与关闭请求" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
-          <title>VertxHandle · 业务操作与关闭请求 · 记录类型</title>
-          <rect x="408" y="40" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="408" y="40" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:2" stroke-width="1.2"/>
+        <g id="node-execution" data-node-id="execution" data-node-label="Context" tabindex="0" role="button" aria-label="聚焦Context，当前受管执行, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="当前受管执行" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
+          <title>Context · 当前受管执行 · 记录类型</title>
+          <rect x="408" y="40" width="215" height="94" rx="8" class="c-mask"/>
+          <rect x="408" y="40" width="215" height="94" rx="8" class="c-database cl-type" data-animate="node" style="--step:2" stroke-width="1.2"/>
           <path class="cl-header c-database" stroke="none" d="M 416 40 H 615 A 8 8 0 0 1 623 48 V 84 H 408 V 48 A 8 8 0 0 1 416 40 Z"/>
           <path class="cl-cap" d="M 420 41.4 H 611" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
@@ -5320,221 +5319,222 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <text x="428" y="65.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
           <text x="515.5" y="56" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="515.5" y="74" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">VertxHandle</text>
+          <text data-node-label="" x="515.5" y="74" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Context</text>
           <g data-detail="context" data-class-compartment="attributes">
             <line x1="408" y1="84" x2="623" y2="84" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="420" y="104" class="t-primary cl-member" font-size="11">inner</text><text data-detail="context" x="611" y="104" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Weak&lt;VertxInner&gt;</text>
+            <text data-detail="context" data-class-member="attributes" x="420" y="104" class="t-primary cl-member" font-size="11">data</text><text data-detail="context" x="611" y="104" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;ContextData&gt;</text>
+            <rect x="412" y="110" width="207" height="18" rx="4" class="cl-zebra"/><text data-detail="context" data-class-member="attributes" x="420" y="124" class="t-primary cl-member" font-size="11">stopping</text><text data-detail="context" x="611" y="124" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">bool</text>
           </g>
         </g>
 
         <g id="node-group" data-node-id="group" data-node-label="DeploymentGroup" tabindex="0" role="button" aria-label="聚焦DeploymentGroup，同批部署的句柄, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="同批部署的句柄" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>DeploymentGroup · 同批部署的句柄 · 记录类型</title>
-          <rect x="793" y="40" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="793" y="40" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:3" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 801 40 H 1000 A 8 8 0 0 1 1008 48 V 84 H 793 V 48 A 8 8 0 0 1 801 40 Z"/>
-          <path class="cl-cap" d="M 805 41.4 H 996" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="793" y="50" width="215" height="74" rx="8" class="c-mask"/>
+          <rect x="793" y="50" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:3" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 801 50 H 1000 A 8 8 0 0 1 1008 58 V 94 H 793 V 58 A 8 8 0 0 1 801 50 Z"/>
+          <path class="cl-cap" d="M 805 51.4 H 996" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="805" y="54" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="813" y="65.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="805" y="64" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="813" y="75.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="900.5" y="56" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="900.5" y="74" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DeploymentGroup</text>
+          <text x="900.5" y="66" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="900.5" y="84" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DeploymentGroup</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="793" y1="84" x2="1008" y2="84" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="805" y="104" class="t-primary cl-member" font-size="11">members</text><text data-detail="context" x="996" y="104" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Vec&lt;Deployment&gt;</text>
+            <line x1="793" y1="94" x2="1008" y2="94" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="805" y="114" class="t-primary cl-member" font-size="11">members</text><text data-detail="context" x="996" y="114" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Vec&lt;Deployment&gt;</text>
           </g>
         </g>
 
         <g id="node-inner" data-node-id="inner" data-node-label="VertxInner" tabindex="0" role="button" aria-label="聚焦VertxInner，实例运行状态, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="实例运行状态" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>VertxInner · 实例运行状态 · 记录类型</title>
-          <rect x="32" y="212" width="236" height="74" rx="8" class="c-mask"/>
-          <rect x="32" y="212" width="236" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:0" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 40 212 H 260 A 8 8 0 0 1 268 220 V 256 H 32 V 220 A 8 8 0 0 1 40 212 Z"/>
-          <path class="cl-cap" d="M 44 213.4 H 256" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="32" y="232" width="236" height="74" rx="8" class="c-mask"/>
+          <rect x="32" y="232" width="236" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:0" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 40 232 H 260 A 8 8 0 0 1 268 240 V 276 H 32 V 240 A 8 8 0 0 1 40 232 Z"/>
+          <path class="cl-cap" d="M 44 233.4 H 256" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="44" y="226" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="52" y="237.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="44" y="246" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="52" y="257.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="150" y="228" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="150" y="246" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">VertxInner</text>
+          <text x="150" y="248" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="150" y="266" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">VertxInner</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="32" y1="256" x2="268" y2="256" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="44" y="276" class="t-primary cl-member" font-size="11">lifetime</text><text data-detail="context" x="256" y="276" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;InstanceLifetime&gt;</text>
+            <line x1="32" y1="276" x2="268" y2="276" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="44" y="296" class="t-primary cl-member" font-size="11">lifetime</text><text data-detail="context" x="256" y="296" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;InstanceLifetime&gt;</text>
           </g>
         </g>
 
-        <g id="node-context" data-node-id="context" data-node-label="ContextData" tabindex="0" role="button" aria-label="聚焦ContextData，逻辑执行状态, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="逻辑执行状态" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
+        <g id="node-context_data" data-node-id="context_data" data-node-label="ContextData" tabindex="0" role="button" aria-label="聚焦ContextData，逻辑执行状态, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="逻辑执行状态" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>ContextData · 逻辑执行状态 · 记录类型</title>
-          <rect x="378" y="192" width="275" height="114" rx="8" class="c-mask"/>
-          <rect x="378" y="192" width="275" height="114" rx="8" class="c-database cl-type" data-animate="node" style="--step:5" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 386 192 H 645 A 8 8 0 0 1 653 200 V 236 H 378 V 200 A 8 8 0 0 1 386 192 Z"/>
-          <path class="cl-cap" d="M 390 193.4 H 641" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="378" y="212" width="275" height="114" rx="8" class="c-mask"/>
+          <rect x="378" y="212" width="275" height="114" rx="8" class="c-database cl-type" data-animate="node" style="--step:1" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 386 212 H 645 A 8 8 0 0 1 653 220 V 256 H 378 V 220 A 8 8 0 0 1 386 212 Z"/>
+          <path class="cl-cap" d="M 390 213.4 H 641" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="390" y="206" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="398" y="217.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="390" y="226" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="398" y="237.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="515.5" y="208" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="515.5" y="226" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ContextData</text>
+          <text x="515.5" y="228" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="515.5" y="246" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ContextData</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="378" y1="236" x2="653" y2="236" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="390" y="256" class="t-primary cl-member" font-size="11">vertx</text><text data-detail="context" x="641" y="256" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Weak&lt;VertxInner&gt;</text>
-            <rect x="382" y="262" width="267" height="38" rx="4" class="cl-zebra"/><text data-detail="context" data-class-member="attributes" x="390" y="276" class="t-primary cl-member" font-size="11">deployment<tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">Option&lt;Arc&lt;DeploymentSco</tspan></text>
-            <text data-detail="context" data-class-member="attributes" data-class-continuation="" x="403.2" y="296" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">pe&gt;&gt;</tspan></text>
+            <line x1="378" y1="256" x2="653" y2="256" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="390" y="276" class="t-primary cl-member" font-size="11">vertx</text><text data-detail="context" x="641" y="276" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Weak&lt;VertxInner&gt;</text>
+            <rect x="382" y="282" width="267" height="38" rx="4" class="cl-zebra"/><text data-detail="context" data-class-member="attributes" x="390" y="296" class="t-primary cl-member" font-size="11">deployment<tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">Option&lt;Arc&lt;DeploymentSco</tspan></text>
+            <text data-detail="context" data-class-member="attributes" data-class-continuation="" x="403.2" y="316" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">pe&gt;&gt;</tspan></text>
           </g>
         </g>
 
         <g id="node-deployment" data-node-id="deployment" data-node-label="Deployment" tabindex="0" role="button" aria-label="聚焦Deployment，单个部署的句柄, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="单个部署的句柄" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>Deployment · 单个部署的句柄 · 记录类型</title>
-          <rect x="793" y="212" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="793" y="212" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:2" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 801 212 H 1000 A 8 8 0 0 1 1008 220 V 256 H 793 V 220 A 8 8 0 0 1 801 212 Z"/>
-          <path class="cl-cap" d="M 805 213.4 H 996" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="793" y="232" width="215" height="74" rx="8" class="c-mask"/>
+          <rect x="793" y="232" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:2" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 801 232 H 1000 A 8 8 0 0 1 1008 240 V 276 H 793 V 240 A 8 8 0 0 1 801 232 Z"/>
+          <path class="cl-cap" d="M 805 233.4 H 996" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="805" y="226" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="813" y="237.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="805" y="246" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="813" y="257.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="900.5" y="228" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="900.5" y="246" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Deployment</text>
+          <text x="900.5" y="248" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="900.5" y="266" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Deployment</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="793" y1="256" x2="1008" y2="256" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="805" y="276" class="t-primary cl-member" font-size="11">target</text><text data-detail="context" x="996" y="276" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Weak&lt;ContextData&gt;</text>
+            <line x1="793" y1="276" x2="1008" y2="276" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="805" y="296" class="t-primary cl-member" font-size="11">target</text><text data-detail="context" x="996" y="296" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Weak&lt;ContextData&gt;</text>
           </g>
         </g>
 
         <g id="node-instance" data-node-id="instance" data-node-label="InstanceLifetime" tabindex="0" role="button" aria-label="聚焦InstanceLifetime，实例执行范围, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="实例执行范围" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>InstanceLifetime · 实例执行范围 · 记录类型</title>
-          <rect x="42.5" y="394" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="42.5" y="394" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:3" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 50.5 394 H 249.5 A 8 8 0 0 1 257.5 402 V 438 H 42.5 V 402 A 8 8 0 0 1 50.5 394 Z"/>
-          <path class="cl-cap" d="M 54.5 395.4 H 245.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="42.5" y="414" width="215" height="74" rx="8" class="c-mask"/>
+          <rect x="42.5" y="414" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:3" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 50.5 414 H 249.5 A 8 8 0 0 1 257.5 422 V 458 H 42.5 V 422 A 8 8 0 0 1 50.5 414 Z"/>
+          <path class="cl-cap" d="M 54.5 415.4 H 245.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="54.5" y="408" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="62.5" y="419.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="54.5" y="428" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="62.5" y="439.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="150" y="410" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="150" y="428" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">InstanceLifetime</text>
+          <text x="150" y="430" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="150" y="448" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">InstanceLifetime</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="42.5" y1="438" x2="257.5" y2="438" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="54.5" y="458" class="t-primary cl-member" font-size="11">scope</text><text data-detail="context" x="245.5" y="458" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;WorkScope&gt;</text>
+            <line x1="42.5" y1="458" x2="257.5" y2="458" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="54.5" y="478" class="t-primary cl-member" font-size="11">scope</text><text data-detail="context" x="245.5" y="478" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;WorkScope&gt;</text>
           </g>
         </g>
 
         <g id="node-deployment_scope" data-node-id="deployment_scope" data-node-label="DeploymentScope" tabindex="0" role="button" aria-label="聚焦DeploymentScope，部署清理状态, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="部署清理状态" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>DeploymentScope · 部署清理状态 · 记录类型</title>
-          <rect x="394" y="384" width="243" height="94" rx="8" class="c-mask"/>
-          <rect x="394" y="384" width="243" height="94" rx="8" class="c-database cl-type" data-animate="node" style="--step:5" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 402 384 H 629 A 8 8 0 0 1 637 392 V 428 H 394 V 392 A 8 8 0 0 1 402 384 Z"/>
-          <path class="cl-cap" d="M 406 385.4 H 625" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="394" y="404" width="243" height="94" rx="8" class="c-mask"/>
+          <rect x="394" y="404" width="243" height="94" rx="8" class="c-database cl-type" data-animate="node" style="--step:5" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 402 404 H 629 A 8 8 0 0 1 637 412 V 448 H 394 V 412 A 8 8 0 0 1 402 404 Z"/>
+          <path class="cl-cap" d="M 406 405.4 H 625" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="406" y="398" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="414" y="409.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="406" y="418" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="414" y="429.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="515.5" y="400" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="515.5" y="418" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DeploymentScope</text>
+          <text x="515.5" y="420" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="515.5" y="438" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DeploymentScope</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="394" y1="428" x2="637" y2="428" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="406" y="448" class="t-primary cl-member" font-size="11">work</text><text data-detail="context" x="625" y="448" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;WorkScope&gt;</text>
-            <rect x="398" y="454" width="235" height="18" rx="4" class="cl-zebra"/><text data-detail="context" data-class-member="attributes" x="406" y="468" class="t-primary cl-member" font-size="11">parent</text><text data-detail="context" x="625" y="468" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Option&lt;ParentDeployment&gt;</text>
+            <line x1="394" y1="448" x2="637" y2="448" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="406" y="468" class="t-primary cl-member" font-size="11">work</text><text data-detail="context" x="625" y="468" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Arc&lt;WorkScope&gt;</text>
+            <rect x="398" y="474" width="235" height="18" rx="4" class="cl-zebra"/><text data-detail="context" data-class-member="attributes" x="406" y="488" class="t-primary cl-member" font-size="11">parent</text><text data-detail="context" x="625" y="488" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Option&lt;ParentDeployment&gt;</text>
           </g>
         </g>
 
-        <g id="node-state" data-node-id="state" data-node-label="ScopeState" tabindex="0" role="button" aria-label="聚焦ScopeState，已登记的子部署, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="已登记的子部署" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
+        <g id="node-scope_state" data-node-id="scope_state" data-node-label="ScopeState" tabindex="0" role="button" aria-label="聚焦ScopeState，已登记的子部署, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="已登记的子部署" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>ScopeState · 已登记的子部署 · 记录类型</title>
-          <rect x="763" y="384" width="275" height="94" rx="8" class="c-mask"/>
-          <rect x="763" y="384" width="275" height="94" rx="8" class="c-database cl-type" data-animate="node" style="--step:9" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 771 384 H 1030 A 8 8 0 0 1 1038 392 V 428 H 763 V 392 A 8 8 0 0 1 771 384 Z"/>
-          <path class="cl-cap" d="M 775 385.4 H 1026" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="763" y="404" width="275" height="94" rx="8" class="c-mask"/>
+          <rect x="763" y="404" width="275" height="94" rx="8" class="c-database cl-type" data-animate="node" style="--step:9" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 771 404 H 1030 A 8 8 0 0 1 1038 412 V 448 H 763 V 412 A 8 8 0 0 1 771 404 Z"/>
+          <path class="cl-cap" d="M 775 405.4 H 1026" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="775" y="398" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="783" y="409.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="775" y="418" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="783" y="429.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="900.5" y="400" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="900.5" y="418" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ScopeState</text>
+          <text x="900.5" y="420" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="900.5" y="438" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ScopeState</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="763" y1="428" x2="1038" y2="428" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="775" y="448" class="t-primary cl-member" font-size="11">children<tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">HashMap&lt;DeploymentId</tspan><tspan class="t-muted cl-punct">,</tspan></text>
-            <text data-detail="context" data-class-member="attributes" data-class-continuation="" x="788.2" y="468" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">Arc&lt;DeploymentScope&gt;&gt;</tspan></text>
+            <line x1="763" y1="448" x2="1038" y2="448" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="775" y="468" class="t-primary cl-member" font-size="11">children<tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">HashMap&lt;DeploymentId</tspan><tspan class="t-muted cl-punct">,</tspan></text>
+            <text data-detail="context" data-class-member="attributes" data-class-continuation="" x="788.2" y="488" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">Arc&lt;DeploymentScope&gt;&gt;</tspan></text>
           </g>
         </g>
 
         <g id="node-work" data-node-id="work" data-node-label="WorkScope" tabindex="0" role="button" aria-label="聚焦WorkScope，任务、资源和准入, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="任务、资源和准入" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
           <title>WorkScope · 任务、资源和准入 · 记录类型</title>
-          <rect x="408" y="556" width="215" height="74" rx="8" class="c-mask"/>
-          <rect x="408" y="556" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:7" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 416 556 H 615 A 8 8 0 0 1 623 564 V 600 H 408 V 564 A 8 8 0 0 1 416 556 Z"/>
-          <path class="cl-cap" d="M 420 557.4 H 611" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="408" y="576" width="215" height="74" rx="8" class="c-mask"/>
+          <rect x="408" y="576" width="215" height="74" rx="8" class="c-database cl-type" data-animate="node" style="--step:7" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 416 576 H 615 A 8 8 0 0 1 623 584 V 620 H 408 V 584 A 8 8 0 0 1 416 576 Z"/>
+          <path class="cl-cap" d="M 420 577.4 H 611" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="420" y="570" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="428" y="581.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="420" y="590" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="428" y="601.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="515.5" y="572" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="515.5" y="590" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">WorkScope</text>
+          <text x="515.5" y="592" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="515.5" y="610" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">WorkScope</text>
           <g data-detail="context" data-class-compartment="attributes">
-            <line x1="408" y1="600" x2="623" y2="600" class="cl-rule" stroke-width="1"/>
-            <text data-detail="context" data-class-member="attributes" x="420" y="620" class="t-primary cl-member" font-size="11">state</text><text data-detail="context" x="611" y="620" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Mutex&lt;ScopeState&gt;</text>
+            <line x1="408" y1="620" x2="623" y2="620" class="cl-rule" stroke-width="1"/>
+            <text data-detail="context" data-class-member="attributes" x="420" y="640" class="t-primary cl-member" font-size="11">state</text><text data-detail="context" x="611" y="640" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Mutex&lt;ScopeState&gt;</text>
           </g>
         </g>
 
         <!-- Relationship labels -->
         <g data-detail="context" data-edge-from="vertx" data-edge-to="inner" data-edge-label="inner" data-edge-key="0" data-edge-id="vertx_inner" data-class-relationship="aggregation">
-          <rect x="156" y="157" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="175.725" y="167" class="t-muted" font-size="9.5" text-anchor="middle">inner</text>
+          <rect x="156" y="172" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="175.725" y="182" class="t-muted" font-size="9.5" text-anchor="middle">inner</text>
         </g>
-        <g data-detail="context" data-edge-from="handle" data-edge-to="inner" data-edge-label="inner" data-edge-key="1" data-edge-id="handle_inner" data-class-relationship="dependency">
-          <rect x="344" y="150.5" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="363.725" y="160.5" class="t-muted" font-size="9.5" text-anchor="middle">inner</text>
+        <g data-detail="context" data-edge-from="execution" data-edge-to="context_data" data-edge-label="data" data-edge-key="1" data-edge-id="execution_data" data-class-relationship="aggregation">
+          <rect x="521.5" y="167" width="33.56" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="538.28" y="177" class="t-muted" font-size="9.5" text-anchor="middle">data</text>
         </g>
         <g data-detail="context" data-edge-from="group" data-edge-to="deployment" data-edge-label="members" data-edge-key="2" data-edge-id="group_members" data-class-relationship="composition">
-          <rect x="906.5" y="157" width="51.23" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="932.115" y="167" class="t-muted" font-size="9.5" text-anchor="middle">members</text>
+          <rect x="906.5" y="172" width="51.23" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="932.115" y="182" class="t-muted" font-size="9.5" text-anchor="middle">members</text>
         </g>
         <g data-detail="context" data-edge-from="inner" data-edge-to="instance" data-edge-label="lifetime" data-edge-key="3" data-edge-id="inner_lifetime" data-class-relationship="aggregation">
-          <rect x="156" y="334" width="57.12" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="184.56" y="344" class="t-muted" font-size="9.5" text-anchor="middle">lifetime</text>
+          <rect x="156" y="354" width="57.12" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="184.56" y="364" class="t-muted" font-size="9.5" text-anchor="middle">lifetime</text>
         </g>
-        <g data-detail="context" data-edge-from="context" data-edge-to="inner" data-edge-label="vertx" data-edge-key="4" data-edge-id="context_inner" data-class-relationship="dependency">
-          <rect x="303.275" y="246" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="323" y="256" class="t-muted" font-size="9.5" text-anchor="middle">vertx</text>
+        <g data-detail="context" data-edge-from="context_data" data-edge-to="inner" data-edge-label="vertx" data-edge-key="4" data-edge-id="data_vertx" data-class-relationship="dependency">
+          <rect x="303.275" y="253" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="323" y="263" class="t-muted" font-size="9.5" text-anchor="middle">vertx</text>
         </g>
-        <g data-detail="context" data-edge-from="context" data-edge-to="deployment_scope" data-edge-label="deployment" data-edge-key="5" data-edge-id="context_scope" data-class-relationship="aggregation">
-          <rect x="521.5" y="339" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="555.95" y="349" class="t-muted" font-size="9.5" text-anchor="middle">deployment</text>
+        <g data-detail="context" data-edge-from="context_data" data-edge-to="deployment_scope" data-edge-label="deployment" data-edge-key="5" data-edge-id="data_scope" data-class-relationship="aggregation">
+          <rect x="521.5" y="359" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="555.95" y="369" class="t-muted" font-size="9.5" text-anchor="middle">deployment</text>
         </g>
-        <g data-detail="context" data-edge-from="deployment" data-edge-to="context" data-edge-label="target" data-edge-key="6" data-edge-id="deployment_context" data-class-relationship="dependency">
-          <rect x="700.33" y="233" width="45.339999999999996" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="723" y="243" class="t-muted" font-size="9.5" text-anchor="middle">target</text>
+        <g data-detail="context" data-edge-from="deployment" data-edge-to="context_data" data-edge-label="target" data-edge-key="6" data-edge-id="deployment_data" data-class-relationship="dependency">
+          <rect x="700.33" y="253" width="45.339999999999996" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="723" y="263" class="t-muted" font-size="9.5" text-anchor="middle">target</text>
         </g>
         <g data-detail="context" data-edge-from="instance" data-edge-to="work" data-edge-label="scope" data-edge-key="7" data-edge-id="instance_work" data-class-relationship="aggregation">
-          <rect x="338.75" y="506" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="358.475" y="516" class="t-muted" font-size="9.5" text-anchor="middle">scope</text>
+          <rect x="338.75" y="526" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="358.475" y="536" class="t-muted" font-size="9.5" text-anchor="middle">scope</text>
         </g>
         <g data-detail="context" data-edge-from="deployment_scope" data-edge-to="work" data-edge-label="work" data-edge-key="8" data-edge-id="deployment_work" data-class-relationship="aggregation">
-          <rect x="521.5" y="511" width="33.56" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="538.28" y="521" class="t-muted" font-size="9.5" text-anchor="middle">work</text>
+          <rect x="521.5" y="531" width="33.56" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="538.28" y="541" class="t-muted" font-size="9.5" text-anchor="middle">work</text>
         </g>
-        <g data-detail="context" data-edge-from="work" data-edge-to="state" data-edge-label="state" data-edge-key="9" data-edge-id="work_state" data-class-relationship="composition">
-          <rect x="699" y="512.5" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="718.725" y="522.5" class="t-muted" font-size="9.5" text-anchor="middle">state</text>
+        <g data-detail="context" data-edge-from="work" data-edge-to="scope_state" data-edge-label="state" data-edge-key="9" data-edge-id="work_state" data-class-relationship="composition">
+          <rect x="699" y="532.5" width="39.45" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="718.725" y="542.5" class="t-muted" font-size="9.5" text-anchor="middle">state</text>
         </g>
-        <g data-detail="context" data-edge-from="state" data-edge-to="deployment_scope" data-edge-label="子部署" data-edge-key="10" data-edge-id="scope_children" data-class-relationship="aggregation">
-          <rect x="677.33" y="402" width="45.339999999999996" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="700" y="412" class="t-muted" font-size="9.5" text-anchor="middle">子部署</text>
+        <g data-detail="context" data-edge-from="scope_state" data-edge-to="deployment_scope" data-edge-label="子部署" data-edge-key="10" data-edge-id="scope_children" data-class-relationship="aggregation">
+          <rect x="677.33" y="422" width="45.339999999999996" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="700" y="432" class="t-muted" font-size="9.5" text-anchor="middle">子部署</text>
         </g>
 
         <!-- Legend -->
         <g data-legend="">
-          <text x="24" y="652" class="t-primary" font-size="12" font-weight="650">图例</text>
-          <g data-legend-semantic-kind="dependency" data-legend-x="24" data-legend-baseline="672" data-legend-width="124">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Weak 弱引用" x="18" y="657" width="136" height="22" rx="11"/><path d="M 26 668 L 56 668" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-open)"/>
-            <text x="66" y="672" class="t-muted" font-size="12" font-weight="500">Weak 弱引用</text>
+          <text x="24" y="672" class="t-primary" font-size="12" font-weight="650">图例</text>
+          <g data-legend-semantic-kind="dependency" data-legend-x="24" data-legend-baseline="692" data-legend-width="124">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Weak 弱引用" x="18" y="677" width="136" height="22" rx="11"/><path d="M 26 688 L 56 688" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-open)"/>
+            <text x="66" y="692" class="t-muted" font-size="12" font-weight="500">Weak 弱引用</text>
           </g>
-          <g data-legend-semantic-kind="composition" data-legend-x="170" data-legend-baseline="672" data-legend-width="102">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="持有字段" x="164" y="657" width="114" height="22" rx="11"/><path d="M 172 668 L 202 668" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-            <text x="212" y="672" class="t-muted" font-size="12" font-weight="500">持有字段</text>
+          <g data-legend-semantic-kind="composition" data-legend-x="170" data-legend-baseline="692" data-legend-width="102">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="持有字段" x="164" y="677" width="114" height="22" rx="11"/><path d="M 172 688 L 202 688" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+            <text x="212" y="692" class="t-muted" font-size="12" font-weight="500">持有字段</text>
           </g>
-          <g data-legend-semantic-kind="aggregation" data-legend-x="294" data-legend-baseline="672" data-legend-width="117">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Arc 强引用" x="288" y="657" width="129" height="22" rx="11"/><path d="M 296 668 L 326 668" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
-            <text x="336" y="672" class="t-muted" font-size="12" font-weight="500">Arc 强引用</text>
+          <g data-legend-semantic-kind="aggregation" data-legend-x="294" data-legend-baseline="692" data-legend-width="117">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Arc 强引用" x="288" y="677" width="129" height="22" rx="11"/><path d="M 296 688 L 326 688" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-hollow)"/>
+            <text x="336" y="692" class="t-muted" font-size="12" font-weight="500">Arc 强引用</text>
           </g>
         </g>
       </svg>
@@ -5717,21 +5717,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>部署归属</h3>
+          <h3>当前任务与实例</h3>
         </div>
         <ul>
-          <li>实例登记全部部署，父部署的 WorkScope 同时记录自己的子部署。</li>
-          <li>子部署通过 Weak 引用父部署。父部署先停止并等待子部署，再执行自己的 stop。</li>
+          <li>应用持有 Vertx。current 短暂读取当前任务的 Context，按需访问所属实例和部署。</li>
+          <li>ContextData 通过 Weak 回指实例。部署句柄也只用 Weak 指向执行状态。</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>批量操作</h3>
+          <h3>部署归属</h3>
         </div>
         <ul>
-          <li>DeploymentGroup 按启动顺序保留成员句柄，可统一发起停止和等待完成。</li>
+          <li>父部署登记自己的子部署，子部署通过 Weak 回指父部署。</li>
+          <li>父部署等子部署清理完再执行 stop。DeploymentGroup 提供整组停止和等待。</li>
         </ul>
       </div>
     </div>
