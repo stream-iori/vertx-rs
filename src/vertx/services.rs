@@ -11,13 +11,27 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// Selects the execution context and scope used for dispatch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DispatchTarget {
+    /// Inherits the current context of this instance if present.
+    /// Otherwise, dispatches to an instance-level EventLoop context.
+    #[default]
+    CurrentOrInstance,
+    /// Dispatches to a fresh instance-level EventLoop context.
+    /// A caller from this instance's deployment must still be admitted there.
+    Instance,
+}
+
 impl Vertx {
+    fn instance_event_loop_context(&self) -> Context {
+        let id = self.inner.executors.event_loops.pick();
+        Context::new_event_loop(id, &self.inner, None)
+    }
+
     fn execution_context(&self) -> Context {
         self.with_current_context(|current| current.cloned())
-            .unwrap_or_else(|| {
-                let id = self.inner.executors.event_loops.pick();
-                Context::new_event_loop(id, &self.inner, None)
-            })
+            .unwrap_or_else(|| self.instance_event_loop_context())
     }
 
     fn current_context(&self) -> Result<Context> {
@@ -82,9 +96,38 @@ impl Vertx {
         Fut: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
+        self.run_on_context_with(DispatchTarget::default(), callback)
+    }
+
+    /// Queues work on the selected context and supplies this instance's handle.
+    /// Instance-level tasks are tracked by the instance until they finish or
+    /// it closes. Dispatch from a stopping deployment of this instance returns
+    /// [`VertxError::DeploymentTerminated`] while instance admission is open.
+    /// The callback runs on the first poll of the admitted task.
+    pub fn run_on_context_with<F, Fut, T>(
+        &self,
+        target: DispatchTarget,
+        callback: F,
+    ) -> Result<TaskHandle<T>>
+    where
+        F: FnOnce(Vertx) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let ctx = match target {
+            DispatchTarget::CurrentOrInstance => self.execution_context(),
+            DispatchTarget::Instance => {
+                self.with_current_context(|current| -> Result<()> {
+                    if let Some(ctx) = current.filter(|ctx| ctx.deployment_id().is_some()) {
+                        ctx.scope().ensure_open()?;
+                    }
+                    Ok(())
+                })?;
+                self.instance_event_loop_context()
+            }
+        };
         let vertx = Self::for_execution(self.inner.clone());
-        self.execution_context()
-            .spawn(async move { callback(vertx).await })
+        ctx.spawn(async move { callback(vertx).await })
     }
 
     /// Queues a local future on the current scope's EventLoop. Both the future
@@ -154,9 +197,9 @@ impl Vertx {
 
     /// Returns a read-only stop signal. When called from one of this instance's
     /// deployments it observes that deployment, otherwise it observes the instance.
-    pub fn stopping(&self) -> Result<impl Future<Output = ()> + Send + 'static + use<>> {
+    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let cancel = self.with_work_scope(|scope| scope.cancel.clone());
-        Ok(cancel.cancelled_owned())
+        cancel.cancelled_owned()
     }
 
     /// Starts a managed TCP service on this instance. A managed caller of this

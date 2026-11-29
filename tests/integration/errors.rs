@@ -91,6 +91,7 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consume
         .unwrap();
     let consumer = registered.await.unwrap();
     deployment.stop().await.unwrap();
+    let deployment = &deployment.members()[0];
 
     assert!(matches!(
         deployment.set_exception_handler(|_| {}),
@@ -258,7 +259,8 @@ async fn message_error_and_panic_preserve_context_and_subscription(
         Err(VertxError::ReplyClosed)
     ));
     let (owner, message) = rx.recv().await.unwrap();
-    assert_eq!(owner, Some(id.id()));
+    let deployment_id = id.members()[0].id();
+    assert_eq!(owner, Some(deployment_id));
     assert!(message.contains(if panic {
         "test panic"
     } else {
@@ -287,7 +289,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
         snapshot
             .deployments
             .iter()
-            .all(|deployment| deployment.deployment_id != id.id())
+            .all(|deployment| deployment.deployment_id != deployment_id)
     );
     vx.close().await.unwrap();
 }

@@ -1,9 +1,9 @@
 //! Builder defaults and explicit overrides.
 
-use super::support::{local, vx};
+use super::support::{local, vx, worker};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{DeploymentOptions, Vertx, VertxError};
+use vertx_rs::{DeploymentOptions, ShutdownOptions, Vertx, VertxError};
 
 #[rstest]
 #[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)))]
@@ -23,29 +23,59 @@ async fn fallible_builder_creates_a_closable_instance(
 #[rstest]
 #[case::event_loop(0, 1, Duration::from_secs(1))]
 #[case::worker(1, 0, Duration::from_secs(1))]
-#[case::grace(1, 1, Duration::ZERO)]
+#[case::shutdown_wait_timeout(1, 1, Duration::ZERO)]
 #[test]
 fn builder_rejects_invalid_options(
     #[case] event_loops: usize,
     #[case] workers: usize,
-    #[case] grace: Duration,
+    #[case] wait_timeout: Duration,
 ) {
     let result = Vertx::builder()
         .event_loop_threads(event_loops)
         .worker_threads(workers)
-        .shutdown_grace(grace)
+        .shutdown_options(ShutdownOptions {
+            wait_timeout,
+            ..ShutdownOptions::default()
+        })
         .build();
     assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
 }
 
 #[rstest]
 #[tokio::test]
-async fn deployment_options_default_to_one_instance(vx: Vertx) {
-    let ids = vx
-        .deploy_with(|_| local(|_| async { Ok(()) }), DeploymentOptions::new())
-        .await
+async fn each_deploy_entry_defaults_to_one_member(vx: Vertx) {
+    let local_factory = || local(|_| async { Ok(()) });
+    let worker_factory = || worker(|_| async { Ok(()) });
+    let groups = [
+        vx.deploy(local_factory).await,
+        vx.deploy_worker(worker_factory).await,
+        vx.deploy_with(move |_| local_factory(), DeploymentOptions::default())
+            .await,
+        vx.deploy_worker_with(move |_| worker_factory(), DeploymentOptions::default())
+            .await,
+    ];
+    for group in groups {
+        let group = group.unwrap();
+        assert_eq!(group.members().len(), 1);
+        group.stop().await.unwrap();
+    }
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_defaults_allow_zero_task_drain_grace() {
+    let options = ShutdownOptions::default();
+    assert_eq!(options.wait_timeout, Duration::from_secs(1));
+    assert_eq!(options.task_drain_grace, Duration::from_millis(500));
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .shutdown_options(ShutdownOptions {
+            task_drain_grace: Duration::ZERO,
+            ..options
+        })
+        .build()
         .unwrap();
-    assert_eq!(ids.members().len(), 1);
     vx.close().await.unwrap();
 }
 

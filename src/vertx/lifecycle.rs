@@ -216,7 +216,9 @@ impl<'a> Lifecycle<'a> {
         }
         scope.unregister_resources();
         let own_work = async {
-            scope.drain_tasks(self.ctx.shutdown_grace()).await;
+            scope
+                .drain_tasks(self.ctx.shutdown_options().task_drain_grace)
+                .await;
             scope.wait_blocking().await;
         };
         let child_results = join_all(children.iter().map(|child| child.wait()));

@@ -4,6 +4,7 @@ use crate::task::ActiveTasks;
 use crate::{ContextId, Result, TaskAbortHandle, TaskId, VertxError};
 use std::cell::RefCell;
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::ops::AsyncFn;
@@ -23,19 +24,19 @@ use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 #[derive(Clone)]
 #[must_use]
 pub struct TcpServerOptions {
-    max_connections: NonZeroUsize,
+    max_connections_per_address: NonZeroUsize,
     exception_handler: Option<ExceptionHandler>,
 }
 
 impl TcpServerOptions {
     /// Connection admission budget shared by managed services on the address.
-    pub fn max_connections(&self) -> NonZeroUsize {
-        self.max_connections
+    pub fn max_connections_per_address(&self) -> NonZeroUsize {
+        self.max_connections_per_address
     }
 
     /// Sets the budget. Services listening on the same address use the same limit.
-    pub fn with_max_connections(mut self, max_connections: NonZeroUsize) -> Self {
-        self.max_connections = max_connections;
+    pub fn with_max_connections_per_address(mut self, max_connections: NonZeroUsize) -> Self {
+        self.max_connections_per_address = max_connections;
         self
     }
 
@@ -55,7 +56,10 @@ impl TcpServerOptions {
 impl fmt::Debug for TcpServerOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TcpServerOptions")
-            .field("max_connections", &self.max_connections)
+            .field(
+                "max_connections_per_address",
+                &self.max_connections_per_address,
+            )
             .field("has_exception_handler", &self.exception_handler.is_some())
             .finish()
     }
@@ -64,7 +68,7 @@ impl fmt::Debug for TcpServerOptions {
 impl Default for TcpServerOptions {
     fn default() -> Self {
         Self {
-            max_connections: NonZeroUsize::new(1024).unwrap(),
+            max_connections_per_address: NonZeroUsize::new(1024).unwrap(),
             exception_handler: None,
         }
     }
@@ -97,10 +101,10 @@ impl TcpConnection<'_> {
         self.peer
     }
 
-    /// Signals that the service is draining. Cancelling this child token
-    /// only affects this connection.
-    pub fn shutdown_token(&self) -> CancellationToken {
-        self.stop.clone()
+    /// Returns a read-only signal that the service is draining.
+    /// The future can be awaited while using the connection for I/O.
+    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.stop.clone().cancelled_owned()
     }
 }
 
@@ -266,7 +270,8 @@ impl Context {
     where
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
     {
-        let (incoming, budget) = listen_managed(self, addr, options.max_connections).await?;
+        let (incoming, budget) =
+            listen_managed(self, addr, options.max_connections_per_address()).await?;
         let task_id = TaskId::next();
         let control = Arc::new(Control {
             addr: incoming.local_addr(),

@@ -57,7 +57,8 @@ async fn run(vx: &Vertx) -> Result<()> {
         let _ = global.send(("global", error.kind()));
     })?;
     let reports = events.clone();
-    let deployment = vx.deploy(move || Service { reports }).await?;
+    let group = vx.deploy(move || Service { reports }).await?;
+    let deployment = &group.members()[0];
     deployment.set_exception_handler(move |error| {
         assert!(ExecutionInfo::current().is_some());
         let _ = events.send(("deployment", error.kind()));

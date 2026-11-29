@@ -34,7 +34,7 @@ impl Vertx {
     }
 
     /// Requests shutdown, or waits for an earlier request to run its course,
-    /// up to the configured shutdown grace.
+    /// up to the configured shutdown wait timeout.
     /// After a timeout or cancellation of this waiter, cleanup continues.
     /// Use [`Self::wait_closed`] to observe the final result.
     ///
@@ -44,10 +44,10 @@ impl Vertx {
     pub async fn close(&self) -> Result<()> {
         self.check_close_waiter()?;
         self.request_close()?;
-        let grace = self.inner.lifetime.shutdown_grace;
-        tokio::time::timeout(grace, self.inner.wait_closed())
+        let wait_timeout = self.inner.lifetime.shutdown_options.wait_timeout;
+        tokio::time::timeout(wait_timeout, self.inner.wait_closed())
             .await
-            .map_err(|_| VertxError::ShutdownTimeout(grace))?
+            .map_err(|_| VertxError::ShutdownTimeout(wait_timeout))?
     }
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
@@ -236,7 +236,7 @@ impl VertxInner {
         };
         let (deployment_errors, (), mut errors) = tokio::join!(
             wait_deployments,
-            root.drain_tasks(self.lifetime.shutdown_grace),
+            root.drain_tasks(self.lifetime.shutdown_options.task_drain_grace),
             wait_services,
         );
         errors.extend(deployment_errors);

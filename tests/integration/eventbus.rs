@@ -195,7 +195,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
     ));
     assert!(matches!(
         bound.recv().await,
-        Err(VertxError::DeploymentTerminated(owner)) if owner == id.id()
+        Err(VertxError::DeploymentTerminated(owner)) if owner == id.members()[0].id()
     ));
     other
         .event_bus()

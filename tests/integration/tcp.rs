@@ -12,8 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{
-    Deployment, EventLoopId, ExecutionInfo, ExecutorThread, Result, TaskHandle, TcpIncoming, Vertx,
-    VertxError,
+    DeploymentGroup, EventLoopId, ExecutionInfo, ExecutorThread, Result, ShutdownOptions,
+    TaskHandle, TcpIncoming, Vertx, VertxError,
 };
 
 const EPHEMERAL: SocketAddr =
@@ -36,7 +36,7 @@ async fn serve<F, Fut>(
     vx: &Vertx,
     addr: SocketAddr,
     run: F,
-) -> (Deployment, SocketAddr, TaskHandle<()>)
+) -> (DeploymentGroup, SocketAddr, TaskHandle<()>)
 where
     F: FnOnce(TcpIncoming) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + 'static,
@@ -402,6 +402,7 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
         .await
         .unwrap();
     let addr = bound.await.unwrap();
+    let owner = id.members()[0].id();
     id.stop().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
@@ -412,7 +413,7 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
             let mut stale = RETAINED.take().unwrap();
             assert!(matches!(
                 stale.accept().await,
-                Err(VertxError::DeploymentTerminated(owner)) if owner == id.id()
+                Err(VertxError::DeploymentTerminated(id)) if id == owner
             ));
             drop(stale);
             assert!(std::net::TcpListener::bind(replacement.local_addr()).is_err());
@@ -546,7 +547,10 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_grace(Duration::from_millis(500))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(500),
+            task_drain_grace: Duration::from_millis(250),
+        })
         .build()
         .unwrap();
     let (ready, waiting) = oneshot::channel();

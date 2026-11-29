@@ -347,7 +347,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
         snapshot
             .deployments
             .iter()
-            .any(|d| d.deployment_id == id.id() && d.stage == "stopping")
+            .any(|d| d.deployment_id == id.members()[0].id() && d.stage == "stopping")
     );
     assert!(vx.diagnostics().deployments.is_empty());
 }

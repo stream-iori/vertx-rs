@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    DiagnosticsOptions, ExecutionInfo, ExecutorThread, Result, TcpServerOptions, ThreadingModel,
-    Verticle, Vertx, VertxError, WorkerVerticle,
+    DiagnosticsOptions, DispatchTarget, ExecutionInfo, ExecutorThread, Result, ShutdownOptions,
+    TaskHandle, TcpServerOptions, ThreadingModel, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 async fn assert_local_apis_require_the_owning_event_loop(vertx: &Vertx) {
@@ -146,6 +146,85 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
     .unwrap();
     assert!(ExecutionInfo::current().is_none());
     vx.close().await.unwrap();
+}
+
+#[rstest]
+#[case::event_loop(ThreadingModel::EventLoop)]
+#[case::worker(ThreadingModel::Worker)]
+#[tokio::test]
+async fn instance_dispatch_outlives_its_origin_but_rejects_stopping_callers(
+    vx: Vertx,
+    #[case] model: ThreadingModel,
+) {
+    struct Service(Option<oneshot::Sender<TaskHandle<()>>>);
+
+    impl Service {
+        async fn submit(&mut self, vertx: &Vertx) -> Result<()> {
+            let source = ExecutionInfo::current().unwrap();
+            let (entered, ready) = oneshot::channel();
+            let task =
+                vertx.run_on_context_with(DispatchTarget::Instance, move |vertx| async move {
+                    let target = ExecutionInfo::current().unwrap();
+                    assert!(matches!(target.thread, ExecutorThread::EventLoop(_)));
+                    assert_ne!(target.context_id, source.context_id);
+                    assert!(target.deployment_id.is_none());
+                    assert!(vertx.current_deployment().is_none());
+                    entered.send(()).unwrap();
+                    vertx.stopping().await;
+                    Ok(())
+                })?;
+            ready.await.unwrap();
+            assert!(self.0.take().unwrap().send(task).is_ok());
+            Ok(())
+        }
+
+        fn check_stopping(vertx: &Vertx) {
+            let id = vertx.current_deployment().unwrap().id();
+            assert!(matches!(
+                vertx.run_on_context_with(DispatchTarget::Instance, |_| async { Ok(()) }),
+                Err(VertxError::DeploymentTerminated(deployment)) if deployment == id
+            ));
+        }
+    }
+
+    impl Verticle for Service {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+            self.submit(vertx).await
+        }
+
+        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+            Self::check_stopping(vertx);
+            Ok(())
+        }
+    }
+
+    impl WorkerVerticle for Service {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+            self.submit(vertx).await
+        }
+
+        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+            Self::check_stopping(vertx);
+            Ok(())
+        }
+    }
+
+    let (submitted, task) = oneshot::channel();
+    let factory = move || Service(Some(submitted));
+    let group = match model {
+        ThreadingModel::EventLoop => vx.deploy(factory).await,
+        ThreadingModel::Worker => vx.deploy_worker(factory).await,
+    }
+    .unwrap();
+    let mut task = task.await.unwrap();
+    group.stop().await.unwrap();
+    assert!(futures::poll!(&mut task).is_pending());
+    vx.close().await.unwrap();
+    task.await.unwrap();
+    assert!(matches!(
+        vx.run_on_context_with(DispatchTarget::Instance, |_| async { Ok(()) }),
+        Err(VertxError::VertxClosed)
+    ));
 }
 
 #[rstest]
@@ -414,7 +493,10 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
     let owner = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_grace(Duration::from_millis(200))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(200),
+            task_drain_grace: Duration::from_millis(100),
+        })
         .build()
         .unwrap();
     let last_owner = owner.clone();

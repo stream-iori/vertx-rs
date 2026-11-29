@@ -10,9 +10,41 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError,
-    WorkerVerticle,
+    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Verticle, Vertx,
+    VertxError, WorkerVerticle,
 };
+
+#[tokio::test]
+async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
+    let wait_timeout = Duration::from_millis(30);
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .shutdown_options(ShutdownOptions {
+            wait_timeout,
+            task_drain_grace: Duration::from_secs(5),
+        })
+        .build()
+        .unwrap();
+    let (started, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let task = vx
+        .run_on_context(move |vertx| async move {
+            started.send(()).unwrap();
+            vertx.stopping().await;
+            wait.await.unwrap();
+            Ok(())
+        })
+        .unwrap();
+    ready.await.unwrap();
+
+    assert!(
+        matches!(vx.close().await, Err(VertxError::ShutdownTimeout(duration)) if duration == wait_timeout)
+    );
+    release.send(()).unwrap();
+    task.await.unwrap();
+    vx.wait_closed().await.unwrap();
+}
 
 #[tokio::test]
 async fn stop_timeout_reports_error_then_cleanup_continues() {
@@ -30,7 +62,10 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .shutdown_grace(Duration::from_millis(30))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(30),
+            task_drain_grace: Duration::from_millis(15),
+        })
         .build()
         .unwrap();
     let (tx, rx) = oneshot::channel();
@@ -458,7 +493,10 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_grace(Duration::from_millis(30))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(30),
+            task_drain_grace: Duration::from_millis(15),
+        })
         .build()
         .unwrap();
     let (ctx, _) = capture_worker(&vx).await;

@@ -336,6 +336,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         })
         .await
         .unwrap();
+    let second = &second.members()[0];
     let owner = first.id();
     let receiver = second.id();
     let (processed, ready) = oneshot::channel();

@@ -10,8 +10,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Deployment, DeploymentOptions, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx,
-    VertxError, WorkerVerticle,
+    Deployment, DeploymentOptions, ExecutionInfo, Result, ShutdownOptions, ThreadingModel,
+    Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[tokio::test]
@@ -118,7 +118,7 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
     let child = snapshot
         .deployments
         .iter()
-        .find(|entry| entry.parent_id == Some(root.id()))
+        .find(|entry| entry.parent_id == Some(root.members()[0].id()))
         .unwrap();
     assert!(
         snapshot
@@ -177,7 +177,11 @@ async fn a_different_instance_deploys_a_root(vx: Vertx) {
         .unwrap();
     parent.stop().await.unwrap();
     assert_eq!(other.diagnostics().deployments[0].parent_id, None);
-    independent.spawn(async { Ok(()) }).unwrap().await.unwrap();
+    independent.members()[0]
+        .spawn(async { Ok(()) })
+        .unwrap()
+        .await
+        .unwrap();
     vx.close().await.unwrap();
     other.close().await.unwrap();
 }
@@ -213,7 +217,7 @@ async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        child.spawn(async { Ok(()) }),
+        child.members()[0].spawn(async { Ok(()) }),
         Err(VertxError::DeploymentTerminated(_))
     ));
     vx.close().await.unwrap();
@@ -362,7 +366,10 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_grace(grace)
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: grace,
+            task_drain_grace: Duration::from_millis(500),
+        })
         .build()
         .unwrap();
     let (entering, mut stopping) = mpsc::unbounded_channel();

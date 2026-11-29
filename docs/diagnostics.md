@@ -23,7 +23,7 @@
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、操作及开始时间；只列正在执行的受管 poll/drop/blocking |
 | 清理进度 | 部署 `queued` / `starting` / `running` / `quiescing` / `stopping`，快照带 `parent_id`。实例阶段含 `draining` / `deployments` / `blocking` / `worker_join` / `event_loop_join` / `closed` / `failed` |
 
-部署与关闭的诊断阶段在内部使用私有枚举；只在快照与日志输出时转换为既有字符串。
+部署与关闭的诊断阶段在内部使用私有枚举；只在快照与日志输出时转换为既有字符串。用 `wait_closed().await` 等待确切的关闭结果和线程回收。
 Stopped 阶段按枚举移除部署记录。
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
@@ -83,7 +83,7 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 | 原始错误 | 只有一个失败时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `DeploymentFailed { cause, rollback }` | 仅用于多实例部署失败后的回滚 |
-| `CleanupFailed` | 部署组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
+| `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
 
 两个聚合错误的 cause 均实现标准 Error::source 链。Worker join 失败不能静默丢弃。
 任务取消、业务失败、类型错误、请求超时、panic、关闭超时仍保持各自的结构化错误类型。

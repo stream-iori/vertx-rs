@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx};
+use vertx_rs::{DiagnosticsOptions, Result, ShutdownOptions, Verticle, Vertx};
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;
@@ -22,7 +22,10 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
     let vertx = Vertx::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
-        .shutdown_grace(Duration::from_secs(10))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_secs(10),
+            task_drain_grace: Duration::from_secs(5),
+        })
         .diagnostics(DiagnosticsOptions {
             enabled,
             ..DiagnosticsOptions::default()
@@ -31,7 +34,8 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         .unwrap();
     let mut deployments = Vec::with_capacity(loops);
     for _ in 0..loops {
-        deployments.push(vertx.deploy(|| Idle).await.unwrap());
+        let group = vertx.deploy(|| Idle).await.unwrap();
+        deployments.push(group.members()[0].clone());
     }
 
     let ready = Arc::new(Semaphore::new(0));

@@ -4,7 +4,8 @@ mod lifecycle;
 mod services;
 mod shutdown;
 
-pub use builder::VertxBuilder;
+pub use builder::{ShutdownOptions, VertxBuilder};
+pub use services::DispatchTarget;
 
 use crate::context::{Context, ExceptionSlot};
 use crate::deployment::DeploymentScope;
@@ -16,7 +17,6 @@ use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, EventBus, Result, VertxError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::watch;
 
 pub(crate) struct Executors {
@@ -33,7 +33,7 @@ pub(crate) struct InstanceServices {
 
 pub(crate) struct InstanceLifetime {
     pub scope: Arc<WorkScope>,
-    pub shutdown_grace: Duration,
+    pub shutdown_options: ShutdownOptions,
 }
 
 pub(crate) struct VertxInner {
@@ -95,7 +95,7 @@ impl Vertx {
         Context::with_current(|current| inspect(current.filter(|ctx| ctx.belongs_to(&self.inner))))
     }
 
-    /// Creates an instance using default pool sizes and shutdown grace.
+    /// Creates an instance using default pool sizes and shutdown options.
     /// Returns a construction error after joining any threads created during startup.
     pub fn try_new() -> Result<Self> {
         Self::builder().build()

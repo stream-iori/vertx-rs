@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 impl Vertx {
-    /// Constructs a Verticle on an EventLoop and waits for its start.
+    /// Starts one Verticle on an EventLoop and returns its deployment group.
     /// The factory is Send. The Verticle and its lifecycle futures may be local.
     ///
     /// Calls from this instance's deployments create children. Other calls
@@ -25,7 +25,7 @@ impl Vertx {
     pub fn deploy<F, V>(
         &self,
         factory: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
@@ -37,7 +37,7 @@ impl Vertx {
     pub fn deploy_worker<F, V>(
         &self,
         factory: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
     where
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
@@ -47,7 +47,8 @@ impl Vertx {
 
     /// Starts a group of Verticles in order with shared typed configuration.
     /// All members use the parent captured at the call, as in [`Self::deploy`].
-    /// Startup failure waits for rollback and retains cleanup errors.
+    /// Startup failure waits for rollback and retains cleanup errors. With one
+    /// configured instance, the error is returned directly, as in [`Self::deploy`].
     pub fn deploy_with<F, V, C>(
         &self,
         factory: F,
@@ -94,22 +95,26 @@ impl DeploymentTarget {
         self.instance.upgrade().ok_or(VertxError::VertxClosed)
     }
 
-    async fn deploy<F, V>(self, factory: F) -> Result<Deployment>
+    async fn deploy<F, V>(self, factory: F) -> Result<DeploymentGroup>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        let pending = self.instance()?.submit_local(self.parent, factory)?;
-        pending.wait_ready().await
+        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        let submissions =
+            std::iter::once_with(move || self.instance()?.submit_local(self.parent, factory));
+        deploy_group(submissions, wait_timeout).await
     }
 
-    async fn deploy_worker<F, V>(self, factory: F) -> Result<Deployment>
+    async fn deploy_worker<F, V>(self, factory: F) -> Result<DeploymentGroup>
     where
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        let pending = self.instance()?.submit_worker(self.parent, factory)?;
-        pending.wait_ready().await
+        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        let submissions =
+            std::iter::once_with(move || self.instance()?.submit_worker(self.parent, factory));
+        deploy_group(submissions, wait_timeout).await
     }
 
     async fn deploy_with<F, V, C>(
@@ -122,14 +127,16 @@ impl DeploymentTarget {
         V: Verticle,
         C: Send + Sync + 'static,
     {
-        let grace = self.instance()?.lifetime.shutdown_grace;
+        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        let config = options.shared_config();
         let factory = Arc::new(factory);
-        deploy_group(options, grace, |config| {
+        let submissions = (0..options.instances_count().get()).map(|_| {
             let factory = factory.clone();
+            let config = config.clone();
             self.instance()?
                 .submit_local(self.parent, move || factory(config))
-        })
-        .await
+        });
+        deploy_group(submissions, wait_timeout).await
     }
 
     async fn deploy_worker_with<F, V, C>(
@@ -142,14 +149,16 @@ impl DeploymentTarget {
         V: WorkerVerticle,
         C: Send + Sync + 'static,
     {
-        let grace = self.instance()?.lifetime.shutdown_grace;
+        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        let config = options.shared_config();
         let factory = Arc::new(factory);
-        deploy_group(options, grace, |config| {
+        let submissions = (0..options.instances_count().get()).map(|_| {
             let factory = factory.clone();
+            let config = config.clone();
             self.instance()?
                 .submit_worker(self.parent, move || factory(config))
-        })
-        .await
+        });
+        deploy_group(submissions, wait_timeout).await
     }
 }
 
@@ -268,22 +277,22 @@ impl Drop for PendingDeployment {
     }
 }
 
-async fn deploy_group<C>(
-    options: DeploymentOptions<C>,
-    grace: Duration,
-    submit: impl Fn(Arc<C>) -> Result<PendingDeployment>,
+async fn deploy_group(
+    submissions: impl ExactSizeIterator<Item = Result<PendingDeployment>>,
+    wait_timeout: Duration,
 ) -> Result<DeploymentGroup> {
-    let config = options.shared_config();
+    let count = submissions.len();
     let mut members = DropGuard::new(Vec::<Deployment>::new(), |members| {
         request_stop_all(&members)
     });
-    for _ in 0..options.instances_count().get() {
-        let deployment = match submit(config.clone()) {
+    for submission in submissions {
+        let deployment = match submission {
             Ok(pending) => pending.wait_ready().await,
             Err(error) => Err(error),
         };
         match deployment {
             Ok(deployment) => members.push(deployment),
+            Err(cause) if count == 1 => return Err(cause),
             Err(cause) => {
                 request_stop_all(&members);
                 let members = DropGuard::dismiss(members);
@@ -295,7 +304,10 @@ async fn deploy_group<C>(
             }
         }
     }
-    Ok(DeploymentGroup::new(DropGuard::dismiss(members), grace))
+    Ok(DeploymentGroup::new(
+        DropGuard::dismiss(members),
+        wait_timeout,
+    ))
 }
 
 #[cfg(test)]
@@ -354,7 +366,7 @@ mod tests {
             .build()
             .unwrap();
         let parent = vertx.deploy(|| Parent).await.unwrap();
-        let id = parent.id();
+        let id = parent.members()[0].id();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();

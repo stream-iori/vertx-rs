@@ -31,7 +31,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
-| [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、Deployment::stop |
+| [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部派发及在途 Worker 操作采样 | Vertx::run_on_context、Deployment::spawn、diagnostics |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | fail、MessageProcessing::run、set_exception_handler |
@@ -258,7 +258,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 ```rust
 let options = TcpServerOptions::default()
-    .with_max_connections(std::num::NonZeroUsize::new(256).unwrap())
+    .with_max_connections_per_address(std::num::NonZeroUsize::new(256).unwrap())
     .with_exception_handler(|error| eprintln!("{error}"));
 let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, options).await?;
 ```

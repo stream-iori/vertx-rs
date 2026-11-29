@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, ThreadingModel, Vertx, VertxError};
+use vertx_rs::{
+    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Vertx, VertxError,
+};
 
 #[tokio::test]
 async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
@@ -176,7 +178,10 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .shutdown_grace(Duration::from_millis(40))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(40),
+            task_drain_grace: Duration::from_millis(20),
+        })
         .build()
         .unwrap();
     let (started_tx, started_rx) = oneshot::channel();

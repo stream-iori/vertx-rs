@@ -145,7 +145,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     let (ready, started) = oneshot::channel();
     let caller = vx.deploy(|| Caller { ready: Some(ready) }).await?;
     let caller_task = started.await.map_err(|_| VertxError::ReplyClosed)?;
-    task_lifecycle(&caller).await?;
+    task_lifecycle(&caller.members()[0]).await?;
     // 单个任务结束或取消都不会撤销 Caller，下面仍能处理业务请求。
     let bus = vx.event_bus()?;
     let responses = try_join_all(["hello", "vertx", "rust"].into_iter().map(|word| {
@@ -175,7 +175,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     assert!(matches!(caller_task.await, Err(VertxError::TaskCancelled)));
     let after_stop = CALLER.request(&bus, "after stop".to_owned()).await;
     assert!(matches!(after_stop, Err(VertxError::NoConsumer(_))));
-    caller.spawn(async { Ok(()) })?.await?;
+    caller.members()[0].spawn(async { Ok(()) })?.await?;
     assert_eq!(
         UPPER.request(&bus, "still running".to_owned()).await?,
         "STILL RUNNING"

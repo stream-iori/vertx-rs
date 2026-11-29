@@ -20,7 +20,6 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 |---|---|
 | EventLoop 线程数 | 2 × available_parallelism()，builder 可覆盖 |
 | Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
-| shutdown_grace | 1 秒 |
 | 消费者容量 | 256；consumer_with 可覆盖 |
 | 请求 timeout | 30 秒 |
 
@@ -30,6 +29,17 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 blocking 闭包使用独立的有序准入。作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。
 阻塞任务提交后，等待方取消不撤回操作；跟踪记录保持到实际闭包结束。
 池内线程被同步操作占满时，其他 Worker 工作等待；关闭超时检测在 EventLoop/调用方上继续工作。
+
+## 关闭选项
+
+用 `Vertx::builder().shutdown_options(options)` 设置关闭选项。
+
+| `ShutdownOptions` 字段 | 默认 | 控制范围 |
+|---|---|---|
+| `wait_timeout` | 1 秒 | `Vertx::close()`、`DeploymentGroup::stop()` 和 `Deployment::stop()` 的等待期限，必须大于零 |
+| `task_drain_grace` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
+
+等待超时后，后台清理继续。用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 服务排空的期限由 `request_shutdown` 等入口的 `grace` 参数决定。 [生命周期](lifecycle.md#关闭实例与服务)
 
 ## 工具链与依赖
 

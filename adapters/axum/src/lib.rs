@@ -53,7 +53,7 @@ fn connection_handler(
         let router = router
             .clone()
             .layer(Extension(ConnectInfo(connection.peer_addr())));
-        let shutdown = connection.shutdown_token();
+        let stopping = connection.stopping();
         let mut http = http1::Builder::new();
         http.timer(TokioTimer::new())
             .header_read_timeout(Duration::from_secs(30));
@@ -61,7 +61,7 @@ fn connection_handler(
             pin!(http.serve_connection(TokioIo::new(connection), TowerToHyperService::new(router)));
         let result = tokio::select! {
             biased;
-            _ = shutdown.cancelled() => {
+            _ = stopping => {
                 http.as_mut().graceful_shutdown();
                 http.await
             }

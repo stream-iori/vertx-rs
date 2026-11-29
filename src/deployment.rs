@@ -29,7 +29,7 @@ pub struct Deployment {
     id: DeploymentId,
     target: Weak<ContextData>,
     done: watch::Receiver<Option<Result<()>>>,
-    grace: Duration,
+    wait_timeout: Duration,
 }
 
 impl Deployment {
@@ -38,7 +38,7 @@ impl Deployment {
             id: scope.id,
             target: ctx.downgrade(),
             done: scope.done.subscribe(),
-            grace: ctx.shutdown_grace(),
+            wait_timeout: ctx.shutdown_options().wait_timeout,
         }
     }
 
@@ -85,16 +85,16 @@ impl Deployment {
         }
     }
 
-    /// Requests stopping and waits up to the configured shutdown grace.
+    /// Requests stopping and waits up to the configured shutdown wait timeout.
     /// After a timeout, cleanup continues and can be awaited with
     /// [`Self::wait_stopped`]. Waiting from this deployment or a descendant returns
     /// [`VertxError::WouldDeadlock`].
     pub async fn stop(&self) -> Result<()> {
         self.check_waiter()?;
         self.request_stop();
-        tokio::time::timeout(self.grace, wait_for_stop(self.done.clone()))
+        tokio::time::timeout(self.wait_timeout, self.wait())
             .await
-            .map_err(|_| VertxError::ShutdownTimeout(self.grace))?
+            .map_err(|_| VertxError::ShutdownTimeout(self.wait_timeout))?
     }
 
     /// Waits for cleanup and returns the recorded result, including after

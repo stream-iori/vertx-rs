@@ -329,13 +329,15 @@ impl WorkScope {
         self.cancel.cancel();
     }
     pub async fn drain_tasks(&self, grace: Duration) {
-        if tokio::time::timeout(grace / 2, self.tracker.wait())
-            .await
-            .is_err()
+        if !grace.is_zero()
+            && tokio::time::timeout(grace, self.tracker.wait())
+                .await
+                .is_ok()
         {
-            self.abort_tasks();
-            self.tracker.wait().await;
+            return;
         }
+        self.abort_tasks();
+        self.tracker.wait().await;
     }
     pub fn abort_tasks(&self) {
         let tasks = self.state.lock().unwrap().tasks.take_abort_handles();
@@ -385,6 +387,36 @@ mod tests {
         fn is_finished(&self) -> bool {
             false
         }
+    }
+
+    #[rstest::rstest]
+    #[case::cooperative(Duration::from_secs(2))]
+    #[case::immediate(Duration::ZERO)]
+    #[tokio::test(start_paused = true)]
+    async fn draining_honors_grace_and_waits_for_task_exit(#[case] grace: Duration) {
+        let scope = Arc::new(WorkScope::instance());
+        let id = TaskId::next();
+        let registration = scope.register_task(id).unwrap();
+        let probe = Arc::new(AbortProbe::default());
+        let task = TaskHandle::<()>::from_channel(id, oneshot::channel().1, probe.clone());
+        scope.attach_task(id, task.abort_handle());
+        scope.request_stop();
+
+        let drain = scope.drain_tasks(grace);
+        tokio::pin!(drain);
+        assert!(futures::poll!(&mut drain).is_pending());
+        if !grace.is_zero() {
+            let tick = Duration::from_millis(1);
+            tokio::time::advance(grace - tick).await;
+            assert!(futures::poll!(&mut drain).is_pending());
+            assert!(!probe.0.load(Ordering::Relaxed));
+            tokio::time::advance(2 * tick).await;
+            assert!(futures::poll!(&mut drain).is_pending());
+        }
+        assert!(probe.0.load(Ordering::Relaxed));
+
+        drop(registration);
+        drain.await;
     }
 
     #[test]

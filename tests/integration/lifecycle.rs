@@ -116,18 +116,26 @@ async fn lifecycle_contains_panics_outside_future_poll(
     #[case] message: &str,
     #[case] expected_stops: usize,
     #[values(false, true)] worker: bool,
+    #[values(false, true)] configured: bool,
 ) {
     let stops = Arc::new(AtomicUsize::new(0));
     let count = stops.clone();
     let factory = move || CallbackFault {
         fault,
         consumer: None,
-        stops: count,
+        stops: count.clone(),
     };
-    let deployment = if worker {
-        vx.deploy_worker(factory).await
-    } else {
-        vx.deploy(factory).await
+    let deployment = match (worker, configured) {
+        (false, false) => vx.deploy(factory).await,
+        (true, false) => vx.deploy_worker(factory).await,
+        (false, true) => {
+            vx.deploy_with(move |_| factory(), DeploymentOptions::default())
+                .await
+        }
+        (true, true) => {
+            vx.deploy_worker_with(move |_| factory(), DeploymentOptions::default())
+                .await
+        }
     };
     let result = match deployment {
         Ok(id) => id.stop().await,

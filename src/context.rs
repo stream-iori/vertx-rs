@@ -14,7 +14,7 @@ use crate::eventloop::EventLoopId;
 use crate::scope::WorkScope;
 use crate::tcp::TcpListeners;
 use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
-use crate::{Deployment, DeploymentId, EventBus, Result, VertxError};
+use crate::{Deployment, DeploymentId, EventBus, Result, ShutdownOptions, VertxError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
@@ -129,8 +129,8 @@ impl Context {
     pub(crate) fn instance_event_bus(&self) -> &EventBus {
         &self.data.services.event_bus
     }
-    pub(crate) fn shutdown_grace(&self) -> std::time::Duration {
-        self.data.lifetime.shutdown_grace
+    pub(crate) fn shutdown_options(&self) -> ShutdownOptions {
+        self.data.lifetime.shutdown_options
     }
     pub(crate) fn instance_admission_closed(&self) -> bool {
         self.scope().instance_admission_closed()

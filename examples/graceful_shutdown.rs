@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx, VertxError,
+};
 
 struct Service {
     task_started: Option<oneshot::Sender<()>>,
@@ -20,7 +22,7 @@ impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let cancelled = self.cancelled.take().expect("start called once");
         let task_started = self.task_started.take().expect("start called once");
-        let stopping = vertx.stopping()?;
+        let stopping = vertx.stopping();
         vertx.spawn_local(async move {
             task_started.send(()).map_err(|_| VertxError::ReplyClosed)?;
             stopping.await;
@@ -74,7 +76,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     })
     .await?;
     task_ready.await.map_err(|_| VertxError::ReplyClosed)?;
-    let instance_stopping = vx.stopping()?;
+    let instance_stopping = vx.stopping();
     let (instance_started, instance_ready) = oneshot::channel();
     let instance_task = vx.run_on_context(move |_| async move {
         instance_started
@@ -116,7 +118,10 @@ async fn main() -> Result<()> {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .shutdown_grace(Duration::from_millis(250))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(250),
+            task_drain_grace: Duration::from_millis(125),
+        })
         .build()?;
     let outcome = support::bounded(run(&vx)).await;
     support::finish(&vx, outcome).await

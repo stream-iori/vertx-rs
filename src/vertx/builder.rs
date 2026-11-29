@@ -9,12 +9,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
+/// Wait and cooperative task drain limits for shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShutdownOptions {
+    /// Positive wait limit for `close()` and `stop()` (default: one second).
+    /// A timeout leaves cleanup running.
+    pub wait_timeout: Duration,
+    /// Time to let scoped tasks finish after stopping (default: 500 ms).
+    /// Zero requests immediate task abort. Cleanup still waits for tasks to exit.
+    pub task_drain_grace: Duration,
+}
+
+impl Default for ShutdownOptions {
+    fn default() -> Self {
+        Self {
+            wait_timeout: Duration::from_secs(1),
+            task_drain_grace: Duration::from_millis(500),
+        }
+    }
+}
+
 /// Configures fixed execution pools and shutdown limits.
 #[must_use = "builder settings take effect only when built"]
 pub struct VertxBuilder {
     event_loop_threads: Option<usize>,
     worker_threads: usize,
-    shutdown_grace: Duration,
+    shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
 }
 impl Default for VertxBuilder {
@@ -22,7 +42,7 @@ impl Default for VertxBuilder {
         Self {
             event_loop_threads: None,
             worker_threads: 20,
-            shutdown_grace: Duration::from_secs(1),
+            shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
         }
     }
@@ -44,15 +64,14 @@ impl VertxBuilder {
         self.worker_threads = n;
         self
     }
-    /// Sets a positive wait limit for shutdown operations.
-    /// Timeout stops waiting, not ongoing cleanup or already-started blocking work.
-    pub fn shutdown_grace(mut self, d: Duration) -> Self {
-        self.shutdown_grace = d;
+    /// Configures the wait timeout and the cooperative task drain grace.
+    pub fn shutdown_options(mut self, options: ShutdownOptions) -> Self {
+        self.shutdown_options = options;
         self
     }
     /// Creates an instance, joining startup threads before returning a failure.
     ///
-    /// Zero thread counts, zero shutdown grace, and thread counts whose pool
+    /// Zero thread counts, zero shutdown wait timeout, and thread counts whose pool
     /// storage cannot be reserved return [`VertxError::InvalidOptions`].
     /// Runtime/thread creation errors return [`VertxError::Other`] with the failed
     /// stage and underlying error text. Rollback errors are retained in
@@ -95,9 +114,9 @@ impl VertxBuilder {
                 "thread counts must be positive".into(),
             ));
         }
-        if self.shutdown_grace.is_zero() {
+        if self.shutdown_options.wait_timeout.is_zero() {
             return Err(VertxError::InvalidOptions(
-                "shutdown grace must be positive".into(),
+                "shutdown wait timeout must be positive".into(),
             ));
         }
         Ok(())
@@ -120,7 +139,7 @@ impl VertxBuilder {
             }),
             lifetime: Arc::new(InstanceLifetime {
                 scope,
-                shutdown_grace: self.shutdown_grace,
+                shutdown_options: self.shutdown_options,
             }),
             deployments: Default::default(),
             close_result: watch::channel(None).0,
@@ -133,7 +152,7 @@ impl VertxBuilder {
 mod tests {
     use crate::eventloop::EventLoopPool;
     use crate::worker_pool::WorkerPool;
-    use crate::{Result, Vertx, VertxError};
+    use crate::{Result, ShutdownOptions, Vertx, VertxError};
     use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -152,16 +171,19 @@ mod tests {
     #[rstest::rstest]
     #[case::event_loop(0, 1, Duration::from_secs(1))]
     #[case::worker(1, 0, Duration::from_secs(1))]
-    #[case::grace(1, 1, Duration::ZERO)]
+    #[case::wait_timeout(1, 1, Duration::ZERO)]
     fn invalid_options_are_rejected_before_pool_creation(
         #[case] event_loops: usize,
         #[case] workers: usize,
-        #[case] grace: Duration,
+        #[case] wait_timeout: Duration,
     ) {
         let result = Vertx::builder()
             .event_loop_threads(event_loops)
             .worker_threads(workers)
-            .shutdown_grace(grace)
+            .shutdown_options(ShutdownOptions {
+                wait_timeout,
+                ..ShutdownOptions::default()
+            })
             .build_with_pools(
                 |_, _| panic!("invalid options must not create event loops"),
                 |_, _| panic!("invalid options must not create workers"),

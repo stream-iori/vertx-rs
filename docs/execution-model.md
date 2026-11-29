@@ -36,9 +36,11 @@ Vertx
 | 部署内调用本实例的 `Vertx` | 当前部署的 EventLoop 或 Worker | 当前部署 |
 | 实例级任务调用本实例的 `Vertx` | 当前任务的执行环境 | 实例 |
 | 框架外、裸 Tokio 任务或从其他实例调用 `Vertx` | `run_on_context` 和 `serve_tcp` 选择目标实例的 EventLoop。blocking 交给目标实例的 Worker | 调用目标实例 |
+| `run_on_context_with(DispatchTarget::Instance, ...)` | 目标实例 EventLoop 上的新 Context | 调用目标实例 |
 | `Deployment::spawn` | 指定部署的 EventLoop 或 Worker | 指定部署 |
 
-`run_on_context` 调用时入队，闭包在任务首次 poll 时执行。闭包、Future 和返回值均要求 `Send`。用返回的 `TaskHandle` 等待结果或请求取消。
+`run_on_context` 默认使用 `DispatchTarget::CurrentOrInstance`。两种派发入口都在调用时入队，闭包在任务首次 poll 时执行。闭包、Future 和返回值均要求 `Send`。用返回的 `TaskHandle` 等待结果或请求取消。
+同实例的部署显式提交实例级任务时，提交先检查所属部署的准入。已接收的实例级任务可跨越来源部署的停止继续运行。
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
 普通任务与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。子部署分配自己的 Context，随父部署清理。
 同实例的部署进入停止阶段后，普通操作返回 `DeploymentTerminated`。实例关闭准入后返回 `VertxClosed`。
@@ -89,7 +91,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 早到的 abort 不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
 - 命令每处理最多 64 条主动让出执行权。命令队列沿用无界方式，不增加背压 API。
 - 创建实例等待全部 EventLoop 就绪，记录实际 ThreadId 和 runtime Handle；部分启动失败时回收已创建线程。
-- `VertxBuilder::build() -> Result<Vertx>` 检查线程数与 `shutdown_grace`。每个池在启动自己的线程前预留存储，零值或预留失败返回 `InvalidOptions`。
+- `VertxBuilder::build() -> Result<Vertx>` 检查线程数和 `ShutdownOptions.wait_timeout` 都大于零。每个池在启动自己的线程前预留存储，配置无效或预留失败返回 `InvalidOptions`。
   线程或 runtime 创建失败时，`Other` 保留失败阶段和底层错误。回收也失败时，`LifecycleFailed` 保留原始错误和清理错误。
   EventLoop 部分启动失败或 Worker 初始化失败时，框架在返回错误前停止并 join 已创建的线程。
   `Vertx::try_new() -> Result<Vertx>` 使用默认配置构建实例。
@@ -126,10 +128,10 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 `tcp.rs` 导出 TCP 类型。`listener.rs` 管共享监听、作用域登记和按地址复用的连接预算。
 `server.rs` 使用监听登记和连接许可来派发任务，并等待连接排空。
 
-`Vertx::serve_tcp` 从应用调用时选择指定实例的 EventLoop，从本实例的普通 Verticle 调用时使用所属 EventLoop。处理器要求 `Send`，它产生的连接 Future 在目标线程创建和执行，可以持有 `Rc`。`Vertx::serve_tcp_local` 的处理器可以直接捕获当前线程的 `Rc`。连接任务持有 socket，处理器通过 `TcpConnection` 借用 I/O、读取对端地址及关闭信号。两种服务入口在本实例的 Worker Context 中都返回 `ContextMismatch`。
+`Vertx::serve_tcp` 从应用调用时选择指定实例的 EventLoop，从本实例的普通 Verticle 调用时使用所属 EventLoop。处理器要求 `Send`，它产生的连接 Future 在目标线程创建和执行，可以持有 `Rc`。`Vertx::serve_tcp_local` 的处理器可以直接捕获当前线程的 `Rc`。连接任务持有 socket，处理器通过 `TcpConnection` 借用 I/O、读取对端地址，用 `stopping()` 等待只读排空信号。两种服务入口在本实例的 Worker Context 中都返回 `ContextMismatch`。
 
 - 同一实例的同一绑定地址共用一个连接上限，默认 1024。服务先拿到许可，再等 `accept()`，许可一直保留到 socket 析构。容量耗尽时，新连接留在系统监听队列。
-- 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections` 设置框架的连接上限。
+- 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections_per_address` 设置框架的按地址连接上限。
 - 同地址的服务必须设置相同上限。原始 `listen_tcp` 和 `serve_tcp` 在同地址互斥，冲突返回 `InvalidOptions`。最后一份注册退出就释放监听 socket，旧连接仍占用该地址的预算，使用相同上限的服务可重新绑定并复用预算。
 - 受管服务沿用同一监听器的 FIFO 等待顺序。领取连接的 EventLoop 负责该连接的 I/O 和处理任务。Axum 适配 crate 为请求提供 `ConnectInfo<SocketAddr>`，路由和中间件在该任务中运行。
 - `TcpServerOptions::with_exception_handler` 可为每个服务配置异常回调。同地址的服务独立上报。启动错误由启动 Future 返回，连接失败后服务仍接收新连接，终止接收的错误也可通过 `wait_closed()` 读取。

@@ -30,6 +30,8 @@ Envelope 的 body、headers、reply 能力必须显式处理；map_ok(into_body)
 sink_with 的 timeout 与 send_with 一样仅用于 request API，不是排队 deadline；需要时由调用方包裹 timeout。
 在消费循环里等待业务 Future 后再取下一条消息，即可逐条处理。同步慢操作交给 `execute_blocking`。
 
+接入第三方流或 sink 时，先把错误转换为 `VertxError`。流用 `futures::TryStreamExt::map_err`，sink 用 `futures::SinkExt::sink_map_err`，转换后的两端可直接传给 `pipe_to`。
+
 ## 相关主题
 
 [EventBus](eventbus.md)、[生命周期与关闭](lifecycle.md)。

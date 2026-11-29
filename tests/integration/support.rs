@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle,
+    Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx,
+    VertxError, WorkerVerticle,
 };
 
 #[fixture]
@@ -14,7 +14,10 @@ pub(super) fn vx() -> Vertx {
     Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
-        .shutdown_grace(Duration::from_millis(500))
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: Duration::from_millis(500),
+            task_drain_grace: Duration::from_millis(250),
+        })
         .build()
         .unwrap()
 }
@@ -113,7 +116,7 @@ where
 
 pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let id = vx
+    let group = vx
         .deploy(move || {
             local(move |_| async move {
                 tx.send(ExecutionInfo::current().expect("managed start"))
@@ -123,30 +126,32 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
         })
         .await
         .unwrap();
-    (id, rx.await.unwrap())
+    (group.members()[0].clone(), rx.await.unwrap())
 }
 
 pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let mut inbox = vertx.event_bus()?.consumer::<String>(address)?;
-            vertx.spawn_local(async move {
-                while let Some(env) = inbox.recv().await? {
-                    let body = env.body().clone();
-                    env.reply(body)?;
-                }
+    let group = vx
+        .deploy(move || {
+            local(move |vertx| async move {
+                let mut inbox = vertx.event_bus()?.consumer::<String>(address)?;
+                vertx.spawn_local(async move {
+                    while let Some(env) = inbox.recv().await? {
+                        let body = env.body().clone();
+                        env.reply(body)?;
+                    }
+                    Ok(())
+                })?;
                 Ok(())
-            })?;
-            Ok(())
+            })
         })
-    })
-    .await
-    .unwrap()
+        .await
+        .unwrap();
+    group.members()[0].clone()
 }
 
 pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let id = vx
+    let group = vx
         .deploy_worker(move || {
             worker(move |_| async move {
                 tx.send(ExecutionInfo::current().expect("managed start"))
@@ -156,7 +161,7 @@ pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
         })
         .await
         .unwrap();
-    (id, rx.await.unwrap())
+    (group.members()[0].clone(), rx.await.unwrap())
 }
 
 pub(super) struct WorkerDropProbe {

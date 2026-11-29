@@ -215,7 +215,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
     let context_id = execution.context_id;
     let span = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("worker_probe"));
     let task = async {
-        ctx.spawn(vertx_rs::pipe_to(
+        ctx.members()[0].spawn(vertx_rs::pipe_to(
             futures::stream::poll_fn(move |cx| {
                 if delivered {
                     return std::task::Poll::Ready(None);

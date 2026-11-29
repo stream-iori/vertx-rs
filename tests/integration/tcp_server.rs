@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Deployment, ExecutionInfo, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError,
+    Deployment, ExecutionInfo, Result, ShutdownOptions, TcpConnection, TcpServer, TcpServerOptions,
+    Vertx, VertxError,
 };
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -23,14 +23,17 @@ fn ephemeral() -> SocketAddr {
 }
 
 fn options(max: usize) -> TcpServerOptions {
-    TcpServerOptions::default().with_max_connections(NonZeroUsize::new(max).unwrap())
+    TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(max).unwrap())
 }
 
 fn instance() -> Vertx {
     Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(1)
-        .shutdown_grace(GRACE)
+        .shutdown_options(ShutdownOptions {
+            wait_timeout: GRACE,
+            task_drain_grace: Duration::from_secs(1),
+        })
         .build()
         .unwrap()
 }
@@ -46,7 +49,7 @@ where
     H: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    let id = vx
+    let group = vx
         .deploy(move || {
             local(move |vertx| async move {
                 let server = vertx.serve_tcp_local(addr, opts, factory()).await?;
@@ -55,7 +58,7 @@ where
         })
         .await?;
     let server = rx.await.map_err(|_| VertxError::ReplyClosed)?;
-    Ok((id, server))
+    Ok((group.members()[0].clone(), server))
 }
 
 #[tokio::test]
@@ -69,7 +72,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         move || {
             async move |mut connection: TcpConnection<'_>| {
                 entered.add_permits(1);
-                connection.shutdown_token().cancelled().await;
+                connection.stopping().await;
                 stopping.add_permits(1);
                 let value = connection.read_u8().await.unwrap();
                 connection.write_u8(value).await.unwrap();
@@ -274,7 +277,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
             async move |connection: TcpConnection<'_>| {
                 let _local = &local;
                 entered.send(1).unwrap();
-                connection.shutdown_token().cancelled().await;
+                connection.stopping().await;
                 release.acquire().await.unwrap().forget();
                 Err(VertxError::Other("first connection failed".into()))
             }
@@ -555,7 +558,7 @@ async fn owning_context_can_request_shutdown_and_an_external_waiter_observes_dra
         move || {
             async move |mut connection: TcpConnection<'_>| {
                 entered.add_permits(1);
-                connection.shutdown_token().cancelled().await;
+                connection.stopping().await;
                 draining.add_permits(1);
                 release.acquire().await.unwrap().forget();
                 connection.write_u8(42).await.unwrap();

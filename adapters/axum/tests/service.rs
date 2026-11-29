@@ -42,7 +42,8 @@ async fn graceful() {
         .build()
         .unwrap();
     vx.deploy(|| Echo).await.unwrap();
-    let options = TcpServerOptions::default().with_max_connections(NonZeroUsize::new(8).unwrap());
+    let options =
+        TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(8).unwrap());
     let request_state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),

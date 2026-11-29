@@ -21,17 +21,22 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 - `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
 - 用传入的 `vertx` 调用 `deploy` 或 `deploy_worker` 可以启动子部署。父部署在调用时选定，首次 poll 才登记和派发。应用、实例级任务及其他实例创建根部署。父部署已停止时，延后 poll 的 Future 返回 `DeploymentTerminated`。
-- 成功返回 `Deployment` 时，异步 `start` 已完成。`start` 中已注册的订阅可以继续由 `vertx.spawn_local(...)` 或 `vertx.run_on_context(...)` 启动的消费任务读取。
+- 部署成功时，异步 `start` 已完成。`start` 中已注册的订阅可以继续由 `vertx.spawn_local(...)` 或 `vertx.run_on_context(...)` 启动的消费任务读取。
 - 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 
 ## 部署组
 
-`Vertx::deploy_with` 和 `Vertx::deploy_worker_with` 逐个创建成员，工厂通过 `Arc<C>` 共享类型化配置，调用时确定整组的父部署。
-成功返回 `DeploymentGroup`。用 `members()` 查看以启动顺序排列的成员，例如选择一个部署调用 `spawn()`。
+| 入口 | 工厂 | 成员数量 |
+|---|---|---|
+| `deploy` / `deploy_worker` | 调用一次的 `FnOnce() -> V` | 1 |
+| `deploy_with` / `deploy_worker_with` | 每个成员调用一次的 `Fn(Arc<C>) -> V` | `DeploymentOptions` 默认 1，可指定更多 |
 
-- `request_stop()` 会先通知所有成员。`stop().await` 用一个 `shutdown_grace` 等待整组，超时后可用 `wait_stopped()` 读取最终结果。组内或成员的子孙部署等待整组时返回 `WouldDeadlock`。
-- 启动失败时，框架请求停止本批各成员并等待回滚。`DeploymentFailed` 保留启动错误和各成员的回滚错误。取消等待会发出停止请求，由各自作用域继续清理。
+四个入口都返回 `DeploymentGroup`。成员按顺序启动，共用调用时确定的父部署。用 `group.stop().await` 停止整组。
+需要查看 ID、设置异常回调或用 `spawn()` 定向派发时，从 `group.members()` 选择一个 `Deployment`。已知只有一个成员时可用 `&group.members()[0]`。部署内部用 `vertx.current_deployment()` 获取当前成员。
+
+- `request_stop()` 会先通知所有成员。`stop().await` 用一个 `ShutdownOptions.wait_timeout` 等待整组，超时后可用 `wait_stopped()` 读取最终结果。组内或成员的子孙部署等待整组时返回 `WouldDeadlock`。
+- 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`DeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
 [成功批量部署](examples.md#pipeline配置多实例与背压) · [批量启动失败](examples.md#deployment_rollback失败实例也需要清理)
 
@@ -40,6 +45,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 入口 | 约束 |
 |---|---|
 | `Vertx::run_on_context` | Send 闭包、Future 和结果。在本实例的执行中继承当前目标，框架外派发到实例的 EventLoop。闭包接收 `Vertx` |
+| `Vertx::run_on_context_with(DispatchTarget::Instance, ...)` | 显式派发到实例级 EventLoop。提交成功的任务由实例管理。停止中的部署无法继续提交 |
 | `Vertx::spawn_local` | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc` |
 | `Deployment::spawn` | 从任意线程定向提交 Send Future，到指定部署的 EventLoop 或 Worker |
 | `execute_blocking` / `execute_blocking_unordered` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。共用固定 Worker 池，有序入口按来源 Context 排队 |
@@ -52,12 +58,12 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 ## 停止部署
 
-`deployment.request_stop()` 幂等发起停止。`stop().await` 发起停止并按 `shutdown_grace` 等待，默认 1 秒。
+`deployment.request_stop()` 幂等发起停止。`stop().await` 发起停止并按 `ShutdownOptions.wait_timeout` 等待，默认 1 秒。
 超时可用 `wait_stopped().await` 接着等。两种等待均返回最终清理结果，部署从登记表移除之后仍可查询。
 当前部署可通过 `request_stop()` 发起自身或祖先部署的停止。等待自身或祖先停止返回 `WouldDeadlock`。
 
 1. 封住部署准入，向子部署发停止信号。取出订阅与监听登记，在锁外逐项注销。
-2. 给子任务半个关闭宽限期协作退出，再中止剩余异步任务，等待用户 Future 析构。
+2. 让受管任务在 `ShutdownOptions.task_drain_grace` 内协作退出，再中止剩余异步任务，等待用户 Future 析构。默认 500 毫秒，设为零会立即发出中止请求。
 3. 等待子部署清理和已经开始的 blocking，再执行用户 stop。只有实际 stop 回调中创建并首次 poll 的 blocking Future 能提交清理操作。
 4. 析构 Verticle，等待清理期间提交的 blocking，封存并析构异常 hook，移除部署记录并发布结果。封存后设置或清除部署 hook 会返回 `DeploymentTerminated`。
 
@@ -68,12 +74,14 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ## 关闭实例与服务
 
 - `TcpServer::request_shutdown(grace)` 通知服务停止接收、排空连接，调用后立即返回。服务可以在所属 Context 中发起关闭。首个有效请求确定期限，零宽限期会立即请求中止剩余连接。
+- 连接处理器可用 `connection.stopping()` 等待服务排空信号，并继续使用该连接完成在途工作。
 - 从外部或其他 Context 调用 `wait_closed()`，可以等到监听登记和连接清理完成，并读取终止接收的错误。`shutdown(grace)` 同时发起关闭并等待到同一个期限，超时返回 `ShutdownTimeout`。清理继续在所属 EventLoop 执行，仍可用 `wait_closed()` 等结果。在所属 Context 中等待任一接口都会返回 `WouldDeadlock`。
 - `vertx.request_shutdown(&services, grace)` 发起显式排空。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表或零期限走普通关闭。请求参数错误时实例继续运行。
 - 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。共同截止时间到期会请求中止剩余连接，最终结果保留实例排空超时及服务错误。已单独发起排空的服务也受实例截止时间约束。
 - `vertx.request_close()` 发起普通关闭，可从实例自己的 EventLoop 或 Worker 调用。首次请求选定方式和参数，后续请求共享同一过程。
 - `Vertx::wait_closed().await` 等待最终结果，可以先开始等待，再由其他任务请求关闭。EventLoop 在清理期间继续驱动任务、I/O 和停止回调。所有 Worker 和 EventLoop 完成 join 后才返回成功。
-- `Vertx::close().await` 在首次调用时发起普通关闭，已有关闭请求时等待该请求。等待期限是 `shutdown_grace`。等待超时或丢弃 Future 后，清理继续，外部仍可用 `wait_closed()` 读取最终结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
+- `Vertx::close().await` 在首次调用时发起普通关闭，已有关闭请求时等待该请求。等待期限是 `ShutdownOptions.wait_timeout`。等待超时或丢弃 Future 后，清理继续，外部仍可用 `wait_closed()` 读取最终结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
+- 实例级任务也使用 `ShutdownOptions.task_drain_grace`。需要为单次等待设限时，可给 `wait_closed()` 或 `wait_stopped()` 加 `tokio::time::timeout`。 [默认值与配置](timers-and-config.md#关闭选项)
 - 在本实例的受管执行或本实例的任一 EventLoop OS 线程上，`close()` 和 `wait_closed()` 都返回 `WouldDeadlock`。受管执行可先调用 `request_close()`，由外部异步等待。
 - `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `draining`。
 - `build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享关闭所有权。最后一个这样的句柄释放时，实例发起后台关闭。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态、从外部等待关闭，后台关闭仍由应用侧句柄触发。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
