@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError, managed};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
 async fn worker_verticle_processes_messages(vx: Vertx) {
     vx.deploy_worker(|| {
-        worker(|| async move {
-            let mut inbox = managed::event_bus()?.consumer::<u64>("worker")?;
-            managed::spawn(async move {
+        worker(|vertx| async move {
+            let mut inbox = vertx.event_bus()?.consumer::<u64>("worker")?;
+            vertx.run_on_context(move |_| async move {
                 while let Some(env) = inbox.recv().await? {
                     assert!(matches!(
                         ExecutionInfo::current().map(|info| info.thread),
@@ -53,12 +53,12 @@ async fn worker_context_serializes_all_ordinary_executions() {
     let (tx, rx) = oneshot::channel();
     let (a, m) = (active.clone(), maximum.clone());
     vx.deploy_worker(move || {
-        worker(move || async move {
+        worker(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().deployment_id;
             let mut handles = Vec::new();
             for _ in 0..32 {
                 let (a, m) = (a.clone(), m.clone());
-                handles.push(managed::spawn(async move {
+                handles.push(vertx.run_on_context(move |_| async move {
                     for _ in 0..5 {
                         let n = a.fetch_add(1, Ordering::SeqCst) + 1;
                         m.fetch_max(n, Ordering::SeqCst);
@@ -70,7 +70,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
                     Ok(())
                 })?);
             }
-            managed::spawn(async move {
+            vertx.run_on_context(move |_| async move {
                 for handle in handles {
                     handle.await?;
                 }
@@ -104,7 +104,7 @@ async fn worker_contexts_can_execute_in_parallel() {
         let b = barrier.clone();
         jobs.push(tokio::spawn(async move {
             v.deploy_worker(move || {
-                worker(move || async move {
+                worker(move |_| async move {
                     b.wait();
                     Ok(())
                 })
@@ -142,6 +142,7 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
         })
         .unwrap();
     let thread = started.await.unwrap();
+    let vertx = vx.clone();
     let second = ctx
         .spawn(async move {
             assert_eq!(std::thread::current().id(), thread);
@@ -149,16 +150,17 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
                 tokio::runtime::Handle::current().runtime_flavor(),
                 tokio::runtime::RuntimeFlavor::CurrentThread
             );
-            let result = managed::execute_blocking(move || {
-                assert_eq!(std::thread::current().id(), thread);
-                assert!(matches!(
-                    ExecutionInfo::current().map(|info| info.thread),
-                    Some(ExecutorThread::Worker)
-                ));
-                assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                Ok(42)
-            })
-            .await?;
+            let result = vertx
+                .execute_blocking(move || {
+                    assert_eq!(std::thread::current().id(), thread);
+                    assert!(matches!(
+                        ExecutionInfo::current().map(|info| info.thread),
+                        Some(ExecutorThread::Worker)
+                    ));
+                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                    Ok(42)
+                })
+                .await?;
             assert_eq!(result, 42);
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             release.send(()).ok();
@@ -190,7 +192,7 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
         let (v, threads, barrier) = (vx.clone(), threads.clone(), barrier.clone());
         deployments.push(tokio::spawn(async move {
             v.deploy_worker(move || {
-                worker(move || async move {
+                worker(move |_| async move {
                     threads.lock().unwrap().insert(std::thread::current().id());
                     barrier.wait();
                     Ok(())
@@ -237,7 +239,7 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
         socket.write_all(&[byte[0] + 1]).await.unwrap();
     });
     vx.deploy_worker(move || {
-        worker(move || async move {
+        worker(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().deployment_id;
             let thread = std::thread::current().id();
             let mut socket = tokio::time::timeout(
@@ -251,8 +253,8 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
             let mut byte = [0];
             socket.read_exact(&mut byte).await.unwrap();
             assert_eq!(byte, [42]);
-            managed::timer(Duration::from_millis(1))?.await?;
-            let mut periodic = managed::periodic(Duration::ZERO, Duration::from_millis(1))?;
+            vertx.timer(Duration::from_millis(1))?.await?;
+            let mut periodic = vertx.periodic(Duration::ZERO, Duration::from_millis(1))?;
             periodic.tick().await?;
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             assert_eq!(std::thread::current().id(), thread);

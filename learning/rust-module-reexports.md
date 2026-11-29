@@ -11,6 +11,7 @@ mod server;
 
 pub use listener::TcpIncoming;
 pub(crate) use listener::{ListenerRegistration, TcpListeners};
+pub use server::{TcpConnection, TcpServer, TcpServerOptions};
 
 // src/lib.rs
 mod tcp;
@@ -35,4 +36,4 @@ listener::TcpIncoming
 
 `crate` 指当前正在编译的 crate。Axum 适配器和 `tests/` 下的集成测试各自编译为独立 crate，即使位于同一仓库，也只能通过库的公开路径访问类型。库源码内部的 `#[cfg(test)]` 单测模块仍可访问该库的 `pub(crate)` 项。
 
-[TCP 模块入口](../src/tcp.rs#L3) · [库根重导出](../src/lib.rs#L36) · [库内导入示例](../src/context.rs#L11)
+[TCP 模块入口](../src/tcp.rs#L3) · [库根重导出](../src/lib.rs#L42) · [库内导入示例](../src/context.rs#L15)

@@ -125,7 +125,7 @@ impl VertxBuilder {
             deployments: Default::default(),
             close_result: watch::channel(None).0,
         });
-        Vertx { inner }
+        Vertx::owned(inner)
     }
 }
 

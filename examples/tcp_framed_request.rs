@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    RequestAddress, Result, TcpConnection, TcpServerOptions, Verticle, Vertx, VertxError, managed,
+    RequestAddress, Result, TcpConnection, TcpServerOptions, Verticle, Vertx, VertxError,
 };
 
 const NUMBER_BYTES: usize = size_of::<u32>();
@@ -17,9 +17,9 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 struct Doubler;
 impl Verticle for Doubler {
-    async fn start(&mut self) -> Result<()> {
-        let mut requests = DOUBLE.consumer(&managed::event_bus()?)?;
-        managed::spawn_local(async move {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let mut requests = DOUBLE.consumer(&vertx.event_bus()?)?;
+        vertx.spawn_local(async move {
             while let Some(request) = requests.recv().await? {
                 match request.body().checked_mul(2) {
                     Some(value) => request.reply(value)?,

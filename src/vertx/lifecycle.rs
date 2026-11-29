@@ -2,7 +2,7 @@ use crate::context::{Context, TaskResult};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
 use crate::error::{panic_error, retain_failure};
-use crate::{Result, Verticle, VertxError, WorkerVerticle};
+use crate::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 use futures::future::join_all;
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,17 +15,18 @@ pub(super) type ReadySender = oneshot::Sender<Result<()>>;
 // The drivers share bookkeeping while the compiler checks Send independently.
 pub(super) async fn drive_local<V: Verticle>(
     ctx: Context,
+    vertx: Vertx,
     factory: impl FnOnce() -> V,
     ready: ReadySender,
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start()).await;
+        let startup = lifecycle.start(|| verticle.start(&vertx)).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle.stop(&stop_ctx, || verticle.stop()).await;
+            lifecycle.stop(&stop_ctx, || verticle.stop(&vertx)).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;
@@ -37,17 +38,18 @@ pub(super) async fn drive_local<V: Verticle>(
 
 pub(super) async fn drive_worker<V: WorkerVerticle>(
     ctx: Context,
+    vertx: Vertx,
     factory: impl FnOnce() -> V,
     ready: ReadySender,
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start()).await;
+        let startup = lifecycle.start(|| verticle.start(&vertx)).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle.stop(&stop_ctx, || verticle.stop()).await;
+            lifecycle.stop(&stop_ctx, || verticle.stop(&vertx)).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;

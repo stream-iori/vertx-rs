@@ -1,8 +1,9 @@
-use super::{Vertx, VertxInner};
+use super::Vertx;
 use crate::context::Context;
 use crate::scope::WorkScope;
 use crate::{
-    EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpServer, TcpServerOptions, Timer,
+    Deployment, EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpIncoming, TcpServer,
+    TcpServerOptions, Timer, VertxError,
 };
 use std::future::Future;
 use std::mem::DropGuard;
@@ -12,32 +13,59 @@ use tokio_util::sync::CancellationToken;
 
 impl Vertx {
     fn execution_context(&self) -> Context {
-        let current = Context::with_current(|current| {
-            current.filter(|ctx| ctx.belongs_to(&self.inner)).cloned()
-        });
-        current.unwrap_or_else(|| {
-            let id = self.inner.executors.event_loops.pick();
-            Context::new_event_loop(id, &self.inner, None)
-        })
+        self.with_current_context(|current| current.cloned())
+            .unwrap_or_else(|| {
+                let id = self.inner.executors.event_loops.pick();
+                Context::new_event_loop(id, &self.inner, None)
+            })
+    }
+
+    fn current_context(&self) -> Result<Context> {
+        self.with_current_context(|current| current.cloned().ok_or(VertxError::ContextMismatch))
+    }
+
+    fn event_loop_context(&self) -> Result<Context> {
+        let ctx = self.current_context()?;
+        ctx.ensure_current_event_loop_context()?;
+        Ok(ctx)
     }
 
     fn with_work_scope<T>(&self, inspect: impl FnOnce(&WorkScope) -> T) -> T {
-        Context::with_current(|current| {
-            let scope = current
-                .filter(|ctx| ctx.belongs_to(&self.inner))
-                .map_or(&self.inner.lifetime.scope, Context::scope);
+        self.with_current_context(|current| {
+            let scope = current.map_or(&self.inner.lifetime.scope, Context::scope);
             inspect(scope)
         })
     }
 
     /// Returns this instance's EventBus. Consumer ownership is set at registration.
     pub fn event_bus(&self) -> Result<EventBus> {
-        self.inner.event_bus()
+        self.inner.ensure_open()?;
+        Ok(self.inner.services.event_bus.clone())
     }
 
-    /// Queues a Send future on this instance. In a managed execution of this
-    /// instance the task inherits its scope and executor. Other callers submit
-    /// instance-level work to an EventLoop.
+    /// Returns the deployment of this instance currently running the caller.
+    /// Returns `None` for instance-level work and calls from other instances
+    /// or outside managed execution.
+    pub fn current_deployment(&self) -> Option<Deployment> {
+        self.with_current_context(|current| current.and_then(Context::deployment))
+    }
+
+    /// Queues work on this instance and supplies its handle to the callback.
+    /// The task inherits the scope and executor of this instance's current
+    /// execution when present. Other callers submit instance-level work to an
+    /// EventLoop. The callback runs on the first poll of the admitted task.
+    /// Dropping the result handle detaches the waiter.
+    ///
+    /// ```
+    /// use vertx_rs::{Result, Vertx};
+    ///
+    /// async fn dispatch(vertx: &Vertx) -> Result<()> {
+    ///     vertx.run_on_context(|vertx| async move {
+    ///         let _bus = vertx.event_bus()?;
+    ///         Ok(())
+    ///     })?.await
+    /// }
+    /// ```
     ///
     /// ```compile_fail,E0277
     /// use std::rc::Rc;
@@ -45,15 +73,39 @@ impl Vertx {
     ///
     /// fn dispatch(vertx: &Vertx) {
     ///     let local = Rc::new(42);
-    ///     let _ = vertx.spawn(async move { Ok(*local) });
+    ///     let _ = vertx.run_on_context(move |_| async move { Ok(*local) });
     /// }
     /// ```
-    pub fn spawn<F, T>(&self, future: F) -> Result<TaskHandle<T>>
+    pub fn run_on_context<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
     where
-        F: Future<Output = Result<T>> + Send + 'static,
+        F: FnOnce(Vertx) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        self.execution_context().spawn(future)
+        let vertx = Self::for_execution(self.inner.clone());
+        self.execution_context()
+            .spawn(async move { callback(vertx).await })
+    }
+
+    /// Queues a local future on the current scope's EventLoop. Both the future
+    /// and its result may hold non-Send values. Returns [`VertxError::ContextMismatch`]
+    /// outside this instance's current execution on its owning EventLoop thread.
+    pub fn spawn_local<F, T>(&self, future: F) -> Result<TaskHandle<T>>
+    where
+        F: Future<Output = Result<T>> + 'static,
+        T: 'static,
+    {
+        self.current_context()?.spawn_local(future)
+    }
+
+    /// Waits for a delay measured from this call. Stopping the owning scope
+    /// returns [`VertxError::TimerCancelled`]. Polling requires a Tokio time driver.
+    pub fn sleep(
+        &self,
+        delay: Duration,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let timer = self.timer(delay);
+        async move { timer?.await }
     }
 
     /// Creates a one-shot timer. The deadline starts at this call, and stopping
@@ -72,7 +124,9 @@ impl Vertx {
 
     /// Runs a closure on the Worker pool, FIFO per source execution.
     /// Independent external calls each have their own source.
-    /// See [`crate::managed::execute_blocking`] for cancellation and reentry.
+    /// Already-started work finishes if the waiter is dropped. First polling
+    /// an ordered call from an ordered closure of the same source returns
+    /// [`VertxError::WouldDeadlock`].
     pub fn execute_blocking<F, T>(
         &self,
         operation: F,
@@ -133,21 +187,41 @@ impl Vertx {
     {
         serve_tcp(self.execution_context(), addr, options, handler)
     }
-}
 
-impl VertxInner {
-    pub(super) fn event_bus(&self) -> Result<EventBus> {
-        self.ensure_open()?;
-        Ok(self.services.event_bus.clone())
+    /// Starts a TCP service with a handler that may hold non-Send state.
+    /// Call and poll the startup future in the same owning EventLoop execution.
+    /// A different execution returns [`VertxError::ContextMismatch`].
+    pub fn serve_tcp_local<F>(
+        &self,
+        addr: SocketAddr,
+        options: TcpServerOptions,
+        handler: F,
+    ) -> impl Future<Output = Result<TcpServer>> + 'static + use<F>
+    where
+        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+    {
+        let ctx = self.event_loop_context();
+        async move { ctx?.serve_tcp(addr, options, handler).await }
+    }
+
+    /// Registers a shared TCP listener on the current EventLoop. Poll the
+    /// startup and accept connections in the same owning execution.
+    /// Request port zero to bind an ephemeral address.
+    pub fn listen_tcp(
+        &self,
+        addr: SocketAddr,
+    ) -> impl Future<Output = Result<TcpIncoming>> + 'static + use<> {
+        let ctx = self.event_loop_context();
+        async move { ctx?.listen_tcp(addr).await }
     }
 }
 
-pub(super) fn timer_cancellation(scope: &WorkScope) -> Result<CancellationToken> {
+fn timer_cancellation(scope: &WorkScope) -> Result<CancellationToken> {
     scope.ensure_open()?;
     Ok(scope.cancel.clone())
 }
 
-pub(super) async fn serve_tcp<F>(
+async fn serve_tcp<F>(
     ctx: Context,
     addr: SocketAddr,
     options: TcpServerOptions,
@@ -176,7 +250,6 @@ fn startup_ticket(server: TcpServer) -> DropGuard<TcpServer, impl FnOnce(TcpServ
 #[cfg(test)]
 mod tests {
     use super::{TcpConnection, TcpServerOptions, Vertx, startup_ticket};
-    use crate::managed;
     use std::time::Duration;
 
     #[tokio::test]
@@ -187,13 +260,14 @@ mod tests {
             .build()
             .unwrap();
         let (ticket, server) = vertx
-            .spawn(async {
-                let server = managed::serve_tcp_local(
-                    "127.0.0.1:0".parse().unwrap(),
-                    TcpServerOptions::default(),
-                    async |_: TcpConnection<'_>| Ok(()),
-                )
-                .await?;
+            .run_on_context(|vertx| async move {
+                let server = vertx
+                    .serve_tcp_local(
+                        "127.0.0.1:0".parse().unwrap(),
+                        TcpServerOptions::default(),
+                        async |_: TcpConnection<'_>| Ok(()),
+                    )
+                    .await?;
                 Ok((startup_ticket(server.clone()), server))
             })
             .unwrap()

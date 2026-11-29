@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Verticle, Vertx, VertxError};
-use vertx_rs_axum::managed::{serve_axum, serve_axum_with_options};
+use vertx_rs_axum::{serve_axum, serve_axum_with_options};
 
 struct Http {
     addr: SocketAddr,
@@ -15,12 +15,12 @@ struct Http {
     ready: Option<oneshot::Sender<(TcpServer, ExecutionInfo)>>,
 }
 impl Verticle for Http {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let server = match self.options.take() {
             Some(options) => {
-                serve_axum_with_options(self.addr, self.router.clone(), options).await?
+                serve_axum_with_options(vertx, self.addr, self.router.clone(), options).await?
             }
-            None => serve_axum(self.addr, self.router.clone()).await?,
+            None => serve_axum(vertx, self.addr, self.router.clone()).await?,
         };
         self.ready
             .take()

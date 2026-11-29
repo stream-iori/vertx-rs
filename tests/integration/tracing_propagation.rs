@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, RequestOptions, Result, Vertx, VertxError, managed};
+use vertx_rs::{ExecutionInfo, RequestOptions, Result, Vertx, VertxError};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -20,6 +20,7 @@ async fn span_creation_can_reenter_deployment_admission() {
 
     struct Probe {
         reentries: Arc<AtomicUsize>,
+        vertx: Vertx,
     }
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Probe {
         fn on_new_span(
@@ -30,7 +31,7 @@ async fn span_creation_can_reenter_deployment_admission() {
         ) {
             if attributes.metadata().name() == "context_task" && ExecutionInfo::current().is_some()
             {
-                managed::timer(Duration::ZERO).unwrap();
+                self.vertx.timer(Duration::ZERO).unwrap();
                 self.reentries.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -44,9 +45,10 @@ async fn span_creation_can_reenter_deployment_admission() {
     let reentries = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Probe {
         reentries: reentries.clone(),
+        vertx: vx.clone(),
     }))
     .unwrap();
-    vx.deploy(|| local(|| async move { managed::spawn_local(async { Ok(()) })?.await }))
+    vx.deploy(|| local(|vertx| async move { vertx.spawn_local(async { Ok(()) })?.await }))
         .await
         .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
@@ -198,7 +200,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
     let (send, receive) = oneshot::channel();
     let ctx = vx
         .deploy_worker(move || {
-            worker(move || async move {
+            worker(move |_| async move {
                 send.send(ExecutionInfo::current().unwrap()).ok();
                 Ok(())
             })
@@ -304,10 +306,10 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     let sender = TraceOutput::default();
     let (send, ready) = oneshot::channel();
     vx.deploy(move || {
-        local(move || async move {
+        local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
-            let mut inbox = managed::event_bus()?.consumer::<()>("drop-trace")?;
-            managed::spawn_local(async move {
+            let mut inbox = vertx.event_bus()?.consumer::<()>("drop-trace")?;
+            vertx.spawn_local(async move {
                 if let Some(message) = inbox.recv().await? {
                     message
                         .processing()
@@ -347,11 +349,11 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
     vx.deploy(move || {
-        local(move || async move {
+        local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            let mut inbox = managed::event_bus()?.consumer::<()>("trace-hop")?;
-            managed::spawn_local(async move {
+            let mut inbox = vertx.event_bus()?.consumer::<()>("trace-hop")?;
+            vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.processing()
                         .run(async move {

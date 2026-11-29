@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError, managed};
+use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -154,11 +154,12 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     let handle = match submission {
         TaskSubmission::Local | TaskSubmission::SameEventLoop => {
             let (send, recv) = oneshot::channel();
+            let vertx = vx.clone();
             deployment
                 .spawn(async move {
                     let handle = match submission {
-                        TaskSubmission::Local => managed::spawn_local(task),
-                        _ => managed::spawn(task),
+                        TaskSubmission::Local => vertx.spawn_local(task),
+                        _ => vertx.run_on_context(move |_| task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
                     Ok(())
@@ -239,30 +240,34 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let (ctx, _) = capture(&vx).await;
         let (entered, ready) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
+        let vertx = vx.clone();
         let first = ctx
             .spawn(async move {
-                managed::execute_blocking(move || {
-                    entered.send(()).ok();
-                    gate.recv().unwrap();
-                    Ok(())
-                })
-                .await
+                vertx
+                    .execute_blocking(move || {
+                        entered.send(()).ok();
+                        gate.recv().unwrap();
+                        Ok(())
+                    })
+                    .await
             })
             .unwrap();
         ready.await.unwrap();
         let (submitted, observed) = oneshot::channel();
+        let vertx = vx.clone();
         let second = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                managed::execute_blocking(|| Ok(())).await
+                vertx.execute_blocking(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
         let (submitted, observed) = oneshot::channel();
+        let vertx = vx.clone();
         let third = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                managed::execute_blocking_unordered(|| Ok(())).await
+                vertx.execute_blocking_unordered(|| Ok(())).await
             })
             .unwrap();
         observed.await.unwrap();
@@ -310,10 +315,10 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for StopGate {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.entered.take().unwrap().send(()).ok();
             self.release
                 .take()
@@ -353,14 +358,16 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vx:
     let (ctx, _) = capture(&vx).await;
     let (send, ready) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
+    let vertx = vx.clone();
     let task = ctx
         .spawn(async move {
-            managed::execute_blocking(move || {
-                send.send(()).ok();
-                wait.recv().unwrap();
-                Ok(())
-            })
-            .await
+            vertx
+                .execute_blocking(move || {
+                    send.send(()).ok();
+                    wait.recv().unwrap();
+                    Ok(())
+                })
+                .await
         })
         .unwrap();
     ready.await.unwrap();

@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Deployment, ExecutionInfo, Result, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError, managed,
+    VertxError,
 };
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -48,8 +48,8 @@ where
     let (tx, rx) = oneshot::channel();
     let id = vx
         .deploy(move || {
-            local(move || async move {
-                let server = managed::serve_tcp_local(addr, opts, factory()).await?;
+            local(move |vertx| async move {
+                let server = vertx.serve_tcp_local(addr, opts, factory()).await?;
                 tx.send(server).map_err(|_| VertxError::ReplyClosed)
             })
         })
@@ -96,7 +96,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     .unwrap();
 
     let services = [first.clone(), first.clone()];
-    vx.spawn(async move { managed::request_shutdown(&services, GRACE) })
+    vx.run_on_context(move |vertx| async move { vertx.request_shutdown(&services, GRACE) })
         .unwrap()
         .await
         .unwrap();
@@ -115,7 +115,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     assert!(futures::poll!(&mut closing).is_pending());
 
     assert!(matches!(
-        vx.deploy(|| local(|| async { Ok(()) })).await,
+        vx.deploy(|| local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxDraining)
     ));
     let opts = TcpServerOptions::default();
@@ -123,9 +123,9 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
         Err(VertxError::VertxDraining)
     ));
-    vx.spawn(async move {
+    vx.run_on_context(move |vertx| async move {
         assert!(matches!(
-            managed::listen_tcp(ephemeral()).await,
+            vertx.listen_tcp(ephemeral()).await,
             Err(VertxError::VertxDraining)
         ));
         Ok(())
@@ -691,9 +691,10 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let (id, server) = start(&vx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
         .await
         .unwrap();
+    let vertx = vx.clone();
     id.spawn(async move {
         assert!(matches!(
-            managed::listen_tcp(addr).await,
+            vertx.listen_tcp(addr).await,
             Err(VertxError::InvalidOptions(_))
         ));
         Ok(())
@@ -713,9 +714,10 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
     let origin = instance();
     let poller = instance();
     let (deployment, execution) = capture(&origin).await;
+    let vertx = origin.clone();
     let startup = deployment
         .spawn(async move {
-            Ok(managed::serve_tcp(
+            Ok(vertx.serve_tcp(
                 ephemeral(),
                 options(1),
                 async move |mut connection: TcpConnection<'_>| {
@@ -728,7 +730,11 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
         .unwrap()
         .await
         .unwrap();
-    let server = poller.spawn(startup).unwrap().await.unwrap();
+    let server = poller
+        .run_on_context(move |_| startup)
+        .unwrap()
+        .await
+        .unwrap();
     let addr = server.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(

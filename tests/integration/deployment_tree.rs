@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
     Deployment, DeploymentOptions, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx,
-    VertxError, WorkerVerticle, managed,
+    VertxError, WorkerVerticle,
 };
 
 #[tokio::test]
@@ -23,7 +23,7 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
         events: Events,
     }
     impl WorkerVerticle for WorkerChild {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             assert_eq!(
                 ExecutionInfo::current().unwrap().threading_model,
                 ThreadingModel::Worker
@@ -56,16 +56,18 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
         events: Events,
     }
     impl Verticle for Child {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
             let root = self.root.clone();
             let events = self.events.clone();
-            managed::deploy_worker(move || WorkerChild { root, events }).await?;
+            vertx
+                .deploy_worker(move || WorkerChild { root, events })
+                .await?;
             assert_eq!(std::thread::current().id(), self.thread);
             self.state.set(42);
             Ok(())
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             assert_eq!(self.state.get(), 42);
             assert_eq!(std::thread::current().id(), self.thread);
             self.events.send("child stop").unwrap();
@@ -81,21 +83,22 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
 
     struct Parent(Events);
     impl Verticle for Parent {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
             let events = self.0.clone();
-            let root = managed::deployment().unwrap();
+            let root = vertx.current_deployment().unwrap();
             let thread = std::thread::current().id();
-            managed::deploy(move || Child {
-                state: Rc::new(Cell::new(0)),
-                thread,
-                root,
-                events,
-            })
-            .await?;
+            vertx
+                .deploy(move || Child {
+                    state: Rc::new(Cell::new(0)),
+                    thread,
+                    root,
+                    events,
+                })
+                .await?;
             Ok(())
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.0.send("parent stop").unwrap();
             Ok(())
         }
@@ -141,11 +144,10 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
 #[tokio::test]
 async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(vx: Vertx) {
     let (parent, _) = capture(&vx).await;
+    let vertx = vx.clone();
     let pending = parent
-        .spawn(async {
-            Ok(managed::deploy(|| {
-                local(|| async { panic!("factory start after parent stopped") })
-            }))
+        .spawn(async move {
+            Ok(vertx.deploy(|| local(|_| async { panic!("factory start after parent stopped") })))
         })
         .unwrap()
         .await
@@ -169,7 +171,7 @@ async fn a_different_instance_deploys_a_root(vx: Vertx) {
         .unwrap();
     let target = other.clone();
     let independent = parent
-        .spawn(async move { target.deploy(|| local(|| async { Ok(()) })).await })
+        .spawn(async move { target.deploy(|| local(|_| async { Ok(()) })).await })
         .unwrap()
         .await
         .unwrap();
@@ -187,8 +189,8 @@ async fn a_different_instance_deploys_a_root(vx: Vertx) {
 async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
     let (ready, child) = oneshot::channel();
     let deployment = vx.deploy(move || {
-        local(move || async move {
-            let child = managed::deploy(|| local(|| async { Ok(()) })).await?;
+        local(move |vertx| async move {
+            let child = vertx.deploy(|| local(|_| async { Ok(()) })).await?;
             ready.send(child).unwrap();
             if cancel {
                 std::future::pending::<()>().await;
@@ -223,11 +225,12 @@ async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
 async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
     let (parent, _) = capture(&vx).await;
     let (entered, started) = oneshot::channel();
+    let vertx = vx.clone();
     let pending = parent
         .spawn(async move {
-            Ok(managed::deploy(move || {
-                local(move || async move {
-                    entered.send(managed::deployment().unwrap()).unwrap();
+            Ok(vertx.deploy(move || {
+                local(move |vertx| async move {
+                    entered.send(vertx.current_deployment().unwrap()).unwrap();
                     std::future::pending::<Result<()>>().await
                 })
             }))
@@ -250,10 +253,10 @@ async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
 async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
     struct BadChild;
     impl Verticle for BadChild {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             Err(VertxError::Other("child cleanup failed".into()))
         }
     }
@@ -263,8 +266,8 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
         .unwrap();
     let root = vx
         .deploy(|| {
-            local(|| async move {
-                managed::deploy(|| BadChild).await?;
+            local(|vertx| async move {
+                vertx.deploy(|| BadChild).await?;
                 Ok(())
             })
         })
@@ -289,22 +292,24 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
 async fn worker_group_shares_config_and_rejects_member_waits(vx: Vertx) {
     let (parent, _) = capture(&vx).await;
     let (ready, mut members) = mpsc::unbounded_channel();
+    let vertx = vx.clone();
     let group = parent
         .spawn(async move {
-            managed::deploy_worker_with(
-                move |config: Arc<u32>| {
-                    let ready = ready.clone();
-                    worker(move || async move {
-                        let execution = ExecutionInfo::current().unwrap();
-                        ready.send((config, execution)).unwrap();
-                        Ok(())
-                    })
-                },
-                DeploymentOptions::new()
-                    .instances(NonZeroUsize::new(2).unwrap())
-                    .config(42),
-            )
-            .await
+            vertx
+                .deploy_worker_with(
+                    move |config: Arc<u32>| {
+                        let ready = ready.clone();
+                        worker(move |_| async move {
+                            let execution = ExecutionInfo::current().unwrap();
+                            ready.send((config, execution)).unwrap();
+                            Ok(())
+                        })
+                    },
+                    DeploymentOptions::new()
+                        .instances(NonZeroUsize::new(2).unwrap())
+                        .config(42),
+                )
+                .await
         })
         .unwrap()
         .await
@@ -343,10 +348,10 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
         exit: Arc<tokio::sync::Semaphore>,
     }
     impl Verticle for Member {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.entering.send(()).unwrap();
             self.exit.acquire().await.unwrap().forget();
             Err(VertxError::Other("member cleanup failed".into()))
@@ -364,15 +369,16 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();
     let group = vx
-        .spawn(async move {
-            managed::deploy_with(
-                move |_| Member {
-                    entering: entering.clone(),
-                    exit: gate.clone(),
-                },
-                DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap()),
-            )
-            .await
+        .run_on_context(move |vertx| async move {
+            vertx
+                .deploy_with(
+                    move |_| Member {
+                        entering: entering.clone(),
+                        exit: gate.clone(),
+                    },
+                    DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap()),
+                )
+                .await
         })
         .unwrap()
         .await

@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Consumer, DeploymentOptions, ExecutionInfo, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle, managed,
+    Consumer, DeploymentOptions, ExecutionInfo, Result, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[derive(Clone, Copy)]
@@ -52,10 +51,11 @@ struct CallbackFault {
 }
 
 impl CallbackFault {
-    fn start_callback(&mut self) -> ReadyCallback {
+    fn start_callback(&mut self, vertx: &Vertx) -> ReadyCallback {
         let execution = ExecutionInfo::current().unwrap();
         self.consumer = Some(
-            managed::event_bus()
+            vertx
+                .event_bus()
                 .unwrap()
                 .consumer("callback_fault")
                 .unwrap(),
@@ -85,21 +85,21 @@ impl CallbackFault {
 }
 
 impl Verticle for CallbackFault {
-    fn start(&mut self) -> impl Future<Output = Result<()>> {
-        self.start_callback()
+    fn start(&mut self, vertx: &Vertx) -> impl Future<Output = Result<()>> {
+        self.start_callback(vertx)
     }
 
-    fn stop(&mut self) -> impl Future<Output = Result<()>> {
+    fn stop(&mut self, _vertx: &Vertx) -> impl Future<Output = Result<()>> {
         self.stop_callback()
     }
 }
 
 impl WorkerVerticle for CallbackFault {
-    fn start(&mut self) -> impl Future<Output = Result<()>> + Send {
-        self.start_callback()
+    fn start(&mut self, vertx: &Vertx) -> impl Future<Output = Result<()>> + Send {
+        self.start_callback(vertx)
     }
 
-    fn stop(&mut self) -> impl Future<Output = Result<()>> + Send {
+    fn stop(&mut self, _vertx: &Vertx) -> impl Future<Output = Result<()>> + Send {
         self.stop_callback()
     }
 }
@@ -160,9 +160,9 @@ async fn a_live_start_reports_deployment_terminated_as_failure(vx: Vertx, #[case
     .unwrap();
     let result = vx
         .deploy(move || {
-            local(move || async move {
+            local(move |vertx| async move {
                 let id = if own {
-                    managed::deployment().unwrap().id()
+                    vertx.current_deployment().unwrap().id()
                 } else {
                     foreign
                 };
@@ -181,12 +181,12 @@ struct Lifecycle {
     stopped: Arc<AtomicUsize>,
 }
 impl Verticle for Lifecycle {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
         tokio::task::yield_now().await;
         self.started.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    async fn stop(&mut self) -> Result<()> {
+    async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
         self.stopped.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -230,9 +230,9 @@ async fn undeploy_aborts_misbehaving_child(vx: Vertx) {
     let (tx, rx) = oneshot::channel();
     let id = vx
         .deploy(move || {
-            local(move || async move {
+            local(move |vertx| async move {
                 let (entered, started) = oneshot::channel();
-                let handle = managed::spawn_local(async move {
+                let handle = vertx.spawn_local(async move {
                     entered.send(()).ok();
                     std::future::pending::<()>().await;
                     Ok(())
@@ -277,9 +277,9 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
     let ids = vx
         .deploy_with(
             |cfg: Arc<String>| {
-                local(move || async move {
-                    let mut inbox = managed::event_bus()?.consumer::<String>("configured")?;
-                    managed::spawn_local(async move {
+                local(move |vertx| async move {
+                    let mut inbox = vertx.event_bus()?.consumer::<String>("configured")?;
+                    vertx.spawn_local(async move {
                         while let Some(env) = inbox.recv().await? {
                             let body = format!("{}:{}", cfg, env.body());
                             env.reply(body)?;
@@ -314,9 +314,9 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
 async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let result = vx
         .deploy(|| {
-            local(|| async move {
-                let inbox = managed::event_bus()?.consumer::<()>("failed")?;
-                managed::spawn_local(drain_consumer(inbox))?;
+            local(|vertx| async move {
+                let inbox = vertx.event_bus()?.consumer::<()>("failed")?;
+                vertx.spawn_local(drain_consumer(inbox))?;
                 Err(VertxError::StartFailed("expected".into()))
             })
         })
@@ -328,7 +328,7 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     ));
     let bus = vx.event_bus().unwrap();
     let result = vx
-        .deploy::<_, Local<fn() -> std::future::Ready<Result<()>>>>(move || {
+        .deploy::<_, Local<fn(Vertx) -> std::future::Ready<Result<()>>>>(move || {
             let _c = bus.consumer::<()>("panic").unwrap();
             panic!("factory panic")
         })
@@ -351,21 +351,21 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
         dropped: Arc<AtomicBool>,
     }
     impl Verticle for PanicStart {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             panic!("start panicked");
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.stopped.store(true, Ordering::SeqCst);
             Ok(())
         }
     }
     impl WorkerVerticle for PanicStart {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             panic!("start panicked");
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.stopped.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -413,10 +413,10 @@ async fn cancellation_of_pending_deploy_cleans_startup(vx: Vertx) {
     let v = vx.clone();
     let deploy = tokio::spawn(async move {
         v.deploy(move || {
-            local(move || async move {
-                let inbox = managed::event_bus()?.consumer::<()>("startup")?;
-                managed::spawn_local(drain_consumer(inbox))?;
-                tx.send(managed::deployment().unwrap()).ok();
+            local(move |vertx| async move {
+                let inbox = vertx.event_bus()?.consumer::<()>("startup")?;
+                vertx.spawn_local(drain_consumer(inbox))?;
+                tx.send(vertx.current_deployment().unwrap()).ok();
                 std::future::pending::<Result<()>>().await
             })
         })
@@ -437,16 +437,16 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
         second_stopping: Arc<tokio::sync::Notify>,
     }
     impl Verticle for Instance {
-        async fn start(&mut self) -> Result<()> {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
             if self.index == 2 {
                 return Err(VertxError::StartFailed("third instance".into()));
             }
-            let inbox = managed::event_bus()?.consumer::<()>("group")?;
-            managed::spawn_local(drain_consumer(inbox))?;
+            let inbox = vertx.event_bus()?.consumer::<()>("group")?;
+            vertx.spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             match self.index {
                 0 => self.second_stopping.notified().await,
                 1 => {
@@ -501,9 +501,9 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     }
     let id = vx
         .deploy(move || {
-            local(move || async move {
-                let mut inbox = managed::event_bus()?.consumer::<()>("hang")?;
-                managed::spawn_local(async move {
+            local(move |vertx| async move {
+                let mut inbox = vertx.event_bus()?.consumer::<()>("hang")?;
+                vertx.spawn_local(async move {
                     if let Some(env) = inbox.recv().await? {
                         env.processing()
                             .run(async move {
@@ -532,9 +532,9 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
 async fn worker_failed_start_waits_for_its_resource_cleanup(vx: Vertx) {
     let result = vx
         .deploy_worker(|| {
-            worker(|| async move {
-                let inbox = managed::event_bus()?.consumer::<()>("worker-start")?;
-                managed::spawn(drain_consumer(inbox))?;
+            worker(|vertx| async move {
+                let inbox = vertx.event_bus()?.consumer::<()>("worker-start")?;
+                vertx.run_on_context(move |_| drain_consumer(inbox))?;
                 Err(VertxError::StartFailed("worker startup failed".into()))
             })
         })
@@ -556,9 +556,9 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
         stopped: tokio::sync::mpsc::UnboundedSender<usize>,
     }
     impl Verticle for Instance {
-        async fn start(&mut self) -> Result<()> {
-            let inbox = managed::event_bus()?.consumer::<()>("cancel-group")?;
-            managed::spawn_local(drain_consumer(inbox))?;
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+            let inbox = vertx.event_bus()?.consumer::<()>("cancel-group")?;
+            vertx.spawn_local(drain_consumer(inbox))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;
@@ -566,7 +566,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
             Ok(())
         }
 
-        async fn stop(&mut self) -> Result<()> {
+        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
             self.stopped.send(self.index).unwrap();
             Ok(())
         }

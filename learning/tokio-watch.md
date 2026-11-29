@@ -41,6 +41,6 @@ close_result: watch::Sender<Option<Result<()>>>
 | `Some(Ok(()))` | 关闭成功，Worker 和 EventLoop 线程已完成回收。 |
 | `Some(Err(error))` | 发起关闭或清理失败，保存错误供调用方读取。 |
 
-`request_close()` 发起关闭。`wait_closed()` 订阅 `close_result` 后先读取当前值，看到 `None` 才等待更新。外部也可以用 `close()` 发起关闭并限时等待，超时后用 `wait_closed()` 接着等。 [等待结果](../src/vertx/shutdown.rs#L122)
+`request_close()` 发起关闭，最后一个应用侧 `Vertx` 句柄析构时也会发出关闭请求。`wait_closed()` 订阅 `close_result` 后先读取当前值，看到 `None` 才等待更新。外部也可以用 `close()` 发起关闭并限时等待，超时后用 `wait_closed()` 接着等。 [析构时请求关闭](../src/vertx.rs#L61) · [等待结果](../src/vertx/shutdown.rs#L260)
 
-清理流程先 join Worker，再由回收线程 join 所有 EventLoop。回收线程用 `send_replace()` 保存最终结果，即使当时没有等待者，之后订阅也能读到同一个结果。 [发布结果](../src/eventloop.rs#L182)
+正常关闭流程先 join Worker，再由回收线程 join 所有 EventLoop。回收线程用 `send_replace()` 保存最终结果，即使当时没有等待者，之后订阅也能读到同一个结果。关闭任务派发失败时，发起方请求线程池停止，并用 `send_replace()` 直接保存错误。 [回收线程发布结果](../src/eventloop.rs#L182) · [派发失败时发布错误](../src/vertx/shutdown.rs#L169)

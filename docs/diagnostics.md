@@ -61,7 +61,7 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 
 | 失败位置 | API 使用者如何看到失败 | 异常回调优先级 |
 |---|---|---|
-| 框架外调用 `managed` 的业务入口 | 返回 `NoCurrentExecution`，`kind()` 为 `no_current_execution` | 由调用方处理 |
+| 在错误的执行环境调用本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
 | `MessageProcessing::run` | 报告该条消息的错误后返回 `Ok(())`，消费循环继续 | 订阅 → 部署 → 实例 |

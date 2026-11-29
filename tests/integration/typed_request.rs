@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, IncomingRequest, RequestAddress, RequestOptions, Result,
-    Vertx, VertxError, managed,
+    Vertx, VertxError,
 };
 
 #[rstest]
@@ -187,8 +187,8 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (ready_tx, ready_rx) = oneshot::channel();
     let (started, entered) = oneshot::channel();
     let (destroyed, mut destruction) = oneshot::channel();
-    let register = move || {
-        let bus = managed::event_bus().unwrap();
+    let register = move |vertx: Vertx| {
+        let bus = vertx.event_bus().unwrap();
         let mut keep = KEEP.consumer(&bus)?;
         let mut cancel = CANCEL.consumer(&bus)?;
         let keep = async move {
@@ -207,22 +207,22 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
             pending::<Result<()>>().await
         };
         let handle = if on_worker {
-            drop(managed::spawn(keep)?);
-            managed::spawn(wait)?
+            drop(vertx.run_on_context(move |_| keep)?);
+            vertx.run_on_context(move |_| wait)?
         } else {
-            drop(managed::spawn_local(keep)?);
-            managed::spawn_local(wait)?
+            drop(vertx.spawn_local(keep)?);
+            vertx.spawn_local(wait)?
         };
         ready_tx
-            .send((handle, managed::deployment().unwrap()))
+            .send((handle, vertx.current_deployment().unwrap()))
             .map_err(|_| VertxError::ReplyClosed)
     };
     if on_worker {
-        vx.deploy_worker(move || worker(move || ready(register())))
+        vx.deploy_worker(move || worker(move |vertx| ready(register(vertx))))
             .await
             .unwrap();
     } else {
-        vx.deploy(move || local(move || ready(register())))
+        vx.deploy(move || local(move |vertx| ready(register(vertx))))
             .await
             .unwrap();
     }

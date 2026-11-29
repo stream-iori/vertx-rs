@@ -3,7 +3,7 @@
 use super::support::{capture, vx};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{Vertx, VertxError, managed};
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
@@ -60,19 +60,21 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
         first_execution.event_loop_id,
         second_execution.event_loop_id
     );
+    let vertx = vx.clone();
     let (timer, mut periodic, sleep) = first
-        .spawn(async {
+        .spawn(async move {
             Ok((
-                managed::timer(Duration::from_secs(99))?,
-                managed::periodic(Duration::ZERO, Duration::from_secs(1))?,
-                managed::sleep(Duration::from_secs(99)),
+                vertx.timer(Duration::from_secs(99))?,
+                vertx.periodic(Duration::ZERO, Duration::from_secs(1))?,
+                vertx.sleep(Duration::from_secs(99)),
             ))
         })
         .unwrap()
         .await
         .unwrap();
+    let vertx = vx.clone();
     let other = second
-        .spawn(async { managed::timer(Duration::from_secs(99)) })
+        .spawn(async move { vertx.timer(Duration::from_secs(99)) })
         .unwrap()
         .await
         .unwrap();
@@ -94,7 +96,7 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
 #[tokio::test(start_paused = true)]
 async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
     let sleep = vx
-        .spawn(async { Ok(managed::sleep(Duration::from_secs(60))) })
+        .run_on_context(|vertx| async move { Ok(vertx.sleep(Duration::from_secs(60))) })
         .unwrap()
         .await
         .unwrap();
@@ -165,9 +167,10 @@ async fn completed_timer_does_not_become_cancelled_on_close(vx: Vertx) {
 #[tokio::test]
 async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
+    let vertx = vx.clone();
     let check = async move {
         assert!(matches!(
-            managed::timer(Duration::MAX),
+            vertx.timer(Duration::MAX),
             Err(VertxError::InvalidOptions(_))
         ));
         for (initial, period) in [
@@ -175,11 +178,11 @@ async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
             (Duration::ZERO, Duration::MAX),
         ] {
             assert!(matches!(
-                managed::periodic(initial, period),
+                vertx.periodic(initial, period),
                 Err(VertxError::InvalidOptions(_))
             ));
         }
-        managed::timer(Duration::ZERO)?.await
+        vertx.timer(Duration::ZERO)?.await
     };
     assert!(matches!(
         vx.timer(Duration::MAX),

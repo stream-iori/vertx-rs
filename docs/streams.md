@@ -18,7 +18,7 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 | MessageSink 提交 | start_send 前再次检查目标存活；注销/关闭后不能复用缓存许可；支持 !Unpin 消息 |
 | MessageSink flush | 确认已经入队，不等待业务处理完成；未使用的 readiness 许可保持到提交、close 或 Drop |
 | MessageSink close/Drop | 仅结束当前适配器并释放排队/许可，不关闭共享地址或其他生产者 |
-| pipe_to / pipe_to_with | 不创建任务或线程；不要求 Send/Unpin；保持调用方 Context，交给 spawn/spawn_local 管理 |
+| pipe_to / pipe_to_with | 跟随调用方的 Future，支持 !Send 和 !Unpin。独立运行时可用 `run_on_context` 提交 Send 传输，或用 `spawn_local` 提交本地传输 |
 | 正常结束 | 始终等待 flush；PipeOptions.end_on_success 默认 true，随后等待 close |
 | Result 失败 | PipeOptions.end_on_failure 默认 true，尝试 close；主错误与 close 错误同时保留在 LifecycleFailed |
 | abort/timeout/Drop/panic | 释放尚未提交的元素和许可；不能异步 close，也不撤回已入队消息；panic 遵循调用方执行器处理 |

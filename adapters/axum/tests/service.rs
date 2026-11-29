@@ -13,14 +13,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError, managed,
+    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError,
 };
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self) -> Result<()> {
-        let mut inbox = managed::event_bus()?.consumer::<()>("work")?;
-        managed::spawn_local(async move {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let mut inbox = vertx.event_bus()?.consumer::<()>("work")?;
+        vertx.spawn_local(async move {
             while let Some(message) = inbox.recv().await? {
                 message.reply("pong".to_owned())?;
             }
@@ -47,25 +47,25 @@ async fn graceful() {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
+    let bus = vx.event_bus().unwrap();
     let router = Router::new()
         .route(
             "/",
             get(
-                |ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                 State(state): State<Arc<RequestState>>| async move {
-                    let before = ExecutionInfo::current().unwrap();
-                    let thread = std::thread::current().id();
-                    state.entered.add_permits(1);
-                    state.finish.acquire().await.unwrap().forget();
-                    let response: String = managed::event_bus()
-                        .unwrap()
-                        .request("work", ())
-                        .await
-                        .unwrap();
-                    let after = ExecutionInfo::current().unwrap();
-                    assert_eq!(before.context_id, after.context_id);
-                    assert_eq!(std::thread::current().id(), thread);
-                    format!("{response}:{peer}:{:?}", after.event_loop_id.unwrap())
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                      State(state): State<Arc<RequestState>>| {
+                    let bus = bus.clone();
+                    async move {
+                        let before = ExecutionInfo::current().unwrap();
+                        let thread = std::thread::current().id();
+                        state.entered.add_permits(1);
+                        state.finish.acquire().await.unwrap().forget();
+                        let response: String = bus.request("work", ()).await.unwrap();
+                        let after = ExecutionInfo::current().unwrap();
+                        assert_eq!(before.context_id, after.context_id);
+                        assert_eq!(std::thread::current().id(), thread);
+                        format!("{response}:{peer}:{:?}", after.event_loop_id.unwrap())
+                    }
                 },
             ),
         )
@@ -136,32 +136,43 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
-    let router = Router::new()
-        .route(
-            "/",
-            get(|State(state): State<Arc<RequestState>>| async move {
-                let origin = ExecutionInfo::current().unwrap();
-                state.entered.add_permits(1);
-                state.finish.acquire().await.unwrap().forget();
-                let text: String = managed::event_bus()
-                    .unwrap()
-                    .request("work", ())
-                    .await
-                    .unwrap();
-                let response = managed::execute_blocking(move || {
-                    let execution = ExecutionInfo::current().unwrap();
-                    assert_eq!(execution.context_id, origin.context_id);
-                    assert_eq!(execution.thread, ExecutorThread::Worker);
-                    Ok(text.to_uppercase())
-                })
-                .await
-                .unwrap();
-                assert_eq!(ExecutionInfo::current(), Some(origin));
-                response
-            }),
-        )
-        .with_state(state.clone());
-    let server = vertx_rs_axum::serve_axum(&vx, support::loopback(), router)
+    let request_state = state.clone();
+    let server = vx
+        .run_on_context(move |vertx| async move {
+            let instance = vertx.clone();
+            let router = Router::new()
+                .route(
+                    "/",
+                    get(move |State(state): State<Arc<RequestState>>| {
+                        let vertx = instance.clone();
+                        async move {
+                            let origin = ExecutionInfo::current().unwrap();
+                            state.entered.add_permits(1);
+                            state.finish.acquire().await.unwrap().forget();
+                            let text: String = vertx
+                                .event_bus()
+                                .unwrap()
+                                .request("work", ())
+                                .await
+                                .unwrap();
+                            let response = vertx
+                                .execute_blocking(move || {
+                                    let execution = ExecutionInfo::current().unwrap();
+                                    assert_eq!(execution.context_id, origin.context_id);
+                                    assert_eq!(execution.thread, ExecutorThread::Worker);
+                                    Ok(text.to_uppercase())
+                                })
+                                .await
+                                .unwrap();
+                            assert_eq!(ExecutionInfo::current(), Some(origin));
+                            response
+                        }
+                    }),
+                )
+                .with_state(request_state);
+            vertx_rs_axum::serve_axum(&vertx, support::loopback(), router).await
+        })
+        .unwrap()
         .await
         .unwrap();
     let addr = server.local_addr();

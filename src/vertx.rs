@@ -1,13 +1,12 @@
 mod builder;
 mod deploy;
 mod lifecycle;
-pub mod managed;
 mod services;
 mod shutdown;
 
 pub use builder::VertxBuilder;
 
-use crate::context::ExceptionSlot;
+use crate::context::{Context, ExceptionSlot};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::{CloseStage, Diagnostics};
 use crate::eventloop::EventLoopPool;
@@ -57,26 +56,45 @@ impl VertxInner {
         drop(removed);
     }
 }
-impl Drop for VertxInner {
+struct InstanceOwner(Arc<VertxInner>);
+
+impl Drop for InstanceOwner {
     fn drop(&mut self) {
-        self.lifetime.scope.close_instance_admission();
-        self.services.tcp.close_admission();
-        self.lifetime.scope.request_stop();
-        for scope in self.deployments.get_mut().unwrap().values() {
-            scope.work.request_stop();
-        }
-        self.services.event_bus.close();
-        self.lifetime.scope.unregister_resources();
-        self.lifetime.scope.abort_tasks();
+        let _ = self.0.request_close();
     }
 }
+
 /// Shared handle to the instance's deployments, executors and local services.
+///
+/// The last clone of a handle created by the builder requests shutdown when
+/// dropped. Handles supplied to Verticle callbacks and [`Self::run_on_context`],
+/// including their clones, do not keep the instance running. Use [`Self::close`]
+/// or [`Self::wait_closed`] to observe cleanup and thread joins.
 #[derive(Clone)]
 pub struct Vertx {
+    _owner: Option<Arc<InstanceOwner>>,
     pub(crate) inner: Arc<VertxInner>,
 }
 
 impl Vertx {
+    fn owned(inner: Arc<VertxInner>) -> Self {
+        Self {
+            _owner: Some(Arc::new(InstanceOwner(inner.clone()))),
+            inner,
+        }
+    }
+
+    fn for_execution(inner: Arc<VertxInner>) -> Self {
+        Self {
+            _owner: None,
+            inner,
+        }
+    }
+
+    fn with_current_context<T>(&self, inspect: impl FnOnce(Option<&Context>) -> T) -> T {
+        Context::with_current(|current| inspect(current.filter(|ctx| ctx.belongs_to(&self.inner))))
+    }
+
     /// Creates an instance using default pool sizes and shutdown grace.
     /// Returns a construction error after joining any threads created during startup.
     pub fn try_new() -> Result<Self> {

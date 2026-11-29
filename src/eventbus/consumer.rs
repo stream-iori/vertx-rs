@@ -51,14 +51,14 @@ impl<T: Send + 'static> Consumer<T> {
     ///
     /// ```
     /// use std::rc::Rc;
-    /// use vertx_rs::{Result, Verticle, managed};
+    /// use vertx_rs::{Result, Verticle, Vertx};
     ///
     /// struct Service;
     /// impl Verticle for Service {
-    ///     async fn start(&mut self) -> Result<()> {
-    ///         let mut inbox = managed::event_bus()?.consumer::<()>("count")?;
+    ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    ///         let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
     ///         let label = Rc::new(String::from("count"));
-    ///         managed::spawn_local(async move {
+    ///         vertx.spawn_local(async move {
     ///             let mut count = 0u64;
     ///             while let Some(message) = inbox.recv().await? {
     ///                 tokio::task::yield_now().await;

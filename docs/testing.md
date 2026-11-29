@@ -14,11 +14,12 @@
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
-- 校验 `managed` 在调用时选定实例和部署，框架外和裸 Tokio 任务返回 `NoCurrentExecution`。使用实际 API 验证跨实例派发、实例级资源清理和停止回调中的 blocking 权限。
+- 校验 `run_on_context` 从外部线程、裸 Tokio、同实例 EventLoop/Worker 和跨实例调用时的执行器、归属及回调时机。本地任务和 TCP 入口在错误的执行环境返回 `ContextMismatch`。
+- 验证 `run_on_context` 回调构造时的 panic、首次 poll 前的取消，以及 Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
 - 在单个 EventLoop 上停止一个部署，验证当前作用域的定时器取消且其他部署的定时器继续有效。将睡眠 Future 移出部署后，核对原期限和取消结果。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。实际清理结束后核对端口和线程回收。
-- 初始化部分失败回收已创建线程。close 成功时全部 EventLoop 已 join。保留 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可释放。
+- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。最后一个外部所有者释放时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
 - 父子部署验证调用时归属、子启动与父停止竞态、祖先等待拒绝和清理错误归并。部署组验证共享配置、整组等待期限与超时后继续等待。
 - 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。

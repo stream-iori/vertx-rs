@@ -13,7 +13,7 @@ const SNAPSHOTS: u32 = 128;
 struct Idle;
 
 impl Verticle for Idle {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
         Ok(())
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError, managed};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError};
 
 struct Service {
     task_started: Option<oneshot::Sender<()>>,
@@ -17,11 +17,11 @@ struct Service {
     stop_count: Arc<AtomicUsize>,
 }
 impl Verticle for Service {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let cancelled = self.cancelled.take().expect("start called once");
         let task_started = self.task_started.take().expect("start called once");
-        let stopping = managed::stopping()?;
-        managed::spawn_local(async move {
+        let stopping = vertx.stopping()?;
+        vertx.spawn_local(async move {
             task_started.send(()).map_err(|_| VertxError::ReplyClosed)?;
             stopping.await;
             cancelled.send(()).map_err(|_| VertxError::ReplyClosed)?;
@@ -29,23 +29,24 @@ impl Verticle for Service {
         })?;
         Ok(())
     }
-    async fn stop(&mut self) -> Result<()> {
+    async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let release = self.release.take().expect("stop called once");
         let started = self.blocking_started.take().expect("stop called once");
-        let value = managed::execute_blocking(move || {
-            assert!(matches!(
-                ExecutionInfo::current().map(|info| info.thread),
-                Some(ExecutorThread::Worker)
-            ));
-            started.send(()).map_err(|_| VertxError::ReplyClosed)?;
-            // 若外层业务超时或失败，发送端 Drop 也会解除这个等待。
-            release
-                .recv()
-                .map_err(|_| VertxError::Other("cleanup gate closed".into()))?;
-            Ok(42)
-        })
-        .await?;
+        let value = vertx
+            .execute_blocking(move || {
+                assert!(matches!(
+                    ExecutionInfo::current().map(|info| info.thread),
+                    Some(ExecutorThread::Worker)
+                ));
+                started.send(()).map_err(|_| VertxError::ReplyClosed)?;
+                // 若外层业务超时或失败，发送端 Drop 也会解除这个等待。
+                release
+                    .recv()
+                    .map_err(|_| VertxError::Other("cleanup gate closed".into()))?;
+                Ok(42)
+            })
+            .await?;
         assert_eq!(value, 42);
         self.cleaned
             .take()
@@ -75,7 +76,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     task_ready.await.map_err(|_| VertxError::ReplyClosed)?;
     let instance_stopping = vx.stopping()?;
     let (instance_started, instance_ready) = oneshot::channel();
-    let instance_task = vx.spawn(async move {
+    let instance_task = vx.run_on_context(move |_| async move {
         instance_started
             .send(())
             .map_err(|_| VertxError::ReplyClosed)?;
@@ -85,7 +86,8 @@ async fn run(vx: &Vertx) -> Result<()> {
     })?;
     instance_ready.await.map_err(|_| VertxError::ReplyClosed)?;
 
-    vx.spawn(async { managed::request_close() })?.await?;
+    vx.run_on_context(|vertx| async move { vertx.request_close() })?
+        .await?;
     println!("instance task requested shutdown");
     let first = vx.close().await;
     assert!(matches!(first, Err(VertxError::ShutdownTimeout(_))));

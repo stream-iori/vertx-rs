@@ -19,11 +19,11 @@ struct PaymentClient {
 
 ## 在 vertx-rs 里怎么用
 
-| 对比 | 句柄自己保存 | 用 `Arc` 共享 |
+| 对比 | 句柄自己保存 | 共享资源 |
 |---|---|---|
 | 支付客户端 | `MerchantId` | 网关客户端和连接池 |
-| `Consumer<T>` | 注册 ID、队列接收端、可选的内部 Context | 通过弱引用访问实例共用的 `Router` |
+| `Consumer<T>` | 订阅记录、队列接收端、可选的执行归属 | 通过 `Weak` 访问实例共用的 `Router`。受管消费者也通过 `Weak` 引用所属 `WorkScope`。 |
 
-`vertx.event_bus()?` 得到共享同一张路由表的句柄。调用 `consumer` 时，框架才按当前执行归属登记消费者。 [注册实现](../src/eventbus/bus.rs)
+`vertx.event_bus()?` 得到通过 `Arc` 共享同一张路由表的 `EventBus`。调用 `consumer` 时，框架按当前执行位置登记归属。受管消费者保存 Context ID 和作用域归属，可凭订阅记录中的地址和注册 ID 注销。 [注册实现](../src/eventbus/bus.rs) · [消费者字段](../src/eventbus/consumer.rs) · [执行归属](../src/scope.rs)
 
 判断时问自己：**多个调用方需要同一个带身份的对象，还是各自带身份、共用底层资源？** 同一家商户的多个任务可以共享整个 `Arc<PaymentClient>`。不同商户可以各自持有 `PaymentClient`，再共享里面的网关客户端。

@@ -1,5 +1,4 @@
 //! Axum routing on vertx-rs managed HTTP/1.1 connections.
-pub mod managed;
 
 use axum::{Extension, Router, extract::ConnectInfo};
 use hyper::server::conn::http1;

@@ -158,9 +158,6 @@ impl Context {
             .as_ref()
             .is_some_and(|scope| scope.is_in_tree(root))
     }
-    pub(crate) fn weak_instance(&self) -> &Weak<VertxInner> {
-        &self.data.vertx
-    }
     pub(crate) fn instance(&self) -> Option<Arc<VertxInner>> {
         self.data.vertx.upgrade()
     }

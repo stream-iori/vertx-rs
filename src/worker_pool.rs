@@ -84,8 +84,12 @@ impl WorkerPool {
         Ok(receiver)
     }
 
-    pub async fn shutdown(&self) -> Vec<VertxError> {
+    pub(crate) fn request_stop(&self) {
         self.scheduler.close();
+    }
+
+    pub async fn shutdown(&self) -> Vec<VertxError> {
+        self.request_stop();
         self.wait_for_exit().await;
         self.handles
             .lock()
@@ -117,7 +121,7 @@ impl WorkerPool {
 
 impl Drop for WorkerPool {
     fn drop(&mut self) {
-        self.scheduler.close();
+        self.request_stop();
     }
 }
 

@@ -77,36 +77,24 @@ impl Vertx {
     }
 
     fn deployment_target(&self) -> DeploymentTarget {
-        let parent = Context::with_current(|current| {
-            current
-                .filter(|ctx| ctx.belongs_to(&self.inner))
-                .and_then(Context::deployment_id)
-        });
         DeploymentTarget {
             instance: Arc::downgrade(&self.inner),
-            parent,
+            parent: self.with_current_context(|current| current.and_then(Context::deployment_id)),
         }
     }
 }
 
-pub(super) struct DeploymentTarget {
+struct DeploymentTarget {
     instance: Weak<VertxInner>,
     parent: Option<DeploymentId>,
 }
 
 impl DeploymentTarget {
-    pub(super) fn from_context(ctx: &Context) -> Self {
-        Self {
-            instance: ctx.weak_instance().clone(),
-            parent: ctx.deployment_id(),
-        }
-    }
-
     fn instance(&self) -> Result<Arc<VertxInner>> {
         self.instance.upgrade().ok_or(VertxError::VertxClosed)
     }
 
-    pub(super) async fn deploy<F, V>(self, factory: F) -> Result<Deployment>
+    async fn deploy<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
@@ -115,7 +103,7 @@ impl DeploymentTarget {
         pending.wait_ready().await
     }
 
-    pub(super) async fn deploy_worker<F, V>(self, factory: F) -> Result<Deployment>
+    async fn deploy_worker<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
@@ -124,7 +112,7 @@ impl DeploymentTarget {
         pending.wait_ready().await
     }
 
-    pub(super) async fn deploy_with<F, V, C>(
+    async fn deploy_with<F, V, C>(
         self,
         factory: F,
         options: DeploymentOptions<C>,
@@ -144,7 +132,7 @@ impl DeploymentTarget {
         .await
     }
 
-    pub(super) async fn deploy_worker_with<F, V, C>(
+    async fn deploy_worker_with<F, V, C>(
         self,
         factory: F,
         options: DeploymentOptions<C>,
@@ -181,8 +169,9 @@ impl VertxInner {
             let ctx = Context::new_event_loop(loop_id, self, Some(scope));
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
+            let vertx = Vertx::for_execution(self.clone());
             loops.spawn_pinned(loop_id, task_id, move || {
-                ctx.wrap(task_id, drive_local(ctx.clone(), factory, ready))
+                ctx.wrap(task_id, drive_local(ctx.clone(), vertx, factory, ready))
             })?;
             Ok(deployment)
         })
@@ -201,7 +190,8 @@ impl VertxInner {
             let ctx = Context::new_worker(self, scope);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
-            let future = ctx.wrap(task_id, drive_worker(ctx.clone(), factory, ready));
+            let vertx = Vertx::for_execution(self.clone());
+            let future = ctx.wrap(task_id, drive_worker(ctx.clone(), vertx, factory, ready));
             ctx.spawn_worker(task_id, future)?;
             Ok(deployment)
         })
@@ -353,7 +343,7 @@ mod tests {
     async fn parent_stop_covers_child_registered_before_executor_submission() {
         struct Parent;
         impl Verticle for Parent {
-            async fn start(&mut self) -> Result<()> {
+            async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
                 Ok(())
             }
         }

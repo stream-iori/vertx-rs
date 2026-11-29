@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use vertx_rs::{
     DeliveryOptions, ExecutionInfo, MessageAddress, RequestOptions, Result, Verticle, Vertx,
-    VertxError, managed,
+    VertxError,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -21,15 +21,15 @@ struct Pinger {
     count: Rc<Cell<u64>>,
 }
 impl Verticle for Pinger {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let count = self.count.clone();
         let thread = std::thread::current().id();
         let id = ExecutionInfo::current().expect("managed start").context_id;
         println!("start {id} on {thread:?}");
-        let bus = managed::event_bus()?;
+        let bus = vertx.event_bus()?;
         let mut inbox = bus.consumer::<String>("ping")?;
-        let mut timer = managed::periodic(Duration::ZERO, Duration::from_millis(10))?;
-        managed::spawn_local(async move {
+        let mut timer = vertx.periodic(Duration::ZERO, Duration::from_millis(10))?;
+        vertx.spawn_local(async move {
             for tick in 1..=3u32 {
                 timer.tick().await?;
                 HEARTBEAT.publish(&bus, tick)?;
@@ -39,35 +39,38 @@ impl Verticle for Pinger {
             println!("heartbeat timer cancelled after 3 ticks");
             Ok(())
         })?;
-        managed::spawn_local(async move {
-            while let Some(env) = inbox.recv().await? {
-                assert_eq!(std::thread::current().id(), thread);
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                if env.body() == "fail" {
-                    env.fail(400, "invalid ping")?;
-                    continue;
+        vertx.spawn_local({
+            let vertx = vertx.clone();
+            async move {
+                while let Some(env) = inbox.recv().await? {
+                    assert_eq!(std::thread::current().id(), thread);
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                    if env.body() == "fail" {
+                        env.fail(400, "invalid ping")?;
+                        continue;
+                    }
+                    if env.body() == "slow" {
+                        vertx.sleep(Duration::from_millis(40)).await?;
+                        // 请求方已超时，迟到回复是可预期的 ReplyClosed。
+                        assert!(matches!(
+                            env.reply("late".to_owned()),
+                            Err(VertxError::ReplyClosed)
+                        ));
+                        continue;
+                    }
+                    assert_eq!(env.headers().get("caller"), Some("example"));
+                    count.set(count.get() + 1);
+                    env.reply_with(
+                        format!("pong#{}", count.get()),
+                        DeliveryOptions::new().header("served-by", id.to_string()),
+                    )?;
                 }
-                if env.body() == "slow" {
-                    managed::sleep(Duration::from_millis(40)).await?;
-                    // 请求方已超时，迟到回复是可预期的 ReplyClosed。
-                    assert!(matches!(
-                        env.reply("late".to_owned()),
-                        Err(VertxError::ReplyClosed)
-                    ));
-                    continue;
-                }
-                assert_eq!(env.headers().get("caller"), Some("example"));
-                count.set(count.get() + 1);
-                env.reply_with(
-                    format!("pong#{}", count.get()),
-                    DeliveryOptions::new().header("served-by", id.to_string()),
-                )?;
+                Ok(())
             }
-            Ok(())
         })?;
         Ok(())
     }
-    async fn stop(&mut self) -> Result<()> {
+    async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
         println!(
             "stop {} on {:?}, count={}",
             ExecutionInfo::current().expect("managed stop").context_id,
@@ -77,15 +80,16 @@ impl Verticle for Pinger {
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     // 先订阅再启动生产者。publish 不等待空位；此处容量足以容纳全部三条。
-    let bus = vx.event_bus()?;
+    let bus = vertx.event_bus()?;
     let monitor = HEARTBEAT.consumer(&bus)?;
     let audit = HEARTBEAT.consumer(&bus)?;
-    vx.deploy(|| Pinger {
-        count: Rc::new(Cell::new(0)),
-    })
-    .await?;
+    vertx
+        .deploy(|| Pinger {
+            count: Rc::new(Cell::new(0)),
+        })
+        .await?;
     let (monitor_ticks, audit_ticks): (Vec<u32>, Vec<u32>) = futures::try_join!(
         monitor.take(3).map_ok(|env| env.into_body()).try_collect(),
         audit.take(3).map_ok(|env| env.into_body()).try_collect(),

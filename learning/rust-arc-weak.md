@@ -13,16 +13,17 @@
 ## vertx-rs 的例子
 
 ```text
-Vertx ────────── Arc ──→ VertxInner
-Context ── Arc ─→ ContextData ── Weak ─→ VertxInner
+应用侧 Vertx ── Arc ──→ InstanceOwner ── Arc ──→ VertxInner
+所有 Vertx ───────────────────────────── Arc ──→ VertxInner
+Context ── Arc ─→ ContextData ────────── Weak ──→ VertxInner
 Deployment ─────────── Weak ──→ ContextData
 ```
 
-- `VertxInner` 和 `ContextData` 通过 `Arc` 共用执行器、实例服务和关闭状态。
+- `VertxInner` 和 `ContextData` 通过 `Arc` 共用执行器、实例服务和实例生命周期状态。
 - 创建 `ContextData` 时，用 `Arc::downgrade()` 保存对 `VertxInner` 的弱引用。
-- Verticle 用 `managed` 访问当前受管执行。需要实例服务时，框架临时升级 `ContextData` 的弱引用。实例的所有者由应用持有。
+- Verticle 和 `run_on_context` 收到的 `Vertx` 共享 `VertxInner`。应用侧句柄额外共享一个 `Arc<InstanceOwner>`，最后一份强引用释放时发起后台关闭。
 
-[内部 Context](../src/context.rs) · [受管调用入口](../src/vertx/managed.rs) · [构建实例](../src/vertx/builder.rs)
+[内部 Context](../src/context.rs) · [实例句柄和所有权](../src/vertx.rs) · [实例业务方法](../src/vertx/services.rs)
 
 ## Clone 的复制深度
 
@@ -47,24 +48,34 @@ stop_ctx.data      ──┘
 
 `ContextData`、`ExceptionSlot` 和 `RwLock` 都无需实现 `Clone`，因为 `Arc<T>` 的 `Clone` 实现无需克隆 `T`。通过其中一个 `Context` 设置异常回调，另一个也会读到同一个槽位。可以把这次 `Context::clone()` 称为浅克隆，判断依据是 `data` 字段的具体类型。
 
-`ping_pong` 的心跳任务直接移入定时器和 EventBus。消费任务在处理慢请求时调用 `managed::sleep(...).await?`，框架从这次执行取得定时器的归属，因此任务无需额外持有 `Vertx`。
+`ping_pong` 的心跳任务移入定时器和 EventBus。消费任务克隆 `start` 收到的 `Vertx`，处理慢请求时调用 `vertx.sleep(...)`。此时消费任务运行在 Pinger 部署的 Context 中，定时器也归这个部署。
 
 [心跳任务](../examples/ping_pong.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
 
 ## Vertx 的 #[derive(Clone)]
 
-`#[derive(Clone)]` 让编译器为 `Vertx` 生成 `Clone` 实现，依次克隆它的每个字段。目前唯一的字段是 `inner: Arc<VertxInner>`，所以生成的行为等价于下面的手写实现。 [Vertx 定义](../src/vertx.rs)
+`#[derive(Clone)]` 让编译器为 `Vertx` 生成 `Clone` 实现，逐字段克隆 `_owner` 和 `inner`。生成的行为等价于下面的手写实现。 [Vertx 定义](../src/vertx.rs)
 
 ```rust
 impl Clone for Vertx {
     fn clone(&self) -> Self {
         Self {
+            _owner: self._owner.clone(),
             inner: Arc::clone(&self.inner),
         }
     }
 }
 ```
 
-`Arc::clone(&self.inner)` 增加强引用计数，返回一个指向同一份 `VertxInner` 的 `Arc`。所以 `vertx.clone()` 得到的是同一个运行时的另一个句柄，两个句柄共用线程池、EventBus 和部署表。通过任意一个句柄关闭实例，其他句柄也会看到同一次关闭。
+`Arc::clone(&self.inner)` 增加强引用计数，返回一个指向同一份 `VertxInner` 的 `Arc`。两个句柄共用线程池、EventBus 和部署表，也观察同一次关闭。框架传入的句柄的 `_owner` 为 `None`，克隆后仍为 `None`。
 
 `VertxInner` 本身无需实现 `Clone`。`Arc<VertxInner>` 这个字段类型决定了共享所有权，`#[derive(Clone)]` 则让外层 `Vertx` 句柄也能调用 `.clone()`。
+
+## 用前导下划线标记只需持有的值
+
+私有字段只需要持有时，可以在有意义的名字前加 `_`。例如 `_owner` 可以压掉字段未读取的 `dead_code` 警告，字段照常参与 `#[derive(Clone)]`，也照常析构。局部变量 `_guard` 用的是同样的命名惯例，对应 `unused_variables` 警告。 [dead_code](https://doc.rust-lang.org/stable/rustc/lints/listing/warn-by-default.html#dead-code) · [unused_variables](https://doc.rust-lang.org/stable/rustc/lints/listing/warn-by-default.html#unused-variables)
+
+| 写法 | 为什么要持有 |
+|---|---|
+| `let _guard = mutex.lock().unwrap();` | 让锁在这段作用域内保持锁定，`_guard` 析构时解锁。 [标准库示例](https://doc.rust-lang.org/src/std/sync/poison/mutex.rs.html#145) |
+| `_owner: Option<Arc<InstanceOwner>>` | 应用侧句柄共享 `InstanceOwner`。最后一个持有它的句柄释放时，`InstanceOwner::drop` 发起后台关闭。 [Vertx 实现](../src/vertx.rs) |

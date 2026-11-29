@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
     Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle, managed,
+    WorkerVerticle,
 };
 
 #[fixture]
@@ -77,18 +77,18 @@ pub(super) struct Local<F>(Option<F>);
 
 pub(super) fn local<F, Fut>(f: F) -> Local<F>
 where
-    F: FnOnce() -> Fut,
+    F: FnOnce(Vertx) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
     Local(Some(f))
 }
 impl<F, Fut> Verticle for Local<F>
 where
-    F: FnOnce() -> Fut + 'static,
+    F: FnOnce(Vertx) -> Fut + 'static,
     Fut: Future<Output = Result<()>> + 'static,
 {
-    async fn start(&mut self) -> Result<()> {
-        self.0.take().unwrap()().await
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        self.0.take().unwrap()(vertx.clone()).await
     }
 }
 
@@ -96,18 +96,18 @@ pub(super) struct Worker<F>(Option<F>);
 
 pub(super) fn worker<F, Fut>(f: F) -> Worker<F>
 where
-    F: FnOnce() -> Fut,
+    F: FnOnce(Vertx) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
     Worker(Some(f))
 }
 impl<F, Fut> WorkerVerticle for Worker<F>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: FnOnce(Vertx) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    async fn start(&mut self) -> Result<()> {
-        self.0.take().unwrap()().await
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        self.0.take().unwrap()(vertx.clone()).await
     }
 }
 
@@ -115,7 +115,7 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let id = vx
         .deploy(move || {
-            local(move || async move {
+            local(move |_| async move {
                 tx.send(ExecutionInfo::current().expect("managed start"))
                     .ok();
                 Ok(())
@@ -128,9 +128,9 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
 
 pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
     vx.deploy(move || {
-        local(move || async move {
-            let mut inbox = managed::event_bus()?.consumer::<String>(address)?;
-            managed::spawn_local(async move {
+        local(move |vertx| async move {
+            let mut inbox = vertx.event_bus()?.consumer::<String>(address)?;
+            vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     let body = env.body().clone();
                     env.reply(body)?;
@@ -148,7 +148,7 @@ pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let id = vx
         .deploy_worker(move || {
-            worker(move || async move {
+            worker(move |_| async move {
                 tx.send(ExecutionInfo::current().expect("managed start"))
                     .ok();
                 Ok(())

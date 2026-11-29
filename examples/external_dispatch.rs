@@ -4,7 +4,7 @@ mod support;
 use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError, managed};
+use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
@@ -13,15 +13,16 @@ struct Service {
 async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     let (entered, started) = oneshot::channel();
     let (release, gate) = mpsc::channel();
-    let task = vx.spawn(async move {
-        managed::execute_blocking(move || {
-            let execution = ExecutionInfo::current().expect("managed blocking work");
-            entered
-                .send(execution.context_id)
-                .map_err(|_| VertxError::ReplyClosed)?;
-            gate.recv().map_err(|_| VertxError::ReplyClosed)
-        })
-        .await
+    let task = vx.run_on_context(move |vertx| async move {
+        vertx
+            .execute_blocking(move || {
+                let execution = ExecutionInfo::current().expect("managed blocking work");
+                entered
+                    .send(execution.context_id)
+                    .map_err(|_| VertxError::ReplyClosed)?;
+                gate.recv().map_err(|_| VertxError::ReplyClosed)
+            })
+            .await
     })?;
     let context_id = started.await.map_err(|_| VertxError::ReplyClosed)?;
     let snapshot = vx.diagnostics();
@@ -40,7 +41,7 @@ async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     task.await
 }
 impl Verticle for Service {
-    async fn start(&mut self) -> Result<()> {
+    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
         self.ready
             .take()
             .expect("start called once")
@@ -60,9 +61,9 @@ async fn run(vx: &Vertx, external: &mut Option<JoinHandle<()>>) -> Result<()> {
     let instance = vx.clone();
     *external = Some(std::thread::spawn(move || {
         assert!(ExecutionInfo::current().is_none());
-        let instance_task = instance.spawn(async {
+        let instance_task = instance.run_on_context(|vertx| async move {
             let current = ExecutionInfo::current().expect("managed task");
-            assert_eq!(current.deployment_id, None);
+            assert!(vertx.current_deployment().is_none());
             Ok(current.context_id)
         });
         let deployment_task = target.spawn(async move {

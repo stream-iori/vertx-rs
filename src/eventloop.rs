@@ -155,7 +155,7 @@ impl EventLoopPool {
         sent.map_err(|_| VertxError::VertxClosed)?;
         Ok(handle)
     }
-    fn request_stop(&self) {
+    pub(crate) fn request_stop(&self) {
         for event_loop in &self.loops {
             event_loop.request_stop();
         }

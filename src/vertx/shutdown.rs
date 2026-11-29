@@ -1,5 +1,4 @@
 use super::{Vertx, VertxInner};
-use crate::context::Context;
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
@@ -62,9 +61,7 @@ impl Vertx {
 
     fn check_close_waiter(&self) -> Result<()> {
         if self.inner.executors.event_loops.owns_current_thread()
-            || Context::with_current(|current| {
-                current.is_some_and(|ctx| ctx.belongs_to(&self.inner))
-            })
+            || self.with_current_context(|current| current.is_some())
         {
             return Err(VertxError::WouldDeadlock);
         }
@@ -156,7 +153,19 @@ impl VertxInner {
             if !self.lifetime.scope.instance_admission_closed() {
                 self.stop_work(&self.close_after_drain());
             }
+            // No coordinator can drain this work. Stop the pools independently
+            // of any Vertx handles retained by user code.
             self.services.event_bus.close();
+            self.lifetime.scope.unregister_resources();
+            self.lifetime.scope.abort_tasks();
+            let deployments: Vec<_> = self.deployments.lock().unwrap().values().cloned().collect();
+            for deployment in deployments {
+                deployment.work.request_stop();
+                deployment.work.unregister_resources();
+                deployment.work.abort_tasks();
+            }
+            self.executors.workers.request_stop();
+            self.executors.event_loops.request_stop();
             self.close_result.send_replace(Some(Err(error.clone())));
             return Err(error);
         }
@@ -294,6 +303,10 @@ mod tests {
             .finish_shutdown(Vec::new(), done);
         assert!(matches!(vx.request_close(), Err(VertxError::VertxClosed)));
         assert!(vx.is_admission_closed());
+        assert!(matches!(
+            vx.inner.executors.workers.spawn_blocking(|| Ok(())),
+            Err(VertxError::VertxClosed)
+        ));
         assert_eq!(vx.diagnostics().active_consumers, 0);
         assert_eq!(vx.diagnostics().close_stage, "failed");
 

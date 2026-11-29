@@ -1,12 +1,12 @@
 # vertx-rs 0.3 设计文档索引
 
 目标：用 Rust Future、固定 OS Worker 线程池和 Tokio IO 驱动实现 Vert.x 5 的**单进程执行核心**。
-应用用 `Vertx` 指定实例。Verticle 和受管任务通过 `vertx_rs::managed` 调用服务，框架按当前执行选定实例和部署。Context、EventLoop 和 Worker 由框架管理。
+应用、Verticle 和受管任务都用 `Vertx` 调用实例服务。框架按调用位置确定执行器和资源归属，Context 保留在库内。
 
 ```text
-Vertx               → 指定实例
-managed::           → 当前受管执行
-Deployment::spawn  → 指定部署的执行环境
+Verticle::start / stop → 框架传入所属 Vertx
+Vertx::run_on_context  → 框架选执行环境并传入 Vertx
+Deployment::spawn     → 指定部署的执行环境
 ```
 
 ## 主题导航
@@ -23,12 +23,6 @@ Deployment::spawn  → 指定部署的执行环境
 | [与 Vert.x 5 的对照与范围](scope.md) | 能力对照、范围边界及官方语义依据 |
 | [原生 Worker 调度与 Future 组合](worker-and-futures.md) | Worker 调度、wake 合并及 Future 组合语义 |
 | [验收与测试组织](testing.md) | 验收要求、测试分组、fixture 及常用命令 |
-
-## 架构图
-
-- [单进程执行架构](../docs_site/vertx-rs-architecture.html)
-- [EventBus 请求与回复流程](../docs_site/vertx-rs-struct-workflow.html)
-- [实例与部署结构体关系](../docs_site/vertx-struct-relations.html)
 
 ## 建议阅读顺序
 

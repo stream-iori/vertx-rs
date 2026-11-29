@@ -44,7 +44,7 @@ fn main() {
 E: FnOnce(usize, u64) -> Result<EventLoopPool>,
 ```
 
-两个参数分别是线程数和 Vertx 实例 ID。构建器最多调用一次 `event_loops(loop_count, instance)`，一次就创建整个池。池再按线程数启动各个 EventLoop。 [构建器与调用点](../src/vertx/builder.rs#L74) · [测试中的工厂](../src/vertx/builder.rs#L173)
+两个参数分别是线程数和 Vertx 实例 ID。构建器最多调用一次 `event_loops(loop_count, instance)`，一次就创建整个池。池再按线程数启动各个 EventLoop。 [构建器与调用点](../src/vertx/builder.rs#L74) · [测试中的工厂](../src/vertx/builder.rs#L205)
 
 测试把一个共享的 `probe` 交给池内部的初始化闭包。下面是这个所有权关系的可运行简化例子：
 
@@ -76,13 +76,12 @@ fn main() {
 
 ## EventBus 的异步循环如何持有状态
 
-`async move { ... }` 直接生成一个 Future。把它交给 `managed::spawn_local` 后，计数器是这个任务的局部变量，循环里的每条消息都能读写它。
+`async move { ... }` 直接生成一个 Future。把它交给 `vertx.spawn_local(...)` 后，计数器是这个任务的局部变量，循环里的每条消息都能读写它。
 
 ```rust
-use vertx_rs::managed;
-
-let mut inbox = managed::event_bus()?.consumer::<()>("count")?;
-managed::spawn_local(async move {
+// vertx 是框架传给 start 的实例句柄。
+let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+vertx.spawn_local(async move {
     let mut count = 0u64;
     while let Some(message) = inbox.recv().await? {
         tokio::task::yield_now().await;
@@ -93,6 +92,6 @@ managed::spawn_local(async move {
 })?;
 ```
 
-普通 Verticle 的消费任务可持有 `Rc`。Worker 用 `managed::spawn`，编译器要求任务 Future 中跨 `.await` 保存的状态满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环)
+普通 Verticle 的消费任务可持有 `Rc`。在 Worker Verticle 中，用 `vertx.run_on_context(move |_| async move { ... })` 提交到当前 Worker Context。`run_on_context` 在任务首次 poll 时调用一次 `FnOnce(Vertx)`，闭包、Future 和结果都要满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环) · [run_on_context 定义](../src/vertx/services.rs#L79)
 
 `async move |connection| { ... }` 则先创建异步闭包，每次调用都产生一个 Future。受管 TCP 服务用 `AsyncFn`，因此可以通过共享引用反复调用服务函数，每次传入不同的连接。 [受管 TCP 服务](../docs/execution-model.md#受管-tcp-服务)

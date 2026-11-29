@@ -1,7 +1,7 @@
 //! 字符串地址上传输四字节大端整数，调用方和消费任务各自编解码。
 mod support;
 
-use vertx_rs::{Result, Verticle, Vertx, VertxError, managed};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 const ADDRESS: &str = "codec.double";
 
@@ -16,9 +16,9 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 
 struct Double;
 impl Verticle for Double {
-    async fn start(&mut self) -> Result<()> {
-        let mut inbox = managed::event_bus()?.consumer::<Vec<u8>>(ADDRESS)?;
-        managed::spawn_local(async move {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let mut inbox = vertx.event_bus()?.consumer::<Vec<u8>>(ADDRESS)?;
+        vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 let Some(value) = decode(request.body()) else {
                     request.fail(400, "expected exactly four bytes")?;
