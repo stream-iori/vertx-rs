@@ -1,39 +1,30 @@
 # Rust 模块可见性与重导出
 
-**看一个名字能从哪里用，要同时看可见性和调用路径。** `pub use` 在当前模块增加一个公开路径，`pub(crate) use` 增加一个只对当前 crate 可见的路径。两者指向的仍是同一个类型。
-
-## vertx-rs 的 TCP 例子
+`pub use` 在当前模块增加一个公开路径，`pub(crate) use` 增加一个只对当前 crate 可见的路径。重导出的名字与原路径指向同一个类型。
 
 ```rust
-// src/tcp.rs
-mod listener;
-mod server;
+mod storage {
+    mod record {
+        pub struct Item;
+        pub(crate) struct Pending;
+    }
 
-pub use listener::TcpIncoming;
-pub(crate) use listener::{ListenerRegistration, TcpListeners};
-pub use server::{TcpConnection, TcpServer, TcpServerOptions};
+    pub use record::Item;
+    pub(crate) use record::Pending;
+}
 
-// src/lib.rs
-mod tcp;
-pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
+pub use storage::Item;
+
+fn main() {
+    let _: Item = storage::Item;
+    let _ = storage::Pending;
+}
 ```
-
-两次 `pub use` 把 `TcpIncoming` 从实现模块一路导出到库根。
 
 ```text
-listener::TcpIncoming
-    → crate::tcp::TcpIncoming    tcp.rs 在 tcp 模块这一层重导出
-    → crate::TcpIncoming         lib.rs 在库根再次重导出
-    → vertx_rs::TcpIncoming      外部 crate 使用库根的公开路径
+record::Item → storage::Item → crate::Item
 ```
 
-| 路径 | 谁能用 |
-|---|---|
-| `crate::tcp::TcpIncoming`、`crate::TcpIncoming` | `vertx-rs` 库内部。两条路径指向同一个类型。 |
-| `vertx_rs::TcpIncoming` | 外部 crate 可以使用，这是 `lib.rs` 提供的公开入口。 |
-| `vertx_rs::tcp::TcpIncoming` | 外部不可访问，因为库根的 `mod tcp;` 是私有模块声明。 |
-| `crate::tcp::TcpListeners`、`crate::tcp::ListenerRegistration` | `vertx-rs` 库内部可以使用。它们由 `pub(crate) use` 暴露在 `tcp` 这一层。 |
+如果这段代码放在一个叫 `catalog` 的库里，外部 crate 通过 `catalog::Item` 使用 `Item`。`storage` 是私有模块，`catalog::storage::Item` 无法从外部访问。`storage::Pending` 可在当前 crate 内使用。
 
-`crate` 指当前正在编译的 crate。Axum 适配器和 `tests/` 下的集成测试各自编译为独立 crate，即使位于同一仓库，也只能通过库的公开路径访问类型。库源码内部的 `#[cfg(test)]` 单测模块仍可访问该库的 `pub(crate)` 项。
-
-[TCP 模块入口](../src/tcp.rs#L3) · [库根重导出](../src/lib.rs#L42) · [库内导入示例](../src/context.rs#L15)
+`crate` 指当前正在编译的 crate。集成测试各自是独立 crate，只能使用库的公开 API。库源码内部的 `#[cfg(test)]` 模块仍属于该库，可以访问 `pub(crate)` 项。

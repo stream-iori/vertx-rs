@@ -29,18 +29,32 @@ Sender 更新最新值 ──→ Receiver A
 - `changed().await` 等待未读更新。已有未读值时立即返回，并将其标记为已读。新订阅者把订阅时的当前值视为已读，需要主动读取初始状态。
 - 在 `changed().await` 循环里，通常用 `borrow_and_update()` 读取最新值，以免两次操作之间又发生更新，导致下一轮重复处理同一个值。读完及时释放借用，尤其要在下一个 `.await` 前释放。
 
-## 项目里的 close_result
+## 保存后台任务的最终结果
+
+用 `Option<Result<(), E>>` 表达尚未完成、成功或失败。后台任务在清理结束后用 `send_replace` 保存结果，晚来的等待者也能拿到它。`wait_for` 先检查当前值，条件未满足才等待更新。
+
+下面的程序需要 Tokio 的 `macros`、`rt` 和 `sync` 特性。
 
 ```rust
-close_result: watch::Sender<Option<Result<()>>>
+use tokio::sync::watch;
+
+type ShutdownResult = Result<(), &'static str>;
+
+async fn wait_closed(mut receiver: watch::Receiver<Option<ShutdownResult>>) -> ShutdownResult {
+    let result = receiver
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| "关闭结果尚未发布，发送端已退出")?;
+    (*result).expect("wait_for 已确认结果存在")
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let (result, receiver) = watch::channel(None);
+    drop(receiver);
+
+    // 后台任务清理完成，此时没有接收者。
+    result.send_replace(Some(Ok(())));
+    assert_eq!(wait_closed(result.subscribe()).await, Ok(()));
+}
 ```
-
-| 保存的值 | 含义 |
-|---|---|
-| `None` | 关闭尚无最终结果。 |
-| `Some(Ok(()))` | 关闭成功，Worker 和 EventLoop 线程已完成回收。 |
-| `Some(Err(error))` | 发起关闭或清理失败，保存错误供调用方读取。 |
-
-`request_close()` 发起关闭，最后一个应用侧 `Vertx` 句柄析构时也会发出关闭请求。`wait_closed()` 订阅 `close_result` 后先读取当前值，看到 `None` 才等待更新。外部也可以用 `close()` 发起关闭并限时等待，超时后用 `wait_closed()` 接着等。 [析构时请求关闭](../src/vertx.rs#L61) · [等待结果](../src/vertx/shutdown.rs#L260)
-
-正常关闭流程先 join Worker，再由回收线程 join 所有 EventLoop。回收线程用 `send_replace()` 保存最终结果，即使当时没有等待者，之后订阅也能读到同一个结果。关闭任务派发失败时，发起方请求线程池停止，并用 `send_replace()` 直接保存错误。 [回收线程发布结果](../src/eventloop.rs#L182) · [派发失败时发布错误](../src/vertx/shutdown.rs#L169)

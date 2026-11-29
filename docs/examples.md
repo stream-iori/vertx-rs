@@ -262,7 +262,7 @@ let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, option
 
 ## 共享状态
 
-`handler` 的闭包可以保存计数等消费状态。要在同一 EventLoop 的多个本地任务间共享状态，可用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。 [闭包与本地状态示例](../learning/rust-closure-traits.md#eventbus-的异步循环如何持有状态)
+`handler` 的闭包可以保存计数等消费状态。要在同一 EventLoop 的多个本地任务间共享状态，可用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。 [消费任务示例](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
 ## 相关主题
 

@@ -22,7 +22,8 @@ fn main() {
     greet();
 
     let mut count = 0;
-    let mut next = move || {                    // FnMut
+    let mut next = move || {
+        // FnMut
         count += 1;
         count
     };
@@ -30,91 +31,70 @@ fn main() {
     assert_eq!(next(), 2);
 
     let token = String::from("ready");
-    let take_token = move || token;             // FnOnce
+    let take_token = move || token; // FnOnce
     assert_eq!(take_token(), "ready");
     // take_token(); // 编译错误，第一次调用已消费闭包
 }
 ```
 
-## vertx-rs 为什么用 FnOnce
+## 只调用一次的初始化函数
 
-`build_with_pools()` 接收建池函数。正常构建传入 `EventLoopPool::new` 和 `WorkerPool::new`，测试可以传入会失败的工厂，验证已启动的线程是否被回收。
-
-```rust
-E: FnOnce(usize, u64) -> Result<EventLoopPool>,
-```
-
-两个参数分别是线程数和 Vertx 实例 ID。构建器最多调用一次 `event_loops(loop_count, instance)`，一次就创建整个池。池再按线程数启动各个 EventLoop。 [构建器与调用点](../src/vertx/builder.rs#L74) · [测试中的工厂](../src/vertx/builder.rs#L205)
-
-测试把一个共享的 `probe` 交给池内部的初始化闭包。下面是这个所有权关系的可运行简化例子：
+初始化函数只调用工厂一次，用 `FnOnce` 可以让工厂把捕获的资源交给返回值。
 
 ```rust
-use std::sync::Arc;
+fn initialize<T>(factory: impl FnOnce() -> T) -> T {
+    factory()
+}
 
 fn main() {
-    let probe = Arc::new(String::from("probe"));
-
-    let fn_factory = {
-        let probe = Arc::clone(&probe);
-        move || {
-            let task_probe = Arc::clone(&probe); // 工厂保留自己的那份 Arc
-            move || println!("{task_probe}")
-        }
-    };
-    fn_factory()();
-    fn_factory()(); // 工厂仍可再次调用
-
-    let once_factory = move || {
-        move || println!("{probe}") // 把工厂持有的 Arc 直接移进任务
-    };
-    let task = once_factory();
-    task();
-    task(); // 内层任务只是读取 probe，可以反复调用
-    // once_factory(); // 工厂已被消费
+    let config = String::from("reports");
+    let service_name = initialize(move || config);
+    assert_eq!(service_name, "reports");
 }
 ```
 
-## EventBus 的异步循环如何持有状态
+## 反复调用异步处理逻辑
 
-`handler` 每次调用同一个 `FnMut`，因此闭包可以保存计数。每条消息的 Future 只拿走这次的计数值。
+`FnMut() -> Fut` 每次先调用闭包，再等待它返回的 Future。闭包保留计数器，每个 `async move` 块取得当次的计数值。跨线程提交任务时，执行器可以要求闭包和 Future 都满足 `Send`。在 Tokio 的 `LocalSet` 里用 `spawn_local` 可以持有 `Rc`。
 
-```rust
-use vertx_rs::RequestAddress;
-
-const COUNT: RequestAddress<(), u64> = RequestAddress::new("count");
-
-let mut count = 0;
-vertx.event_bus().consumer(&COUNT)?.handler(move |request| {
-    count += 1;
-    async move { request.reply(count) }
-})?;
-```
-
-`handler` 的闭包和 Future 都要求 `Send`。需要在同一 EventLoop 上和 Verticle 共享 `Rc<Cell<_>>` 时，把订阅和 `Rc` 的克隆移入 `spawn_local`。每次 `recv` 后，任务可以继续访问同一份状态。
+下面的程序需要 Tokio 的 `macros` 和 `rt` 特性。
 
 ```rust
-use std::{cell::Cell, rc::Rc};
-use vertx_rs::{RequestAddress, VertxError};
+use std::{cell::Cell, future::Future, rc::Rc};
+use tokio::task::{LocalSet, spawn_local};
 
-const COUNT: RequestAddress<(), u64> = RequestAddress::new("count");
+async fn read_twice<Fut>(mut next: impl FnMut() -> Fut) -> [u32; 2]
+where
+    Fut: Future<Output = u32>,
+{
+    let first = next().await;
+    [first, next().await]
+}
 
-// shared_count 可由 Verticle 持有，例如 Rc::clone(&self.count)。
-let shared_count = Rc::new(Cell::new(0));
-let count = Rc::clone(&shared_count);
-let mut inbox = vertx.event_bus().consumer(&COUNT)?;
-vertx.spawn_local(async move {
-    while let Some(request) = inbox.recv().await? {
-        tokio::task::yield_now().await;
-        count.set(count.get() + 1);
-        match request.reply(count.get()) {
-            Ok(()) | Err(VertxError::ReplyClosed) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-})?;
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let mut count = 0;
+    let result = read_twice(move || {
+        count += 1;
+        async move { count }
+    })
+    .await;
+    assert_eq!(result, [1, 2]);
+
+    let shared = Rc::new(Cell::new(0));
+    let task_state = Rc::clone(&shared);
+    LocalSet::new()
+        .run_until(async move {
+            spawn_local(async move {
+                tokio::task::yield_now().await;
+                task_state.set(1);
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+    assert_eq!(shared.get(), 1);
+}
 ```
 
-Worker Verticle 手动接收时，可以用 `vertx.run_on_context(move |_| async move { ... })` 提交给当前 Worker Context。它在任务首次 poll 时调用一次 `FnOnce(Vertx)`，闭包、Future 和结果都要满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环) · [run_on_context 定义](../src/vertx/services.rs#L79)
-
-`async move |connection| { ... }` 则先创建异步闭包，每次调用都产生一个 Future。受管 TCP 服务用 `AsyncFn`，因此可以通过共享引用反复调用服务函数，每次传入不同的连接。 [受管 TCP 服务](../docs/execution-model.md#受管-tcp-服务)
+也可以写 `async |value| { ... }` 创建异步闭包。用 `AsyncFn` 作为参数约束时，可以通过共享引用多次调用异步闭包，返回的 Future 可以借用闭包捕获的值。
