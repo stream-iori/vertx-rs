@@ -37,11 +37,7 @@ async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
     let task = std::thread::spawn(move || {
         assert!(ExecutionInfo::current().is_none());
         assert!(vertx.current_deployment().is_none());
-        let inbox = vertx
-            .event_bus()
-            .unwrap()
-            .consumer::<u8>("external")
-            .unwrap();
+        let inbox = vertx.event_bus().consumer::<u8>("external").unwrap();
         let caller = std::thread::current().id();
         let task = vertx
             .run_on_context(move |vertx| {
@@ -51,7 +47,7 @@ async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
                 async move {
                     assert!(vertx.current_deployment().is_none());
                     assert_eq!(ExecutionInfo::current(), Some(execution));
-                    vertx.event_bus()?.send("external", 42u8).await
+                    vertx.event_bus().send("external", 42u8).await
                 }
             })
             .unwrap();
@@ -318,7 +314,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     let (ready, registered) = oneshot::channel();
     let task = vx
         .run_on_context(move |vertx| async move {
-            let consumer = vertx.event_bus()?.consumer::<u32>("instance")?;
+            let consumer = vertx.event_bus().consumer::<u32>("instance")?;
             let info = ExecutionInfo::current().unwrap();
             ready.send((consumer, info)).ok();
             std::future::pending::<Result<()>>().await
@@ -337,7 +333,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     );
 
     deployment.stop().await.unwrap();
-    vx.event_bus().unwrap().try_send("instance", 42u32).unwrap();
+    vx.event_bus().try_send("instance", 42u32).unwrap();
     assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 42);
     vx.close().await.unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
@@ -367,7 +363,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
         .run_on_context(move |vertx| async move {
             let _guard = Dropped(Some(destroyed));
             ready
-                .send((vertx.event_bus()?, vertx.timer(Duration::from_secs(60))?))
+                .send((vertx.event_bus(), vertx.timer(Duration::from_secs(60))?))
                 .ok();
             std::future::pending::<Result<()>>().await
         })
@@ -405,7 +401,7 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
     let mut consumer = vx
         .run_on_context(move |vertx| async move {
             report_on_thread_exit(report);
-            vertx.event_bus()?.consumer::<()>("retained")
+            vertx.event_bus().consumer::<()>("retained")
         })
         .unwrap()
         .await

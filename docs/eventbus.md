@@ -13,7 +13,7 @@ address → Route { protocol, subscribers, round-robin cursor }
                        ↓
                  Envelope<T>
                        ↓ 可选
-             oneshot<Result<ErasedEnvelope>>
+             oneshot<Result<ErasedEnvelope>> → Response<R>
 ```
 
 | `EventBus` 方法 | 地址参数 | 职责 |
@@ -22,10 +22,10 @@ address → Route { protocol, subscribers, round-robin cursor }
 | `request_consumer` | `&RequestAddress<Req, Resp>` | 注册 `RequestConsumer<Req, Resp>`，接收只能回复 `Resp` 的 `IncomingRequest` |
 | `send` | 字符串或 `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
 | `try_send` | 字符串或 `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
-| `publish` | 字符串或 `&MessageAddress<T>` | 向所有消费者广播。取得许可后才 Clone，满队列跳过并计数 |
+| `publish` | 字符串或 `&MessageAddress<T>` | 尽力广播，返回本次的 `PublishReport { enqueued, dropped }` |
 | `sink` | 字符串或 `&MessageAddress<T>` | 创建绑定地址的 `MessageSink<T>`，实现 `futures::Sink` |
 | `request` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回回复体 |
-| `request_message` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回含 headers 的完整回复 `Envelope` |
+| `request_message` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回带回复体和 headers 的 `Response<R>` |
 
 以上方法的 `_with` 版本显式传入配置。注册用 `ConsumerOptions` 设置容量，范围为 `1..=Semaphore::MAX_PERMITS`，默认 256。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
@@ -42,7 +42,8 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
 发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
-广播要求消息体实现 `Clone`。这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#timers定时广播)
+广播取得队列许可后才克隆消息体。报告按本次选中的消费者统计，`enqueued` 表示入队，`dropped` 包括满队列与入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取每次广播的报告。
+这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
 ## 固定请求地址
 
@@ -52,7 +53,7 @@ use vertx_rs::RequestAddress;
 const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
-调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id)`。
+调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
 服务端用 `bus.request_consumer(&LOOKUP)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
 `reply` 消耗请求并接受 `String`。需要延迟回复时，`into_parts` 可拆出保留同一类型约束的 `TypedReplyHandle<String>`。
 
@@ -68,23 +69,27 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 循环每次等上一条处理完成才读取下一条，可以直接使用任务里的 `mut` 局部变量。
 
 ```rust
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus()?;
+        let bus = vertx.event_bus();
         let mut inbox = bus.request_consumer(&DOUBLE)?;
         inbox.set_exception_handler(|error| eprintln!("{error}"));
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 request.processing().run(async move {
-                    let Some(value) = request.body().checked_mul(2) else {
-                        return request.fail(400, "value is too large");
+                    let replied = match request.body().checked_mul(2) {
+                        Some(value) => request.reply(value),
+                        None => request.fail(400, "value is too large"),
                     };
-                    request.reply(value)
+                    match replied {
+                        Err(VertxError::ReplyClosed) => Ok(()),
+                        result => result,
+                    }
                 }).await?;
             }
             Ok(())
@@ -98,11 +103,11 @@ impl Verticle for Service {
 - `processing()` 可在移走完整消息前取得。它的 `run()` 在本实例的受管执行中恢复消息追踪，把本条的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的回调，随后返回 `Ok(())`。
 - 订阅回调在取出消息时确定。设置、清除只影响之后取出的消息。部署和实例回调在报告时查找。`run()` 会返回作用域准入、执行位置错误及正常取消。
 - 可直接在循环里处理消息。此时 `?` 会退出循环，普通任务边界报告失败，订阅随任务释放。需要让循环继续时，可在循环里处理结果，或使用 `processing().run(...)`。
-- 成功调用 `fail` 会把业务失败交给请求方。迟到的 `reply` 或 `fail` 会返回 `ReplyClosed`，应用可在消息 Future 内决定是否按异常上报。
+- 成功调用 `fail` 会把业务失败交给请求方。对已经超时的请求，迟到的 `reply` 或 `fail` 会返回 `ReplyClosed`。在本条处理结束后继续接收下一条。 [超时示例](examples.md#request_timeout超时和迟到回复)
 
 ## 归属与竞态
 
-应用和 Verticle 都用 `vertx.event_bus()?` 获取同一实例的路由句柄。注册时决定消费者的归属，发送按地址查表。
+应用和 Verticle 都用 `vertx.event_bus()` 克隆同一实例的路由句柄。注册时决定消费者的归属，发送按地址查表。实例关闭后，新取或已持有的句柄都会在执行操作时拒绝准入。
 
 | 注册位置 | 归属 |
 |---|---|

@@ -1,4 +1,4 @@
-use super::{CloseStage, Diagnostics, TaskStage};
+use super::{CloseStage, DeploymentStage, Diagnostics, TaskStage, ThreadOperation};
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -28,8 +28,8 @@ pub struct ThreadSnapshot {
     pub context_id: ContextId,
     /// Managed task associated with the operation.
     pub task_id: TaskId,
-    /// Operation name such as `future_poll`, `future_drop` or `blocking`.
-    pub operation: &'static str,
+    /// Synchronous operation executing when sampled.
+    pub operation: ThreadOperation,
     /// Time the current synchronous operation began.
     pub started_at: Instant,
 }
@@ -41,7 +41,7 @@ pub struct DeploymentSnapshot {
     /// Deployment that owns this child. Root deployments have no parent.
     pub parent_id: Option<DeploymentId>,
     /// Current stage from queueing through cleanup.
-    pub stage: &'static str,
+    pub stage: DeploymentStage,
 }
 /// Counts only registered consumer queues. Capacity is in messages, not bytes.
 #[derive(Debug, Clone)]
@@ -109,8 +109,8 @@ pub struct DiagnosticsSnapshot {
     pub request_timeouts: u64,
     /// Cumulative count of individual broadcast deliveries dropped.
     pub broadcast_dropped: u64,
-    /// Instance lifecycle stage, including `closed` after the executor joins.
-    pub close_stage: &'static str,
+    /// Instance lifecycle stage, including [`CloseStage::Closed`] after the executor joins.
+    pub close_stage: CloseStage,
     /// Stage of each deployment still present at the time of sampling.
     pub deployments: Vec<DeploymentSnapshot>,
     /// Bounded set of live operation details when collection is enabled.
@@ -125,7 +125,6 @@ impl Diagnostics {
         if !self.options.enabled {
             return DiagnosticsSnapshot {
                 instance_id: self.instance,
-                close_stage: CloseStage::Disabled.as_str(),
                 ..DiagnosticsSnapshot::default()
             };
         }
@@ -134,7 +133,7 @@ impl Diagnostics {
             let mut out = state.summary.clone();
             out.enabled = true;
             out.instance_id = self.instance;
-            out.close_stage = state.close_stage.as_str();
+            out.close_stage = state.close_stage;
             out.active_deployments = state.deployments.len();
             out.threads = state.threads.values().cloned().collect();
             out.task_details_truncated =
@@ -145,7 +144,7 @@ impl Diagnostics {
                 .map(|(&deployment_id, record)| DeploymentSnapshot {
                     deployment_id,
                     parent_id: record.parent_id,
-                    stage: record.stage.as_str(),
+                    stage: record.stage,
                 })
                 .collect();
             let tasks = state.tasks.values().cloned().collect::<Vec<_>>();

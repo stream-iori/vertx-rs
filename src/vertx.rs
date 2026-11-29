@@ -44,13 +44,6 @@ pub(crate) struct VertxInner {
     close_result: watch::Sender<Option<Result<()>>>,
 }
 impl VertxInner {
-    fn ensure_open(&self) -> Result<()> {
-        if self.lifetime.scope.instance_admission_closed() {
-            return Err(VertxError::VertxClosed);
-        }
-        Ok(())
-    }
-
     pub(crate) fn forget_deployment(&self, id: DeploymentId) {
         let removed = self.deployments.lock().unwrap().remove(&id);
         drop(removed);
@@ -115,8 +108,7 @@ impl Vertx {
                 CloseStage::Closed
             } else {
                 CloseStage::Failed
-            }
-            .as_str();
+            };
         }
         snapshot
     }

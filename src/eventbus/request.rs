@@ -23,7 +23,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// let bus = vertx.event_bus()?;
+/// let bus = vertx.event_bus();
 /// let mut consumer = bus.request_consumer(&LENGTH)?;
 /// let (length, handled) = tokio::join!(bus.request(&LENGTH, String::from("rust")), async {
 ///     let request = consumer.recv().await?.unwrap();

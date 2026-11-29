@@ -13,11 +13,13 @@ pub(crate) use task::{OperationGuard, TaskRecord};
 
 use crate::{DeploymentId, TaskId};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+/// Lifecycle phase of a deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeploymentStage {
+pub enum DeploymentStage {
     Queued,
     Starting,
     Running,
@@ -26,7 +28,8 @@ pub(crate) enum DeploymentStage {
     Stopped,
 }
 impl DeploymentStage {
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Returns the phase name used in logs.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Starting => "starting",
@@ -38,10 +41,17 @@ impl DeploymentStage {
     }
 }
 
+impl fmt::Display for DeploymentStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Sampled phase of instance shutdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CloseStage {
-    #[default]
+pub enum CloseStage {
     Running,
+    #[default]
     Disabled,
     Draining,
     Deployments,
@@ -52,7 +62,8 @@ pub(crate) enum CloseStage {
     Failed,
 }
 impl CloseStage {
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Returns the phase name used in logs.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Disabled => "disabled",
@@ -64,6 +75,37 @@ impl CloseStage {
             Self::Closed => "closed",
             Self::Failed => "failed",
         }
+    }
+}
+
+impl fmt::Display for CloseStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Synchronous operation running on a managed thread when sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadOperation {
+    FuturePoll,
+    FutureDrop,
+    Blocking,
+}
+
+impl ThreadOperation {
+    /// Returns the operation name used in logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FuturePoll => "future_poll",
+            Self::FutureDrop => "future_drop",
+            Self::Blocking => "blocking",
+        }
+    }
+}
+
+impl fmt::Display for ThreadOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -143,7 +185,10 @@ impl Diagnostics {
         Arc::new(Self {
             instance,
             options,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                close_stage: CloseStage::Running,
+                ..State::default()
+            }),
         })
     }
     pub fn deployment(

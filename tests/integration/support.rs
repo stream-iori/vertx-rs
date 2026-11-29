@@ -133,7 +133,7 @@ pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
     let group = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus()?.consumer::<String>(address)?;
+                let mut inbox = vertx.event_bus().consumer::<String>(address)?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let body = env.body().clone();

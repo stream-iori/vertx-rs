@@ -1,5 +1,5 @@
 use super::Context;
-use crate::diagnostics::{TaskRecord, TaskStage};
+use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation};
 use crate::error::panic_error;
 use crate::{ContextId, Result, TaskId, VertxError};
 use std::cell::Cell;
@@ -166,7 +166,7 @@ impl BlockingTask {
         let operation = diagnostics.operation(
             &record,
             None,
-            "blocking",
+            ThreadOperation::Blocking,
             diagnostics.options.blocking_threshold,
         );
 

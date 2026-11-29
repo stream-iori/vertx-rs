@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Deployment, ExecutionInfo, Result, ShutdownOptions, TcpConnection, TcpServer, TcpServerOptions,
-    Vertx, VertxError,
+    CloseStage, Deployment, ExecutionInfo, Result, ShutdownOptions, TcpConnection, TcpServer,
+    TcpServerOptions, Vertx, VertxError,
 };
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -122,7 +122,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(vx.diagnostics().close_stage, "draining");
+    assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     assert!(!vx.is_admission_closed());
     vx.request_close().unwrap();
     vx.request_shutdown(std::slice::from_ref(&second), Duration::ZERO)
@@ -176,7 +176,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     first.wait_closed().await.unwrap();
     second.wait_closed().await.unwrap();
     assert!(vx.is_admission_closed());
-    assert_eq!(vx.diagnostics().close_stage, "closed");
+    assert_eq!(vx.diagnostics().close_stage, CloseStage::Closed);
 }
 
 #[tokio::test]
@@ -202,7 +202,7 @@ async fn invalid_instance_drain_leaves_all_services_running() {
         vx.request_shutdown(std::slice::from_ref(&server), Duration::MAX),
         Err(VertxError::InvalidOptions(_))
     ));
-    assert_eq!(vx.diagnostics().close_stage, "running");
+    assert_eq!(vx.diagnostics().close_stage, CloseStage::Running);
     let mut client = TcpStream::connect(server.local_addr()).await.unwrap();
     assert_eq!(
         tokio::time::timeout(DEADLINE, client.read_u8())

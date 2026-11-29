@@ -30,7 +30,7 @@ impl Default for PipeOptions {
 /// # use vertx_rs::{pipe_to, Result, Vertx};
 /// # async fn example(vx: &Vertx) -> Result<()> {
 /// let source = futures::stream::iter([Ok(1u32), Ok(2)]);
-/// let destination = vx.event_bus()?.sink::<u32>("numbers")?;
+/// let destination = vx.event_bus().sink::<u32>("numbers")?;
 /// // The address must have a live u32 consumer before this future is polled.
 /// pipe_to(source, destination).await?;
 /// # Ok(()) }

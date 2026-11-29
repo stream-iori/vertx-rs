@@ -21,7 +21,7 @@ main 构建 Vertx
 
 - `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
 - `deploy(...).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。把持续接收的循环交给 `spawn_local`，让 `start` 能完成。
-- `vertx.event_bus()?` 取得 Bus。服务端用 `bus.consumer::<()>(PING)` 注册，应用用 `bus.request(PING, ())` 发送并等待回复。
+- `vertx.event_bus()` 取得 Bus。服务端用 `bus.request_consumer(&PING)` 注册，应用用 `bus.request(&PING, ())` 等待回复，`PING` 声明两端的类型。回复遇到 `ReplyClosed` 时结束本条请求，继续接收下一条。
 - `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。示例末尾的 `support::finish` 调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
@@ -47,7 +47,7 @@ cargo run --example task_lifecycle
 | `group.stop().await` | 停止部署组，本例会运行 `Counter::stop` |
 | `vertx.close().await` | 清理实例并等待所有执行器线程退出 |
 
-看 `Counter` 如何用 `Rc<Cell<_>>` 在同一个 EventLoop 内共享计数。示例通过 `group.members()[0]` 选择唯一成员并派发任务。需要在后台任务里继续调用实例服务时，可以像下一步的 Hasher 一样克隆 `start` 收到的 `Vertx`，关闭所有权仍由应用侧持有。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务) · [执行模型](execution-model.md)
+看 `Counter` 如何用 `Rc<Cell<_>>` 在同一个 EventLoop 内共享计数。示例通过 `group.single_member()` 取得唯一成员并派发任务。需要在后台任务里继续调用实例服务时，可以像下一步的 Hasher 一样克隆 `start` 收到的 `Vertx`，关闭所有权仍由应用侧持有。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务) · [执行模型](execution-model.md)
 
 ## 4. 按需要继续
 
@@ -55,7 +55,7 @@ cargo run --example task_lifecycle
 |---|---|---|
 | 延迟、周期和广播 | `cargo run --example timers` | 发布三次后取消定时器，两个订阅者各读到 `[1, 2, 3]`。 [Timer](timers-and-config.md) |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，队列里仍可取到请求，迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
-| 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列。 [背压](streams.md) |
+| 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
 | Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `run_on_context` 收集五个结果。 [执行模型](execution-model.md) |
 | 业务错误和异常 | `cargo run --example error_handling` | `fail` 回复业务拒绝，`processing().run(...)` 上报单条错误并让消费循环继续。 [诊断](diagnostics.md) |
 | 部署树和关闭 | `cargo run --example nested_deployment`，再运行 `cargo run --example graceful_shutdown` | 父部署等待子部署清理，外部关闭等待超时后仍可继续等待。 [生命周期](lifecycle.md) |

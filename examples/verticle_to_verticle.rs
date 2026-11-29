@@ -11,12 +11,12 @@ struct Uppercase;
 
 impl Verticle for Uppercase {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus()?;
+        let bus = vertx.event_bus();
         let mut inbox = bus.request_consumer(&UPPERCASE)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 let response = request.body().to_uppercase();
-                request.reply(response)?;
+                support::ignore_late_reply(request.reply(response))?;
             }
             Ok(())
         })?;
@@ -28,13 +28,18 @@ struct Greeter;
 
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus()?;
+        let bus = vertx.event_bus();
         let mut inbox = bus.request_consumer(&GREET)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
-                // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let name = bus.request(&UPPERCASE, request.body().clone()).await?;
-                request.reply(format!("Hello, {name}!"))?;
+                request
+                    .processing()
+                    .run(async {
+                        // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
+                        let name = bus.request(&UPPERCASE, request.body().clone()).await?;
+                        support::ignore_late_reply(request.reply(format!("Hello, {name}!")))
+                    })
+                    .await?;
             }
             Ok(())
         })?;
@@ -45,7 +50,7 @@ impl Verticle for Greeter {
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(|| Uppercase).await?;
     vertx.deploy(|| Greeter).await?;
-    let bus = vertx.event_bus()?;
+    let bus = vertx.event_bus();
     let greeting = bus.request(&GREET, "vertx".to_owned()).await?;
     assert_eq!(greeting, "Hello, VERTX!");
     println!("{greeting}");

@@ -18,7 +18,7 @@ struct Service {
 }
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.consumer::<Command>("service")?;
+        let mut inbox = vertx.event_bus().consumer::<Command>("service")?;
         let reports = self.reports.clone();
         inbox.set_exception_handler(move |error| {
             assert!(ExecutionInfo::current().is_some());
@@ -58,12 +58,12 @@ async fn run(vx: &Vertx) -> Result<()> {
     })?;
     let reports = events.clone();
     let group = vx.deploy(move || Service { reports }).await?;
-    let deployment = &group.members()[0];
+    let deployment = group.single_member().expect("deploy starts one member");
     deployment.set_exception_handler(move |error| {
         assert!(ExecutionInfo::current().is_some());
         let _ = events.send(("deployment", error.kind()));
     })?;
-    let bus = vx.event_bus()?;
+    let bus = vx.event_bus();
     let rejection: Result<String> = bus.request("service", Command::Reject).await;
     assert!(matches!(
         rejection,

@@ -8,7 +8,7 @@ use vertx_rs::{MessageAddress, Result, Vertx, VertxError};
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let bus = vertx.event_bus()?;
+    let bus = vertx.event_bus();
     // 先订阅再广播。默认队列容量能容纳这三条消息。
     let mut monitor = bus.consumer(&HEARTBEAT)?;
     let mut audit = bus.consumer(&HEARTBEAT)?;

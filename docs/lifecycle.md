@@ -33,10 +33,10 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `deploy_with` / `deploy_worker_with` | 每个成员调用一次的 `Fn(Arc<C>) -> V` | `DeploymentOptions` 默认 1，可指定更多 |
 
 四个入口都返回 `DeploymentGroup`。成员按顺序启动，共用调用时确定的父部署。用 `group.stop().await` 停止整组。
-需要查看 ID、设置异常回调或用 `spawn()` 定向派发时，从 `group.members()` 选择一个 `Deployment`。已知只有一个成员时可用 `&group.members()[0]`。部署内部用 `vertx.current_deployment()` 获取当前成员。
+需要查看 ID、设置异常回调或用 `spawn()` 定向派发时，从 `group.members()` 选择一个 `Deployment`。要求恰好一个成员时用 `group.single_member()`。部署内部用 `vertx.current_deployment()` 获取当前成员。
 
 - `request_stop()` 会先通知所有成员。`stop().await` 用一个 `ShutdownOptions.wait_timeout` 等待整组，超时后可用 `wait_stopped()` 读取最终结果。组内或成员的子孙部署等待整组时返回 `WouldDeadlock`。
-- 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`DeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。取消启动等待会发出停止请求，由各自作用域继续清理。
+- 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`DeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
 [成功批量部署](examples.md#pipeline配置多实例与背压) · [批量启动失败](examples.md#deployment_rollback失败实例也需要清理)
 
@@ -84,7 +84,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - `Vertx::close().await` 在首次调用时发起普通关闭，已有关闭请求时等待该请求。等待期限是 `ShutdownOptions.wait_timeout`。等待超时或丢弃 Future 后，清理继续，外部仍可用 `wait_closed()` 读取最终结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。需要为单次等待设限时，可给 `wait_closed()` 或 `wait_stopped()` 加 `tokio::time::timeout`。 [默认值与配置](timers-and-config.md#关闭选项)
 - 在本实例的受管执行或本实例的任一 EventLoop OS 线程上，`close()` 和 `wait_closed()` 都返回 `WouldDeadlock`。受管执行可先调用 `request_close()`，由外部异步等待。
-- `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `draining`。
+- `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 - `build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享关闭所有权。最后一个这样的句柄释放时，实例发起后台关闭。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态、从外部等待关闭，后台关闭仍由应用侧句柄触发。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
 
 [执行模型](execution-model.md) · [错误与诊断](diagnostics.md)

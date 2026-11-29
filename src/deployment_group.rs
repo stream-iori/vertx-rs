@@ -23,6 +23,14 @@ impl DeploymentGroup {
         &self.members
     }
 
+    /// Borrows the member when the group contains exactly one deployment.
+    pub fn single_member(&self) -> Option<&Deployment> {
+        match self.members.as_slice() {
+            [member] => Some(member),
+            _ => None,
+        }
+    }
+
     /// Requests stopping every member without waiting.
     pub fn request_stop(&self) {
         request_stop_all(&self.members);
@@ -41,7 +49,7 @@ impl DeploymentGroup {
     }
 
     /// Waits for every member. Returns a single member's cleanup error directly,
-    /// or collects errors from a multi-member group in startup order.
+    /// or collects errors with their member IDs in startup order.
     /// Waiting from a member or a descendant returns [`VertxError::WouldDeadlock`].
     pub async fn wait_stopped(&self) -> Result<()> {
         self.check_waiter()?;
@@ -53,7 +61,7 @@ impl DeploymentGroup {
     }
 
     async fn wait(&self) -> Result<()> {
-        if let [member] = self.members.as_slice() {
+        if let Some(member) = self.single_member() {
             return member.wait().await;
         }
         let errors = cleanup_failures(&self.members).await;
@@ -72,9 +80,17 @@ pub(crate) fn request_stop_all(deployments: &[Deployment]) {
 }
 
 pub(crate) async fn cleanup_failures(deployments: &[Deployment]) -> Vec<VertxError> {
-    join_all(deployments.iter().map(Deployment::wait))
-        .await
-        .into_iter()
-        .filter_map(Result::err)
-        .collect()
+    join_all(deployments.iter().map(|deployment| async move {
+        deployment
+            .wait()
+            .await
+            .map_err(|cause| VertxError::DeploymentCleanupFailed {
+                deployment_id: deployment.id(),
+                cause: Box::new(cause),
+            })
+    }))
+    .await
+    .into_iter()
+    .filter_map(Result::err)
+    .collect()
 }

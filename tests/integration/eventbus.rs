@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, RequestAddress,
-    RequestOptions, Vertx, VertxError,
+    ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
+    PublishReport, RequestAddress, RequestOptions, Vertx, VertxError,
 };
 
 #[rstest]
@@ -21,7 +21,7 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-reading");
     const OTHER_TYPE: MessageAddress<u32> = MessageAddress::new("typed-reading");
     const REQUEST: RequestAddress<Reading, u32> = RequestAddress::new("typed-reading");
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut inbox = bus
         .consumer_with(&ADDRESS, ConsumerOptions::new().with_capacity(1))
         .unwrap();
@@ -64,24 +64,72 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
 #[tokio::test]
 async fn typed_publish_preserves_headers_and_skips_the_full_subscriber(vx: Vertx) {
     const ADDRESS: MessageAddress<u32> = MessageAddress::new("typed-broadcast");
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut full = bus
         .consumer_with(&ADDRESS, ConsumerOptions::new().with_capacity(1))
         .unwrap();
     let mut ready = bus.consumer(&ADDRESS).unwrap();
     bus.publish(&ADDRESS, 1).unwrap();
     assert_eq!(ready.recv().await.unwrap().unwrap().into_body(), 1);
-    bus.publish_with(
-        &ADDRESS,
-        2,
-        DeliveryOptions::new().header("path", "publish"),
-    )
-    .unwrap();
+    let report = bus
+        .publish_with(
+            &ADDRESS,
+            2,
+            DeliveryOptions::new().header("path", "publish"),
+        )
+        .unwrap();
+    assert_eq!(
+        report,
+        PublishReport {
+            enqueued: 1,
+            dropped: 1
+        }
+    );
     let message = ready.recv().await.unwrap().unwrap();
     assert_eq!(*message.body(), 2);
     assert_eq!(message.headers().get("path"), Some("publish"));
     assert_eq!(full.recv().await.unwrap().unwrap().into_body(), 1);
     assert_eq!(vx.diagnostics().broadcast_dropped, 1);
+    vx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn publish_reports_admission_with_diagnostics_disabled() {
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .diagnostics(DiagnosticsOptions {
+            enabled: false,
+            ..DiagnosticsOptions::default()
+        })
+        .build()
+        .unwrap();
+    let bus = vx.event_bus();
+    assert_eq!(
+        bus.publish("broadcast", 1u32).unwrap(),
+        PublishReport::default()
+    );
+    let mut inbox = bus
+        .consumer_with::<u32>("broadcast", ConsumerOptions::new().with_capacity(1))
+        .unwrap();
+    let enqueued = bus.publish("broadcast", 1u32).unwrap();
+    let dropped = bus.publish("broadcast", 2u32).unwrap();
+    assert_eq!(
+        enqueued,
+        PublishReport {
+            enqueued: 1,
+            dropped: 0
+        }
+    );
+    assert_eq!(
+        dropped,
+        PublishReport {
+            enqueued: 0,
+            dropped: 1
+        }
+    );
+    assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), 1);
+    assert_eq!(vx.diagnostics().broadcast_dropped, 0);
     vx.close().await.unwrap();
 }
 
@@ -91,7 +139,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     echo(&vx, "upstream").await;
     vx.deploy(|| {
         local(|vertx| async move {
-            let bus = vertx.event_bus().unwrap();
+            let bus = vertx.event_bus();
             let mut inbox = bus.consumer::<String>("caller")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
@@ -107,7 +155,6 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     .unwrap();
     assert_eq!(
         vx.event_bus()
-            .unwrap()
             .request::<_, String>("caller", "hello".to_owned())
             .await
             .unwrap(),
@@ -127,7 +174,7 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
         async fn stop(&mut self, vertx: &Vertx) -> vertx_rs::Result<()> {
             let deployment = vertx.current_deployment().unwrap();
             assert!(matches!(
-                vertx.event_bus()?.consumer::<()>("late"),
+                vertx.event_bus().consumer::<()>("late"),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
             Ok(())
@@ -143,7 +190,7 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
 async fn undeploy_removes_only_its_own_subscribers(vx: Vertx) {
     let (first, _) = capture(&vx).await;
     let (second, _) = capture(&vx).await;
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let register = || {
         let bus = bus.clone();
         async move { bus.consumer::<u32>("shared") }
@@ -174,8 +221,8 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let own_bus = vx.event_bus().unwrap();
-    let other_bus = other.event_bus().unwrap();
+    let own_bus = vx.event_bus();
+    let other_bus = other.event_bus();
     let (registered, ready) = oneshot::channel();
     let id = vx
         .deploy(move || {
@@ -192,18 +239,14 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
 
     id.stop().await.unwrap();
     assert!(matches!(
-        vx.event_bus().unwrap().try_send("owned", 42u32),
+        vx.event_bus().try_send("owned", 42u32),
         Err(VertxError::NoConsumer(_))
     ));
     assert!(matches!(
         bound.recv().await,
         Err(VertxError::DeploymentTerminated(owner)) if owner == id.members()[0].id()
     ));
-    other
-        .event_bus()
-        .unwrap()
-        .try_send("foreign", 42u32)
-        .unwrap();
+    other.event_bus().try_send("foreign", 42u32).unwrap();
     assert_eq!(unbound.recv().await.unwrap().unwrap().into_body(), 42);
 
     other.close().await.unwrap();
@@ -213,7 +256,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn publish_delivers_to_all_subscribers(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut a = bus.consumer::<u32>("pub").unwrap();
     let mut b = bus.consumer::<u32>("pub").unwrap();
     bus.publish("pub", 7u32).unwrap();
@@ -226,7 +269,7 @@ async fn publish_delivers_to_all_subscribers(vx: Vertx) {
 #[tokio::test]
 async fn send_with_no_consumer_errors(vx: Vertx) {
     assert!(matches!(
-        vx.event_bus().unwrap().send("missing", ()).await,
+        vx.event_bus().send("missing", ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -235,7 +278,7 @@ async fn send_with_no_consumer_errors(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn request_timeout_fires(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let address = String::from("timeout");
     let _consumer = bus.consumer::<()>(&address).unwrap();
     assert!(matches!(
@@ -253,10 +296,10 @@ async fn request_timeout_fires(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn dropping_consumer_unregisters(vx: Vertx) {
-    let consumer = vx.event_bus().unwrap().consumer::<()>("drop").unwrap();
+    let consumer = vx.event_bus().consumer::<()>("drop").unwrap();
     drop(consumer);
     assert!(matches!(
-        vx.event_bus().unwrap().try_send("drop", ()),
+        vx.event_bus().try_send("drop", ()),
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -269,7 +312,6 @@ async fn consumer_handler_dispatches_envelopes(vx: Vertx) {
     for n in 0..10 {
         assert_eq!(
             vx.event_bus()
-                .unwrap()
                 .request::<_, String>("handler", n.to_string())
                 .await
                 .unwrap(),
@@ -285,7 +327,7 @@ async fn consumer_handler_unregisters_on_undeploy(vx: Vertx) {
     let id = echo(&vx, "handler").await;
     id.stop().await.unwrap();
     assert!(matches!(
-        vx.event_bus().unwrap().try_send("handler", "x".to_owned()),
+        vx.event_bus().try_send("handler", "x".to_owned()),
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -296,7 +338,7 @@ async fn consumer_handler_unregisters_on_undeploy(vx: Vertx) {
 async fn message_passing_between_consumer_tasks(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
-            let bus = vertx.event_bus()?;
+            let bus = vertx.event_bus();
             let mut double = bus.consumer::<u32>("double")?;
             vertx.spawn_local(async move {
                 while let Some(env) = double.recv().await? {
@@ -320,7 +362,6 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
     .unwrap();
     assert_eq!(
         vx.event_bus()
-            .unwrap()
             .request::<_, u32>("forward", 21u32)
             .await
             .unwrap(),
@@ -334,7 +375,7 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
 async fn delivery_options_headers_round_trip(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
-            let mut inbox = vertx.event_bus()?.consumer::<()>("headers")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("headers")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(
@@ -352,7 +393,6 @@ async fn delivery_options_headers_round_trip(vx: Vertx) {
     .unwrap();
     let reply = vx
         .event_bus()
-        .unwrap()
         .request_message_with::<_, u32>(
             "headers",
             (),
@@ -360,15 +400,16 @@ async fn delivery_options_headers_round_trip(vx: Vertx) {
         )
         .await
         .unwrap();
-    assert_eq!(*reply.body(), 42);
-    assert_eq!(reply.headers().get("reply").unwrap(), "yes");
+    let (body, headers) = reply.into_parts();
+    assert_eq!(body, 42);
+    assert_eq!(headers.get("reply"), Some("yes"));
     vx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn request_timeout_includes_waiting_for_full_queue(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let _consumer = bus.consumer::<u32>("full").unwrap();
     for n in 0..256u32 {
         bus.try_send("full", n).unwrap();
@@ -396,7 +437,7 @@ async fn request_timeout_includes_waiting_for_full_queue(vx: Vertx) {
 async fn recipient_failure_and_late_reply_are_explicit(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
-            let mut inbox = vertx.event_bus()?.consumer::<()>("business")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("business")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.fail(409, "conflict")?;
@@ -409,13 +450,10 @@ async fn recipient_failure_and_late_reply_are_explicit(vx: Vertx) {
     .await
     .unwrap();
     assert!(matches!(
-        vx.event_bus()
-            .unwrap()
-            .request::<_, ()>("business", ())
-            .await,
+        vx.event_bus().request::<_, ()>("business", ()).await,
         Err(VertxError::RecipientFailure { code: 409, .. })
     ));
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus.consumer::<()>("late").unwrap();
     let b = bus.clone();
     let job = tokio::spawn(async move {
@@ -435,7 +473,7 @@ async fn recipient_failure_and_late_reply_are_explicit(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn type_conflicts_are_rejected_at_registration(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let a = bus.consumer::<u32>("typed").unwrap();
     assert!(matches!(
         bus.consumer::<String>("typed"),
@@ -453,7 +491,7 @@ async fn type_conflicts_are_rejected_at_registration(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn broadcast_drops_only_full_subscriber_and_send_round_robins(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut a = bus.consumer::<u32>("pub").unwrap();
     let mut b = bus.consumer::<u32>("pub").unwrap();
     for n in 0..256u32 {
@@ -475,7 +513,7 @@ async fn broadcast_drops_only_full_subscriber_and_send_round_robins(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn closing_unblocks_senders_waiting_for_capacity(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let _c = bus.consumer::<()>("full").unwrap();
     for _ in 0..256 {
         bus.try_send("full", ()).unwrap();
@@ -505,7 +543,7 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
             let mut history = Vec::<Rc<u8>>::new();
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
-            let mut inbox = vertx.event_bus()?.consumer::<u8>("serial-future")?;
+            let mut inbox = vertx.event_bus().consumer::<u8>("serial-future")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
@@ -533,7 +571,7 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
     })
     .await
     .unwrap();
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let first_bus = bus.clone();
     let first = tokio::spawn(async move { first_bus.request::<_, u8>("serial-future", 1u8).await });
     started.await.unwrap();
@@ -554,7 +592,7 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
 #[tokio::test]
 async fn invalid_consumer_capacity_is_rejected(#[case] capacity: usize, vx: Vertx) {
     assert!(matches!(
-        vx.event_bus().unwrap().consumer_with::<()>(
+        vx.event_bus().consumer_with::<()>(
             "invalid",
             vertx_rs::ConsumerOptions::new().with_capacity(capacity)
         ),
@@ -574,7 +612,7 @@ async fn consumer_capacity_and_waiting_sender_accounting() {
         })
         .build()
         .unwrap();
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus
         .consumer_with::<u32>("small", vertx_rs::ConsumerOptions::new().with_capacity(1))
         .unwrap();
@@ -612,7 +650,7 @@ async fn publish_does_not_clone_for_a_full_consumer(vx: Vertx) {
             Self(self.0.clone())
         }
     }
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let full = bus
         .consumer_with::<CountClone>("copies", vertx_rs::ConsumerOptions::new().with_capacity(1))
         .unwrap();

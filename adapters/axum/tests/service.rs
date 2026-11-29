@@ -13,13 +13,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx, VertxError,
+    CloseStage, ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx,
+    VertxError,
 };
 
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.consumer::<()>("work")?;
+        let mut inbox = vertx.event_bus().consumer::<()>("work")?;
         vertx.spawn_local(async move {
             while let Some(message) = inbox.recv().await? {
                 message.reply("pong".to_owned())?;
@@ -48,7 +49,7 @@ async fn graceful() {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let router = Router::new()
         .route(
             "/",
@@ -150,12 +151,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                             let origin = ExecutionInfo::current().unwrap();
                             state.entered.add_permits(1);
                             state.finish.acquire().await.unwrap().forget();
-                            let text: String = vertx
-                                .event_bus()
-                                .unwrap()
-                                .request("work", ())
-                                .await
-                                .unwrap();
+                            let text: String = vertx.event_bus().request("work", ()).await.unwrap();
                             let response = vertx
                                 .execute_blocking(move || {
                                     let execution = ExecutionInfo::current().unwrap();
@@ -186,7 +182,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .forget();
     vx.request_shutdown(std::slice::from_ref(&server), deadline)
         .unwrap();
-    assert_eq!(vx.diagnostics().close_stage, "draining");
+    assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     state.finish.add_permits(1);
     assert_eq!(response.await.unwrap().unwrap(), "PONG");
     tokio::time::timeout(deadline, vx.wait_closed())

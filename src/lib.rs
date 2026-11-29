@@ -26,14 +26,14 @@ pub use deployment::{Deployment, DeploymentId};
 pub use deployment_group::DeploymentGroup;
 pub use deployment_options::DeploymentOptions;
 pub use diagnostics::{
-    DeploymentSnapshot, DiagnosticsOptions, DiagnosticsSnapshot, QueueSnapshot, TaskSnapshot,
-    TaskStage, ThreadSnapshot,
+    CloseStage, DeploymentSnapshot, DeploymentStage, DiagnosticsOptions, DiagnosticsSnapshot,
+    QueueSnapshot, TaskSnapshot, TaskStage, ThreadOperation, ThreadSnapshot,
 };
 pub use error::{Result, VertxError};
 pub use eventbus::{
     Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, IncomingRequest,
-    MessageAddress, MessageProcessing, MessageSink, MessageTarget, ReplyHandle, RequestAddress,
-    RequestConsumer, RequestOptions, RequestTarget, TypedReplyHandle,
+    MessageAddress, MessageProcessing, MessageSink, MessageTarget, PublishReport, ReplyHandle,
+    RequestAddress, RequestConsumer, RequestOptions, RequestTarget, Response, TypedReplyHandle,
 };
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};

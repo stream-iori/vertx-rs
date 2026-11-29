@@ -15,7 +15,8 @@ mod target;
 
 pub use bus::EventBus;
 pub use consumer::Consumer;
-pub use envelope::{Envelope, ReplyHandle};
+pub use delivery::PublishReport;
+pub use envelope::{Envelope, ReplyHandle, Response};
 pub use message_address::MessageAddress;
 pub use message_processing::MessageProcessing;
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};

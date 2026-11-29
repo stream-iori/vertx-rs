@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{CloseStage, ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError};
 
 struct OnDrop<F: FnOnce()>(Option<F>);
 
@@ -82,7 +82,7 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consume
     let deployment = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let consumer = vertx.event_bus()?.consumer::<()>("retained-hook-owner")?;
+                let consumer = vertx.event_bus().consumer::<()>("retained-hook-owner")?;
                 ready.send(consumer).ok().unwrap();
                 Ok(())
             })
@@ -154,7 +154,7 @@ async fn exception_handler_destructor_panic_is_a_cleanup_error(vx: Vertx, #[case
             ));
         }
         let snapshot = vx.diagnostics();
-        assert_eq!(snapshot.close_stage, "failed");
+        assert_eq!(snapshot.close_stage, CloseStage::Failed);
         assert_eq!(snapshot.active_tasks, 0);
         assert!(snapshot.threads.is_empty());
     } else {
@@ -179,7 +179,7 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
     .unwrap();
     vx.deploy(|| {
         local(|vertx| async move {
-            let mut inbox = vertx.event_bus()?.consumer::<()>("error")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("error")?;
             vertx.spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
@@ -194,7 +194,7 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
     })
     .await
     .unwrap();
-    vx.event_bus().unwrap().send("error", ()).await.unwrap();
+    vx.event_bus().send("error", ()).await.unwrap();
     assert!(rx.recv().await.unwrap().contains("expected"));
     vx.close().await.unwrap();
 }
@@ -220,7 +220,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     })
     .unwrap();
     let start = move |vertx: Vertx| {
-        let mut inbox = vertx.event_bus()?.consumer::<bool>("panic")?;
+        let mut inbox = vertx.event_bus().consumer::<bool>("panic")?;
         let consume = async move {
             while let Some(env) = inbox.recv().await? {
                 env.processing()
@@ -252,10 +252,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
             .unwrap()
     };
     assert!(matches!(
-        vx.event_bus()
-            .unwrap()
-            .request::<_, u32>("panic", true)
-            .await,
+        vx.event_bus().request::<_, u32>("panic", true).await,
         Err(VertxError::ReplyClosed)
     ));
     let (owner, message) = rx.recv().await.unwrap();
@@ -268,7 +265,6 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     }));
     assert_eq!(
         vx.event_bus()
-            .unwrap()
             .request::<_, u32>("panic", false)
             .await
             .unwrap(),
@@ -313,7 +309,7 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
                     .send(("deployment", error.clone()))
                     .unwrap();
             })?;
-            let mut inbox = vertx.event_bus()?.request_consumer(&ADDRESS)?;
+            let mut inbox = vertx.event_bus().request_consumer(&ADDRESS)?;
             inbox.set_exception_handler(move |error| {
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
@@ -346,7 +342,7 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
     .await
     .unwrap();
 
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     for (command, expected) in [(1, "subscription"), (2, "deployment"), (3, "instance")] {
         assert!(matches!(
             bus.request(&ADDRESS, command).await,
@@ -372,7 +368,7 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
 #[rstest]
 #[tokio::test]
 async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut inbox = bus.consumer::<()>("drop-panic").unwrap();
     let (reports, mut received) = mpsc::unbounded_channel();
     let instance_reports = reports.clone();
@@ -415,7 +411,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
 #[rstest]
 #[tokio::test]
 async fn message_processing_requires_managed_execution_of_its_instance(vx: Vertx) {
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut inbox = bus.consumer::<()>("managed-processing").unwrap();
     bus.send("managed-processing", ()).await.unwrap();
     let message = inbox.recv().await.unwrap().unwrap();
@@ -470,7 +466,7 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
                     tx.send(()).ok();
                 }
             })?;
-            let mut inbox = vertx.event_bus()?.consumer::<()>("fail")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("fail")?;
             vertx.spawn_local(async move {
                 while let Some(message) = inbox.recv().await? {
                     message
@@ -485,7 +481,7 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
     })
     .await
     .unwrap();
-    vx.event_bus().unwrap().send("fail", ()).await.unwrap();
+    vx.event_bus().send("fail", ()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), rx)
         .await
         .unwrap()

@@ -13,7 +13,7 @@ use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
 async fn worker_verticle_processes_messages(vx: Vertx) {
     vx.deploy_worker(|| {
         worker(|vertx| async move {
-            let mut inbox = vertx.event_bus()?.consumer::<u64>("worker")?;
+            let mut inbox = vertx.event_bus().consumer::<u64>("worker")?;
             vertx.run_on_context(move |_| async move {
                 while let Some(env) = inbox.recv().await? {
                     assert!(matches!(
@@ -32,7 +32,6 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
     .unwrap();
     assert_eq!(
         vx.event_bus()
-            .unwrap()
             .request::<_, u64>("worker", 21u64)
             .await
             .unwrap(),

@@ -19,12 +19,12 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Doubler;
 impl Verticle for Doubler {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut requests = vertx.event_bus()?.request_consumer(&DOUBLE)?;
+        let mut requests = vertx.event_bus().request_consumer(&DOUBLE)?;
         vertx.spawn_local(async move {
             while let Some(request) = requests.recv().await? {
                 match request.body().checked_mul(2) {
-                    Some(value) => request.reply(value)?,
-                    None => request.fail(400, "number is too large")?,
+                    Some(value) => support::ignore_late_reply(request.reply(value))?,
+                    None => support::ignore_late_reply(request.fail(400, "number is too large"))?,
                 }
             }
             Ok(())
@@ -52,7 +52,7 @@ fn frame_error(error: io::Error) -> VertxError {
 
 async fn run(vx: &Vertx) -> Result<()> {
     vx.deploy(|| Doubler).await?;
-    let bus = vx.event_bus()?;
+    let bus = vx.event_bus();
     let server = vx
         .serve_tcp(
             (Ipv4Addr::LOCALHOST, 0).into(),

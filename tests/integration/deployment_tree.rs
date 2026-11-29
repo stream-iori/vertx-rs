@@ -390,6 +390,8 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
         .unwrap()
         .await
         .unwrap();
+    assert!(group.single_member().is_none());
+    let member_ids: Vec<_> = group.members().iter().map(Deployment::id).collect();
     let stop = group.stop();
     tokio::pin!(stop);
     tokio::time::pause();
@@ -404,10 +406,17 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
             .unwrap();
     }
     exit.add_permits(2);
-    assert!(
-        matches!(group.wait_stopped().await, Err(VertxError::CleanupFailed(errors))
-        if matches!(errors.as_slice(), [VertxError::Other(first), VertxError::Other(second)]
-            if first == "member cleanup failed" && second == first))
-    );
+    let Err(VertxError::CleanupFailed(errors)) = group.wait_stopped().await else {
+        panic!("expected both member failures");
+    };
+    assert_eq!(errors.len(), member_ids.len());
+    for (error, member_id) in errors.into_iter().zip(member_ids) {
+        assert!(matches!(
+            error,
+            VertxError::DeploymentCleanupFailed { deployment_id, cause }
+                if deployment_id == member_id
+                    && matches!(cause.as_ref(), VertxError::Other(message) if message == "member cleanup failed")
+        ));
+    }
     vx.close().await.unwrap();
 }

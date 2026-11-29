@@ -8,7 +8,7 @@ use vertx_rs::{RequestAddress, RequestOptions, Result, Vertx, VertxError};
 const LOOKUP: RequestAddress<u32, u32> = RequestAddress::new("lookup");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let bus = vertx.event_bus()?;
+    let bus = vertx.event_bus();
     let mut inbox = bus.request_consumer(&LOOKUP)?;
     let timeout = Duration::from_millis(30);
 

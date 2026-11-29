@@ -133,14 +133,13 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
     let dispatch = output.dispatch();
     async {
         let vx = vx();
-        let mut consumer = vx.event_bus().unwrap().consumer::<()>("stages").unwrap();
+        let mut consumer = vx.event_bus().consumer::<()>("stages").unwrap();
         for _ in 0..256 {
-            vx.event_bus().unwrap().try_send("stages", ()).unwrap();
+            vx.event_bus().try_send("stages", ()).unwrap();
         }
-        vx.event_bus().unwrap().publish("stages", ()).unwrap();
+        vx.event_bus().publish("stages", ()).unwrap();
         let reply: Result<()> = vx
             .event_bus()
-            .unwrap()
             .request_with(
                 "stages",
                 (),
@@ -152,7 +151,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         assert_eq!(vx.diagnostics().broadcast_dropped, 1);
         let envelope = consumer.recv().await.unwrap().unwrap();
         drop(envelope);
-        vx.event_bus().unwrap().send("stages", ()).await.unwrap();
+        vx.event_bus().send("stages", ()).await.unwrap();
         let (ctx, _) = capture(&vx).await;
         let hook = Arc::new(AtomicUsize::new(0));
         let calls = hook.clone();
@@ -308,7 +307,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(move || {
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
-            let mut inbox = vertx.event_bus()?.consumer::<()>("drop-trace")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("drop-trace")?;
             vertx.spawn_local(async move {
                 if let Some(message) = inbox.recv().await? {
                     message
@@ -330,7 +329,6 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     .await
     .unwrap();
     vx.event_bus()
-        .unwrap()
         .send("drop-trace", ())
         .with_subscriber(sender.dispatch())
         .await
@@ -352,7 +350,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            let mut inbox = vertx.event_bus()?.consumer::<()>("trace-hop")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("trace-hop")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.processing()
@@ -374,7 +372,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
     let receiver_id = receive.await.unwrap();
     let (source, execution) = capture(&vx).with_subscriber(dispatch.clone()).await;
     assert_ne!(execution.context_id, receiver_id);
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let task = async { source.spawn(async move { bus.request::<_, ()>("trace-hop", ()).await }) }
         .with_subscriber(dispatch)
         .await

@@ -16,14 +16,14 @@ struct Counter {
 
 impl Verticle for Counter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.request_consumer(&COUNT)?;
+        let mut inbox = vertx.event_bus().request_consumer(&COUNT)?;
         let count = Rc::clone(&self.count);
         let owner_thread = std::thread::current().id();
         let task = vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 assert_eq!(std::thread::current().id(), owner_thread);
                 count.set(count.get() + 1);
-                request.reply(count.get())?;
+                support::ignore_late_reply(request.reply(count.get()))?;
             }
             Ok(())
         })?;
@@ -60,11 +60,11 @@ async fn run(vertx: &Vertx) -> Result<()> {
             ready: Some(ready),
         })
         .await?;
-    let deployment = &group.members()[0];
+    let deployment = group.single_member().expect("deploy starts one member");
     let consumer_task = started.await.expect("start returned a task handle");
     detach_task(deployment).await?;
 
-    let bus = vertx.event_bus()?;
+    let bus = vertx.event_bus();
     assert_eq!(bus.request(&COUNT, ()).await?, 1);
     consumer_task.abort();
     assert!(matches!(

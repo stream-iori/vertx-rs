@@ -35,7 +35,7 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
     let mut deployments = Vec::with_capacity(loops);
     for _ in 0..loops {
         let group = vertx.deploy(|| Idle).await.unwrap();
-        deployments.push(group.members()[0].clone());
+        deployments.push(group.single_member().unwrap().clone());
     }
 
     let ready = Arc::new(Semaphore::new(0));

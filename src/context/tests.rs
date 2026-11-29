@@ -237,7 +237,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         stop.join().unwrap();
         // Check the route while a successful registration still owns its receiver.
         assert!(matches!(
-            vx.event_bus().unwrap().try_send("race", ()),
+            vx.event_bus().try_send("race", ()),
             Err(crate::VertxError::NoConsumer(_))
         ));
         match result {

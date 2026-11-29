@@ -1,7 +1,9 @@
 //! 消费循环拆出 TypedReplyHandle 交给受管任务，稍后附带响应 headers 回复。
 //! cargo run --example deferred_reply
-//! 消费循环逐条接收。应用主动派发任务来并发处理三个请求。
+//! 消费循环最多派发两条在途任务。
 mod support;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use vertx_rs::{
     DeliveryOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError,
 };
@@ -17,35 +19,48 @@ fn transform(body: &str) -> String {
 struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.request_consumer(&TRANSFORM)?;
+        let mut inbox = vertx.event_bus().request_consumer(&TRANSFORM)?;
         let instance = vertx.clone();
+        let slots = Arc::new(Semaphore::new(2));
+        let stopping = vertx.stopping();
         vertx.spawn_local(async move {
-            while let Some(env) = inbox.recv().await? {
+            tokio::pin!(stopping);
+            loop {
+                // 先留出处理名额。名额用完时，后续请求继续留在邮箱里。
+                let permit = tokio::select! {
+                    biased;
+                    _ = &mut stopping => return Ok(()),
+                    permit = slots.clone().acquire_owned() => permit.expect("semaphore stays open"),
+                };
+                let Some(env) = inbox.recv().await? else {
+                    return Ok(());
+                };
+                let processing = env.processing();
                 let (body, headers, reply) = env.into_parts();
-                // Headers/reply 不会自动转发，应用明确选择需要返回的关联字段。
-                let correlation = headers
-                    .get("correlation-id")
-                    .map(str::to_owned)
-                    .ok_or_else(|| VertxError::Other("missing correlation-id".into()))?;
                 let blocking = instance.clone();
-                instance.spawn_local(async move {
-                    let response = blocking
-                        .execute_blocking_unordered(move || Ok(transform(&body)))
+                instance.spawn_local(processing.run(async move {
+                    let Some(correlation) = headers.get("correlation-id") else {
+                        return support::ignore_late_reply(
+                            reply.fail(400, "missing correlation-id"),
+                        );
+                    };
+                    // 计算持有名额，等待者取消时也要等计算真正结束才释放。
+                    let (response, _permit) = blocking
+                        .execute_blocking_unordered(move || Ok((transform(&body), permit)))
                         .await?;
-                    reply.reply_with(
+                    support::ignore_late_reply(reply.reply_with(
                         response,
                         DeliveryOptions::new().header("correlation-id", correlation),
-                    )
-                })?;
+                    ))
+                }))?;
             }
-            Ok(())
         })?;
         Ok(())
     }
 }
 async fn run(vx: &Vertx) -> Result<()> {
     vx.deploy(|| Transformer).await?;
-    let bus = vx.event_bus()?;
+    let bus = vx.event_bus();
     let requests = ["alpha", "beta", "gamma"]
         .into_iter()
         .enumerate()

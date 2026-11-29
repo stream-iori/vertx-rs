@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx, VertxError,
+    CloseStage, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx, VertxError,
 };
 
 struct Service {
@@ -97,14 +97,17 @@ async fn run(vx: &Vertx) -> Result<()> {
     saw_cancel.await.map_err(|_| VertxError::ReplyClosed)?;
     started.await.map_err(|_| VertxError::ReplyClosed)?;
     assert!(vx.is_admission_closed());
-    assert!(matches!(vx.event_bus(), Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        vx.run_on_context(|_| async { Ok(()) }),
+        Err(VertxError::VertxClosed)
+    ));
     println!("close timed out; cooperative task exited; blocking cleanup is still running");
     release.send(()).map_err(|_| VertxError::ReplyClosed)?;
     finished.await.map_err(|_| VertxError::ReplyClosed)?;
     vx.wait_closed().await?;
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let snapshot = vx.diagnostics();
-    assert_eq!(snapshot.close_stage, "closed");
+    assert_eq!(snapshot.close_stage, CloseStage::Closed);
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_consumers, 0);

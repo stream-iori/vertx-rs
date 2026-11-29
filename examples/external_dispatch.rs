@@ -4,7 +4,9 @@ mod support;
 use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
-use vertx_rs::{DispatchTarget, ExecutionInfo, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    DispatchTarget, ExecutionInfo, Result, ThreadOperation, Verticle, Vertx, VertxError,
+};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
@@ -29,7 +31,9 @@ async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     let worker = snapshot
         .threads
         .iter()
-        .find(|thread| thread.context_id == context_id && thread.operation == "blocking")
+        .find(|thread| {
+            thread.context_id == context_id && thread.operation == ThreadOperation::Blocking
+        })
         .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
     println!(
         "task {} on {:?} currently blocking for {:?}",
@@ -61,7 +65,7 @@ impl Verticle for Service {
 async fn run(vx: &Vertx, external: &mut Option<JoinHandle<()>>) -> Result<()> {
     let (ready, context) = oneshot::channel();
     let group = vx.deploy(|| Service { ready: Some(ready) }).await?;
-    let deployment = &group.members()[0];
+    let deployment = group.single_member().expect("deploy starts one member");
     let (execution, owner_thread) = context.await.map_err(|_| VertxError::ReplyClosed)?;
     let (submitted, tasks) = oneshot::channel();
     let target = deployment.clone();

@@ -96,6 +96,15 @@ pub enum VertxError {
         /// Errors encountered while rolling back earlier instances.
         rollback: Vec<VertxError>,
     },
+    /// A member failed to clean up during group stop or rollback.
+    #[error("{deployment_id} cleanup failed: {cause}")]
+    DeploymentCleanupFailed {
+        /// Member that reported the cleanup failure.
+        deployment_id: crate::DeploymentId,
+        /// Original failure reported by the member.
+        #[source]
+        cause: Box<VertxError>,
+    },
     /// An operation failed and its cleanup produced additional errors.
     #[error("lifecycle failed: {cause}; cleanup failures: {cleanup:?}")]
     LifecycleFailed {
@@ -177,6 +186,7 @@ impl VertxError {
             Self::TaskCancelled => "task_cancelled",
             Self::Join(_) => "join",
             Self::DeploymentFailed { .. } => "deployment_failed",
+            Self::DeploymentCleanupFailed { .. } => "deployment_cleanup_failed",
             Self::LifecycleFailed { .. } => "lifecycle_failed",
             Self::CleanupFailed(_) => "cleanup_failed",
             Self::Other(_) => "other",

@@ -166,7 +166,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
 #[tokio::test]
 async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx) {
     echo(&vx, "echo").await;
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut external = bus.consumer::<()>("external").unwrap();
     let timer = vx.timer(Duration::from_secs(99)).unwrap();
     let mut periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
@@ -187,6 +187,26 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
     ));
     assert!(matches!(
         bus.send("echo", "x".to_owned()).await,
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(matches!(
+        bus.publish("external", ()),
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(matches!(
+        bus.request::<_, ()>("external", ()).await,
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(matches!(
+        bus.consumer::<()>("external"),
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(matches!(
+        bus.sink::<()>("external"),
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(matches!(
+        vx.event_bus().try_send("external", ()),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -351,7 +371,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            let inbox = vertx.event_bus()?.consumer::<()>("bad-stop")?;
+            let inbox = vertx.event_bus().consumer::<()>("bad-stop")?;
             vertx.spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
@@ -360,7 +380,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
         }
     }
     vx.deploy(|| BadStop).await.unwrap();
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     assert!(matches!(
         vx.close().await,
         Err(VertxError::CleanupFailed(_))

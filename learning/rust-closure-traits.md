@@ -79,14 +79,19 @@ fn main() {
 `async move { ... }` 直接生成一个 Future。把它交给 `vertx.spawn_local(...)` 后，计数器是这个任务的局部变量，循环里的每条消息都能读写它。
 
 ```rust
+use vertx_rs::VertxError;
+
 // vertx 是框架传给 start 的实例句柄。
-let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+let mut inbox = vertx.event_bus().consumer::<()>("count")?;
 vertx.spawn_local(async move {
     let mut count = 0u64;
     while let Some(message) = inbox.recv().await? {
         tokio::task::yield_now().await;
         count += 1;
-        message.reply(count)?;
+        match message.reply(count) {
+            Ok(()) | Err(VertxError::ReplyClosed) => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 })?;

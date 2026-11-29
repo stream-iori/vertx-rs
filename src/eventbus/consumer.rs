@@ -51,19 +51,22 @@ impl<T: Send + 'static> Consumer<T> {
     ///
     /// ```
     /// use std::rc::Rc;
-    /// use vertx_rs::{Result, Verticle, Vertx};
+    /// use vertx_rs::{Result, Verticle, Vertx, VertxError};
     ///
     /// struct Service;
     /// impl Verticle for Service {
     ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-    ///         let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+    ///         let mut inbox = vertx.event_bus().consumer::<()>("count")?;
     ///         let label = Rc::new(String::from("count"));
     ///         vertx.spawn_local(async move {
     ///             let mut count = 0u64;
     ///             while let Some(message) = inbox.recv().await? {
     ///                 tokio::task::yield_now().await;
     ///                 count += 1;
-    ///                 message.reply(format!("{label}: {count}"))?;
+    ///                 match message.reply(format!("{label}: {count}")) {
+    ///                     Ok(()) | Err(VertxError::ReplyClosed) => {}
+    ///                     Err(error) => return Err(error),
+    ///                 }
     ///             }
     ///             Ok(())
     ///         })?;
@@ -168,11 +171,11 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let mut consumer = vx.event_bus().unwrap().consumer::<()>("eof").unwrap();
+        let mut consumer = vx.event_bus().consumer::<()>("eof").unwrap();
         for _ in 0..buffered {
-            vx.event_bus().unwrap().send("eof", ()).await.unwrap();
+            vx.event_bus().send("eof", ()).await.unwrap();
         }
-        let mut other = vx.event_bus().unwrap().consumer::<()>("eof").unwrap();
+        let mut other = vx.event_bus().consumer::<()>("eof").unwrap();
         consumer.rx.close();
         for _ in 0..buffered {
             assert!(consumer.next().await.unwrap().is_ok());
@@ -180,7 +183,7 @@ mod tests {
         assert!(consumer.next().await.is_none());
         assert!(consumer.next().await.is_none());
         assert!(consumer.is_terminated());
-        vx.event_bus().unwrap().send("eof", ()).await.unwrap();
+        vx.event_bus().send("eof", ()).await.unwrap();
         assert!(other.recv().await.unwrap().is_some());
         vx.close().await.unwrap();
     }

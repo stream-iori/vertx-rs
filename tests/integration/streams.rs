@@ -14,7 +14,7 @@ use vertx_rs::{DeliveryOptions, ExecutionInfo, Vertx, VertxError};
 #[tokio::test]
 async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     use futures::{Sink, SinkExt};
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus
         .consumer_with::<u32>("sink", vertx_rs::ConsumerOptions::new().with_capacity(1))
         .unwrap();
@@ -51,7 +51,7 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
 #[tokio::test]
 async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: Vertx) {
     use futures::{Sink, SinkExt};
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let options = vertx_rs::ConsumerOptions::new().with_capacity(1);
     let mut a = bus.consumer_with::<u32>("sticky", options.clone()).unwrap();
     let _b = bus.consumer_with::<u32>("sticky", options.clone()).unwrap();
@@ -103,7 +103,7 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
 async fn stream_and_sink_observe_scope_termination_with_retained_consumer(vx: Vertx) {
     use futures::{Sink, StreamExt};
     let (deployment, _) = capture(&vx).await;
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut sink = bus.sink::<u32>("retained").unwrap();
     let mut consumer = deployment
         .spawn(async move { bus.consumer::<u32>("retained") })
@@ -135,7 +135,7 @@ async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: 
         value: u32,
         _pin: std::marker::PhantomPinned,
     }
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus.consumer::<PinnedMessage>("pinned").unwrap();
     let mut sink = bus.sink::<PinnedMessage>("pinned").unwrap();
     sink.send(PinnedMessage {
@@ -412,7 +412,7 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
         }
     }
     let (ctx, execution) = capture(&vx).await;
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus
         .consumer_with::<u32>(
             "blocked-pipe",
@@ -470,7 +470,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     } else {
         capture(&vx).await.0
     };
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let consumer = source
         .spawn(async move { bus.consumer::<u32>("pipe-stop") })
         .unwrap()
@@ -511,7 +511,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let _consumer = bus
         .consumer_with::<()>(
             "closing-sink",

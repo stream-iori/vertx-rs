@@ -3,7 +3,7 @@
 use super::support::{local, vx, worker};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{DeploymentOptions, ShutdownOptions, Vertx, VertxError};
+use vertx_rs::{CloseStage, DeploymentOptions, ShutdownOptions, Vertx, VertxError};
 
 #[rstest]
 #[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)))]
@@ -17,7 +17,7 @@ async fn fallible_builder_creates_a_closable_instance(
     assert_eq!(vx.event_loop_count(), event_loops);
     assert!(vx.worker_thread_count() > 0);
     vx.close().await.unwrap();
-    assert_eq!(vx.diagnostics().close_stage, "closed");
+    assert_eq!(vx.diagnostics().close_stage, CloseStage::Closed);
 }
 
 #[rstest]
@@ -57,6 +57,7 @@ async fn each_deploy_entry_defaults_to_one_member(vx: Vertx) {
     for group in groups {
         let group = group.unwrap();
         assert_eq!(group.members().len(), 1);
+        assert_eq!(group.single_member().unwrap().id(), group.members()[0].id());
         group.stop().await.unwrap();
     }
     vx.close().await.unwrap();

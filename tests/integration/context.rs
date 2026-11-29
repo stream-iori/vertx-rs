@@ -78,7 +78,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 .unwrap()
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let mut inbox = vertx.event_bus()?.consumer::<()>("affinity")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("affinity")?;
             let instance = vertx.clone();
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
@@ -117,7 +117,6 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
     for i in 1..=20 {
         assert_eq!(
             vx.event_bus()
-                .unwrap()
                 .request::<_, u64>("affinity", ())
                 .await
                 .unwrap(),
@@ -139,7 +138,7 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
             let count = Cell::new(0u64);
-            let mut inbox = vertx.event_bus()?.consumer::<()>("inc")?;
+            let mut inbox = vertx.event_bus().consumer::<()>("inc")?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     count.set(count.get() + 1);
@@ -155,11 +154,7 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     .unwrap();
     for n in 1..=3 {
         assert_eq!(
-            vx.event_bus()
-                .unwrap()
-                .request::<_, u64>("inc", ())
-                .await
-                .unwrap(),
+            vx.event_bus().request::<_, u64>("inc", ()).await.unwrap(),
             n
         );
     }
@@ -255,7 +250,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         vx.deploy(move || {
             local(move |vertx| async move {
                 let id = vertx.current_deployment().unwrap().id();
-                let mut inbox = vertx.event_bus()?.consumer::<()>(address)?;
+                let mut inbox = vertx.event_bus().consumer::<()>(address)?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         for _ in 0..100 {
@@ -272,7 +267,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         .await
         .unwrap();
     }
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let (a, b) = tokio::join!(
         bus.request::<_, vertx_rs::DeploymentId>("a", ()),
         bus.request::<_, vertx_rs::DeploymentId>("b", ())
@@ -310,7 +305,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         .build()
         .unwrap();
     let (first, _) = capture(&vx).await;
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let registration_bus = bus.clone();
     let mut inbox = first
         .spawn(async move { registration_bus.consumer::<()>("first") })

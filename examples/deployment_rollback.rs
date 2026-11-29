@@ -1,11 +1,11 @@
 //! 部署组第二个成员启动失败，等待失败成员和前序成员清理。
 //! cargo run --example deployment_rollback
-//! 预期出现启动失败日志，但正确回滚后程序退出成功。
+//! 记录首个成员清理失败的 ID，并确认两个成员都已注销资源。
 mod support;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use vertx_rs::{DeploymentOptions, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{DeploymentId, DeploymentOptions, Result, Verticle, Vertx, VertxError};
 
 struct Config {
     fail_at: usize,
@@ -13,11 +13,11 @@ struct Config {
 struct Instance {
     index: usize,
     fail: bool,
-    stopped: Arc<Mutex<Vec<usize>>>,
+    stopped: Arc<Mutex<Vec<(usize, DeploymentId)>>>,
 }
 impl Verticle for Instance {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.consumer::<()>("batch")?;
+        let mut inbox = vertx.event_bus().consumer::<()>("batch")?;
         vertx.spawn_local(async move {
             while inbox.recv().await?.is_some() {}
             Ok(())
@@ -30,8 +30,15 @@ impl Verticle for Instance {
         }
         Ok(())
     }
-    async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
-        self.stopped.lock().unwrap().push(self.index);
+    async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+        let id = vertx
+            .current_deployment()
+            .expect("running stop callback")
+            .id();
+        self.stopped.lock().unwrap().push((self.index, id));
+        if self.index == 0 {
+            return Err(VertxError::Other("example cleanup failed".into()));
+        }
         Ok(())
     }
 }
@@ -61,17 +68,24 @@ async fn run(vx: &Vertx) -> Result<()> {
     assert!(
         matches!(cause.as_ref(), VertxError::StartFailed(message) if message.contains("instance 1"))
     );
-    assert!(rollback.is_empty(), "rollback itself must succeed");
     assert!(std::error::Error::source(&error).is_some());
     assert_eq!(created.load(Ordering::SeqCst), 2);
-    let mut stopped_indices = stopped.lock().unwrap().clone();
-    stopped_indices.sort();
-    assert_eq!(stopped_indices, [0, 1]);
+    let mut stopped = stopped.lock().unwrap().clone();
+    stopped.sort_unstable_by_key(|(index, _)| *index);
+    let [(0, first_id), (1, _)] = stopped.as_slice() else {
+        panic!("expected both members to stop, got {stopped:?}");
+    };
     assert!(matches!(
-        vx.event_bus()?.try_send("batch", ()),
+        rollback.as_slice(),
+        [VertxError::DeploymentCleanupFailed { deployment_id, cause }]
+            if deployment_id == first_id
+                && matches!(cause.as_ref(), VertxError::Other(message) if message == "example cleanup failed")
+    ));
+    assert!(matches!(
+        vx.event_bus().try_send("batch", ()),
         Err(VertxError::NoConsumer(_))
     ));
-    println!("startup failed as expected; created=2, stopped=[0, 1], routes removed");
+    println!("startup failed as expected; cleanup error from {first_id}; both routes removed");
     Ok(())
 }
 #[tokio::main(flavor = "current_thread")]

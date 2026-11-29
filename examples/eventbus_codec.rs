@@ -17,18 +17,18 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus()?.consumer::<Vec<u8>>(ADDRESS)?;
+        let mut inbox = vertx.event_bus().consumer::<Vec<u8>>(ADDRESS)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 let Some(value) = decode(request.body()) else {
-                    request.fail(400, "expected exactly four bytes")?;
+                    support::ignore_late_reply(request.fail(400, "expected exactly four bytes"))?;
                     continue;
                 };
                 let Some(doubled) = value.checked_mul(2) else {
-                    request.fail(422, "result exceeds u32")?;
+                    support::ignore_late_reply(request.fail(422, "result exceeds u32"))?;
                     continue;
                 };
-                request.reply(encode(doubled))?;
+                support::ignore_late_reply(request.reply(encode(doubled)))?;
             }
             Ok(())
         })?;
@@ -38,7 +38,7 @@ impl Verticle for Double {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(|| Double).await?;
-    let bus = vertx.event_bus()?;
+    let bus = vertx.event_bus();
     let response: Vec<u8> = bus.request(ADDRESS, encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 

@@ -51,10 +51,10 @@ impl Vertx {
         })
     }
 
-    /// Returns this instance's EventBus. Consumer ownership is set at registration.
-    pub fn event_bus(&self) -> Result<EventBus> {
-        self.inner.ensure_open()?;
-        Ok(self.inner.services.event_bus.clone())
+    /// Clones this instance's EventBus handle. Bus operations check admission,
+    /// and consumer ownership is set at registration.
+    pub fn event_bus(&self) -> EventBus {
+        self.inner.services.event_bus.clone()
     }
 
     /// Returns the deployment of this instance currently running the caller.
@@ -75,7 +75,7 @@ impl Vertx {
     ///
     /// async fn dispatch(vertx: &Vertx) -> Result<()> {
     ///     vertx.run_on_context(|vertx| async move {
-    ///         let _bus = vertx.event_bus()?;
+    ///         let _bus = vertx.event_bus();
     ///         Ok(())
     ///     })?.await
     /// }

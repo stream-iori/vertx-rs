@@ -13,9 +13,9 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `Vertx::deploy`、`EventBus::consumer`、`EventBus::request` |
+| [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `Vertx::deploy`、`RequestAddress`、`EventBus::request` |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `RequestAddress`、`EventBus::request`、`reply` |
-| [task_lifecycle](../examples/task_lifecycle.rs) | 分离等待者，单独取消一个消费任务 | `Deployment::spawn`、`TaskHandle::abort`、`Deployment::stop` |
+| [task_lifecycle](../examples/task_lifecycle.rs) | 分离等待者，单独取消一个消费任务 | `DeploymentGroup::single_member`、`Deployment::spawn`、`TaskHandle::abort` |
 
 ### 消息与背压
 
@@ -23,16 +23,16 @@
 |---|---|---|
 | [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `sleep`、`periodic`、`EventBus::publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
-| [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | ConsumerOptions、try_send、send、publish、diagnostics |
+| [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
-| [deferred_reply](../examples/deferred_reply.rs) | 把类型化回复能力交给后台任务 | into_parts、TypedReplyHandle、spawn_local、reply_with |
+| [deferred_reply](../examples/deferred_reply.rs) | 把类型化回复能力交给限量并发的后台任务 | `TypedReplyHandle`、`Response`、`Semaphore` |
 | [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | Vec<u8>、to_be_bytes、from_be_bytes、fail |
 
 ### 生命周期与外部接入
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
+| [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 选择派发目标及在途 Worker 操作采样 | run_on_context、DispatchTarget、Deployment::spawn、diagnostics |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
@@ -43,7 +43,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个 EventLoop 共用一个 TCP 端口并回显 | listen_tcp、local_addr、accept、spawn_local |
-| [tcp_framed_request](../examples/tcp_framed_request.rs) | TCP 分帧后发起类型化请求 | TcpConnection、LengthDelimitedCodec、RequestAddress |
+| [tcp_framed_request](../examples/tcp_framed_request.rs) | TCP 分帧、类型化请求和服务清理 | `LengthDelimitedCodec`、`RequestAddress`、`TcpServer::shutdown` |
 | [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | ConnectInfo、Vertx::request_shutdown、wait_closed |
 
 ## 运行方式
@@ -73,10 +73,10 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ## ping_pong：一次请求和回复
 
 ```text
-应用 ── request(()) ──→ Pinger ── reply("pong") ──→ 应用
+应用 ── request(&PING, ()) ──→ Pinger ── reply("pong") ──→ 应用
 ```
 
-`Pinger::start` 用 `bus.consumer::<()>(PING)` 注册消费者，并把消费循环交给 `spawn_local`。部署完成后应用用 `bus.request` 发起一次请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
+`Pinger::start` 用 `bus.request_consumer(&PING)` 注册消费者，并把消费循环交给 `spawn_local`。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。迟到的回复只结束当前请求，消费循环继续接收。 [逐步阅读](getting-started.md#1-部署一个-verticle)
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -85,11 +85,11 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ←── Hello, VERTX! ─────┘ ←── VERTX ──────────┘
 ```
 
-先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
+先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 等待大写请求的回复时，`Uppercase` 可以运行。下游请求错误由 `processing().run(...)` 逐条报告。输出 `Hello, VERTX!`。
 
 ## task_lifecycle：分离和取消任务
 
-用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。再向 `Counter` 请求一次，确认消费循环已工作。调用 `abort()` 并等待 `TaskCancelled` 后，`COUNT` 地址返回 `NoConsumer`，而 `group.members()[0]` 仍可通过 `spawn()` 执行任务。最后用 `group.stop()` 停止整组，检查 `stop` 读取的计数。
+用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。再向 `Counter` 请求一次，确认消费循环已工作。调用 `abort()` 并等待 `TaskCancelled` 后，`COUNT` 地址返回 `NoConsumer`。`group.single_member()` 取得的成员仍可通过 `spawn()` 执行任务。最后用 `group.stop()` 停止整组，检查 `stop` 读取的计数。
 
 ## timers：定时广播
 
@@ -128,22 +128,21 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 最终接收 [1, 3]
 ```
 
-消费者使用外部 pull 模式，不自动取消息。手动 poll send Future 后，检查 `waiting_senders=1`；
-满队列时 publish 的返回成功不等于送达，广播丢弃计数增加 1。
+消费者使用外部 pull 模式。手动 poll send Future 后，检查 `waiting_senders=1`。
+满队列时从 `publish` 返回的报告读到 `enqueued=0`、`dropped=1`。
 取出消息后 send 才能完成。示例不使用 sleep，不依赖调度恰好出现队列满。
 
 ## deployment_rollback：失败实例也需要清理
 
 ```text
 计划创建 3 个实例
-  0：注册消费者 → start 成功 → 后续被回滚
+  0：注册消费者 → start 成功 → 回滚时 stop 报错
   1：注册消费者 → start 失败 → 框架清理
   2：不再创建
 ```
 
-第二个实例故意返回 `StartFailed`。检查外层 `DeploymentFailed` 的首错与标准 source 链，
-确认 rollback 错误列表为空、只创建了两个实例、两者 stop 各执行一次、地址路由已注销。
-预期看到启动失败 ERROR 日志和 `created=2, stopped=[0, 1], routes removed`，最后退出码为 0。
+第二个实例故意返回 `StartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `DeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
+示例确认只创建了两个实例、两者 `stop` 各执行一次、地址路由已注销。预期看到错误日志和回滚成员的 ID，最后退出码为 0。
 
 ## nested_deployment 父子部署
 
@@ -182,16 +181,13 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：显式移动响应能力
 
 ```text
-三个请求 → request.into_parts() → 每请求一个受管任务
-                                → blocking 计算
-                                → TypedReplyHandle.reply_with() → 请求方
+三个请求 → 等处理名额 → recv → request.into_parts() → 受管任务
+                                                  → blocking 计算
+                                                  → reply_with() → 请求方
 ```
 
-消费循环拆出消息体、headers 和 `TypedReplyHandle`，校验 `correlation-id`，再把工作交给 `spawn_local` 任务。
-任务通过共享 Worker 池计算校验和，返回大写文本和校验和。
-使用 `bus.request_message_with` 的调用方检查响应体和相同的关联 header。预期看到 `job-0` 至 `job-2` 的结果，输出顺序由实际调度决定。
-
-循环逐条接收，并把三个请求的工作分别交给受管任务，因此它们可以并发完成。应用显式设置响应 headers。
+消费循环最多领取两个 `Semaphore` 许可，先取许可再接收和派发请求。循环拆出消息体、headers 和 `TypedReplyHandle`，交给任务用共享 Worker 池计算校验和。许可至少持有到阻塞计算真正结束。
+调用方用 `bus.request_message_with` 得到 `Response`，检查响应体和应用显式返回的关联 header。预期看到 `job-0` 至 `job-2` 的结果，输出顺序由实际调度决定。
 
 ## eventbus_codec 字节编解码
 
@@ -224,7 +220,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 ```
 
 示例限制帧体为 4 字节，帧头使用大端 `u32` 长度。客户端跨两次写入发送第一帧的长度前缀，并将余下字节和第二帧一起发送，验证 `21` 和 `7` 得到 `42` 和 `14`。
-随示例提供的内存流测试验证未完成的帧会等待、多个帧逐条产出，以及超长帧在读取消息体前失败。
+客户端退出后用 `server.shutdown(grace).await` 等到套接字和监听登记清理完成。随示例提供的内存流测试验证未完成的帧会等待、多个帧逐条产出，以及超长帧在读取消息体前失败。
 
 ## axum_http1：在受管任务中运行 Axum Router
 

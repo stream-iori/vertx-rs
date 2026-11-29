@@ -17,7 +17,7 @@ const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 struct Source;
 impl Verticle for Source {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus()?;
+        let bus = vertx.event_bus();
         let source = futures::stream::iter(SEEDS.into_iter().map(Ok));
         vertx.spawn_local(pipe_to(source, bus.sink(&HASH)?))?;
         Ok(())
@@ -38,7 +38,7 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let salt = self.salt;
-        let bus = vertx.event_bus()?;
+        let bus = vertx.event_bus();
         let mut inbox = bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?;
         let task_vertx = vertx.clone();
         vertx.spawn_local(async move {
@@ -62,7 +62,7 @@ impl WorkerVerticle for Collector {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let done = self.done.take().expect("start is called once");
         let consumer = vertx
-            .event_bus()?
+            .event_bus()
             .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?;
         vertx.run_on_context(move |_| async move {
             // EventBus 订阅持续接收，用已知的输入数量定义这次传输的终点。

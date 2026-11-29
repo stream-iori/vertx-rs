@@ -104,10 +104,7 @@ impl ErasedEnvelope {
         address: &str,
         exception_handler: Option<ExceptionHandler>,
     ) -> Result<Envelope<T>> {
-        let body = *self
-            .body
-            .downcast::<T>()
-            .map_err(|_| VertxError::TypeMismatch(address.into()))?;
+        let body = decode_body(self.body, address)?;
         Ok(Envelope {
             body,
             headers: self.headers,
@@ -118,6 +115,19 @@ impl ErasedEnvelope {
             processing: MessageProcessing::new(self.trace, exception_handler),
         })
     }
+
+    pub(super) fn into_response<T: Send + 'static>(self, address: &str) -> Result<Response<T>> {
+        Ok(Response {
+            body: decode_body(self.body, address)?,
+            headers: self.headers,
+        })
+    }
+}
+
+fn decode_body<T: Send + 'static>(body: Box<dyn Any + Send>, address: &str) -> Result<T> {
+    body.downcast::<T>()
+        .map(|body| *body)
+        .map_err(|_| VertxError::TypeMismatch(address.into()))
 }
 /// One-shot reply capability, movable across tasks. Dropping it closes a request.
 pub struct ReplyHandle {
@@ -168,7 +178,7 @@ impl ReplyHandle {
         result
     }
 }
-/// A typed message or reply with headers and optional one-shot reply capability.
+/// A received message with headers and optional one-shot reply capability.
 pub struct Envelope<T> {
     processing: MessageProcessing,
     body: T,
@@ -230,5 +240,42 @@ impl<T> Envelope<T> {
     /// Extracts the body and releases the headers and any pending reply handle.
     pub fn into_body(self) -> T {
         self.body
+    }
+}
+
+/// The body and headers of a completed EventBus request.
+///
+/// ```compile_fail,E0599
+/// use vertx_rs::Response;
+///
+/// fn reply_again(response: Response<u32>) {
+///     let _ = response.reply(42);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Response<T> {
+    body: T,
+    headers: Headers,
+}
+
+impl<T> Response<T> {
+    /// Borrows the response body.
+    pub fn body(&self) -> &T {
+        &self.body
+    }
+
+    /// Borrows the headers attached to the response.
+    pub fn headers(&self) -> &Headers {
+        &self.headers
+    }
+
+    /// Takes the response body.
+    pub fn into_body(self) -> T {
+        self.body
+    }
+
+    /// Takes both the body and headers.
+    pub fn into_parts(self) -> (T, Headers) {
+        (self.body, self.headers)
     }
 }

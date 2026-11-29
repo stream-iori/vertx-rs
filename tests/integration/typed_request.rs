@@ -19,7 +19,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
     const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
     const WRONG_BODY: RequestAddress<u16, String> = RequestAddress::new("lookup");
     const WRONG_REPLY: RequestAddress<u32, bool> = RequestAddress::new("lookup");
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let address = LOOKUP.address();
     let subscription = bus.request_consumer(&LOOKUP).unwrap();
     assert_eq!(subscription.address(), address);
@@ -89,7 +89,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
 #[tokio::test]
 async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut first = bus.request_consumer(&FIND).unwrap();
     let mut second = bus.request_consumer(&FIND).unwrap();
 
@@ -130,7 +130,7 @@ async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
 #[tokio::test(start_paused = true)]
 async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     const FULL: RequestAddress<u32, ()> = RequestAddress::new("full");
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     let mut consumer = bus
         .request_consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))
         .unwrap();
@@ -188,7 +188,7 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (started, entered) = oneshot::channel();
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |vertx: Vertx| {
-        let bus = vertx.event_bus().unwrap();
+        let bus = vertx.event_bus();
         let mut keep = bus.request_consumer(&KEEP)?;
         let mut cancel = bus.request_consumer(&CANCEL)?;
         let keep = async move {
@@ -227,7 +227,7 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
             .unwrap();
     }
     let (handle, ctx) = ready_rx.await.unwrap();
-    let bus = vx.event_bus().unwrap();
+    let bus = vx.event_bus();
     assert_eq!(bus.request(&KEEP, 1).await.unwrap(), 1);
 
     let b = bus.clone();

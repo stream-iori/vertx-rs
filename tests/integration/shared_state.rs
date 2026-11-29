@@ -15,7 +15,7 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
         local(|vertx| async move {
             let values = Rc::new(RefCell::new(Vec::<u32>::new()));
             let writer = values.clone();
-            let bus = vertx.event_bus()?;
+            let bus = vertx.event_bus();
             let mut put = bus.consumer::<u32>("put")?;
             let mut get = bus.consumer::<()>("get")?;
             vertx.spawn_local(async move {
@@ -37,17 +37,9 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
     })
     .await
     .unwrap();
-    vx.event_bus()
-        .unwrap()
-        .request::<_, ()>("put", 1u32)
-        .await
-        .unwrap();
+    vx.event_bus().request::<_, ()>("put", 1u32).await.unwrap();
     assert_eq!(
-        vx.event_bus()
-            .unwrap()
-            .request::<_, usize>("get", ())
-            .await
-            .unwrap(),
+        vx.event_bus().request::<_, usize>("get", ()).await.unwrap(),
         1
     );
     vx.close().await.unwrap();
@@ -60,7 +52,7 @@ async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
         local(|vertx| async move {
             let value = Rc::new(Cell::new(0u32));
             let writer = value.clone();
-            let bus = vertx.event_bus()?;
+            let bus = vertx.event_bus();
             let mut put = bus.consumer::<u32>("put")?;
             let mut get = bus.consumer::<()>("get")?;
             vertx.spawn_local(async move {
@@ -81,17 +73,9 @@ async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
     })
     .await
     .unwrap();
-    vx.event_bus()
-        .unwrap()
-        .request::<_, ()>("put", 42u32)
-        .await
-        .unwrap();
+    vx.event_bus().request::<_, ()>("put", 42u32).await.unwrap();
     assert_eq!(
-        vx.event_bus()
-            .unwrap()
-            .request::<_, u32>("get", ())
-            .await
-            .unwrap(),
+        vx.event_bus().request::<_, u32>("get", ()).await.unwrap(),
         42
     );
     vx.close().await.unwrap();
@@ -105,7 +89,7 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
         let count = count.clone();
         vx.deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus()?.consumer::<()>("count")?;
+                let mut inbox = vertx.event_bus().consumer::<()>("count")?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let n = count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -122,7 +106,6 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
     for n in 1..=9 {
         assert_eq!(
             vx.event_bus()
-                .unwrap()
                 .request::<_, usize>("count", ())
                 .await
                 .unwrap(),
@@ -140,7 +123,7 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
         let snapshot = snapshot.clone();
         vx.deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus()?.consumer::<()>("snapshot")?;
+                let mut inbox = vertx.event_bus().consumer::<()>("snapshot")?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let values = (*snapshot).clone();
@@ -156,7 +139,6 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
     }
     assert_eq!(
         vx.event_bus()
-            .unwrap()
             .request::<_, Vec<i32>>("snapshot", ())
             .await
             .unwrap(),

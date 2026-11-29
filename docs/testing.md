@@ -10,6 +10,7 @@
 - 普通 Verticle 的 factory、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
 - Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 的逻辑 Context 和物理 Worker 身份正确；有序 FIFO、无序并发由共用线程数限制。
+- blocking 同池重入验证单 Worker 的两种入口和同 Context FIFO。Worker 普通 Future 可以异步等待 blocking，闭包内构造的 Future 也可在闭包返回后等待。
 - Worker 与 blocking 使用同一组实际 ThreadId；Pending 让出线程、跨线程恢复及 wake 合并不丢通知。
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
@@ -19,10 +20,10 @@
 - 验证 `run_on_context` 回调构造时的 panic、首次 poll 前的取消，以及 Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
 - 在单个 EventLoop 上停止一个部署，验证当前作用域的定时器取消且其他部署的定时器继续有效。将睡眠 Future 移出部署后，核对原期限和取消结果。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
-- 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。实际清理结束后核对端口和线程回收。
+- 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。最后一个外部所有者释放时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
-- 父子部署验证调用时归属、子启动与父停止竞态、祖先等待拒绝和清理错误归并。部署组验证共享配置、整组等待期限与超时后继续等待。
+- 父子部署验证调用时归属、子启动与父停止竞态、祖先等待拒绝和清理错误归并。部署组验证共享配置、整组等待期限、超时后继续等待，以及同样的错误保留各自成员 ID。
 - 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。
 - EventBus 验证订阅回调快照、回退、业务失败直接回复、单条失败后继续接收、取消时的析构及追踪。
 - TCP 验证同端口服务各自接收连接错误，后续连接可用，终止接收的错误同时可从回调和 `wait_closed()` 观察。Axum 验证服务回调传递。
@@ -30,7 +31,7 @@
 - 验证诊断回调重入准入、任务提交失败、abort 句柄迟到和 TCP 同地址重绑后的旧登记。
 - 部署停止成功返回前，受管用户状态已析构。验证等待超时与任务协作排空的期限各自生效，任务中止后仍等待析构。
 - 路由注册/清扫/最后订阅注销竞争不残留路由；请求超时包含满队列等待。
-- 业务失败、重复 headers、完整响应、迟到回复、广播满队列行为明确。
+- 业务失败、重复 headers、完整响应、迟到回复和广播报告有回归覆盖。验证诊断关闭时仍能读取本次广播报告，迟到回复后同一个消费者仍能响应下一条请求。
 - `MessageAddress` 用 Rustdoc 验证类型错误，用集成测试验证普通路由、队列容量、广播和 Sink。TCP 分帧示例用可控内存流验证半帧、多帧和长度上限。
 - Stream 终止错误只产生一次；Sink 重复就绪、排队取消及目标注销不泄漏许可；publish 先获许可再 Clone。
 - pipe 验证背压、有限 EOF、异步 flush/close、主错与清理错误、!Send/!Unpin、取消析构及 Context/Span 隔离。
@@ -101,6 +102,7 @@ cargo test --test integration streams::
 cargo test --test integration tcp::
 cargo test --test integration tcp_server::
 cargo test --test integration deployment_tree::
+cargo test --example ping_pong
 cargo test --example tcp_framed_request
 cargo test -p vertx-rs-axum --test service
 cargo test --test integration pipe_preserves_primary_and_cleanup_failures::case_04_read_and_close_errors

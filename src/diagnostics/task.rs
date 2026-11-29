@@ -1,4 +1,7 @@
-use super::{Diagnostics, DiagnosticsSnapshot, State, TaskSnapshot, TaskStage, ThreadSnapshot};
+use super::{
+    Diagnostics, DiagnosticsSnapshot, State, TaskSnapshot, TaskStage, ThreadOperation,
+    ThreadSnapshot,
+};
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId, VertxError};
 use futures::task::{ArcWake, waker};
 use std::sync::{Arc, Mutex, Weak};
@@ -60,7 +63,7 @@ impl Diagnostics {
         self: &Arc<Self>,
         task: &TaskRecord,
         event_loop_id: Option<EventLoopId>,
-        operation: &'static str,
+        operation: ThreadOperation,
         threshold: Duration,
     ) -> OperationGuard {
         let current = ThreadSnapshot {
@@ -299,7 +302,7 @@ impl Drop for OperationGuard {
             tracing::warn!(
                 instance_id = self.diagnostics.instance, context_id = %self.current.context_id,
                 task_id = %self.current.task_id, thread_id = ?self.current.thread_id,
-                event_loop_id = ?self.current.event_loop_id, operation = self.current.operation,
+                event_loop_id = ?self.current.event_loop_id, operation = self.current.operation.as_str(),
                 synchronous_elapsed = ?elapsed, "slow synchronous operation returned"
             );
         }

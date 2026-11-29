@@ -5,17 +5,21 @@ use std::future::{Future, ready};
 /// one OS thread. Start message loops with [`Vertx::spawn_local`].
 ///
 /// ```
-/// use vertx_rs::{Result, Verticle, Vertx};
+/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
+/// const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 /// struct Service(std::rc::Rc<String>);
 /// impl Verticle for Service {
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         let mut inbox = vertx.event_bus()?.consumer::<String>("greet")?;
+///         let mut inbox = vertx.event_bus().request_consumer(&GREET)?;
 ///         vertx.spawn_local(async move {
 ///             while let Some(message) = inbox.recv().await? {
 ///                 tokio::task::yield_now().await;
 ///                 let greeting = format!("{prefix} {}", message.body());
-///                 message.reply(greeting)?;
+///                 match message.reply(greeting) {
+///                     Ok(()) | Err(VertxError::ReplyClosed) => {}
+///                     Err(error) => return Err(error),
+///                 }
 ///             }
 ///             Ok(())
 ///         })?;

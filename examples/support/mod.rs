@@ -21,6 +21,14 @@ pub async fn bounded(future: impl Future<Output = Result<()>>) -> Result<()> {
         .unwrap_or(Err(VertxError::Timeout(limit)))
 }
 
+#[allow(dead_code, reason = "shared by the request consumer examples")]
+pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
+    match result {
+        Err(VertxError::ReplyClosed) => Ok(()),
+        result => result,
+    }
+}
+
 pub async fn finish(vx: &Vertx, outcome: Result<()>) -> Result<()> {
     let result = match (outcome, vx.close().await) {
         (Ok(()), close) => close,

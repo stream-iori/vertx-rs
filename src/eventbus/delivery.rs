@@ -2,20 +2,30 @@ use super::envelope::{self, ErasedEnvelope, MessageTrace};
 use super::queue::QueueSender;
 use super::route::RouteKind;
 use super::{
-    DeliveryOptions, Envelope, EventBus, Headers, MessageTarget, RequestOptions, RequestTarget,
+    DeliveryOptions, EventBus, Headers, MessageTarget, RequestOptions, RequestTarget, Response,
 };
 use crate::{Result, VertxError};
 use tokio::sync::oneshot;
 
+/// Per-call admission counts for a best-effort broadcast.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PublishReport {
+    /// Deliveries enqueued for selected subscribers.
+    pub enqueued: usize,
+    /// Selected deliveries that could not be enqueued.
+    pub dropped: usize,
+}
+
 impl EventBus {
     /// Attempts delivery to all subscribers; full-queue deliveries are dropped.
     /// Success does not confirm business processing. Each message is cloned only
-    /// after admission; routing and lifecycle errors are returned.
+    /// after admission; routing and lifecycle errors are returned. An address
+    /// with no subscribers produces a report with both counts at zero.
     pub fn publish<'a, T: Clone + Send + 'static>(
         &self,
         address: impl Into<MessageTarget<'a, T>>,
         body: T,
-    ) -> Result<()> {
+    ) -> Result<PublishReport> {
         self.publish_with(address, body, DeliveryOptions::new())
     }
     /// Broadcasts with headers using the same drop policy as [`Self::publish`].
@@ -24,15 +34,15 @@ impl EventBus {
         address: impl Into<MessageTarget<'a, T>>,
         body: T,
         options: DeliveryOptions,
-    ) -> Result<()> {
+    ) -> Result<PublishReport> {
         let address = address.into().address;
         let senders = self.router().subscribers::<T>(address)?;
         let headers = options.into_headers();
         let diagnostics = &self.router().diagnostics;
-        let mut dropped = 0;
+        let mut report = PublishReport::default();
         for sender in senders {
             let Ok(reservation) = sender.try_reserve() else {
-                dropped += 1;
+                report.dropped += 1;
                 continue;
             };
             // Clone is user code. The slot is ready and the route lock is released.
@@ -42,20 +52,22 @@ impl EventBus {
                 headers: headers.clone(),
                 reply_to: None,
             };
-            if reservation.send(envelope).is_err() {
-                dropped += 1;
+            if reservation.send(envelope).is_ok() {
+                report.enqueued += 1;
+            } else {
+                report.dropped += 1;
             }
         }
-        if dropped > 0 && diagnostics.options.enabled {
-            diagnostics.dropped(dropped);
+        if report.dropped > 0 && diagnostics.options.enabled {
+            diagnostics.dropped(report.dropped);
             tracing::warn!(
                 instance_id = diagnostics.instance,
                 address,
-                dropped,
+                dropped = report.dropped,
                 "broadcast delivery dropped"
             );
         }
-        Ok(())
+        Ok(report)
     }
 
     /// Selects one consumer round-robin and awaits queue capacity.
@@ -139,13 +151,13 @@ impl EventBus {
             .await?
             .into_body())
     }
-    /// Requests a full reply envelope using the default 30-second timeout.
+    /// Requests a response with headers using the default 30-second timeout.
     /// The deadline includes queue admission; queued messages are not retracted.
     pub async fn request_message<'a, T: Send + 'static, R: Send + 'static>(
         &self,
         address: impl Into<RequestTarget<'a, T, R>> + Send,
         body: T,
-    ) -> Result<Envelope<R>> {
+    ) -> Result<Response<R>> {
         self.request_message_with(address, body, RequestOptions::new())
             .await
     }
@@ -157,7 +169,7 @@ impl EventBus {
         address: impl Into<RequestTarget<'a, T, R>> + Send,
         body: T,
         options: RequestOptions,
-    ) -> Result<Envelope<R>> {
+    ) -> Result<Response<R>> {
         let RequestTarget { address, kind, .. } = address.into();
         let request_id = envelope::next_message_id();
         let timeout = options.timeout();
@@ -186,7 +198,7 @@ impl EventBus {
         kind: RouteKind,
         body: T,
         headers: Headers,
-    ) -> Result<Envelope<R>> {
+    ) -> Result<Response<R>> {
         let (reply_to, reply) = oneshot::channel();
         let (sender, envelope) = self.prepare(
             address,
@@ -202,7 +214,7 @@ impl EventBus {
             result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
         };
         response.trace.reply("received");
-        response.typed(address, None)
+        response.into_response(address)
     }
 
     fn prepare<T: Send + 'static>(

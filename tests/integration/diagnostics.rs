@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DiagnosticsOptions, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    CloseStage, DeploymentStage, DiagnosticsOptions, Result, ThreadOperation, Verticle, Vertx,
+    VertxError,
+};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -60,7 +63,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     assert!(snapshot.tasks.is_empty());
     assert!(snapshot.threads.is_empty());
     assert_eq!(snapshot.active_deployments, 0);
-    assert_eq!(snapshot.close_stage, "closed");
+    assert_eq!(snapshot.close_stage, CloseStage::Closed);
 }
 
 #[tokio::test]
@@ -97,8 +100,8 @@ async fn diagnostics_read_current_poll_without_waiting_for_blocked_eventloop() {
         .iter()
         .find(|t| t.task_id == task.id())
         .unwrap();
-    let correct =
-        operation.context_id == execution.context_id && operation.operation == "future_poll";
+    let correct = operation.context_id == execution.context_id
+        && operation.operation == ThreadOperation::FuturePoll;
     release.send(()).unwrap();
     task.await.unwrap();
     assert!(correct);
@@ -175,7 +178,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     let operation = observed.await.unwrap();
     assert_eq!(operation.task_id, handle.id());
     assert_eq!(operation.context_id, execution.context_id);
-    assert_eq!(operation.operation, "future_poll");
+    assert_eq!(operation.operation, ThreadOperation::FuturePoll);
     assert!(vx.diagnostics().tasks.iter().any(|record| {
         record.task_id == handle.id()
             && record.context_id == execution.context_id
@@ -207,11 +210,7 @@ async fn diagnostics_can_be_disabled_and_consumers_do_not_double_decrement(#[cas
         })
         .build()
         .unwrap();
-    let consumer = vx
-        .event_bus()
-        .unwrap()
-        .consumer::<()>("diagnostic-count")
-        .unwrap();
+    let consumer = vx.event_bus().consumer::<()>("diagnostic-count").unwrap();
     assert_eq!(vx.diagnostics().active_consumers, usize::from(enabled));
     vx.close().await.unwrap();
     drop(consumer);
@@ -342,12 +341,11 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
     let snapshot = vx.diagnostics();
     release.send(()).unwrap();
     close.await.unwrap().unwrap();
-    assert_eq!(snapshot.close_stage, "deployments");
+    assert_eq!(snapshot.close_stage, CloseStage::Deployments);
     assert!(
-        snapshot
-            .deployments
-            .iter()
-            .any(|d| d.deployment_id == id.members()[0].id() && d.stage == "stopping")
+        snapshot.deployments.iter().any(
+            |d| d.deployment_id == id.members()[0].id() && d.stage == DeploymentStage::Stopping
+        )
     );
     assert!(vx.diagnostics().deployments.is_empty());
 }
@@ -429,9 +427,9 @@ async fn queue_details_are_bounded_and_optional(#[case] enabled: bool) {
         })
         .build()
         .unwrap();
-    let a = vx.event_bus().unwrap().consumer::<()>("a").unwrap();
-    let b = vx.event_bus().unwrap().consumer::<()>("b").unwrap();
-    vx.event_bus().unwrap().send("a", ()).await.unwrap();
+    let a = vx.event_bus().consumer::<()>("a").unwrap();
+    let b = vx.event_bus().consumer::<()>("b").unwrap();
+    vx.event_bus().send("a", ()).await.unwrap();
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);

@@ -1,5 +1,5 @@
 use super::{Context, ExceptionHandler, Target, retire_exception_handler};
-use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage};
+use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
 use crate::error::{panic_error, panic_error_ref};
 use crate::scope::TaskRegistration;
 use crate::{Result, TaskId, VertxError};
@@ -135,7 +135,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
                     "task poll"
                 );
             }
-            let _operation = operation_guard(ctx, record, "future_poll");
+            let _operation = operation_guard(ctx, record, ThreadOperation::FuturePoll);
             let waker = record.waker(cx.waker());
             let future = future.as_mut().expect("poll after future drop").as_mut();
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -179,7 +179,7 @@ impl<F> Drop for ContextFuture<F> {
                 },
         } = self;
         let result = with_execution(ctx, dispatch, span, || {
-            let _operation = operation_guard(ctx, record, "future_drop");
+            let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
             let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
             if let Err(payload) = &result {
                 ctx.report_error_with_handler(
@@ -225,7 +225,11 @@ fn with_execution<T>(
     run()
 }
 
-fn operation_guard(ctx: &Context, record: &TaskRecord, operation: &'static str) -> OperationGuard {
+fn operation_guard(
+    ctx: &Context,
+    record: &TaskRecord,
+    operation: ThreadOperation,
+) -> OperationGuard {
     let diagnostics = ctx.diagnostics();
     let event_loop = ctx.event_loop_id();
     let threshold = if event_loop.is_some() {

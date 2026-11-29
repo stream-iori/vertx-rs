@@ -286,7 +286,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let bus = vx.event_bus().unwrap();
+        let bus = vx.event_bus();
         let _consumer = bus.consumer::<()>("close-dispatch-failure").unwrap();
         assert_eq!(vx.diagnostics().active_consumers, 1);
 
@@ -302,7 +302,7 @@ mod tests {
             Err(VertxError::VertxClosed)
         ));
         assert_eq!(vx.diagnostics().active_consumers, 0);
-        assert_eq!(vx.diagnostics().close_stage, "failed");
+        assert_eq!(vx.diagnostics().close_stage, crate::CloseStage::Failed);
 
         vx.request_close().unwrap();
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
