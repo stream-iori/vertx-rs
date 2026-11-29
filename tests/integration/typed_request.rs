@@ -106,7 +106,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
+async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
     let mut first = bus.consumer(&FIND).unwrap();
@@ -114,12 +114,22 @@ async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
 
     let caller = async {
         let response = bus
-            .request_message_with(&FIND, 42, RequestOptions::new().header("query", "order"))
+            .request_message_with(
+                &FIND,
+                42,
+                RequestOptions::new()
+                    .header("query", "first")
+                    .header("query", "second"),
+            )
             .await
             .unwrap();
         assert_eq!(response.body(), "found");
         assert_eq!(response.headers().get("matched"), Some("yes"));
-        let failure = bus.request(&FIND, 43).await;
+        let response = bus.request_message(&FIND, 43).await.unwrap();
+        let (body, headers) = response.into_parts();
+        assert_eq!(body, "second");
+        assert_eq!(headers.get("source"), Some("direct"));
+        let failure = bus.request(&FIND, 44).await;
         assert!(matches!(
             failure,
             Err(VertxError::RecipientFailure { code: 404, .. })
@@ -129,7 +139,10 @@ async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
         let request = first.next().await.unwrap().unwrap();
         let (body, headers, reply) = request.into_parts();
         assert_eq!(body, 42);
-        assert_eq!(headers.get("query"), Some("order"));
+        assert_eq!(
+            headers.get_all("query").collect::<Vec<_>>(),
+            ["first", "second"]
+        );
         reply
             .reply_with(
                 "found".to_owned(),
@@ -139,6 +152,15 @@ async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
 
         let request = second.recv().await.unwrap().unwrap();
         assert_eq!(*request.body(), 43);
+        request
+            .reply_with(
+                "second".to_owned(),
+                DeliveryOptions::new().header("source", "direct"),
+            )
+            .unwrap();
+
+        let request = first.recv().await.unwrap().unwrap();
+        assert_eq!(*request.body(), 44);
         request.fail(404, "missing").unwrap();
     };
     tokio::join!(caller, consumers);

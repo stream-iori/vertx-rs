@@ -166,7 +166,7 @@ async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: 
 }
 
 #[tokio::test]
-async fn pipe_applies_backpressure_without_prefetch_and_flushes_before_close() {
+async fn pipe_applies_backpressure_and_waits_for_flush_and_close() {
     let probe = Arc::new(PipeProbe::default());
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
@@ -174,28 +174,20 @@ async fn pipe_applies_backpressure_without_prefetch_and_flushes_before_close() {
         let n = count.fetch_add(1, Ordering::SeqCst);
         std::task::Poll::Ready((n < 3).then_some(Ok(n as u32)))
     });
-    let mut pipe = Box::pin(vertx_rs::pipe_to(source, ProbeSink::new(probe.clone())));
+    let mut sink = ProbeSink::new(probe.clone());
+    let (flush, flushed) = oneshot::channel();
+    let (close, closed) = oneshot::channel();
+    sink.flush_gate = Some(flushed);
+    sink.close_gate = Some(closed);
+    let mut pipe = Box::pin(vertx_rs::pipe_to(source, sink));
     for _ in 0..3 {
         assert!(futures::poll!(pipe.as_mut()).is_pending());
     }
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     probe.ready.store(true, Ordering::SeqCst);
     probe.wake.lock().unwrap().take().unwrap().wake();
-    pipe.await.unwrap();
-    assert_eq!(*probe.values.lock().unwrap(), vec![0, 1, 2]);
-    assert_eq!(*probe.calls.lock().unwrap(), vec!["flush", "close"]);
-}
-
-#[tokio::test]
-async fn pipe_waits_for_flush_and_close_completion() {
-    let probe = Arc::new(PipeProbe::default());
-    let mut sink = ProbeSink::new(probe.clone());
-    let (flush, flushed) = oneshot::channel();
-    let (close, closed) = oneshot::channel();
-    sink.flush_gate = Some(flushed);
-    sink.close_gate = Some(closed);
-    let mut pipe = Box::pin(vertx_rs::pipe_to(futures::stream::empty(), sink));
     assert!(futures::poll!(pipe.as_mut()).is_pending());
+    assert_eq!(*probe.values.lock().unwrap(), vec![0, 1, 2]);
     assert!(probe.calls.lock().unwrap().is_empty());
     flush.send(()).unwrap();
     assert!(futures::poll!(pipe.as_mut()).is_pending());
@@ -206,16 +198,12 @@ async fn pipe_waits_for_flush_and_close_completion() {
 }
 
 #[rstest]
-#[case::success(None, false)]
 #[case::close_error(None, true)]
 #[case::read_error(Some("read"), false)]
 #[case::read_and_close_errors(Some("read"), true)]
 #[case::readiness_error(Some("ready"), false)]
-#[case::readiness_and_close_errors(Some("ready"), true)]
 #[case::write_error(Some("write"), false)]
-#[case::write_and_close_errors(Some("write"), true)]
 #[case::flush_error(Some("flush"), false)]
-#[case::flush_and_close_errors(Some("flush"), true)]
 #[tokio::test]
 async fn pipe_preserves_primary_and_cleanup_failures(
     #[case] failure: Option<&'static str>,
@@ -233,7 +221,6 @@ async fn pipe_preserves_primary_and_cleanup_failures(
     };
     let result = vertx_rs::pipe_to(futures::stream::iter([item]), sink).await;
     match (failure, close_failure, result) {
-        (None, false, Ok(())) => {}
         (None, true, Err(VertxError::Other(error))) => assert_eq!(error, "close"),
         (Some(stage), false, Err(VertxError::Other(error))) => assert_eq!(error, stage),
         (Some(stage), true, Err(VertxError::LifecycleFailed { cause, cleanup })) => {
@@ -246,13 +233,15 @@ async fn pipe_preserves_primary_and_cleanup_failures(
 }
 
 #[rstest]
-#[case::eof(false)]
-#[case::read_error(true)]
+#[case::close_on_eof(false, true, false)]
+#[case::keep_open_on_eof(false, false, true)]
+#[case::close_on_error(true, false, true)]
+#[case::keep_open_on_error(true, true, false)]
 #[tokio::test]
 async fn pipe_ending_policy(
     #[case] read_error: bool,
-    #[values(false, true)] end_on_success: bool,
-    #[values(false, true)] end_on_failure: bool,
+    #[case] end_on_success: bool,
+    #[case] end_on_failure: bool,
 ) {
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);

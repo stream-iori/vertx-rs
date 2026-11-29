@@ -43,12 +43,13 @@
 ## 测试组织
 
 继续使用标准 Rust test harness 和 Tokio 测试入口，用 [rstest](https://docs.rs/rstest/0.28.0/rstest/) 补充命名参数用例与 fixture。
-参数化在编译时生成独立测试，支持 `--list`、按名称筛选及逐例失败报告；不要用一个循环代替多个独立场景。
+同一次操作的多项断言放进同一个用例。公共行为优先由集成测试覆盖，单测用于故障注入、内部副作用和其他需要访问内部状态的断言。
+参数化在编译时生成独立测试，支持 `--list`、按名称筛选及逐例失败报告。
 
 | JUnit 5 中的需求 | 本项目做法 |
 |---|---|
 | 参数化、方法提供测试数据 | `#[rstest]` + `#[case::场景名(...)]`，每例独立创建资源 |
-| 多维组合 | 独立维度使用 `#[values(...)]`；有关联的输入和预期使用显式 case，避免无效组合 |
+| 多维组合 | 用显式 case 覆盖影响结果的分支。维度之间的交互会改变结果时，再用 `#[values(...)]` 展开组合 |
 | 每例初始化 | `#[fixture]` 提供独立 Vertx；有特殊线程数、诊断或关闭配置时在测试里显式 builder |
 | 每例清理 | 成功路径显式 `close().await` / 池 shutdown；Drop 只能尽力清理，不能替代异步等待 |
 | 职责分组 | 通过外部 `mod` 按文件拆分，保留单一 integration target 和测试名称 |
@@ -105,7 +106,7 @@ cargo test --test integration deployment_tree::
 cargo test --example ping_pong
 cargo test --example tcp_framed_request
 cargo test -p vertx-rs-axum --test service
-cargo test --test integration pipe_preserves_primary_and_cleanup_failures::case_04_read_and_close_errors
+cargo test --test integration read_and_close_errors
 cargo test --lib eventloop::tests::cancellation::
 ```
 

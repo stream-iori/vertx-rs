@@ -196,30 +196,6 @@ enum TaskSubmission {
     Worker,
 }
 
-#[rstest]
-#[case::enabled(true)]
-#[case::disabled(false)]
-#[tokio::test]
-async fn diagnostics_can_be_disabled_and_consumers_do_not_double_decrement(#[case] enabled: bool) {
-    const COUNT: MessageAddress<()> = MessageAddress::new("diagnostic-count");
-    let vx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .diagnostics(vertx_rs::DiagnosticsOptions {
-            enabled,
-            ..Default::default()
-        })
-        .build()
-        .unwrap();
-    let consumer = vx.event_bus().consumer(&COUNT).unwrap();
-    assert_eq!(vx.diagnostics().active_consumers, usize::from(enabled));
-    vx.close().await.unwrap();
-    drop(consumer);
-    let snapshot = vx.diagnostics();
-    assert_eq!(snapshot.active_consumers, 0);
-    assert_eq!(snapshot.enabled, enabled);
-}
-
 #[tokio::test]
 async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     use tracing::instrument::WithSubscriber;
@@ -416,7 +392,7 @@ async fn diagnostics_mark_destructor_panics_failed_and_invoke_hook_once(vx: Vert
 #[case::enabled(true)]
 #[case::disabled(false)]
 #[tokio::test]
-async fn queue_details_are_bounded_and_optional(#[case] enabled: bool) {
+async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bool) {
     const A: MessageAddress<()> = MessageAddress::new("a");
     const B: MessageAddress<()> = MessageAddress::new("b");
     let vx = Vertx::builder()
@@ -435,12 +411,15 @@ async fn queue_details_are_bounded_and_optional(#[case] enabled: bool) {
     let b = bus.consumer(&B).unwrap();
     bus.send(&A, ()).await.unwrap();
     let snapshot = vx.diagnostics();
+    assert_eq!(snapshot.enabled, enabled);
+    assert_eq!(snapshot.active_consumers, 2 * usize::from(enabled));
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
     vx.close().await.unwrap();
     drop((a, b));
     let snapshot = vx.diagnostics();
+    assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(
         (
             snapshot.queued_messages,

@@ -205,32 +205,27 @@ mod tests {
     use super::*;
     use crate::MessageAddress;
 
-    #[rstest::rstest]
-    #[case::empty(0)]
-    #[case::buffered(2)]
     #[tokio::test]
-    async fn stream_eof_is_fused_and_does_not_unregister_other_consumers(#[case] buffered: usize) {
+    async fn stream_drains_buffer_before_eof_and_only_unregisters_its_consumer() {
         let vx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        const EOF: MessageAddress<()> = MessageAddress::new("eof");
+        const EOF: MessageAddress<u32> = MessageAddress::new("eof");
         let bus = vx.event_bus();
         let mut consumer = bus.consumer(&EOF).unwrap();
-        for _ in 0..buffered {
-            bus.send(&EOF, ()).await.unwrap();
-        }
+        bus.send(&EOF, 1).await.unwrap();
+        bus.send(&EOF, 2).await.unwrap();
         let mut other = bus.consumer(&EOF).unwrap();
         consumer.state.rx.close();
-        for _ in 0..buffered {
-            assert!(consumer.next().await.unwrap().is_ok());
-        }
+        assert_eq!(consumer.next().await.unwrap().unwrap().into_body(), 1);
+        assert_eq!(consumer.next().await.unwrap().unwrap().into_body(), 2);
         assert!(consumer.next().await.is_none());
         assert!(consumer.next().await.is_none());
         assert!(consumer.is_terminated());
-        bus.send(&EOF, ()).await.unwrap();
-        assert!(other.recv().await.unwrap().is_some());
+        bus.send(&EOF, 3).await.unwrap();
+        assert_eq!(other.recv().await.unwrap().unwrap().into_body(), 3);
         vx.close().await.unwrap();
     }
 }
