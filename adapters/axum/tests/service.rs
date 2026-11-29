@@ -13,14 +13,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    CloseStage, ExecutionInfo, ExecutorThread, Result, TcpServerOptions, Verticle, Vertx,
-    VertxError,
+    CloseStage, ExecutionInfo, ExecutorThread, RequestAddress, Result, TcpServerOptions, Verticle,
+    Vertx, VertxError,
 };
+
+const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer::<()>("work")?;
+        let mut inbox = vertx.event_bus().consumer(&WORK)?;
         vertx.spawn_local(async move {
             while let Some(message) = inbox.recv().await? {
                 message.reply("pong".to_owned())?;
@@ -62,7 +64,7 @@ async fn graceful() {
                         let thread = std::thread::current().id();
                         state.entered.add_permits(1);
                         state.finish.acquire().await.unwrap().forget();
-                        let response: String = bus.request("work", ()).await.unwrap();
+                        let response = bus.request(&WORK, ()).await.unwrap();
                         let after = ExecutionInfo::current().unwrap();
                         assert_eq!(before.context_id, after.context_id);
                         assert_eq!(std::thread::current().id(), thread);
@@ -151,7 +153,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                             let origin = ExecutionInfo::current().unwrap();
                             state.entered.add_permits(1);
                             state.finish.acquire().await.unwrap().forget();
-                            let text: String = vertx.event_bus().request("work", ()).await.unwrap();
+                            let text = vertx.event_bus().request(&WORK, ()).await.unwrap();
                             let response = vertx
                                 .execute_blocking(move || {
                                     let execution = ExecutionInfo::current().unwrap();

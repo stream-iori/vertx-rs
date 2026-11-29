@@ -12,7 +12,7 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 
 | 环节 | 约定 |
 |---|---|
-| Consumer | 取消优先于同轮就绪的缓冲消息；作用域终止返回 DeploymentTerminated，unbound 全局关闭返回 VertxClosed |
+| Consumer 和 RequestConsumer | 取消优先于同轮就绪的缓冲消息。作用域终止返回 `DeploymentTerminated`，实例关闭时外部订阅返回 `VertxClosed` |
 | 终止 | 类型转换失败或取消只产出一次 Err，随后永久 None；正常 EOF 为 None；实现 FusedStream |
 | MessageSink 就绪 | 首次 poll_ready 轮询选定消费者；Pending 后保持同一目标及排队位置，Ready 保留一个许可；重复 poll 不重复预留 |
 | MessageSink 提交 | start_send 前再次检查目标存活；注销/关闭后不能复用缓存许可；支持 !Unpin 消息 |
@@ -26,8 +26,8 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 通用 pipe 每提交 64 个元素主动让出一次执行权，避免连续 Ready 的自定义流独占线程。
 这不提供全局公平性、字节预算或吞吐保证。调用方借用 sink 并关闭 end_on_success 时，可在传输后继续使用它。
 EventBus Consumer 通常不会自然 EOF，可用 take(n) 等组合器定义有限操作；部署终止不能当正常 EOF。
-Envelope 的 body、headers、reply 能力必须显式处理；map_ok(into_body) 仅转发消息体，不自动传播 headers 或 reply。
-sink_with 的 timeout 与 send_with 一样仅用于 request API，不是排队 deadline；需要时由调用方包裹 timeout。
+`bus.sink(&address)` 用 `MessageAddress<T>` 创建单向发送端。`Envelope::into_body` 只取消息体，转发 headers 时在发送端显式设置。
+`sink_with` 和 `send_with` 的 `DeliveryOptions` 用来设置 headers。要限制排队时间，可以在调用处包裹 `tokio::time::timeout`。
 在消费循环里等待业务 Future 后再取下一条消息，即可逐条处理。同步慢操作交给 `execute_blocking`。
 
 接入第三方流或 sink 时，先把错误转换为 `VertxError`。流用 `futures::TryStreamExt::map_err`，sink 用 `futures::SinkExt::sink_map_err`，转换后的两端可直接传给 `pipe_to`。

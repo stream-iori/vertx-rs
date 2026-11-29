@@ -19,7 +19,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Doubler;
 impl Verticle for Doubler {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut requests = vertx.event_bus().request_consumer(&DOUBLE)?;
+        let mut requests = vertx.event_bus().consumer(&DOUBLE)?;
         vertx.spawn_local(async move {
             while let Some(request) = requests.recv().await? {
                 match request.body().checked_mul(2) {

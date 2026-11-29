@@ -11,7 +11,7 @@ use std::future::{Future, ready};
 /// impl Verticle for Service {
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         let mut inbox = vertx.event_bus().request_consumer(&GREET)?;
+///         let mut inbox = vertx.event_bus().consumer(&GREET)?;
 ///         vertx.spawn_local(async move {
 ///             while let Some(message) = inbox.recv().await? {
 ///                 tokio::task::yield_now().await;

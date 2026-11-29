@@ -9,7 +9,7 @@ const LOOKUP: RequestAddress<u32, u32> = RequestAddress::new("lookup");
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let bus = vertx.event_bus();
-    let mut inbox = bus.request_consumer(&LOOKUP)?;
+    let mut inbox = bus.consumer(&LOOKUP)?;
     let timeout = Duration::from_millis(30);
 
     // 先等调用方超时，再从队列取请求，不靠服务端 sleep 控制先后。

@@ -33,12 +33,12 @@ impl MessageProcessing {
     /// returns `Ok(())` so the task can receive a later message.
     ///
     /// ```
-    /// # use vertx_rs::{Consumer, Result};
-    /// # async fn consume(mut inbox: Consumer<i32>) -> Result<()> {
-    /// while let Some(message) = inbox.recv().await? {
-    ///     message.processing().run(async move {
-    ///         let doubled = *message.body() * 2;
-    ///         message.reply(doubled)
+    /// # use vertx_rs::{RequestConsumer, Result};
+    /// # async fn consume(mut inbox: RequestConsumer<i32, i32>) -> Result<()> {
+    /// while let Some(request) = inbox.recv().await? {
+    ///     request.processing().run(async move {
+    ///         let doubled = *request.body() * 2;
+    ///         request.reply(doubled)
     ///     }).await?;
     /// }
     /// # Ok(())

@@ -18,7 +18,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
         let mut timer = vertx.periodic(Duration::ZERO, Duration::from_millis(10))?;
         for sequence in 1..=3 {
             timer.tick().await?;
-            bus.publish(&HEARTBEAT, sequence)?;
+            let report = bus.publish(&HEARTBEAT, sequence)?;
+            assert_eq!(report.enqueued, 2);
+            assert_eq!(report.dropped, 0);
         }
         timer.cancel();
         assert!(matches!(

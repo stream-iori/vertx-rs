@@ -12,7 +12,7 @@ struct Uppercase;
 impl Verticle for Uppercase {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.request_consumer(&UPPERCASE)?;
+        let mut inbox = bus.consumer(&UPPERCASE)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 let response = request.body().to_uppercase();
@@ -29,7 +29,7 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.request_consumer(&GREET)?;
+        let mut inbox = bus.consumer(&GREET)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 request

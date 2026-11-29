@@ -3,7 +3,9 @@
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
 use tokio::sync::mpsc;
-use vertx_rs::{ExecutionInfo, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError};
+
+const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -18,27 +20,27 @@ struct Service {
 }
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer::<Command>("service")?;
+        let mut inbox = vertx.event_bus().consumer(&SERVICE)?;
         let reports = self.reports.clone();
         inbox.set_exception_handler(move |error| {
             assert!(ExecutionInfo::current().is_some());
             let _ = reports.send(("subscription", error.kind()));
         });
         vertx.spawn_local(async move {
-            while let Some(env) = inbox.recv().await? {
-                let processing = env.processing();
+            while let Some(request) = inbox.recv().await? {
+                let processing = request.processing();
                 processing
                     .run(async {
-                        match *env.body() {
-                            Command::Reject => env.fail(409, "business rejected"),
+                        match *request.body() {
+                            Command::Reject => request.fail(409, "business rejected"),
                             Command::Error => {
                                 Err(VertxError::Other("message processing error".into()))
                             }
                             Command::Panic => panic!("expected message processing panic"),
-                            Command::Health => env.reply("healthy".to_owned()),
+                            Command::Health => request.reply("healthy".to_owned()),
                             Command::ClearSubscriptionHook => {
                                 inbox.clear_exception_handler();
-                                env.reply("cleared".to_owned())
+                                request.reply("cleared".to_owned())
                             }
                         }
                     })
@@ -64,12 +66,12 @@ async fn run(vx: &Vertx) -> Result<()> {
         let _ = events.send(("deployment", error.kind()));
     })?;
     let bus = vx.event_bus();
-    let rejection: Result<String> = bus.request("service", Command::Reject).await;
+    let rejection = bus.request(&SERVICE, Command::Reject).await;
     assert!(matches!(
         rejection,
         Err(VertxError::RecipientFailure { code: 409, .. })
     ));
-    let healthy: String = bus.request("service", Command::Health).await?;
+    let healthy = bus.request(&SERVICE, Command::Health).await?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(
         received.try_recv(),
@@ -77,24 +79,24 @@ async fn run(vx: &Vertx) -> Result<()> {
     ));
     println!("business rejection: RecipientFailure; no exception hook");
 
-    let error: Result<String> = bus.request("service", Command::Error).await;
+    let error = bus.request(&SERVICE, Command::Error).await;
     assert!(matches!(error, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("subscription", "other")));
     println!("message error reached subscription hook");
-    let cleared: String = bus
-        .request("service", Command::ClearSubscriptionHook)
+    let cleared = bus
+        .request(&SERVICE, Command::ClearSubscriptionHook)
         .await?;
     assert_eq!(cleared, "cleared");
-    let error: Result<String> = bus.request("service", Command::Error).await;
+    let error = bus.request(&SERVICE, Command::Error).await;
     assert!(matches!(error, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("deployment", "other")));
     println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
-    let panic: Result<String> = bus.request("service", Command::Panic).await;
+    let panic = bus.request(&SERVICE, Command::Panic).await;
     assert!(matches!(panic, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("global", "panic")));
     println!("message panic reached instance hook");
-    let healthy: String = bus.request("service", Command::Health).await?;
+    let healthy = bus.request(&SERVICE, Command::Health).await?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(
         received.try_recv(),

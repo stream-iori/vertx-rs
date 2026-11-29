@@ -9,8 +9,8 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, IncomingRequest, RequestAddress, RequestOptions, Result,
-    Vertx, VertxError,
+    ConsumerOptions, DeliveryOptions, IncomingRequest, MessageAddress, RequestAddress,
+    RequestOptions, Result, Vertx, VertxError,
 };
 
 #[rstest]
@@ -19,16 +19,17 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
     const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
     const WRONG_BODY: RequestAddress<u16, String> = RequestAddress::new("lookup");
     const WRONG_REPLY: RequestAddress<u32, bool> = RequestAddress::new("lookup");
+    const MESSAGE: MessageAddress<u32> = MessageAddress::new("lookup");
     let bus = vx.event_bus();
     let address = LOOKUP.address();
-    let subscription = bus.request_consumer(&LOOKUP).unwrap();
+    let subscription = bus.consumer(&LOOKUP).unwrap();
     assert_eq!(subscription.address(), address);
     assert!(matches!(
-        bus.request_consumer(&WRONG_BODY),
+        bus.consumer(&WRONG_BODY),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.request_consumer(&WRONG_REPLY),
+        bus.consumer(&WRONG_REPLY),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
@@ -40,27 +41,23 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.consumer::<u32>(address),
+        bus.consumer(&MESSAGE),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.request::<_, String>(address, 1u32).await,
+        bus.send(&MESSAGE, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.send(address, 1u32).await,
+        bus.try_send(&MESSAGE, 1),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.try_send(address, 1u32),
+        bus.publish(&MESSAGE, 1),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.publish(address, 1u32),
-        Err(VertxError::TypeMismatch(_))
-    ));
-    assert!(matches!(
-        bus.sink::<u32>(address).unwrap().send(1).await,
+        bus.sink(&MESSAGE).unwrap().send(1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     assert_eq!(vx.diagnostics().active_consumers, 1);
@@ -71,9 +68,9 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let replacement = bus.consumer::<u32>(address).unwrap();
+    let replacement = bus.consumer(&MESSAGE).unwrap();
     assert!(matches!(
-        bus.request_consumer(&LOOKUP),
+        bus.consumer(&LOOKUP),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
@@ -81,7 +78,29 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     drop(replacement);
-    let _replacement = bus.request_consumer(&WRONG_REPLY).unwrap();
+    let _replacement = bus.consumer(&WRONG_REPLY).unwrap();
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
+    let bus = vx.event_bus();
+    let mut consumer = {
+        let name = String::from("lookup.runtime");
+        bus.consumer(&RequestAddress::<u32, String>::new(&name))
+            .unwrap()
+    };
+    let name = String::from("lookup.runtime");
+    assert_eq!(consumer.address(), name);
+    let lookup = RequestAddress::<u32, String>::new(&name);
+    let (reply, ()) = tokio::try_join!(bus.request(&lookup, 42), async {
+        let request = consumer.recv().await?.unwrap();
+        let answer = request.body().to_string();
+        request.reply(answer)
+    })
+    .unwrap();
+    assert_eq!(reply, "42");
     vx.close().await.unwrap();
 }
 
@@ -90,8 +109,8 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
 async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
-    let mut first = bus.request_consumer(&FIND).unwrap();
-    let mut second = bus.request_consumer(&FIND).unwrap();
+    let mut first = bus.consumer(&FIND).unwrap();
+    let mut second = bus.consumer(&FIND).unwrap();
 
     let caller = async {
         let response = bus
@@ -132,7 +151,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     const FULL: RequestAddress<u32, ()> = RequestAddress::new("full");
     let bus = vx.event_bus();
     let mut consumer = bus
-        .request_consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))
+        .consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))
         .unwrap();
     let reply_timeout = Duration::from_secs(1);
     let admission_timeout = Duration::from_millis(5);
@@ -189,8 +208,8 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |vertx: Vertx| {
         let bus = vertx.event_bus();
-        let mut keep = bus.request_consumer(&KEEP)?;
-        let mut cancel = bus.request_consumer(&CANCEL)?;
+        let mut keep = bus.consumer(&KEEP)?;
+        let mut cancel = bus.consumer(&CANCEL)?;
         let keep = async move {
             while let Some(request) = keep.recv().await? {
                 echo(request).await?;

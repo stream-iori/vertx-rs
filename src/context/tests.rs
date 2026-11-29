@@ -207,6 +207,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
 
 #[tokio::test]
 async fn registration_and_stop_share_one_admission_transaction() {
+    const RACE: crate::MessageAddress<()> = crate::MessageAddress::new("race");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
@@ -224,7 +225,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let register = std::thread::spawn(move || {
             b.wait();
             let _entered = c.enter();
-            c.instance_event_bus().consumer::<()>("race")
+            c.instance_event_bus().consumer(&RACE)
         });
         let c = ctx.clone();
         let b = barrier.clone();
@@ -237,7 +238,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         stop.join().unwrap();
         // Check the route while a successful registration still owns its receiver.
         assert!(matches!(
-            vx.event_bus().try_send("race", ()),
+            vx.event_bus().try_send(&RACE, ()),
             Err(crate::VertxError::NoConsumer(_))
         ));
         match result {

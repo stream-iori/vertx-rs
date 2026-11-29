@@ -20,11 +20,17 @@ use std::time::{Duration, Instant};
 /// Lifecycle phase of a deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeploymentStage {
+    /// Registered for startup and awaiting executor dispatch.
     Queued,
+    /// Constructing the verticle or running its start callback.
     Starting,
+    /// Startup completed and the deployment is ready.
     Running,
+    /// Draining tasks, children, or blocking work during teardown.
     Quiescing,
+    /// Running the stop callback.
     Stopping,
+    /// The deployment ended and its snapshot record was removed.
     Stopped,
 }
 impl DeploymentStage {
@@ -50,15 +56,24 @@ impl fmt::Display for DeploymentStage {
 /// Sampled phase of instance shutdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CloseStage {
+    /// The instance is running with no shutdown phase recorded.
     Running,
+    /// Diagnostic sampling is disabled.
     #[default]
     Disabled,
+    /// Draining selected TCP services before stopping the instance.
     Draining,
+    /// Stopping deployments and draining instance tasks and services.
     Deployments,
+    /// Waiting for remaining instance-level blocking work.
     Blocking,
+    /// Stopping and joining Worker threads.
     WorkerJoin,
+    /// Stopping and joining EventLoop threads.
     EventLoopJoin,
+    /// Shutdown completed successfully and executor threads were joined.
     Closed,
+    /// An error was recorded as the shutdown result.
     Failed,
 }
 impl CloseStage {
@@ -87,8 +102,11 @@ impl fmt::Display for CloseStage {
 /// Synchronous operation running on a managed thread when sampled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadOperation {
+    /// Polling a managed future.
     FuturePoll,
+    /// Destroying a managed future.
     FutureDrop,
+    /// Running a blocking job on a Worker thread.
     Blocking,
 }
 

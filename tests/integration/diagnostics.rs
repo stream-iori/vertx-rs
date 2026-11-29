@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    CloseStage, DeploymentStage, DiagnosticsOptions, Result, ThreadOperation, Verticle, Vertx,
-    VertxError,
+    CloseStage, DeploymentStage, DiagnosticsOptions, MessageAddress, Result, ThreadOperation,
+    Verticle, Vertx, VertxError,
 };
 
 #[tokio::test]
@@ -201,6 +201,7 @@ enum TaskSubmission {
 #[case::disabled(false)]
 #[tokio::test]
 async fn diagnostics_can_be_disabled_and_consumers_do_not_double_decrement(#[case] enabled: bool) {
+    const COUNT: MessageAddress<()> = MessageAddress::new("diagnostic-count");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -210,7 +211,7 @@ async fn diagnostics_can_be_disabled_and_consumers_do_not_double_decrement(#[cas
         })
         .build()
         .unwrap();
-    let consumer = vx.event_bus().consumer::<()>("diagnostic-count").unwrap();
+    let consumer = vx.event_bus().consumer(&COUNT).unwrap();
     assert_eq!(vx.diagnostics().active_consumers, usize::from(enabled));
     vx.close().await.unwrap();
     drop(consumer);
@@ -416,6 +417,8 @@ async fn diagnostics_mark_destructor_panics_failed_and_invoke_hook_once(vx: Vert
 #[case::disabled(false)]
 #[tokio::test]
 async fn queue_details_are_bounded_and_optional(#[case] enabled: bool) {
+    const A: MessageAddress<()> = MessageAddress::new("a");
+    const B: MessageAddress<()> = MessageAddress::new("b");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -427,9 +430,10 @@ async fn queue_details_are_bounded_and_optional(#[case] enabled: bool) {
         })
         .build()
         .unwrap();
-    let a = vx.event_bus().consumer::<()>("a").unwrap();
-    let b = vx.event_bus().consumer::<()>("b").unwrap();
-    vx.event_bus().send("a", ()).await.unwrap();
+    let bus = vx.event_bus();
+    let a = bus.consumer(&A).unwrap();
+    let b = bus.consumer(&B).unwrap();
+    bus.send(&A, ()).await.unwrap();
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);

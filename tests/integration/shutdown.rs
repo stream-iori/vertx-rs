@@ -10,8 +10,8 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Verticle, Vertx,
-    VertxError, WorkerVerticle,
+    ExecutionInfo, ExecutorThread, MessageAddress, RequestAddress, Result, ShutdownOptions,
+    ThreadingModel, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[tokio::test]
@@ -165,9 +165,11 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx) {
-    echo(&vx, "echo").await;
+    const ECHO: RequestAddress<String, String> = RequestAddress::new("echo");
+    const EXTERNAL: MessageAddress<()> = MessageAddress::new("external");
+    echo(&vx, &ECHO).await;
     let bus = vx.event_bus();
-    let mut external = bus.consumer::<()>("external").unwrap();
+    let mut external = bus.consumer(&EXTERNAL).unwrap();
     let timer = vx.timer(Duration::from_secs(99)).unwrap();
     let mut periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
     let (a, b) = tokio::join!(vx.close(), vx.close());
@@ -186,27 +188,24 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.send("echo", "x".to_owned()).await,
+        bus.send(&EXTERNAL, ()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.publish("external", ()),
+        bus.publish(&EXTERNAL, ()),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.request::<_, ()>("external", ()).await,
+        bus.request(&ECHO, "x".to_owned()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.consumer::<()>("external"),
+        bus.consumer(&EXTERNAL),
         Err(VertxError::VertxClosed)
     ));
+    assert!(matches!(bus.sink(&EXTERNAL), Err(VertxError::VertxClosed)));
     assert!(matches!(
-        bus.sink::<()>("external"),
-        Err(VertxError::VertxClosed)
-    ));
-    assert!(matches!(
-        vx.event_bus().try_send("external", ()),
+        vx.event_bus().try_send(&EXTERNAL, ()),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -368,10 +367,11 @@ async fn close_during_start_cancels_deploy_without_cleanup_error(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
+    const BAD_STOP: MessageAddress<()> = MessageAddress::new("bad-stop");
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            let inbox = vertx.event_bus().consumer::<()>("bad-stop")?;
+            let inbox = vertx.event_bus().consumer(&BAD_STOP)?;
             vertx.spawn_local(drain_consumer(inbox))?;
             Ok(())
         }
@@ -387,7 +387,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     ));
     assert!(vx.is_admission_closed());
     assert!(matches!(
-        bus.try_send("bad-stop", ()),
+        bus.try_send(&BAD_STOP, ()),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(

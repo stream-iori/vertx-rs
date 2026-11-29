@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-/// A fixed EventBus address shared by senders, publishers and consumers of `T`.
+/// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
 /// Pass the address to methods such as [`crate::EventBus::consumer`] and
 /// [`crate::EventBus::send`].
@@ -27,14 +27,23 @@ use std::marker::PhantomData;
 ///     let _ = bus.publish(&HEARTBEAT, String::from("1"));
 /// }
 /// ```
-pub struct MessageAddress<T> {
-    address: &'static str,
+///
+/// ```compile_fail,E0308
+/// use vertx_rs::{EventBus, MessageAddress, Result};
+///
+/// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
+/// async fn request_from_message_address(bus: &EventBus) {
+///     let _: Result<u32> = bus.request(&HEARTBEAT, 1).await;
+/// }
+/// ```
+pub struct MessageAddress<'a, T> {
+    address: &'a str,
     message_type: PhantomData<fn(T) -> T>,
 }
 
-impl<T: Send + 'static> MessageAddress<T> {
-    /// Declares an address without registering a consumer.
-    pub const fn new(address: &'static str) -> Self {
+impl<'a, T: Send + 'static> MessageAddress<'a, T> {
+    /// Declares an address from a string literal or a borrowed runtime name.
+    pub const fn new(address: &'a str) -> Self {
         Self {
             address,
             message_type: PhantomData,
@@ -42,7 +51,7 @@ impl<T: Send + 'static> MessageAddress<T> {
     }
 
     /// Returns the declared address.
-    pub fn address(&self) -> &'static str {
+    pub fn address(&self) -> &'a str {
         self.address
     }
 }

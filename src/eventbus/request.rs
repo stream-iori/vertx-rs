@@ -1,19 +1,20 @@
-use super::{
-    Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, MessageProcessing,
-    ReplyHandle, RequestTarget,
-};
+use super::consumer::ConsumerState;
+use super::envelope::{ErasedEnvelope, MessageTrace};
+use super::{DeliveryOptions, Envelope, Headers, MessageProcessing};
+use crate::context::ExceptionHandler;
 use crate::{Result, VertxError};
 use futures::{Stream, StreamExt, stream::FusedStream};
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use tokio::sync::oneshot;
 
 // The route is registered against the exact TypeIds of both parameters.
-pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
+type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
-/// A fixed address shared by requesters and consumers, with one request
-/// and reply type. Pass it to [`EventBus::request`] and
-/// [`EventBus::request_consumer`]. Independent declarations are checked at runtime.
+/// An address shared by requesters and consumers, with one request and reply
+/// type. Pass it to [`super::EventBus::request`] and [`super::EventBus::consumer`].
+/// Independent declarations are checked at runtime.
 ///
 /// ```
 /// use vertx_rs::{RequestAddress, Result, Vertx};
@@ -24,7 +25,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
 /// let bus = vertx.event_bus();
-/// let mut consumer = bus.request_consumer(&LENGTH)?;
+/// let mut consumer = bus.consumer(&LENGTH)?;
 /// let (length, handled) = tokio::join!(bus.request(&LENGTH, String::from("rust")), async {
 ///     let request = consumer.recv().await?.unwrap();
 ///     let length = request.body().len();
@@ -61,18 +62,35 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// async fn wrong_reply(bus: &EventBus) -> Result<()> {
-///     let mut consumer = bus.request_consumer(&LENGTH)?;
+///     let mut consumer = bus.consumer(&LENGTH)?;
 ///     consumer.recv().await?.unwrap().reply("four")
 /// }
 /// ```
-pub struct RequestAddress<Req, Resp> {
-    address: &'static str,
+///
+/// ```compile_fail
+/// use vertx_rs::{Consumer, EventBus, RequestAddress};
+///
+/// fn wrong_consumer(bus: &EventBus, address: &RequestAddress<'_, String, usize>) {
+///     let _ = bus.consumer::<Consumer<String>>(address);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use vertx_rs::{EventBus, RequestAddress};
+///
+/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
+/// fn publish_to_request_address(bus: &EventBus) {
+///     let _ = bus.publish(&LENGTH, String::from("rust"));
+/// }
+/// ```
+pub struct RequestAddress<'a, Req, Resp> {
+    address: &'a str,
     types: RequestTypes<Req, Resp>,
 }
 
-impl<Req: Send + 'static, Resp: Send + 'static> RequestAddress<Req, Resp> {
-    /// Declares an address without registering a consumer.
-    pub const fn new(address: &'static str) -> Self {
+impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp> {
+    /// Declares an address from a string literal or a borrowed runtime name.
+    pub const fn new(address: &'a str) -> Self {
         Self {
             address,
             types: PhantomData,
@@ -80,47 +98,34 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestAddress<Req, Resp> {
     }
 
     /// Returns the configured address.
-    pub fn address(&self) -> &'static str {
+    pub fn address(&self) -> &'a str {
         self.address
-    }
-}
-
-impl EventBus {
-    /// Registers a request consumer with the default capacity.
-    pub fn request_consumer<Req: Send + 'static, Resp: Send + 'static>(
-        &self,
-        address: &RequestAddress<Req, Resp>,
-    ) -> Result<RequestConsumer<Req, Resp>> {
-        self.request_consumer_with(address, ConsumerOptions::default())
-    }
-
-    /// Registers a request consumer with the given capacity and the bus's
-    /// usual Context ownership. Conflicting live protocols return `TypeMismatch`.
-    pub fn request_consumer_with<Req: Send + 'static, Resp: Send + 'static>(
-        &self,
-        address: &RequestAddress<Req, Resp>,
-        options: ConsumerOptions,
-    ) -> Result<RequestConsumer<Req, Resp>> {
-        let target = RequestTarget::from(address);
-        let consumer = self.consumer_for(target.address, options, target.kind)?;
-        Ok(RequestConsumer {
-            consumer,
-            types: PhantomData,
-        })
     }
 }
 
 /// A request subscription with a fixed reply type. Dropping it unregisters
 /// the subscription.
 pub struct RequestConsumer<Req, Resp> {
-    consumer: Consumer<Req>,
+    state: ConsumerState,
     types: RequestTypes<Req, Resp>,
+    _request: PhantomData<Req>,
 }
 
+// The request type is a marker. The cancellation future is pinned in the state.
+impl<Req, Resp> Unpin for RequestConsumer<Req, Resp> {}
+
 impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
+    pub(super) fn new(state: ConsumerState) -> Self {
+        Self {
+            state,
+            types: PhantomData,
+            _request: PhantomData,
+        }
+    }
+
     /// Returns the address of this subscription.
     pub fn address(&self) -> &str {
-        self.consumer.address()
+        self.state.address()
     }
 
     /// Pulls the next request. A terminal failure is returned once.
@@ -131,34 +136,28 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
     /// Sets the hook used when processing requests received after this call.
     /// The hook is used by [`MessageProcessing::run`].
     pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
-        self.consumer.set_exception_handler(handler);
+        self.state.set_exception_handler(handler);
     }
 
     /// Restores the deployment and instance fallback for later requests.
     pub fn clear_exception_handler(&mut self) {
-        self.consumer.clear_exception_handler();
+        self.state.clear_exception_handler();
     }
 }
 
 impl<Req: Send + 'static, Resp: Send + 'static> Stream for RequestConsumer<Req, Resp> {
     type Item = Result<IncomingRequest<Req, Resp>>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.consumer).poll_next(cx).map(|next| {
-            next.map(|result| {
-                let request = IncomingRequest::from_envelope(result?);
-                if request.is_err() {
-                    self.consumer.terminate();
-                }
-                request
-            })
-        })
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut()
+            .state
+            .poll_next_with(cx, IncomingRequest::from_erased)
     }
 }
 
 impl<Req: Send + 'static, Resp: Send + 'static> FusedStream for RequestConsumer<Req, Resp> {
     fn is_terminated(&self) -> bool {
-        self.consumer.is_terminated()
+        self.state.is_terminated()
     }
 }
 
@@ -172,42 +171,48 @@ impl<Req: Send + 'static, Resp: Send + 'static> FusedStream for RequestConsumer<
 /// }
 /// ```
 pub struct IncomingRequest<Req, Resp> {
-    body: Req,
-    headers: Headers,
+    message: Envelope<Req>,
     reply: TypedReplyHandle<Resp>,
-    processing: MessageProcessing,
 }
 
 impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
-    fn from_envelope(envelope: Envelope<Req>) -> Result<Self> {
-        let (body, headers, reply, processing) = envelope.into_parts_with_processing();
-        let reply =
-            reply.ok_or_else(|| VertxError::Other("typed request has no reply channel".into()))?;
+    fn from_erased(
+        mut envelope: ErasedEnvelope,
+        address: &str,
+        exception_handler: Option<ExceptionHandler>,
+    ) -> Result<Self>
+    where
+        Req: Send + 'static,
+    {
+        let tx = envelope
+            .reply_to
+            .take()
+            .ok_or_else(|| VertxError::Other("typed request has no reply channel".into()))?;
+        let trace = envelope.trace.clone();
         Ok(Self {
-            body,
-            headers,
+            message: envelope.into_message(address, exception_handler)?,
             reply: TypedReplyHandle {
-                reply,
+                tx,
+                trace,
                 response: PhantomData,
             },
-            processing,
         })
     }
 
     /// Borrows the request body.
     pub fn body(&self) -> &Req {
-        &self.body
+        self.message.body()
     }
 
     /// Returns the request headers.
     pub fn headers(&self) -> &Headers {
-        &self.headers
+        self.message.headers()
     }
 
     /// Captures the request's tracing and subscription hook for one operation.
     /// This lets the operation own the request and reply with its declared type.
     pub fn processing(&self) -> MessageProcessing {
-        self.processing.clone()
+        self.message.processing()
     }
 
     /// Consumes the request and replies with the declared response type.
@@ -227,7 +232,8 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
 
     /// Extracts the body, headers and reply handle for independent use.
     pub fn into_parts(self) -> (Req, Headers, TypedReplyHandle<Resp>) {
-        (self.body, self.headers, self.reply)
+        let (body, headers) = self.message.into_parts();
+        (body, headers, self.reply)
     }
 }
 
@@ -243,23 +249,50 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
 /// }
 /// ```
 pub struct TypedReplyHandle<Resp> {
-    reply: ReplyHandle,
+    trace: MessageTrace,
+    tx: oneshot::Sender<Result<ErasedEnvelope>>,
     response: PhantomData<fn(Resp) -> Resp>,
 }
 
 impl<Resp: Send + 'static> TypedReplyHandle<Resp> {
     /// Sends a reply with empty headers. A late reply returns `ReplyClosed`.
     pub fn reply(self, response: Resp) -> Result<()> {
-        self.reply.reply(response)
+        self.reply_with(response, DeliveryOptions::new())
     }
 
     /// Sends a reply with explicit headers.
     pub fn reply_with(self, response: Resp, options: DeliveryOptions) -> Result<()> {
-        self.reply.reply_with(response, options)
+        let result = self
+            .tx
+            .send(Ok(ErasedEnvelope {
+                trace: self.trace.clone(),
+                body: Box::new(response),
+                headers: options.into_headers(),
+                reply_to: None,
+            }))
+            .map_err(|_| VertxError::ReplyClosed);
+        self.trace.reply(if result.is_ok() {
+            "sent"
+        } else {
+            "reply_closed"
+        });
+        result
     }
 
     /// Sends a `RecipientFailure` to the requester.
     pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        self.reply.fail(code, message)
+        let result = self
+            .tx
+            .send(Err(VertxError::RecipientFailure {
+                code,
+                message: message.into(),
+            }))
+            .map_err(|_| VertxError::ReplyClosed);
+        self.trace.reply(if result.is_ok() {
+            "recipient_failure"
+        } else {
+            "reply_closed"
+        });
+        result
     }
 }

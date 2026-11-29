@@ -275,19 +275,20 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 
 #[cfg(test)]
 mod tests {
-    use crate::{Vertx, VertxError};
+    use crate::{MessageAddress, Vertx, VertxError};
     use std::time::Duration;
     use tokio::sync::watch;
 
     #[tokio::test]
     async fn request_close_records_dispatch_failure_and_clears_routes() {
+        const ADDRESS: MessageAddress<()> = MessageAddress::new("close-dispatch-failure");
         let vx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
         let bus = vx.event_bus();
-        let _consumer = bus.consumer::<()>("close-dispatch-failure").unwrap();
+        let _consumer = bus.consumer(&ADDRESS).unwrap();
         assert_eq!(vx.diagnostics().active_consumers, 1);
 
         let (done, mut event_loops_exited) = watch::channel(None);

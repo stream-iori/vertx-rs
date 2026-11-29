@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ThreadingModel, Verticle, Vertx, VertxError,
+    DeploymentId, ExecutionInfo, ExecutorThread, MessageAddress, RequestAddress, Result,
+    ThreadingModel, Verticle, Vertx, VertxError,
 };
 
 #[rstest]
@@ -58,6 +59,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn verticle_pinned_to_single_thread(vx: Vertx) {
+    const AFFINITY: RequestAddress<(), u64> = RequestAddress::new("affinity");
     struct Affinity {
         samples: Arc<Mutex<Vec<std::thread::ThreadId>>>,
         non_send: Rc<Cell<u64>>,
@@ -78,7 +80,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 .unwrap()
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let mut inbox = vertx.event_bus().consumer::<()>("affinity")?;
+            let mut inbox = vertx.event_bus().consumer(&AFFINITY)?;
             let instance = vertx.clone();
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
@@ -115,13 +117,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
         .await
         .unwrap();
     for i in 1..=20 {
-        assert_eq!(
-            vx.event_bus()
-                .request::<_, u64>("affinity", ())
-                .await
-                .unwrap(),
-            i
-        );
+        assert_eq!(vx.event_bus().request(&AFFINITY, ()).await.unwrap(), i);
     }
     id.stop().await.unwrap();
     {
@@ -135,10 +131,11 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
+    const INC: RequestAddress<(), u64> = RequestAddress::new("inc");
     vx.deploy(|| {
         local(|vertx| async move {
             let count = Cell::new(0u64);
-            let mut inbox = vertx.event_bus().consumer::<()>("inc")?;
+            let mut inbox = vertx.event_bus().consumer(&INC)?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     count.set(count.get() + 1);
@@ -153,10 +150,7 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     .await
     .unwrap();
     for n in 1..=3 {
-        assert_eq!(
-            vx.event_bus().request::<_, u64>("inc", ()).await.unwrap(),
-            n
-        );
+        assert_eq!(vx.event_bus().request(&INC, ()).await.unwrap(), n);
     }
     vx.close().await.unwrap();
 }
@@ -241,16 +235,18 @@ async fn spawn_after_undeploy_returns_terminated(vx: Vertx) {
 
 #[tokio::test]
 async fn two_contexts_on_one_event_loop_never_leak_identity() {
+    const A: RequestAddress<(), DeploymentId> = RequestAddress::new("a");
+    const B: RequestAddress<(), DeploymentId> = RequestAddress::new("b");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    for address in ["a", "b"] {
+    for address in [&A, &B] {
         vx.deploy(move || {
             local(move |vertx| async move {
                 let id = vertx.current_deployment().unwrap().id();
-                let mut inbox = vertx.event_bus().consumer::<()>(address)?;
+                let mut inbox = vertx.event_bus().consumer(address)?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         for _ in 0..100 {
@@ -268,10 +264,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         .unwrap();
     }
     let bus = vx.event_bus();
-    let (a, b) = tokio::join!(
-        bus.request::<_, vertx_rs::DeploymentId>("a", ()),
-        bus.request::<_, vertx_rs::DeploymentId>("b", ())
-    );
+    let (a, b) = tokio::join!(bus.request(&A, ()), bus.request(&B, ()));
     assert_ne!(a.unwrap(), b.unwrap());
     vx.close().await.unwrap();
 }
@@ -299,6 +292,7 @@ async fn raw_tokio_spawn_has_no_logical_context(vx: Vertx) {
 
 #[tokio::test]
 async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
+    const FIRST: MessageAddress<()> = MessageAddress::new("first");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
@@ -308,7 +302,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     let bus = vx.event_bus();
     let registration_bus = bus.clone();
     let mut inbox = first
-        .spawn(async move { registration_bus.consumer::<()>("first") })
+        .spawn(async move { registration_bus.consumer(&FIRST) })
         .unwrap()
         .await
         .unwrap();
@@ -359,7 +353,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
             Ok(())
         })
         .unwrap();
-    bus.send("first", ()).await.unwrap();
+    bus.send(&FIRST, ()).await.unwrap();
     ready.await.unwrap();
     first.stop().await.unwrap();
     consumption.await.unwrap();

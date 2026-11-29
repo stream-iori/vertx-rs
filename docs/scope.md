@@ -10,7 +10,7 @@
 | start/stop 就绪与关闭 | 异步钩子、父子部署归属、受管任务取消及等待超时 |
 | executeBlocking ordered | 默认有序，与 Worker Future 共用固定 OS 线程池，闭包返回一层 `Result` |
 | send/publish/request/reply/fail | 提供；send 的有界背压和 pull Consumer 是 Rust 扩展 |
-| 固定消息与请求地址 | `MessageAddress<T>` 约束通知类型，`RequestAddress<Req, Resp>` 约束请求和回复 |
+| 类型化消息与请求地址 | `MessageAddress<T>` 约束单向消息，`RequestAddress<Req, Resp>` 约束请求和回复。地址名支持常量和运行时字符串 |
 | Consumer | 调用 `consumer()` 立即注册，应用用 `recv()` 或 `Stream` 拉取消息 |
 | ReadStream / WriteStream / Pipe | 使用 futures::Stream / Sink 和 pipe_to 表达拉取、背压、结束及失败；无需另造 handler/pause/fetch 门面 |
 | TCP 共享监听 | 同实例内多部署共享同一绑定地址。普通 Verticle 按等待顺序领取原生 Tokio TCP 连接 |

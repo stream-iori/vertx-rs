@@ -14,6 +14,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `Vertx::deploy`、`RequestAddress`、`EventBus::request` |
+| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `MessageAddress`、`publish`、`PublishReport` |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `RequestAddress`、`EventBus::request`、`reply` |
 | [task_lifecycle](../examples/task_lifecycle.rs) | 分离等待者，单独取消一个消费任务 | `DeploymentGroup::single_member`、`Deployment::spawn`、`TaskHandle::abort` |
 
@@ -21,12 +22,11 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `sleep`、`periodic`、`EventBus::publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
 | [deferred_reply](../examples/deferred_reply.rs) | 把类型化回复能力交给限量并发的后台任务 | `TypedReplyHandle`、`Response`、`Semaphore` |
-| [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | Vec<u8>、to_be_bytes、from_be_bytes、fail |
+| [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
 
 ### 生命周期与外部接入
 
@@ -76,7 +76,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ── request(&PING, ()) ──→ Pinger ── reply("pong") ──→ 应用
 ```
 
-`Pinger::start` 用 `bus.request_consumer(&PING)` 注册消费者，并把消费循环交给 `spawn_local`。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。迟到的回复只结束当前请求，消费循环继续接收。 [逐步阅读](getting-started.md#1-部署一个-verticle)
+`Pinger::start` 用 `bus.consumer(&PING)` 注册消费者，并把消费循环交给 `spawn_local`。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。迟到的回复只结束当前请求，消费循环继续接收。 [逐步阅读](getting-started.md#1-部署一个-verticle)
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -93,7 +93,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## timers：定时广播
 
-先注册两个消费者，再从应用用 `run_on_context` 启动心跳任务。`sleep` 等待一次延迟，`periodic` 产生三次 tick，`publish` 把每次心跳发给两个订阅者。等待发布任务结束后，两边各读到 `[1, 2, 3]`。`cancel()` 后再次 `tick()` 得到 `TimerCancelled`。
+先用 `HEARTBEAT` 注册两个消费者，再从应用用 `run_on_context` 启动心跳任务。`sleep` 等待一次延迟，`periodic` 产生三次 tick。每次 `publish` 检查入队 2 条、丢弃 0 条。等待发布任务结束后，两边各读到 `[1, 2, 3]`。`cancel()` 后再次 `tick()` 得到 `TimerCancelled`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
@@ -191,7 +191,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 
 ## eventbus_codec 字节编解码
 
-调用方把 `u32` 编码成四字节大端序的 `Vec<u8>`。消费循环解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。应用负责编解码，EventBus 校验消息体类型并负责投递。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。调用方把 `u32` 编码成四字节大端序，消费循环解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。
 
 ## error_handling 业务拒绝与异常
 

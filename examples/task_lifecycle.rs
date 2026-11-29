@@ -16,7 +16,7 @@ struct Counter {
 
 impl Verticle for Counter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().request_consumer(&COUNT)?;
+        let mut inbox = vertx.event_bus().consumer(&COUNT)?;
         let count = Rc::clone(&self.count);
         let owner_thread = std::thread::current().id();
         let task = vertx.spawn_local(async move {

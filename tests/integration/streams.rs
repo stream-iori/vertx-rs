@@ -8,18 +8,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{DeliveryOptions, ExecutionInfo, Vertx, VertxError};
+use vertx_rs::{
+    ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, Vertx, VertxError,
+};
 
 #[rstest]
 #[tokio::test]
 async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     use futures::{Sink, SinkExt};
+    const SINK: MessageAddress<u32> = MessageAddress::new("sink");
     let bus = vx.event_bus();
     let mut consumer = bus
-        .consumer_with::<u32>("sink", vertx_rs::ConsumerOptions::new().with_capacity(1))
+        .consumer_with(&SINK, ConsumerOptions::new().with_capacity(1))
         .unwrap();
     let mut sink = bus
-        .sink_with::<u32>("sink", DeliveryOptions::new().header("source", "sink"))
+        .sink_with(&SINK, DeliveryOptions::new().header("source", "sink"))
         .unwrap();
     for _ in 0..2 {
         futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
@@ -28,7 +31,7 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     }
     assert_eq!(vx.diagnostics().reserved_slots, 1);
     assert!(matches!(
-        bus.try_send("sink", 0u32),
+        bus.try_send(&SINK, 0),
         Err(VertxError::QueueFull(_))
     ));
     std::pin::Pin::new(&mut sink).start_send(7).unwrap();
@@ -41,7 +44,7 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
         .unwrap();
     sink.close().await.unwrap();
     assert_eq!(vx.diagnostics().reserved_slots, 0);
-    bus.send("sink", 8u32).await.unwrap();
+    bus.send(&SINK, 8).await.unwrap();
     assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 8);
     assert!(sink.send(9).await.is_err());
     vx.close().await.unwrap();
@@ -51,13 +54,14 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
 #[tokio::test]
 async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: Vertx) {
     use futures::{Sink, SinkExt};
+    const STICKY: MessageAddress<u32> = MessageAddress::new("sticky");
     let bus = vx.event_bus();
-    let options = vertx_rs::ConsumerOptions::new().with_capacity(1);
-    let mut a = bus.consumer_with::<u32>("sticky", options.clone()).unwrap();
-    let _b = bus.consumer_with::<u32>("sticky", options.clone()).unwrap();
-    bus.try_send("sticky", 1u32).unwrap();
-    bus.try_send("sticky", 2u32).unwrap();
-    let mut sink = bus.sink::<u32>("sticky").unwrap();
+    let options = ConsumerOptions::new().with_capacity(1);
+    let mut a = bus.consumer_with(&STICKY, options.clone()).unwrap();
+    let _b = bus.consumer_with(&STICKY, options.clone()).unwrap();
+    bus.try_send(&STICKY, 1).unwrap();
+    bus.try_send(&STICKY, 2).unwrap();
+    let mut sink = bus.sink(&STICKY).unwrap();
     for _ in 0..2 {
         assert!(
             futures::poll!(futures::future::poll_fn(
@@ -66,7 +70,7 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
             .is_pending()
         );
     }
-    let _available = bus.consumer_with::<u32>("sticky", options).unwrap();
+    let _available = bus.consumer_with(&STICKY, options).unwrap();
     assert!(
         futures::poll!(futures::future::poll_fn(
             |cx| std::pin::Pin::new(&mut sink).poll_ready(cx)
@@ -102,11 +106,12 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
 #[tokio::test]
 async fn stream_and_sink_observe_scope_termination_with_retained_consumer(vx: Vertx) {
     use futures::{Sink, StreamExt};
+    const RETAINED: MessageAddress<u32> = MessageAddress::new("retained");
     let (deployment, _) = capture(&vx).await;
     let bus = vx.event_bus();
-    let mut sink = bus.sink::<u32>("retained").unwrap();
+    let mut sink = bus.sink(&RETAINED).unwrap();
     let mut consumer = deployment
-        .spawn(async move { bus.consumer::<u32>("retained") })
+        .spawn(async move { bus.consumer(&RETAINED) })
         .unwrap()
         .await
         .unwrap();
@@ -135,9 +140,10 @@ async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: 
         value: u32,
         _pin: std::marker::PhantomPinned,
     }
+    const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
     let bus = vx.event_bus();
-    let mut consumer = bus.consumer::<PinnedMessage>("pinned").unwrap();
-    let mut sink = bus.sink::<PinnedMessage>("pinned").unwrap();
+    let mut consumer = bus.consumer(&PINNED).unwrap();
+    let mut sink = bus.sink(&PINNED).unwrap();
     sink.send(PinnedMessage {
         value: 42,
         _pin: std::marker::PhantomPinned,
@@ -401,6 +407,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
 #[tokio::test]
 async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Vertx) {
     use futures::StreamExt;
+    const BLOCKED_PIPE: MessageAddress<u32> = MessageAddress::new("blocked-pipe");
     struct DropContext {
         expected: vertx_rs::ContextId,
         dropped: Arc<AtomicUsize>,
@@ -414,12 +421,9 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
     let (ctx, execution) = capture(&vx).await;
     let bus = vx.event_bus();
     let mut consumer = bus
-        .consumer_with::<u32>(
-            "blocked-pipe",
-            vertx_rs::ConsumerOptions::new().with_capacity(1),
-        )
+        .consumer_with(&BLOCKED_PIPE, ConsumerOptions::new().with_capacity(1))
         .unwrap();
-    bus.try_send("blocked-pipe", 0u32).unwrap();
+    bus.try_send(&BLOCKED_PIPE, 0).unwrap();
     let (send, receive) = oneshot::channel();
     let mut send = Some(send);
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -431,7 +435,7 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
         let _ = &probe;
         send.take().unwrap().send(()).ok();
     });
-    let sink = bus.sink("blocked-pipe").unwrap();
+    let sink = bus.sink(&BLOCKED_PIPE).unwrap();
     let task = ctx.spawn(vertx_rs::pipe_to(source, sink)).unwrap();
     receive.await.unwrap();
     // This round trip runs after the sender's first synchronous poll.
@@ -445,7 +449,7 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
         Duration::from_millis(5),
         vertx_rs::pipe_to(
             futures::stream::iter([Ok(2u32)]),
-            bus.sink("blocked-pipe").unwrap(),
+            bus.sink(&BLOCKED_PIPE).unwrap(),
         ),
     )
     .await;
@@ -464,6 +468,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     vx: Vertx,
 ) {
     use futures::TryStreamExt;
+    const PIPE_STOP: MessageAddress<u32> = MessageAddress::new("pipe-stop");
     let (owner, _) = capture(&vx).await;
     let source = if same_scope {
         owner.clone()
@@ -472,7 +477,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     };
     let bus = vx.event_bus();
     let consumer = source
-        .spawn(async move { bus.consumer::<u32>("pipe-stop") })
+        .spawn(async move { bus.consumer(&PIPE_STOP) })
         .unwrap()
         .await
         .unwrap();
@@ -506,6 +511,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
 #[tokio::test]
 async fn message_sink_global_close_releases_cached_and_pending_reservations() {
     use futures::{Sink, SinkExt};
+    const CLOSING: MessageAddress<()> = MessageAddress::new("closing-sink");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -513,16 +519,13 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .unwrap();
     let bus = vx.event_bus();
     let _consumer = bus
-        .consumer_with::<()>(
-            "closing-sink",
-            vertx_rs::ConsumerOptions::new().with_capacity(1),
-        )
+        .consumer_with(&CLOSING, ConsumerOptions::new().with_capacity(1))
         .unwrap();
-    let mut reserved = bus.sink::<()>("closing-sink").unwrap();
+    let mut reserved = bus.sink(&CLOSING).unwrap();
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut reserved).poll_ready(cx))
         .await
         .unwrap();
-    let mut waiting = bus.sink::<()>("closing-sink").unwrap();
+    let mut waiting = bus.sink(&CLOSING).unwrap();
     assert!(
         futures::poll!(futures::future::poll_fn(|cx| std::pin::Pin::new(
             &mut waiting

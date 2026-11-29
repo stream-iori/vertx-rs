@@ -1,4 +1,4 @@
-use super::{DeliveryOptions, Headers, MessageProcessing};
+use super::{Headers, MessageProcessing};
 use crate::context::ExceptionHandler;
 use crate::{Result, VertxError};
 use std::any::Any;
@@ -99,19 +99,19 @@ pub(crate) struct ErasedEnvelope {
     pub reply_to: Option<oneshot::Sender<Result<ErasedEnvelope>>>,
 }
 impl ErasedEnvelope {
-    pub fn typed<T: Send + 'static>(
+    pub(super) fn into_message<T: Send + 'static>(
         self,
         address: &str,
         exception_handler: Option<ExceptionHandler>,
     ) -> Result<Envelope<T>> {
-        let body = decode_body(self.body, address)?;
+        if self.reply_to.is_some() {
+            return Err(VertxError::Other(
+                "message has an unexpected reply channel".into(),
+            ));
+        }
         Ok(Envelope {
-            body,
+            body: decode_body(self.body, address)?,
             headers: self.headers,
-            reply: self.reply_to.map(|tx| ReplyHandle {
-                tx,
-                trace: self.trace.clone(),
-            }),
             processing: MessageProcessing::new(self.trace, exception_handler),
         })
     }
@@ -129,68 +129,30 @@ fn decode_body<T: Send + 'static>(body: Box<dyn Any + Send>, address: &str) -> R
         .map(|body| *body)
         .map_err(|_| VertxError::TypeMismatch(address.into()))
 }
-/// One-shot reply capability, movable across tasks. Dropping it closes a request.
-pub struct ReplyHandle {
-    trace: MessageTrace,
-    tx: oneshot::Sender<Result<ErasedEnvelope>>,
-}
-impl ReplyHandle {
-    /// Sends a reply with empty headers. Returns `ReplyClosed` after timeout or cancellation.
-    pub fn reply<R: Send + 'static>(self, response: R) -> Result<()> {
-        self.reply_with(response, DeliveryOptions::new())
-    }
-    /// Sends a reply with explicit headers using the one-shot channel.
-    pub fn reply_with<R: Send + 'static>(
-        self,
-        response: R,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        let result = self
-            .tx
-            .send(Ok(ErasedEnvelope {
-                trace: self.trace.clone(),
-                body: Box::new(response),
-                headers: options.into_headers(),
-                reply_to: None,
-            }))
-            .map_err(|_| VertxError::ReplyClosed);
-        self.trace.reply(if result.is_ok() {
-            "sent"
-        } else {
-            "reply_closed"
-        });
-        result
-    }
-    /// Sends a `RecipientFailure` to the requester if it is still waiting.
-    pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        let result = self
-            .tx
-            .send(Err(VertxError::RecipientFailure {
-                code,
-                message: message.into(),
-            }))
-            .map_err(|_| VertxError::ReplyClosed);
-        self.trace.reply(if result.is_ok() {
-            "recipient_failure"
-        } else {
-            "reply_closed"
-        });
-        result
-    }
-}
-/// A received message with headers and optional one-shot reply capability.
+
+/// A received one-way message with headers and a processing context.
+///
+/// ```compile_fail,E0599
+/// use vertx_rs::{EventBus, MessageAddress, Result};
+///
+/// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
+/// async fn reply_to_broadcast(bus: &EventBus) -> Result<()> {
+///     let mut inbox = bus.consumer(&NEWS)?;
+///     bus.publish(&NEWS, 1)?;
+///     inbox.recv().await?.unwrap().reply(2)
+/// }
+/// ```
 pub struct Envelope<T> {
     processing: MessageProcessing,
     body: T,
     headers: Headers,
-    reply: Option<ReplyHandle>,
 }
 impl<T> Envelope<T> {
     /// Borrows the typed message body.
     pub fn body(&self) -> &T {
         &self.body
     }
-    /// Borrows the body mutably while retaining headers and reply capability.
+    /// Borrows the body mutably.
     pub fn body_mut(&mut self) -> &mut T {
         &mut self.body
     }
@@ -199,45 +161,15 @@ impl<T> Envelope<T> {
         &self.headers
     }
     /// Captures the message's tracing and subscription hook for one operation.
-    /// This lets the operation own the message, including its reply capability.
+    /// This lets the operation own the message.
     pub fn processing(&self) -> MessageProcessing {
         self.processing.clone()
     }
-    /// Reports whether this message originated from a request expecting a reply.
-    pub fn has_reply(&self) -> bool {
-        self.reply.is_some()
+    /// Takes both the body and headers.
+    pub fn into_parts(self) -> (T, Headers) {
+        (self.body, self.headers)
     }
-    /// Consumes a request envelope and sends a one-shot reply.
-    /// An envelope without a reply channel returns `Other`.
-    pub fn reply<R: Send + 'static>(self, response: R) -> Result<()> {
-        self.reply_handle()?.reply(response)
-    }
-    /// Consumes a request envelope and sends a reply with headers.
-    pub fn reply_with<R: Send + 'static>(
-        self,
-        response: R,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        self.reply_handle()?.reply_with(response, options)
-    }
-    /// Consumes a request envelope and replies with an application failure.
-    pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        self.reply_handle()?.fail(code, message)
-    }
-    fn reply_handle(self) -> Result<ReplyHandle> {
-        self.reply
-            .ok_or_else(|| VertxError::Other("envelope has no reply channel".into()))
-    }
-    /// Extracts the body, headers and reply handle for independent use.
-    pub fn into_parts(self) -> (T, Headers, Option<ReplyHandle>) {
-        (self.body, self.headers, self.reply)
-    }
-    pub(super) fn into_parts_with_processing(
-        self,
-    ) -> (T, Headers, Option<ReplyHandle>, MessageProcessing) {
-        (self.body, self.headers, self.reply, self.processing)
-    }
-    /// Extracts the body and releases the headers and any pending reply handle.
+    /// Takes the body.
     pub fn into_body(self) -> T {
         self.body
     }

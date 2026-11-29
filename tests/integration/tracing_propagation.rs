@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, RequestOptions, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, MessageAddress, RequestAddress, RequestOptions, Vertx, VertxError};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -129,19 +129,22 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
 #[tokio::test]
 async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
     use tracing::instrument::WithSubscriber;
+    const STAGES: MessageAddress<()> = MessageAddress::new("stages");
+    const TIMED: RequestAddress<(), ()> = RequestAddress::new("stages.request");
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
         let vx = vx();
-        let mut consumer = vx.event_bus().consumer::<()>("stages").unwrap();
+        let bus = vx.event_bus();
+        let mut consumer = bus.consumer(&STAGES).unwrap();
+        let _requests = bus.consumer(&TIMED).unwrap();
         for _ in 0..256 {
-            vx.event_bus().try_send("stages", ()).unwrap();
+            bus.try_send(&STAGES, ()).unwrap();
         }
-        vx.event_bus().publish("stages", ()).unwrap();
-        let reply: Result<()> = vx
-            .event_bus()
+        bus.publish(&STAGES, ()).unwrap();
+        let reply = bus
             .request_with(
-                "stages",
+                &TIMED,
                 (),
                 RequestOptions::new().with_timeout(Duration::from_millis(5)),
             )
@@ -151,7 +154,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         assert_eq!(vx.diagnostics().broadcast_dropped, 1);
         let envelope = consumer.recv().await.unwrap().unwrap();
         drop(envelope);
-        vx.event_bus().send("stages", ()).await.unwrap();
+        bus.send(&STAGES, ()).await.unwrap();
         let (ctx, _) = capture(&vx).await;
         let hook = Arc::new(AtomicUsize::new(0));
         let calls = hook.clone();
@@ -294,6 +297,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx: Vertx,
 ) {
     use tracing::instrument::WithSubscriber;
+    const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
     struct DropProbe(vertx_rs::ContextId);
     impl Drop for DropProbe {
         fn drop(&mut self) {
@@ -307,7 +311,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(move || {
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
-            let mut inbox = vertx.event_bus().consumer::<()>("drop-trace")?;
+            let mut inbox = vertx.event_bus().consumer(&DROP_TRACE)?;
             vertx.spawn_local(async move {
                 if let Some(message) = inbox.recv().await? {
                     message
@@ -329,7 +333,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     .await
     .unwrap();
     vx.event_bus()
-        .send("drop-trace", ())
+        .send(&DROP_TRACE, ())
         .with_subscriber(sender.dispatch())
         .await
         .unwrap();
@@ -343,6 +347,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
 #[tokio::test]
 async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx: Vertx) {
     use tracing::instrument::WithSubscriber;
+    const TRACE_HOP: RequestAddress<(), ()> = RequestAddress::new("trace-hop");
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
@@ -350,7 +355,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            let mut inbox = vertx.event_bus().consumer::<()>("trace-hop")?;
+            let mut inbox = vertx.event_bus().consumer(&TRACE_HOP)?;
             vertx.spawn_local(async move {
                 while let Some(env) = inbox.recv().await? {
                     env.processing()
@@ -373,7 +378,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
     let (source, execution) = capture(&vx).with_subscriber(dispatch.clone()).await;
     assert_ne!(execution.context_id, receiver_id);
     let bus = vx.event_bus();
-    let task = async { source.spawn(async move { bus.request::<_, ()>("trace-hop", ()).await }) }
+    let task = async { source.spawn(async move { bus.request(&TRACE_HOP, ()).await }) }
         .with_subscriber(dispatch)
         .await
         .unwrap();

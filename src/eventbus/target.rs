@@ -1,57 +1,39 @@
-use super::request::RequestTypes;
 use super::route::RouteKind;
-use super::{MessageAddress, RequestAddress};
-use std::marker::PhantomData;
+use super::{Consumer, ConsumerOptions, EventBus, MessageAddress, RequestAddress, RequestConsumer};
+use crate::Result;
 
-/// Address argument for message operations. Strings use the message type at
-/// the call site. [`MessageAddress`] supplies the type from its declaration.
-pub struct MessageTarget<'a, T> {
-    pub(super) address: &'a str,
-    types: PhantomData<fn(T) -> T>,
-}
+mod sealed {
+    use super::{ConsumerOptions, EventBus, Result};
 
-impl<'a, T, A: AsRef<str> + ?Sized> From<&'a A> for MessageTarget<'a, T> {
-    fn from(address: &'a A) -> Self {
-        Self {
-            address: address.as_ref(),
-            types: PhantomData,
-        }
+    pub trait RegisterConsumer<C> {
+        fn register(self, bus: &EventBus, options: ConsumerOptions) -> Result<C>;
     }
 }
 
-impl<'a, T: Send + 'static> From<&'a MessageAddress<T>> for MessageTarget<'a, T> {
-    fn from(address: &'a MessageAddress<T>) -> Self {
-        Self::from(address.address())
+/// Address accepted by [`super::EventBus::consumer`], with its consumer type.
+///
+/// A [`MessageAddress`] reference selects [`Consumer`].
+/// A [`RequestAddress`] reference selects [`RequestConsumer`], preserving the reply type.
+pub trait ConsumerTarget<C>: sealed::RegisterConsumer<C> {}
+
+impl<C, A: sealed::RegisterConsumer<C>> ConsumerTarget<C> for A {}
+
+impl<T: Send + 'static> sealed::RegisterConsumer<Consumer<T>> for &MessageAddress<'_, T> {
+    fn register(self, bus: &EventBus, options: ConsumerOptions) -> Result<Consumer<T>> {
+        bus.register_consumer(self.address(), options, RouteKind::message::<T>())
+            .map(Consumer::new)
     }
 }
 
-/// Address argument for request operations. [`RequestAddress`] binds the
-/// request and reply types to the same declaration. Strings select a message
-/// route and use the reply type inferred at the call site.
-pub struct RequestTarget<'a, Req, Resp> {
-    pub(super) address: &'a str,
-    pub(super) kind: RouteKind,
-    types: RequestTypes<Req, Resp>,
-}
-
-impl<'a, Req: 'static, Resp, A: AsRef<str> + ?Sized> From<&'a A> for RequestTarget<'a, Req, Resp> {
-    fn from(address: &'a A) -> Self {
-        Self {
-            address: address.as_ref(),
-            kind: RouteKind::message::<Req>(),
-            types: PhantomData,
-        }
-    }
-}
-
-impl<'a, Req: Send + 'static, Resp: Send + 'static> From<&'a RequestAddress<Req, Resp>>
-    for RequestTarget<'a, Req, Resp>
+impl<Req: Send + 'static, Resp: Send + 'static> sealed::RegisterConsumer<RequestConsumer<Req, Resp>>
+    for &RequestAddress<'_, Req, Resp>
 {
-    fn from(address: &'a RequestAddress<Req, Resp>) -> Self {
-        Self {
-            address: address.address(),
-            kind: RouteKind::request::<Req, Resp>(),
-            types: PhantomData,
-        }
+    fn register(
+        self,
+        bus: &EventBus,
+        options: ConsumerOptions,
+    ) -> Result<RequestConsumer<Req, Resp>> {
+        bus.register_consumer(self.address(), options, RouteKind::request::<Req, Resp>())
+            .map(RequestConsumer::new)
     }
 }

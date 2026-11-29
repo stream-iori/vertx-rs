@@ -4,7 +4,7 @@ use super::{RouteKind, Router};
 use crate::diagnostics::Diagnostics;
 use crate::eventbus::envelope::{ErasedEnvelope, MessageTrace};
 use crate::scope::WorkScope;
-use crate::{ConsumerOptions, EventBus, Headers, VertxError};
+use crate::{ConsumerOptions, EventBus, Headers, MessageAddress, RequestAddress, VertxError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -19,16 +19,17 @@ fn bus() -> EventBus {
 #[rstest::rstest]
 #[tokio::test]
 async fn malformed_envelope_reports_conversion_failure_once(bus: EventBus) {
+    const TYPED: MessageAddress<u32> = MessageAddress::new("typed");
     let mut consumer = bus
-        .consumer_with::<u32>("typed", ConsumerOptions::new().with_capacity(1))
+        .consumer_with(&TYPED, ConsumerOptions::new().with_capacity(1))
         .unwrap();
     bus.router()
-        .select("typed", RouteKind::message::<u32>())
+        .select(TYPED.address(), RouteKind::message::<u32>())
         .unwrap()
         .try_reserve()
         .unwrap()
         .send(ErasedEnvelope {
-            trace: MessageTrace::new(&bus.router().diagnostics, "typed", None),
+            trace: MessageTrace::new(&bus.router().diagnostics, TYPED.address(), None),
             body: Box::new("wrong type"),
             headers: Headers::new(),
             reply_to: None,
@@ -41,11 +42,38 @@ async fn malformed_envelope_reports_conversion_failure_once(bus: EventBus) {
     assert!(consumer.recv().await.unwrap().is_none());
     assert!(bus.router().routes.is_empty());
 }
+
+#[rstest::rstest]
+#[tokio::test]
+async fn request_without_reply_channel_terminates_the_consumer(bus: EventBus) {
+    const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
+    let mut consumer = bus.consumer(&LOOKUP).unwrap();
+    bus.router()
+        .select(LOOKUP.address(), RouteKind::request::<u32, String>())
+        .unwrap()
+        .try_reserve()
+        .unwrap()
+        .send(ErasedEnvelope {
+            trace: MessageTrace::new(&bus.router().diagnostics, LOOKUP.address(), None),
+            body: Box::new(1u32),
+            headers: Headers::new(),
+            reply_to: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        consumer.recv().await,
+        Err(VertxError::Other(message)) if message == "typed request has no reply channel"
+    ));
+    assert!(consumer.recv().await.unwrap().is_none());
+    assert!(bus.router().routes.is_empty());
+}
+
 #[rstest::rstest]
 #[tokio::test]
 async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: EventBus) {
+    const RACE: MessageAddress<u32> = MessageAddress::new("race");
     for _ in 0..100 {
-        let old = bus.consumer::<u32>("race").unwrap();
+        let old = bus.consumer(&RACE).unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let b = barrier.clone();
         let dropper = std::thread::spawn(move || {
@@ -56,11 +84,11 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
         let router = bus.clone();
         let creator = std::thread::spawn(move || {
             b.wait();
-            router.consumer::<u32>("race").unwrap()
+            router.consumer(&RACE).unwrap()
         });
         dropper.join().unwrap();
         let mut new = creator.join().unwrap();
-        bus.try_send("race", 42u32).unwrap();
+        bus.try_send(&RACE, 42u32).unwrap();
         assert_eq!(new.recv().await.unwrap().unwrap().into_body(), 42);
     }
     assert!(bus.router().routes.is_empty());
@@ -69,6 +97,8 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
 #[rstest::rstest]
 #[test]
 fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
+    const WAKE: MessageAddress<u32> = MessageAddress::new("wake");
+
     struct Reenter {
         router: Arc<Router>,
         wakes: std::sync::atomic::AtomicUsize,
@@ -76,19 +106,19 @@ fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
     impl std::task::Wake for Reenter {
         fn wake(self: Arc<Self>) {
             assert!(!matches!(
-                self.router.routes.try_get("wake"),
+                self.router.routes.try_get(WAKE.address()),
                 dashmap::try_result::TryResult::Locked
             ));
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
     let consumer = bus
-        .consumer_with::<u32>("wake", ConsumerOptions::new().with_capacity(1))
+        .consumer_with(&WAKE, ConsumerOptions::new().with_capacity(1))
         .unwrap();
-    bus.try_send("wake", 1u32).unwrap();
+    bus.try_send(&WAKE, 1u32).unwrap();
     let mut reservation = bus
         .router()
-        .select("wake", RouteKind::message::<u32>())
+        .select(WAKE.address(), RouteKind::message::<u32>())
         .unwrap()
         .reserve();
     let reenter = Arc::new(Reenter {
@@ -108,10 +138,11 @@ fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
 
 #[test]
 fn concurrent_close_and_unregister_leave_no_queue_counts() {
+    const CLOSE_RACE: MessageAddress<u32> = MessageAddress::new("close-race");
     for _ in 0..100 {
         let bus = bus();
         let consumer = bus
-            .consumer_with::<u32>("close-race", ConsumerOptions::new().with_capacity(1))
+            .consumer_with(&CLOSE_RACE, ConsumerOptions::new().with_capacity(1))
             .unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let gate = barrier.clone();

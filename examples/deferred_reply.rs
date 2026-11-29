@@ -19,7 +19,7 @@ fn transform(body: &str) -> String {
 struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().request_consumer(&TRANSFORM)?;
+        let mut inbox = vertx.event_bus().consumer(&TRANSFORM)?;
         let instance = vertx.clone();
         let slots = Arc::new(Semaphore::new(2));
         let stopping = vertx.stopping();

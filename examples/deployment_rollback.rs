@@ -5,7 +5,11 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use vertx_rs::{DeploymentId, DeploymentOptions, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    DeploymentId, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, VertxError,
+};
+
+const BATCH: MessageAddress<()> = MessageAddress::new("batch");
 
 struct Config {
     fail_at: usize,
@@ -17,7 +21,7 @@ struct Instance {
 }
 impl Verticle for Instance {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer::<()>("batch")?;
+        let mut inbox = vertx.event_bus().consumer(&BATCH)?;
         vertx.spawn_local(async move {
             while inbox.recv().await?.is_some() {}
             Ok(())
@@ -82,7 +86,7 @@ async fn run(vx: &Vertx) -> Result<()> {
                 && matches!(cause.as_ref(), VertxError::Other(message) if message == "example cleanup failed")
     ));
     assert!(matches!(
-        vx.event_bus().try_send("batch", ()),
+        vx.event_bus().try_send(&BATCH, ()),
         Err(VertxError::NoConsumer(_))
     ));
     println!("startup failed as expected; cleanup error from {first_id}; both routes removed");

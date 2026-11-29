@@ -11,7 +11,7 @@ struct Pinger;
 impl Verticle for Pinger {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.request_consumer(&PING)?;
+        let mut inbox = bus.consumer(&PING)?;
         // start 登记订阅并返回。消费循环交给部署管理。
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {

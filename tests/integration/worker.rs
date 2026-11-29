@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, ExecutorThread, RequestAddress, Result, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
 async fn worker_verticle_processes_messages(vx: Vertx) {
+    const DOUBLE: RequestAddress<u64, u64> = RequestAddress::new("worker");
     vx.deploy_worker(|| {
         worker(|vertx| async move {
-            let mut inbox = vertx.event_bus().consumer::<u64>("worker")?;
+            let mut inbox = vertx.event_bus().consumer(&DOUBLE)?;
             vertx.run_on_context(move |_| async move {
                 while let Some(env) = inbox.recv().await? {
                     assert!(matches!(
@@ -30,13 +31,7 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
     })
     .await
     .unwrap();
-    assert_eq!(
-        vx.event_bus()
-            .request::<_, u64>("worker", 21u64)
-            .await
-            .unwrap(),
-        42
-    );
+    assert_eq!(vx.event_bus().request(&DOUBLE, 21).await.unwrap(), 42);
     vx.close().await.unwrap();
 }
 

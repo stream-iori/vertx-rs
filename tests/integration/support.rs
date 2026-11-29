@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Consumer, Deployment, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx,
-    VertxError, WorkerVerticle,
+    Consumer, Deployment, ExecutionInfo, ExecutorThread, RequestAddress, Result, ShutdownOptions,
+    Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[fixture]
@@ -129,11 +129,14 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     (group.members()[0].clone(), rx.await.unwrap())
 }
 
-pub(super) async fn echo(vx: &Vertx, address: &'static str) -> Deployment {
+pub(super) async fn echo(
+    vx: &Vertx,
+    address: &'static RequestAddress<'static, String, String>,
+) -> Deployment {
     let group = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus().consumer::<String>(address)?;
+                let mut inbox = vertx.event_bus().consumer(address)?;
                 vertx.spawn_local(async move {
                     while let Some(env) = inbox.recv().await? {
                         let body = env.body().clone();

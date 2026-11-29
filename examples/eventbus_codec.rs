@@ -1,9 +1,9 @@
-//! 字符串地址上传输四字节大端整数，调用方和消费任务各自编解码。
+//! 在类型化请求地址上传输字节，调用方和消费任务各自编解码四字节大端整数。
 mod support;
 
-use vertx_rs::{Result, Verticle, Vertx, VertxError};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
 
-const ADDRESS: &str = "codec.double";
+const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("codec.double");
 
 fn encode(value: u32) -> Vec<u8> {
     value.to_be_bytes().to_vec()
@@ -17,7 +17,7 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer::<Vec<u8>>(ADDRESS)?;
+        let mut inbox = vertx.event_bus().consumer(&DOUBLE)?;
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
                 let Some(value) = decode(request.body()) else {
@@ -39,10 +39,10 @@ impl Verticle for Double {
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(|| Double).await?;
     let bus = vertx.event_bus();
-    let response: Vec<u8> = bus.request(ADDRESS, encode(21)).await?;
+    let response = bus.request(&DOUBLE, encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 
-    let malformed = bus.request::<_, Vec<u8>>(ADDRESS, vec![1u8, 2, 3]).await;
+    let malformed = bus.request(&DOUBLE, vec![1, 2, 3]).await;
     assert!(matches!(
         malformed,
         Err(VertxError::RecipientFailure { code: 400, .. })

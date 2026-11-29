@@ -27,16 +27,17 @@ impl Default for PipeOptions {
 /// require Send or Unpin and does not change the current Context.
 ///
 /// ```
-/// # use vertx_rs::{pipe_to, Result, Vertx};
+/// # use vertx_rs::{pipe_to, MessageAddress, Result, Vertx};
 /// # async fn example(vx: &Vertx) -> Result<()> {
+/// const NUMBERS: MessageAddress<u32> = MessageAddress::new("numbers");
 /// let source = futures::stream::iter([Ok(1u32), Ok(2)]);
-/// let destination = vx.event_bus().sink::<u32>("numbers")?;
-/// // The address must have a live u32 consumer before this future is polled.
+/// let destination = vx.event_bus().sink(&NUMBERS)?;
+/// // Register a consumer for NUMBERS before polling the transfer.
 /// pipe_to(source, destination).await?;
 /// # Ok(()) }
 /// ```
-/// Completing a transfer to an EventBus sink confirms admission only. Headers
-/// and reply capabilities are not implicitly forwarded from Envelope items.
+/// Completing a transfer to an EventBus sink confirms admission. Forward
+/// headers explicitly when mapping an Envelope into a new message.
 pub async fn pipe_to<T, S, K>(source: S, sink: K) -> Result<()>
 where
     S: Stream<Item = Result<T>>,

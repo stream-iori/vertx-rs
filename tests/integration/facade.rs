@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    DiagnosticsOptions, DispatchTarget, ExecutionInfo, ExecutorThread, Result, ShutdownOptions,
-    TaskHandle, TcpServerOptions, ThreadingModel, Verticle, Vertx, VertxError, WorkerVerticle,
+    DiagnosticsOptions, DispatchTarget, ExecutionInfo, ExecutorThread, MessageAddress, Result,
+    ShutdownOptions, TaskHandle, TcpServerOptions, ThreadingModel, Verticle, Vertx, VertxError,
+    WorkerVerticle,
 };
 
 async fn assert_local_apis_require_the_owning_event_loop(vertx: &Vertx) {
@@ -32,12 +33,13 @@ async fn assert_local_apis_require_the_owning_event_loop(vertx: &Vertx) {
 #[rstest]
 #[tokio::test]
 async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
+    const EXTERNAL: MessageAddress<u8> = MessageAddress::new("external");
     assert_local_apis_require_the_owning_event_loop(&vx).await;
     let vertx = vx.clone();
     let task = std::thread::spawn(move || {
         assert!(ExecutionInfo::current().is_none());
         assert!(vertx.current_deployment().is_none());
-        let inbox = vertx.event_bus().consumer::<u8>("external").unwrap();
+        let inbox = vertx.event_bus().consumer(&EXTERNAL).unwrap();
         let caller = std::thread::current().id();
         let task = vertx
             .run_on_context(move |vertx| {
@@ -47,7 +49,7 @@ async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
                 async move {
                     assert!(vertx.current_deployment().is_none());
                     assert_eq!(ExecutionInfo::current(), Some(execution));
-                    vertx.event_bus().send("external", 42u8).await
+                    vertx.event_bus().send(&EXTERNAL, 42).await
                 }
             })
             .unwrap();
@@ -301,6 +303,7 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
 
 #[tokio::test]
 async fn close_drains_instance_tasks_and_consumers_independently_of_deployments() {
+    const INSTANCE: MessageAddress<u32> = MessageAddress::new("instance");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -314,7 +317,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     let (ready, registered) = oneshot::channel();
     let task = vx
         .run_on_context(move |vertx| async move {
-            let consumer = vertx.event_bus().consumer::<u32>("instance")?;
+            let consumer = vertx.event_bus().consumer(&INSTANCE)?;
             let info = ExecutionInfo::current().unwrap();
             ready.send((consumer, info)).ok();
             std::future::pending::<Result<()>>().await
@@ -333,7 +336,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     );
 
     deployment.stop().await.unwrap();
-    vx.event_bus().try_send("instance", 42u32).unwrap();
+    vx.event_bus().try_send(&INSTANCE, 42).unwrap();
     assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 42);
     vx.close().await.unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
@@ -349,6 +352,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
 
 #[tokio::test]
 async fn resources_from_current_do_not_keep_the_instance_alive() {
+    const CLOSED: MessageAddress<()> = MessageAddress::new("closed");
     struct Dropped(Option<oneshot::Sender<()>>);
     impl Drop for Dropped {
         fn drop(&mut self) {
@@ -375,7 +379,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
     drop(vx);
     assert!(timer.is_cancelled());
     assert!(matches!(
-        bus.consumer::<()>("closed"),
+        bus.consumer(&CLOSED),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(pending.await, Err(VertxError::VertxClosed)));
@@ -392,6 +396,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
 
 #[tokio::test]
 async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
+    const RETAINED: MessageAddress<()> = MessageAddress::new("retained");
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -401,7 +406,7 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
     let mut consumer = vx
         .run_on_context(move |vertx| async move {
             report_on_thread_exit(report);
-            vertx.event_bus().consumer::<()>("retained")
+            vertx.event_bus().consumer(&RETAINED)
         })
         .unwrap()
         .await

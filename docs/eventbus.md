@@ -2,35 +2,28 @@
 
 [返回文档索引](index.md)
 
-`eventbus.rs` 导出消息类型。`bus.rs` 按消费者注册时的执行位置确定作用域。
-地址路由、投递、消费和队列各自在对应子模块实现。
-`EventBus` 负责注册和投递。地址参数决定路由和类型约束。固定消息地址使用 `MessageAddress<T>`，固定请求地址使用 `RequestAddress<Req, Resp>`，运行时决定地址时可传 `&str` 或 `&String`。
+`EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
 
 ```text
-address → Route { protocol, subscribers, round-robin cursor }
-                       ↓
-             每消费者 mpsc 队列，默认容量 256，可单独配置
-                       ↓
-                 Envelope<T>
-                       ↓ 可选
-             oneshot<Result<ErasedEnvelope>> → Response<R>
+send / try_send / publish → 订阅队列 → Envelope<T>
+request                  → 订阅队列 → IncomingRequest<Req, Resp>
+   ↑                                         │
+   └────────────── reply(Resp) ──────────────┘
 ```
 
 | `EventBus` 方法 | 地址参数 | 职责 |
 |---|---|---|
-| `consumer` | 字符串或 `&MessageAddress<T>` | 注册 `Consumer<T>`，接收 `Envelope<T>` |
-| `request_consumer` | `&RequestAddress<Req, Resp>` | 注册 `RequestConsumer<Req, Resp>`，接收只能回复 `Resp` 的 `IncomingRequest` |
-| `send` | 字符串或 `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
-| `try_send` | 字符串或 `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
-| `publish` | 字符串或 `&MessageAddress<T>` | 尽力广播，返回本次的 `PublishReport { enqueued, dropped }` |
-| `sink` | 字符串或 `&MessageAddress<T>` | 创建绑定地址的 `MessageSink<T>`，实现 `futures::Sink` |
-| `request` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回回复体 |
-| `request_message` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回带回复体和 headers 的 `Response<R>` |
+| `consumer` | `&MessageAddress<T>` 或 `&RequestAddress<Req, Resp>` | 注册消费者，分别返回 `Consumer<T>` 或 `RequestConsumer<Req, Resp>` |
+| `send` | `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
+| `try_send` | `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
+| `publish` | `&MessageAddress<T>` | 向所有订阅者尝试投递，返回 `PublishReport { enqueued, dropped }` |
+| `sink` | `&MessageAddress<T>` | 创建绑定地址的 `MessageSink<T>`，实现 `futures::Sink` |
+| `request` | `&RequestAddress<Req, Resp>` | 轮询选择一个消费者并等待回复体 |
+| `request_message` | `&RequestAddress<Req, Resp>` | 等待包括回复体和 headers 的 `Response<Resp>` |
 
 以上方法的 `_with` 版本显式传入配置。注册用 `ConsumerOptions` 设置容量，范围为 `1..=Semaphore::MAX_PERMITS`，默认 256。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
-`Consumer` 和 `RequestConsumer` 通过 `recv` 或 `Stream` 读取消息，订阅异常回调也设在这两个句柄上。收到消息后，用 `processing().run(...)` 隔离单条消息的异常，用 `reply`、`reply_with` 或 `fail` 响应，也可以用 `into_parts` 拆出回复句柄交给其他任务。
-请求取消或超时后，已入队的消息仍可被消费。迟到 reply 返回 `ReplyClosed`。
+`Consumer` 和 `RequestConsumer` 都可以用 `recv` 或 `Stream` 拉取，订阅异常回调也设在这两个句柄上。收到消息后，用 `processing().run(...)` 隔离单条消息的异常。
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
 ## 固定消息地址
@@ -42,8 +35,8 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
 发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
-广播取得队列许可后才克隆消息体。报告按本次选中的消费者统计，`enqueued` 表示入队，`dropped` 包括满队列与入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取每次广播的报告。
-这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
+`recv()` 取得 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
+广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
 ## 固定请求地址
 
@@ -54,14 +47,29 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
-服务端用 `bus.request_consumer(&LOOKUP)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
-`reply` 消耗请求并接受 `String`。需要延迟回复时，`into_parts` 可拆出保留同一类型约束的 `TypedReplyHandle<String>`。
+服务端用 `bus.consumer(&LOOKUP)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
+`reply`、`reply_with` 和 `fail` 消耗请求的回复能力。需要把回复交给其他任务时，`into_parts()` 可拆出请求体、headers 和 `TypedReplyHandle<String>`。
+请求取消或超时后，已入队的请求仍可被消费。迟到的回复返回 `ReplyClosed`。
 
-首个存活的订阅确定地址协议。普通消息协议记录消息体类型，固定请求协议同时记录请求和回复类型。
-在同一实例中，活跃地址收到另一种协议，或请求与回复类型和已登记的协议冲突时，注册或入队会返回 `TypeMismatch`。
-最后一个订阅注销后可以重新绑定地址。队列和请求超时使用同一套规则，等待超时后已入队的消息仍可被消费。
+应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。应用也可以用 `Vec<u8>` 声明字节协议，在消费时校验字节内容。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_codec-字节编解码)
 
-应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。已有字节数据也可以直接用 `Vec<u8>` 投递。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_codec-字节编解码)
+## 运行时地址名与类型检查
+
+地址名可以来自配置。用同一个构造方法借用 `&str`，并声明消息协议。注册后的消费者和 `MessageSink` 各自持有地址名。
+
+```rust
+use vertx_rs::{EventBus, RequestAddress, Result};
+
+async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String> {
+    let address = RequestAddress::<u64, String>::new(configured_name);
+    bus.request(&address, id).await
+}
+```
+
+| 检查时机 | 约束 |
+|---|---|
+| 编译期 | 地址约束消息体、回复体和投递方法。只有 `IncomingRequest` 及其一次性句柄提供回复方法 |
+| 运行时 | 同一实例的首个存活订阅确定该地址名的协议。独立声明的同名地址发生协议或类型冲突时，注册或投递返回 `TypeMismatch`。最后一个订阅注销后允许重绑 |
 
 ## 消费循环
 
@@ -77,7 +85,7 @@ struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.request_consumer(&DOUBLE)?;
+        let mut inbox = bus.consumer(&DOUBLE)?;
         inbox.set_exception_handler(|error| eprintln!("{error}"));
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {
@@ -118,10 +126,10 @@ impl Verticle for Service {
 - `recv` 和 `Stream` 可以在框架外使用。把消费者移进其他任务后，订阅仍按注册时的作用域注销。
 - 丢弃消费任务的 `TaskHandle` 会分离等待者。任务持有订阅时，调用 `abort()` 再等待该句柄，可以确认当前处理 Future 已析构、订阅已注销。取消在执行器取得控制权后生效。
 - EventBus 路由表拥有订阅和队列。受管消费者在作用域登记地址和注册 ID，生命周期可以按登记准确注销。
-- 受管 `Consumer` 记录所属 Context 的 ID，并弱引用作用域。保留消费者时，实例仍可关闭并回收执行器。取消后，`recv()` 或 Stream 最多返回一次终止错误，后续读取结束。
+- 受管消费者记录所属 Context 的 ID，并弱引用作用域。保留消费者时，实例仍可关闭并回收执行器。取消后，`recv()` 或 Stream 最多返回一次终止错误，后续读取结束。
 - 注册受管消费者时，在同一次准入内写入路由和作用域登记。进入 Stopping 后拒绝新订阅。
 - 停止部署会清除该部署及其子树分别拥有的订阅。关闭 EventBus 清除所有路由，包括框架外的注册。发送始终按地址查表。
-- Consumer Drop 按地址和订阅 ID 注销单条记录。每次移除都和路由更新原子进行，移除地址下最后一个订阅时同时清除轮询状态。
+- 丢弃消费者时按地址和订阅 ID 注销单条记录。每次移除都和路由更新原子进行，移除地址下最后一个订阅时同时清除轮询状态。
 - 注销先在路由锁内标记失活、移除目标并更新计数，再释放相关注册表锁，取消并释放 sender；Waker 可重入路由。
 
 ## 相关主题
