@@ -12,7 +12,7 @@ struct Lookup(Arc<AtomicBool>);
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut requests = LOOKUP.consumer(&vertx.event_bus()?)?;
+        let mut requests = vertx.event_bus()?.request_consumer(&LOOKUP)?;
         vertx.run_on_context(move |_| async move {
             while let Some(request) = requests.recv().await? {
                 request.reply(42)?;
@@ -54,10 +54,10 @@ async fn run(vx: &Vertx) -> Result<()> {
         })
         .await?;
     let bus = vx.event_bus()?;
-    assert_eq!(LOOKUP.request(&bus, ()).await?, 42);
+    assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
     app.stop().await?;
     assert!(
-        matches!(LOOKUP.request(&bus, ()).await, Err(VertxError::NoConsumer(address)) if address == LOOKUP.address())
+        matches!(bus.request(&LOOKUP, ()).await, Err(VertxError::NoConsumer(address)) if address == LOOKUP.address())
     );
     Ok(())
 }

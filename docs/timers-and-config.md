@@ -16,6 +16,8 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 `sleep` 在调用时确定期限和作用域，创建错误和取消结果都由 `.await` 返回。
 等待 Timer/tick 需要 Tokio 时间驱动；Timer 对象不会把调用方 Future 派发到其他 Context。
 
+[定时广播示例](examples.md#timers定时广播)
+
 | 配置 | 默认 |
 |---|---|
 | EventLoop 线程数 | 2 × available_parallelism()，builder 可覆盖 |

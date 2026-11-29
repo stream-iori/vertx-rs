@@ -1,5 +1,5 @@
 use super::route::{RouteKind, Router, SubscriptionOwner};
-use super::{Consumer, ConsumerOptions};
+use super::{Consumer, ConsumerOptions, MessageTarget};
 use crate::Result;
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
@@ -9,6 +9,9 @@ use std::sync::Arc;
 /// Local typed address router. Consumers registered within managed execution
 /// of this instance inherit that scope. Send awaits capacity; publish drops on
 /// full queues.
+///
+/// Use string addresses directly or share a type contract with
+/// [`super::MessageAddress`] and [`super::RequestAddress`].
 #[derive(Clone)]
 pub struct EventBus {
     router: Arc<Router>,
@@ -28,22 +31,26 @@ impl EventBus {
     pub(super) fn router(&self) -> &Arc<Router> {
         &self.router
     }
-    /// Immediately registers with capacity 256. A live address with a different
-    /// body type or a typed request protocol returns `TypeMismatch`.
-    /// Registration uses this instance's current managed scope when present. An unbound consumer supports pull receiving.
-    /// Dropping the consumer unregisters it.
-    pub fn consumer<T: Send + 'static>(&self, address: &str) -> Result<Consumer<T>> {
+    /// Immediately registers a message consumer with capacity 256. A live
+    /// address with a conflicting type or protocol returns `TypeMismatch`.
+    /// Registration uses this instance's current managed scope when present.
+    /// Dropping the consumer unregisters it. Use [`Self::request_consumer`] to
+    /// receive requests with a fixed reply type.
+    pub fn consumer<'a, T: Send + 'static>(
+        &self,
+        address: impl Into<MessageTarget<'a, T>>,
+    ) -> Result<Consumer<T>> {
         self.consumer_with(address, ConsumerOptions::default())
     }
     /// Registers with capacity in `1..=Semaphore::MAX_PERMITS`, measured in messages.
     /// Invalid capacity returns `InvalidOptions`. Registration rejects closed scopes
     /// or instances and is atomic with scope admission; see [`Self::consumer`].
-    pub fn consumer_with<T: Send + 'static>(
+    pub fn consumer_with<'a, T: Send + 'static>(
         &self,
-        address: &str,
+        address: impl Into<MessageTarget<'a, T>>,
         options: ConsumerOptions,
     ) -> Result<Consumer<T>> {
-        self.consumer_for(address, options, RouteKind::message::<T>())
+        self.consumer_for(address.into().address, options, RouteKind::message::<T>())
     }
 
     pub(super) fn consumer_for<T: Send + 'static>(

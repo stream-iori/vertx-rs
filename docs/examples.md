@@ -1,28 +1,30 @@
 # 示例与共享状态
 
-[返回文档索引](index.md)
+[返回文档索引](index.md) · [新手学习路径](getting-started.md)
 
 核心示例可独立运行，无需外部服务，均通过可失败的 `build()` 创建实例，业务阶段最多等待 5 秒，
 最后显式 `close().await`；业务和关闭同时失败时，通过 `LifecycleFailed` 保留两者。
-三个综合示例使用两个 EventLoop 和两个 Worker，共享 TCP 示例使用两个 EventLoop 和一个 Worker。
 核心示例共用 `support/mod.rs` 中的日志、超时和关闭处理。
 成功关闭后，共用代码会检查部署、任务、消费者、队列及 blocking 活跃计数归零。
 
 ## 选择示例
 
-### 入门与综合示例
+### 入门
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [ping_pong](../examples/ping_pong.rs) | 请求服务、类型化心跳和两个观察者 | `vertx.event_bus()`、`sleep`、`periodic`、request/reply/fail |
-| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个校验节点 → Worker 汇总 | `spawn_local`、`run_on_context`、DeploymentGroup、pipe_to、blocking |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 类型化服务组合与单独取消消费任务 | RequestAddress、try_join_all、join_all、select_ok、TaskHandle |
+| [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `Vertx::deploy`、`EventBus::consumer`、`EventBus::request` |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `RequestAddress`、`EventBus::request`、`reply` |
+| [task_lifecycle](../examples/task_lifecycle.rs) | 分离等待者，单独取消一个消费任务 | `Deployment::spawn`、`TaskHandle::abort`、`Deployment::stop` |
 
 ### 消息与背压
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
+| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `sleep`、`periodic`、`EventBus::publish` |
+| [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | ConsumerOptions、try_send、send、publish、diagnostics |
+| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
 | [deferred_reply](../examples/deferred_reply.rs) | 把类型化回复能力交给后台任务 | into_parts、TypedReplyHandle、spawn_local、reply_with |
 | [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | Vec<u8>、to_be_bytes、from_be_bytes、fail |
 
@@ -32,7 +34,7 @@
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第二个实例启动失败，整批回滚 | deploy_with、stop、DeploymentFailed |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
-| [external_dispatch](../examples/external_dispatch.rs) | 外部派发及在途 Worker 操作采样 | Vertx::run_on_context、Deployment::spawn、diagnostics |
+| [external_dispatch](../examples/external_dispatch.rs) | 选择派发目标及在途 Worker 操作采样 | run_on_context、DispatchTarget、Deployment::spawn、diagnostics |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | fail、MessageProcessing::run、set_exception_handler |
 
@@ -46,22 +48,10 @@
 
 ## 运行方式
 
-在仓库根目录执行：
+在仓库根目录运行示例，命令是 `cargo run --example <示例名>`。第一个 Verticle 用下面的命令运行。
 
 ```sh
 cargo run --example ping_pong
-cargo run --example pipeline
-cargo run --example verticle_to_verticle
-cargo run --example bounded_mailbox
-cargo run --example deployment_rollback
-cargo run --example external_dispatch
-cargo run --example graceful_shutdown
-cargo run --example deferred_reply
-cargo run --example eventbus_codec
-cargo run --example error_handling
-cargo run --example tcp_shared_listener
-cargo run --example nested_deployment
-cargo run --example tcp_framed_request
 ```
 
 独立的 Axum 适配 crate 提供共享端口的 HTTP/1.1 示例。
@@ -80,67 +70,53 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 `LOG_FORMAT=json` 控制 tracing 日志格式；示例的业务说明仍通过普通文本打印。
 示例包含结果断言，出现非预期结果会报错，不需要人工从日志猜测是否成功。
 
-## ping_pong：请求与心跳广播
+## ping_pong：一次请求和回复
 
 ```text
-main ── request ──→ Pinger（Rc<Cell> 状态）── reply ──→ main
-                         │
-                     periodic × 3
-                         │ publish
-                    ┌────┴────┐
-                  monitor    audit
+应用 ── request(()) ──→ Pinger ── reply("pong") ──→ 应用
 ```
 
-- 两个观察者先注册，随后启动生产者。三者共享 `MessageAddress<u32>`，两个观察者分别收集 `[1, 2, 3]`。
-- 在 start 中创建 timer 和 bus，再直接移入心跳任务。三次 tick 后显式取消 Periodic。该任务结束不会撤销 Pinger，之后仍能请求服务。
-- 正常请求返回 `pong#1` 和响应 headers；非法输入返回 `RecipientFailure`。
-- 慢请求使用从 `start` 移入消费任务的实例句柄调用 `sleep`，请求方先超时。随后发送一个排在慢请求后面的请求，确认迟到回复路径实际执行。
-- factory、start、消息循环和 stop 的线程及 Context 保持一致，循环可使用 `Rc<Cell>`。
+`Pinger::start` 用 `bus.consumer::<()>(PING)` 注册消费者，并把消费循环交给 `spawn_local`。部署完成后应用用 `bus.request` 发起一次请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
 
-广播是尽力投递。本例每订阅者默认容量为 256，仅发送三条消息；不代表满队列时也可靠投递。
-超时不会撤回已入队消息，迟到回复的 `ReplyClosed` 由服务显式处理。
+## verticle_to_verticle：两个部署之间的请求
+
+```text
+应用 ── greet ──→ Greeter ── uppercase ──→ Uppercase
+应用 ←── Hello, VERTX! ─────┘ ←── VERTX ──────────┘
+```
+
+先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
+
+## task_lifecycle：分离和取消任务
+
+用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。再向 `Counter` 请求一次，确认消费循环已工作。调用 `abort()` 并等待 `TaskCancelled` 后，`COUNT` 地址返回 `NoConsumer`，而 `group.members()[0]` 仍可通过 `spawn()` 执行任务。最后用 `group.stop()` 停止整组，检查 `stop` 读取的计数。
+
+## timers：定时广播
+
+先注册两个消费者，再从应用用 `run_on_context` 启动心跳任务。`sleep` 等待一次延迟，`periodic` 产生三次 tick，`publish` 把每次心跳发给两个订阅者。等待发布任务结束后，两边各读到 `[1, 2, 3]`。`cancel()` 后再次 `tick()` 得到 `TimerCancelled`。
+
+## request_timeout：超时和迟到回复
+
+先创建外部消费者，暂缓接收。用 `bus.request_with` 发起带 `RequestOptions` 的请求并等到 `Timeout`，再从消费者取出同一条请求。`reply` 得到 `ReplyClosed`。这条时序由调用顺序保证，适合观察超时发生后的队列和回复状态。
 
 ## pipeline：配置、多实例与背压
 
 ```text
-有限源 1..=5 ── pipe_to ──→ Hasher × 2 ── send ──→ Worker Sink
+有限源 1..=5 ── pipe_to ──→ Hasher × 2 ── send ──→ Worker Collector
                             共享 HashConfig        Stream.take(5)
                                    │
-                       ordered / unordered blocking
-                                   │
-                            固定两个 OS Worker
+                            execute_blocking
 ```
 
 - 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
-- 每个消息队列容量为 1，Sink 接收慢时，等待沿流水线传回数据源。
-- 同一个 seed 分别通过 `execute_blocking` 和 `execute_blocking_unordered` 计算校验和，并核对结果。
-- Sink 用 `take(5)` 定义结束条件。收集结果按 seed 排序，再在调用方复算校验。
-- 打印运行与关闭快照，展示流水线的活跃计数和队列状态。
+- 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
+- 每个消息队列容量为 1。Collector 接收慢时，Hasher 等待 `send`，上游 `pipe_to` 也会等待空位。
+- Hasher 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Context 用 `run_on_context` 启动消费任务。
+- Collector 用 `take(5)` 定义结束条件。收集结果按 seed 排序，再在调用方复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
-不同消费者可以并行，因此不承诺处理完成顺序；ordered 只保证同 Context 的 blocking FIFO。
-队列快照和满事件计数受实际调度影响，示例不要求每次运行都出现固定等待数量。
-
-## verticle_to_verticle：任务管理与服务组合
-
-```text
-main ──→ Caller ── select_ok ──→ Upper / Reject
-           │
-      managed tasks
-       ├─ 丢弃句柄 → 仍然执行
-       └─ abort → 析构 → TaskCancelled
-```
-
-- 用 channel 放行任务，确认丢弃 `TaskHandle` 后，任务仍由部署管理并继续运行。
-- 等待另一任务启动后调用 abort，等待 `TaskCancelled`，并通过析构通知确认用户状态已销毁。
-- 单个任务结束或取消后，Caller 继续处理请求，返回 `HELLO`、`VERTX`、`RUST`。
-- `try_join_all` 等待全部成功；`join_all` 同时保留 Upper 成功结果和 Reject 的业务失败。
-- Caller 使用 `select_ok` 等待第一个成功，显式丢弃剩余请求 Future；服务允许预期的迟到回复。
-- 用共享的 `RequestAddress` 声明三个服务的地址和响应类型，调用时由编译器推断返回类型。
-- 单独取消 Caller 的消费任务并等待结束，再次请求 Caller 得到 `NoConsumer`。此时 Caller 部署仍能接收任务，最后从外部停止部署。
-
-abort 只能在执行器重新取得执行权后生效，不能抢占同步死循环或中断已开始的 blocking 闭包。
-取消时序由 channel 握手控制，没有依赖 sleep 猜测任务是否已经执行。
+两个 Hasher 可以并行，结果到达顺序可能和输入顺序不同。`execute_blocking` 的 FIFO 以来源 Context 为单位。
+要稳定观察队列满和等待发送的过程，运行 [bounded_mailbox](#bounded_mailbox确定性观察满队列)。Future 组合器见 [Worker 与 Future 组合](worker-and-futures.md)。
 
 ## bounded_mailbox：确定性观察满队列
 
@@ -179,9 +155,11 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 ```text
 外部 OS 线程 ── Vertx::run_on_context ──→ 实例级 EventLoop 任务
              └─ Deployment::spawn ─────→ 指定部署及其 EventLoop
+部署内 ── run_on_context_with(Instance) → 实例级 EventLoop 任务
 ```
 
 外部线程持有一份 `Vertx` 来提交实例级任务，通过 `Deployment` 定向派发，再把结果句柄交给异步调用方等待。`run_on_context` 把实例句柄传入闭包，在 EventLoop 上执行，部署 ID 为 `None`。
+部署内部也能用 `run_on_context_with(DispatchTarget::Instance, ...)` 显式提交实例级任务。示例检查它拥有独立的 Context。
 定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
 示例用通道暂时留住一次 blocking 操作。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 主线程在 Tokio runtime 外 join 提交线程，并保留业务、关闭及 join 的错误。
@@ -194,7 +172,7 @@ abort 只能在执行器重新取得执行权后生效，不能抢占同步死�
 ```
 
 部署任务和实例级任务就绪后，`run_on_context` 启动的任务用 `vertx.request_close()` 发出关闭请求。
-`stop` 中的 blocking 闭包通过 channel 等待放行，外部调用 `close()` 得到 `ShutdownTimeout`。
+`stop` 中的 blocking 闭包通过 channel 等待放行，外部调用 `close()` 达到配置的 `wait_timeout` 后得到 `ShutdownTimeout`。
 等到协作任务退出且 blocking 已启动后，确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `wait_closed()` 确认全部执行器线程退出。
 
@@ -211,7 +189,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 
 消费循环拆出消息体、headers 和 `TypedReplyHandle`，校验 `correlation-id`，再把工作交给 `spawn_local` 任务。
 任务通过共享 Worker 池计算校验和，返回大写文本和校验和。
-使用 `request_message_with` 的调用方检查响应体和相同的关联 header；预期看到 `job-0` 至 `job-2` 的结果，输出顺序不固定。
+使用 `bus.request_message_with` 的调用方检查响应体和相同的关联 header。预期看到 `job-0` 至 `job-2` 的结果，输出顺序由实际调度决定。
 
 循环逐条接收，并把三个请求的工作分别交给受管任务，因此它们可以并发完成。应用显式设置响应 headers。
 

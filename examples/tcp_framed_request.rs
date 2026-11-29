@@ -18,7 +18,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Doubler;
 impl Verticle for Doubler {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut requests = DOUBLE.consumer(&vertx.event_bus()?)?;
+        let mut requests = vertx.event_bus()?.request_consumer(&DOUBLE)?;
         vertx.spawn_local(async move {
             while let Some(request) = requests.recv().await? {
                 match request.body().checked_mul(2) {
@@ -59,7 +59,7 @@ async fn run(vx: &Vertx) -> Result<()> {
             async move |connection: TcpConnection<'_>| {
                 let mut frames = framed(connection);
                 while let Some(frame) = frames.try_next().await.map_err(frame_error)? {
-                    let value = DOUBLE.request(&bus, decode(&frame)?).await?;
+                    let value = bus.request(&DOUBLE, decode(&frame)?).await?;
                     let response = value.to_be_bytes();
                     frames
                         .send(response.as_slice())

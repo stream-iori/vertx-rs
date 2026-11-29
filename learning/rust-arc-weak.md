@@ -48,9 +48,9 @@ stop_ctx.data      ──┘
 
 `ContextData`、`ExceptionSlot` 和 `RwLock` 都无需实现 `Clone`，因为 `Arc<T>` 的 `Clone` 实现无需克隆 `T`。通过其中一个 `Context` 设置异常回调，另一个也会读到同一个槽位。可以把这次 `Context::clone()` 称为浅克隆，判断依据是 `data` 字段的具体类型。
 
-`ping_pong` 的心跳任务移入定时器和 EventBus。消费任务克隆 `start` 收到的 `Vertx`，处理慢请求时调用 `vertx.sleep(...)`。此时消费任务运行在 Pinger 部署的 Context 中，定时器也归这个部署。
+`pipeline` 的 Hasher 在 `start` 里克隆框架传入的 `Vertx`，把克隆移入消费循环。循环仍在 Hasher 部署的 Context 中，调用 `execute_blocking` 时使用该 Context 作为来源。
 
-[心跳任务](../examples/ping_pong.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
+[Hasher 消费任务](../examples/pipeline.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
 
 ## Vertx 的 #[derive(Clone)]
 

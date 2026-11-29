@@ -4,6 +4,7 @@
 
 `eventbus.rs` 导出消息类型。`bus.rs` 按消费者注册时的执行位置确定作用域。
 地址路由、投递、消费和队列各自在对应子模块实现。
+`EventBus` 负责注册和投递。地址参数决定路由和类型约束。固定消息地址使用 `MessageAddress<T>`，固定请求地址使用 `RequestAddress<Req, Resp>`，运行时决定地址时可传 `&str` 或 `&String`。
 
 ```text
 address → Route { protocol, subscribers, round-robin cursor }
@@ -15,26 +16,20 @@ address → Route { protocol, subscribers, round-robin cursor }
              oneshot<Result<ErasedEnvelope>>
 ```
 
-| API | 行为 |
-|---|---|
-| consumer<T> | 同地址存活消费者类型必须一致；冲突在注册时返回 TypeMismatch |
-| consumer_with<T> | ConsumerOptions 配置消息数量上限；容量必须在 1..=Semaphore::MAX_PERMITS 内 |
-| `Consumer::recv` / `Stream` | `recv` 返回 `Result<Option<Envelope<T>>>`，`Stream` 的 `Item` 为 `Result<Envelope<T>>` |
-| send / send_with | 轮询选择一个消费者；等待该队列空位；成功表示入队 |
-| try_send | 不等待；区分 QueueFull、ChannelClosed、NoConsumer |
-| publish | 向所有消费者尝试取得许可，成功后才 Clone；满队列丢弃该次投递并记录丢弃数 |
-| sink / sink_with | 地址绑定的 MessageSink<T>，实现 futures::Sink；后者配置固定 headers |
-| request / request_with | 返回响应体；默认 30 秒；一个 deadline 覆盖入队和回复 |
-| request_message / request_message_with | 返回完整响应 Envelope，可读取响应 headers |
-| `MessageAddress<T>` | 用同一个声明约束发送、广播、消费和 Sink 的消息体类型 |
-| RequestAddress<Req, Resp> | 共享固定地址及请求和回复类型。通过地址本身请求和订阅 |
-| `Consumer::set_exception_handler` / `clear_exception_handler` | 设置或清除该订阅的异常回调，`RequestConsumer` 提供相同入口 |
-| `message.processing().run(future)` | 应用选择按消息隔离错误和 panic，恢复发送方追踪 |
-| reply / reply_with | 一次性响应，后者支持响应 headers |
-| fail(code, message) | 返回 RecipientFailure |
-| into_parts | 拆出 body、Headers 和可跨任务移动的 ReplyHandle |
+| `EventBus` 方法 | 地址参数 | 职责 |
+|---|---|---|
+| `consumer` | 字符串或 `&MessageAddress<T>` | 注册 `Consumer<T>`，接收 `Envelope<T>` |
+| `request_consumer` | `&RequestAddress<Req, Resp>` | 注册 `RequestConsumer<Req, Resp>`，接收只能回复 `Resp` 的 `IncomingRequest` |
+| `send` | 字符串或 `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
+| `try_send` | 字符串或 `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
+| `publish` | 字符串或 `&MessageAddress<T>` | 向所有消费者广播。取得许可后才 Clone，满队列跳过并计数 |
+| `sink` | 字符串或 `&MessageAddress<T>` | 创建绑定地址的 `MessageSink<T>`，实现 `futures::Sink` |
+| `request` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回回复体 |
+| `request_message` | 字符串或 `&RequestAddress<Req, Resp>` | 发起请求并返回含 headers 的完整回复 `Envelope` |
 
-`DeliveryOptions` 给发送、广播、Sink 和回复配置 headers。请求用 `RequestOptions`，其中 timeout 覆盖入队和回复等待。
+以上方法的 `_with` 版本显式传入配置。注册用 `ConsumerOptions` 设置容量，范围为 `1..=Semaphore::MAX_PERMITS`，默认 256。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
+
+`Consumer` 和 `RequestConsumer` 通过 `recv` 或 `Stream` 读取消息，订阅异常回调也设在这两个句柄上。收到消息后，用 `processing().run(...)` 隔离单条消息的异常，用 `reply`、`reply_with` 或 `fail` 响应，也可以用 `into_parts` 拆出回复句柄交给其他任务。
 请求取消或超时后，已入队的消息仍可被消费。迟到 reply 返回 `ReplyClosed`。
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
@@ -46,8 +41,8 @@ use vertx_rs::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-发布者调用 `HEARTBEAT.publish(&bus, tick)`，订阅者用 `HEARTBEAT.consumer(&bus)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
-广播要求消息体实现 `Clone`。这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#ping_pong请求与心跳广播)
+发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
+广播要求消息体实现 `Clone`。这些入口共享按字符串地址建立的路由，独立声明的类型冲突会返回 `TypeMismatch`。 [类型化心跳](examples.md#timers定时广播)
 
 ## 固定请求地址
 
@@ -57,12 +52,12 @@ use vertx_rs::RequestAddress;
 const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
-调用方用 `LOOKUP.request(&bus, id).await` 获取 `String`，需要响应 headers 时用 `LOOKUP.request_message(&bus, id)`。
-服务端用 `LOOKUP.consumer(&vertx.event_bus()?)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
+调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id)`。
+服务端用 `bus.request_consumer(&LOOKUP)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
 `reply` 消耗请求并接受 `String`。需要延迟回复时，`into_parts` 可拆出保留同一类型约束的 `TypedReplyHandle<String>`。
 
-首个存活的订阅确定地址协议。普通字符串地址记录消息体类型，固定请求地址同时记录请求和回复类型。
-在同一实例中，把同一个字符串用于两种入口，或者独立声明了不同请求或回复类型，都会在注册或入队前得到 `TypeMismatch`。
+首个存活的订阅确定地址协议。普通消息协议记录消息体类型，固定请求协议同时记录请求和回复类型。
+在同一实例中，活跃地址收到另一种协议，或请求与回复类型和已登记的协议冲突时，注册或入队会返回 `TypeMismatch`。
 最后一个订阅注销后可以重新绑定地址。队列和请求超时使用同一套规则，等待超时后已入队的消息仍可被消费。
 
 应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。已有字节数据也可以直接用 `Vec<u8>` 投递。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_codec-字节编解码)
@@ -80,7 +75,8 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = DOUBLE.consumer(&vertx.event_bus()?)?;
+        let bus = vertx.event_bus()?;
+        let mut inbox = bus.request_consumer(&DOUBLE)?;
         inbox.set_exception_handler(|error| eprintln!("{error}"));
         vertx.spawn_local(async move {
             while let Some(request) = inbox.recv().await? {

@@ -1,7 +1,7 @@
 use super::envelope::{ErasedEnvelope, MessageTrace};
 use super::queue::Reservation;
 use super::route::{RouteKind, Router};
-use super::{DeliveryOptions, EventBus, Headers};
+use super::{DeliveryOptions, EventBus, Headers, MessageTarget};
 use crate::{Result, VertxError};
 use futures::Sink;
 use std::marker::PhantomData;
@@ -13,20 +13,23 @@ impl EventBus {
     /// Creates a send-only Sink adapter; creation does not require a live consumer.
     /// Readiness reserves a selected consumer slot. Flush confirms admission only;
     /// close/Drop releases reservations without closing the shared address.
-    pub fn sink<T: Send + 'static>(&self, address: &str) -> Result<MessageSink<T>> {
+    pub fn sink<'a, T: Send + 'static>(
+        &self,
+        address: impl Into<MessageTarget<'a, T>>,
+    ) -> Result<MessageSink<T>> {
         self.sink_with(address, DeliveryOptions::default())
     }
 
     /// Creates a send-only adapter with fixed headers for every message.
-    pub fn sink_with<T: Send + 'static>(
+    pub fn sink_with<'a, T: Send + 'static>(
         &self,
-        address: &str,
+        address: impl Into<MessageTarget<'a, T>>,
         options: DeliveryOptions,
     ) -> Result<MessageSink<T>> {
         self.ensure_open()?;
         Ok(MessageSink {
             router: self.router().clone(),
-            address: address.into(),
+            address: address.into().address.to_owned(),
             headers: options.into_headers(),
             pending: None,
             closed: false,

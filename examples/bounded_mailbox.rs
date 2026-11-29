@@ -2,25 +2,27 @@
 //! cargo run --example bounded_mailbox
 //! 手动 poll 和接收控制时序；无需靠 sleep 观察背压。
 mod support;
-use vertx_rs::{ConsumerOptions, Result, Vertx, VertxError};
+use vertx_rs::{ConsumerOptions, MessageAddress, Result, Vertx, VertxError};
+
+const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
 async fn run(vx: &Vertx) -> Result<()> {
     let bus = vx.event_bus()?;
-    let mut inbox = bus.consumer_with::<u32>("mailbox", ConsumerOptions::new().with_capacity(1))?;
-    bus.try_send("mailbox", 1u32)?;
+    let mut inbox = bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?;
+    bus.try_send(&MAILBOX, 1)?;
     assert!(matches!(
-        bus.try_send("mailbox", 2u32),
+        bus.try_send(&MAILBOX, 2),
         Err(VertxError::QueueFull(_))
     ));
     println!("try_send: QueueFull");
 
-    let mut send = Box::pin(bus.send("mailbox", 3u32));
+    let mut send = Box::pin(bus.send(&MAILBOX, 3));
     assert!(futures::poll!(send.as_mut()).is_pending());
     assert_eq!(vx.diagnostics().waiting_senders, 1);
     println!("send: Pending; waiting_senders=1");
 
     let dropped = vx.diagnostics().broadcast_dropped;
-    bus.publish("mailbox", 99u32)?;
+    bus.publish(&MAILBOX, 99)?;
     assert_eq!(vx.diagnostics().broadcast_dropped, dropped + 1);
     println!("publish: dropped one full-queue delivery");
 

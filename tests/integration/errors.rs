@@ -313,7 +313,7 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
                     .send(("deployment", error.clone()))
                     .unwrap();
             })?;
-            let mut inbox = ADDRESS.consumer(&vertx.event_bus()?)?;
+            let mut inbox = vertx.event_bus()?.request_consumer(&ADDRESS)?;
             inbox.set_exception_handler(move |error| {
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
@@ -349,7 +349,7 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
     let bus = vx.event_bus().unwrap();
     for (command, expected) in [(1, "subscription"), (2, "deployment"), (3, "instance")] {
         assert!(matches!(
-            ADDRESS.request(&bus, command).await,
+            bus.request(&ADDRESS, command).await,
             Err(VertxError::ReplyClosed)
         ));
         assert!(
@@ -358,10 +358,10 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
         );
     }
     assert!(matches!(
-        ADDRESS.request(&bus, 4).await,
+        bus.request(&ADDRESS, 4).await,
         Err(VertxError::RecipientFailure { code: 400, .. })
     ));
-    assert_eq!(ADDRESS.request(&bus, 21).await.unwrap(), 42);
+    assert_eq!(bus.request(&ADDRESS, 21).await.unwrap(), 42);
     assert!(matches!(
         received.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)

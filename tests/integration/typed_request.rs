@@ -21,22 +21,22 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
     const WRONG_REPLY: RequestAddress<u32, bool> = RequestAddress::new("lookup");
     let bus = vx.event_bus().unwrap();
     let address = LOOKUP.address();
-    let subscription = LOOKUP.consumer(&bus).unwrap();
+    let subscription = bus.request_consumer(&LOOKUP).unwrap();
     assert_eq!(subscription.address(), address);
     assert!(matches!(
-        WRONG_BODY.consumer(&bus),
+        bus.request_consumer(&WRONG_BODY),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        WRONG_REPLY.consumer(&bus),
+        bus.request_consumer(&WRONG_REPLY),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        WRONG_BODY.request(&bus, 1).await,
+        bus.request(&WRONG_BODY, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        WRONG_REPLY.request(&bus, 1).await,
+        bus.request(&WRONG_REPLY, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
@@ -68,20 +68,20 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
 
     drop(subscription);
     assert!(matches!(
-        LOOKUP.request(&bus, 1).await,
+        bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
     let replacement = bus.consumer::<u32>(address).unwrap();
     assert!(matches!(
-        LOOKUP.consumer(&bus),
+        bus.request_consumer(&LOOKUP),
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        LOOKUP.request(&bus, 1).await,
+        bus.request(&LOOKUP, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     drop(replacement);
-    let _replacement = WRONG_REPLY.consumer(&bus).unwrap();
+    let _replacement = bus.request_consumer(&WRONG_REPLY).unwrap();
     vx.close().await.unwrap();
 }
 
@@ -90,17 +90,17 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
 async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus().unwrap();
-    let mut first = FIND.consumer(&bus).unwrap();
-    let mut second = FIND.consumer(&bus).unwrap();
+    let mut first = bus.request_consumer(&FIND).unwrap();
+    let mut second = bus.request_consumer(&FIND).unwrap();
 
     let caller = async {
-        let response = FIND
-            .request_message_with(&bus, 42, RequestOptions::new().header("query", "order"))
+        let response = bus
+            .request_message_with(&FIND, 42, RequestOptions::new().header("query", "order"))
             .await
             .unwrap();
         assert_eq!(response.body(), "found");
         assert_eq!(response.headers().get("matched"), Some("yes"));
-        let failure = FIND.request(&bus, 43).await;
+        let failure = bus.request(&FIND, 43).await;
         assert!(matches!(
             failure,
             Err(VertxError::RecipientFailure { code: 404, .. })
@@ -131,15 +131,15 @@ async fn typed_subscribers_share_an_address_and_can_reply_or_fail(vx: Vertx) {
 async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     const FULL: RequestAddress<u32, ()> = RequestAddress::new("full");
     let bus = vx.event_bus().unwrap();
-    let mut consumer = FULL
-        .consumer_with(&bus, ConsumerOptions::new().with_capacity(1))
+    let mut consumer = bus
+        .request_consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))
         .unwrap();
     let reply_timeout = Duration::from_secs(1);
     let admission_timeout = Duration::from_millis(5);
     let mut first =
-        pin!(FULL.request_with(&bus, 1, RequestOptions::new().with_timeout(reply_timeout)));
-    let mut second = pin!(FULL.request_with(
-        &bus,
+        pin!(bus.request_with(&FULL, 1, RequestOptions::new().with_timeout(reply_timeout)));
+    let mut second = pin!(bus.request_with(
+        &FULL,
         2,
         RequestOptions::new().with_timeout(admission_timeout)
     ));
@@ -189,8 +189,8 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |vertx: Vertx| {
         let bus = vertx.event_bus().unwrap();
-        let mut keep = KEEP.consumer(&bus)?;
-        let mut cancel = CANCEL.consumer(&bus)?;
+        let mut keep = bus.request_consumer(&KEEP)?;
+        let mut cancel = bus.request_consumer(&CANCEL)?;
         let keep = async move {
             while let Some(request) = keep.recv().await? {
                 echo(request).await?;
@@ -228,10 +228,10 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     }
     let (handle, ctx) = ready_rx.await.unwrap();
     let bus = vx.event_bus().unwrap();
-    assert_eq!(KEEP.request(&bus, 1).await.unwrap(), 1);
+    assert_eq!(bus.request(&KEEP, 1).await.unwrap(), 1);
 
     let b = bus.clone();
-    let client = tokio::spawn(async move { CANCEL.request(&b, ()).await });
+    let client = tokio::spawn(async move { b.request(&CANCEL, ()).await });
     tokio::time::timeout(Duration::from_secs(2), entered)
         .await
         .unwrap()
@@ -245,10 +245,10 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
         Err(VertxError::ReplyClosed)
     ));
     assert!(matches!(
-        CANCEL.request(&bus, ()).await,
+        bus.request(&CANCEL, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
-    assert_eq!(KEEP.request(&bus, 2).await.unwrap(), 2);
+    assert_eq!(bus.request(&KEEP, 2).await.unwrap(), 2);
     vx.close().await.unwrap();
 }

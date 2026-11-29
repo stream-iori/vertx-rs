@@ -38,6 +38,18 @@ name = "verticle_to_verticle"
 path = "examples/verticle_to_verticle.rs"
 
 [[example]]
+name = "task_lifecycle"
+path = "examples/task_lifecycle.rs"
+
+[[example]]
+name = "timers"
+path = "examples/timers.rs"
+
+[[example]]
+name = "request_timeout"
+path = "examples/request_timeout.rs"
+
+[[example]]
 name = "bounded_mailbox"
 path = "examples/bounded_mailbox.rs"
 

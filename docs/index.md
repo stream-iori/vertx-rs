@@ -13,6 +13,7 @@ Deployment::spawn     → 指定部署的执行环境
 
 | 文档 | 阅读用途 |
 |---|---|
+| [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
 | [生命周期与关闭](lifecycle.md) | 父子部署、部署组、受管任务、排空与关闭 |
 | [EventBus](eventbus.md) | 消费循环、类型化地址、消费者归属及路由竞态 |
@@ -26,7 +27,7 @@ Deployment::spawn     → 指定部署的执行环境
 
 ## 建议阅读顺序
 
-- **初次了解**：[范围与对照](scope.md) → [执行模型](execution-model.md) → [生命周期](lifecycle.md) → [消息通信](eventbus.md) → [示例与共享状态](examples.md)。
+- **初次了解**：[新手学习路径](getting-started.md) → [示例与共享状态](examples.md) → 按需读主题文档。
 - **开发维护**：按下表进入对应主题，再核对[验收与测试要求](testing.md)。
 
 | 修改内容 | 优先阅读 |

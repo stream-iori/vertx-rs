@@ -17,7 +17,7 @@ fn transform(body: &str) -> String {
 struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = TRANSFORM.consumer(&vertx.event_bus()?)?;
+        let mut inbox = vertx.event_bus()?.request_consumer(&TRANSFORM)?;
         let instance = vertx.clone();
         vertx.spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
@@ -53,9 +53,9 @@ async fn run(vx: &Vertx) -> Result<()> {
             let bus = &bus;
             async move {
                 let correlation = format!("job-{id}");
-                let response = TRANSFORM
+                let response = bus
                     .request_message_with(
-                        bus,
+                        &TRANSFORM,
                         word.to_owned(),
                         RequestOptions::new().header("correlation-id", correlation.clone()),
                     )

@@ -1,28 +1,25 @@
-//! Source → 两个 Hasher EventLoop → Worker Sink；所有同步计算共用两个 OS Worker。
-//!
-//! 运行：RUST_LOG=vertx_rs=debug cargo run --example pipeline
-//! LOG_FORMAT=json 输出结构化日志；预期：五个校验和，close 后 active_tasks=0。
-//! Source 使用 pipe_to，Sink 使用 Stream::take 定义有限传输；小容量队列向上游传递背压。
-//! 有序 blocking 按来源任务的 Context 排队，输出由各实例的完成顺序决定。
-//! 每个 Hasher 的循环等上一条处理完成，再取下一条。两个 Hasher 可以并行处理。
-//! deploy_with 用同一份强类型配置部署两个 Hasher；结果按 seed 排序后展示。
+//! Source → 两个 Hasher → Worker Collector。容量为 1 的队列把背压传回上游。
+//! cargo run --example pipeline
 mod support;
+
 use futures::{StreamExt, TryStreamExt};
 use std::num::NonZeroUsize;
-use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeploymentOptions, DiagnosticsOptions, Result, Verticle, Vertx, VertxError,
+    ConsumerOptions, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, VertxError,
     WorkerVerticle, pipe_to,
 };
+
+const HASH: MessageAddress<u64> = MessageAddress::new("hash");
+const RESULTS: MessageAddress<(u64, u64)> = MessageAddress::new("results");
+const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
+
 struct Source;
 impl Verticle for Source {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus()?;
-        // Finite source: EOF flushes and closes only this address-bound adapter.
-        let source = futures::stream::iter((1..=5u64).map(Ok));
-        let handle = vertx.spawn_local(pipe_to(source, bus.sink("hash")?))?;
-        println!("source task={}", handle.id()); // 丢弃句柄只分离等待者，部署继续管理任务。
+        let source = futures::stream::iter(SEEDS.into_iter().map(Ok));
+        vertx.spawn_local(pipe_to(source, bus.sink(&HASH)?))?;
         Ok(())
     }
 }
@@ -42,39 +39,35 @@ impl Verticle for Hasher {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let salt = self.salt;
         let bus = vertx.event_bus()?;
-        let mut inbox =
-            bus.consumer_with::<u64>("hash", ConsumerOptions::new().with_capacity(1))?;
-        let instance = vertx.clone();
+        let mut inbox = bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?;
+        let task_vertx = vertx.clone();
         vertx.spawn_local(async move {
             while let Some(env) = inbox.recv().await? {
                 let seed = env.into_body();
-                // 两个 blocking Future 共用固定 Worker 池并同时等待结果。
-                let (ordered, unordered) = futures::try_join!(
-                    instance.execute_blocking(move || Ok(checksum(seed ^ salt))),
-                    instance.execute_blocking_unordered(move || Ok(checksum(seed ^ salt))),
-                )?;
-                assert_eq!(ordered, unordered);
-                bus.send("sink", (seed, ordered)).await?;
+                // 同步计算交给 Worker。结果队列满时等待，暂停读取下一个 seed。
+                let hash = task_vertx
+                    .execute_blocking(move || Ok(checksum(seed ^ salt)))
+                    .await?;
+                bus.send(&RESULTS, (seed, hash)).await?;
             }
             Ok(())
         })?;
         Ok(())
     }
 }
-struct Sink {
+struct Collector {
     done: Option<oneshot::Sender<Vec<(u64, u64)>>>,
 }
-impl WorkerVerticle for Sink {
+impl WorkerVerticle for Collector {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let done = self.done.take().expect("start is called once");
         let consumer = vertx
             .event_bus()?
-            .consumer_with::<(u64, u64)>("sink", ConsumerOptions::new().with_capacity(1))?;
+            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?;
         vertx.run_on_context(move |_| async move {
-            // EventBus has no natural EOF: take(5) defines this operation's end.
-            // Only one-way bodies are collected; headers/reply are not forwarded.
+            // EventBus 订阅持续接收，用已知的输入数量定义这次传输的终点。
             let results = consumer
-                .take(5)
+                .take(SEEDS.len())
                 .map_ok(|env| env.into_body())
                 .try_collect::<Vec<_>>()
                 .await?;
@@ -84,12 +77,15 @@ impl WorkerVerticle for Sink {
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
-    let (tx, rx) = oneshot::channel();
-    vx.deploy_worker(|| Sink { done: Some(tx) }).await?;
+async fn run(vertx: &Vertx) -> Result<()> {
+    // 从下游向上游启动，确保发送时接收方已经登记。
+    let (done, collected) = oneshot::channel();
+    vertx
+        .deploy_worker(|| Collector { done: Some(done) })
+        .await?;
     let config = HashConfig { salt: 0x5a5a };
     let salt = config.salt;
-    let hashers = vx
+    let hashers = vertx
         .deploy_with(
             |config| Hasher { salt: config.salt },
             DeploymentOptions::new()
@@ -102,82 +98,25 @@ async fn run(vx: &Vertx) -> Result<()> {
         "deployed {} hashers with shared salt={salt:#x}",
         hashers.members().len()
     );
-    vx.deploy(|| Source).await?;
-    print_snapshot("running", vx);
-    let mut results = tokio::time::timeout(Duration::from_secs(2), rx)
+    vertx.deploy(|| Source).await?;
+    let mut results = collected
         .await
-        .map_err(|_| VertxError::Timeout(Duration::from_secs(2)))?
-        .map_err(|_| VertxError::ReplyClosed)?;
-    results.sort();
-    for &(seed, hash) in &results {
-        assert_eq!(checksum(seed ^ salt), hash);
-    }
-    println!("sink got: {results:?}");
+        .map_err(|_| VertxError::Other("collector ended before receiving all results".into()))?;
+    results.sort_unstable();
+    assert_eq!(results, SEEDS.map(|seed| (seed, checksum(seed ^ salt))));
+    println!("collected: {results:?}");
     hashers.stop().await?;
     Ok(())
 }
-fn print_snapshot(label: &str, vx: &Vertx) {
-    let snapshot = vx.diagnostics();
-    println!(
-        "{label}: deployments={}, tasks={}, ready={}, blocking(wait/run)={}/{}, close={}",
-        snapshot.active_deployments,
-        snapshot.active_tasks,
-        snapshot.ready_tasks,
-        snapshot.blocking_waiting,
-        snapshot.blocking_running,
-        snapshot.close_stage
-    );
-    println!(
-        "  queues: queued={}, reserved={}, waiting={}, full_events={}",
-        snapshot.queued_messages,
-        snapshot.reserved_slots,
-        snapshot.waiting_senders,
-        snapshot.queue_full_events
-    );
-    for queue in snapshot.queues {
-        println!(
-            "  {} / consumer#{}: {}/{}, reserved={}, waiting={}",
-            queue.address,
-            queue.consumer_id,
-            queue.queued,
-            queue.capacity,
-            queue.reserved,
-            queue.waiting_senders
-        );
-    }
-    for task in snapshot.tasks {
-        println!(
-            "  {} {} {:?}, elapsed={:?}",
-            task.task_id, task.context_id, task.stage, task.elapsed
-        );
-    }
-    for thread in snapshot.threads {
-        println!(
-            "  {:?}: {} {}, running={:?}",
-            thread.thread_id,
-            thread.task_id,
-            thread.operation,
-            thread.started_at.elapsed()
-        );
-    }
-}
-
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
-        .diagnostics(DiagnosticsOptions {
-            task_details: true,
-            queue_details: true,
-            max_queue_details: 32,
-            max_task_details: 32,
-            ..Default::default()
-        })
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    let result = support::finish(&vx, outcome).await;
-    print_snapshot("closed", &vx);
-    result
+    let outcome = support::bounded(run(&vertx)).await;
+    support::finish(&vertx, outcome).await?;
+    println!("close={}", vertx.diagnostics().close_stage);
+    Ok(())
 }

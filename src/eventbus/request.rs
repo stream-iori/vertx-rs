@@ -1,7 +1,6 @@
-use super::route::RouteKind;
 use super::{
     Consumer, ConsumerOptions, DeliveryOptions, Envelope, EventBus, Headers, MessageProcessing,
-    ReplyHandle, RequestOptions,
+    ReplyHandle, RequestTarget,
 };
 use crate::{Result, VertxError};
 use futures::{Stream, StreamExt, stream::FusedStream};
@@ -10,11 +9,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 // The route is registered against the exact TypeIds of both parameters.
-type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
+pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// A fixed address shared by requesters and consumers, with one request
-/// and reply type. Use these methods to access the address while its typed
-/// protocol is registered. Independent declarations are checked at runtime.
+/// and reply type. Pass it to [`EventBus::request`] and
+/// [`EventBus::request_consumer`]. Independent declarations are checked at runtime.
 ///
 /// ```
 /// use vertx_rs::{RequestAddress, Result, Vertx};
@@ -25,8 +24,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
 /// let bus = vertx.event_bus()?;
-/// let mut consumer = LENGTH.consumer(&bus)?;
-/// let (length, handled) = tokio::join!(LENGTH.request(&bus, String::from("rust")), async {
+/// let mut consumer = bus.request_consumer(&LENGTH)?;
+/// let (length, handled) = tokio::join!(bus.request(&LENGTH, String::from("rust")), async {
 ///     let request = consumer.recv().await?.unwrap();
 ///     let length = request.body().len();
 ///     request.reply(length)
@@ -43,7 +42,27 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
 /// async fn wrong_request(bus: &EventBus) {
-///     let _ = LENGTH.request(bus, 42u32).await;
+///     let _ = bus.request(&LENGTH, 42u32).await;
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use vertx_rs::{EventBus, RequestAddress, Result};
+///
+/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
+/// async fn wrong_expected_reply(bus: &EventBus) -> Result<()> {
+///     let _: String = bus.request(&LENGTH, String::from("rust")).await?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use vertx_rs::{EventBus, RequestAddress, Result};
+///
+/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
+/// async fn wrong_reply(bus: &EventBus) -> Result<()> {
+///     let mut consumer = bus.request_consumer(&LENGTH)?;
+///     consumer.recv().await?.unwrap().reply("four")
 /// }
 /// ```
 pub struct RequestAddress<Req, Resp> {
@@ -64,66 +83,30 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestAddress<Req, Resp> {
     pub fn address(&self) -> &'static str {
         self.address
     }
+}
 
+impl EventBus {
     /// Registers a request consumer with the default capacity.
-    pub fn consumer(&self, bus: &EventBus) -> Result<RequestConsumer<Req, Resp>> {
-        self.consumer_with(bus, ConsumerOptions::default())
+    pub fn request_consumer<Req: Send + 'static, Resp: Send + 'static>(
+        &self,
+        address: &RequestAddress<Req, Resp>,
+    ) -> Result<RequestConsumer<Req, Resp>> {
+        self.request_consumer_with(address, ConsumerOptions::default())
     }
 
     /// Registers a request consumer with the given capacity and the bus's
     /// usual Context ownership. Conflicting live protocols return `TypeMismatch`.
-    pub fn consumer_with(
+    pub fn request_consumer_with<Req: Send + 'static, Resp: Send + 'static>(
         &self,
-        bus: &EventBus,
+        address: &RequestAddress<Req, Resp>,
         options: ConsumerOptions,
     ) -> Result<RequestConsumer<Req, Resp>> {
-        let consumer =
-            bus.consumer_for(self.address, options, RouteKind::request::<Req, Resp>())?;
+        let target = RequestTarget::from(address);
+        let consumer = self.consumer_for(target.address, options, target.kind)?;
         Ok(RequestConsumer {
             consumer,
             types: PhantomData,
         })
-    }
-
-    /// Waits for the reply body. The default timeout covers admission and reply.
-    pub async fn request(&self, bus: &EventBus, body: Req) -> Result<Resp> {
-        self.request_with(bus, body, RequestOptions::default())
-            .await
-    }
-
-    /// Waits for the reply body with custom headers and a total request timeout.
-    pub async fn request_with(
-        &self,
-        bus: &EventBus,
-        body: Req,
-        options: RequestOptions,
-    ) -> Result<Resp> {
-        Ok(self
-            .request_message_with(bus, body, options)
-            .await?
-            .into_body())
-    }
-
-    /// Waits for the full reply, including headers, with the default timeout.
-    pub async fn request_message(&self, bus: &EventBus, body: Req) -> Result<Envelope<Resp>> {
-        self.request_message_with(bus, body, RequestOptions::default())
-            .await
-    }
-
-    /// Waits for the full reply with custom headers and a total request timeout.
-    pub async fn request_message_with(
-        &self,
-        bus: &EventBus,
-        body: Req,
-        options: RequestOptions,
-    ) -> Result<Envelope<Resp>> {
-        bus.request_for(
-            self.address,
-            RouteKind::request::<Req, Resp>(),
-            body,
-            options,
-        )
-        .await
     }
 }
 
