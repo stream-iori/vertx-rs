@@ -1,4 +1,4 @@
-use super::support::{capture, local, report_on_thread_exit, vx, worker};
+use super::support::{capture, local, report_on_thread_exit, vx};
 use rstest::rstest;
 use std::future::{Ready, pending};
 use std::net::Ipv4Addr;
@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    DiagnosticsOptions, DispatchTarget, ExecutionInfo, ExecutorThread, MessageAddress, Result,
-    ShutdownOptions, TaskHandle, TcpServerOptions, ThreadingModel, Verticle, Vertx, VertxError,
-    WorkerVerticle,
+    DiagnosticsOptions, ExecutionInfo, ExecutorThread, MessageAddress, Result, ShutdownOptions,
+    TcpServerOptions, ThreadingModel, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 async fn assert_local_apis_require_the_owning_event_loop(vertx: &Vertx) {
@@ -70,11 +69,11 @@ async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
 async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
     #[case] model: ThreadingModel,
 ) {
-    async fn verify(vertx: Vertx) -> Result<()> {
+    async fn verify(vertx: &Vertx) -> Result<()> {
         let execution = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         if execution.threading_model == ThreadingModel::Worker {
-            assert_local_apis_require_the_owning_event_loop(&vertx).await;
+            assert_local_apis_require_the_owning_event_loop(vertx).await;
         }
 
         let called = Arc::new(AtomicBool::new(false));
@@ -129,14 +128,45 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
         Ok(())
     }
 
+    fn check_stopping(vertx: &Vertx) -> Result<()> {
+        let id = vertx.current_deployment().unwrap().id();
+        assert!(matches!(
+            vertx.run_on_context(|_| async { Ok(()) }),
+            Err(VertxError::DeploymentTerminated(deployment)) if deployment == id
+        ));
+        Ok(())
+    }
+
+    struct DispatchProbe;
+
+    impl Verticle for DispatchProbe {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+            verify(vertx).await
+        }
+
+        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+            check_stopping(vertx)
+        }
+    }
+
+    impl WorkerVerticle for DispatchProbe {
+        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+            verify(vertx).await
+        }
+
+        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+            check_stopping(vertx)
+        }
+    }
+
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
     match model {
-        ThreadingModel::EventLoop => vx.deploy(|| local(verify)).await,
-        ThreadingModel::Worker => vx.deploy_worker(|| worker(verify)).await,
+        ThreadingModel::EventLoop => vx.deploy(|| DispatchProbe).await,
+        ThreadingModel::Worker => vx.deploy_worker(|| DispatchProbe).await,
     }
     .unwrap()
     .stop()
@@ -144,85 +174,6 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
     .unwrap();
     assert!(ExecutionInfo::current().is_none());
     vx.close().await.unwrap();
-}
-
-#[rstest]
-#[case::event_loop(ThreadingModel::EventLoop)]
-#[case::worker(ThreadingModel::Worker)]
-#[tokio::test]
-async fn instance_dispatch_outlives_its_origin_but_rejects_stopping_callers(
-    vx: Vertx,
-    #[case] model: ThreadingModel,
-) {
-    struct Service(Option<oneshot::Sender<TaskHandle<()>>>);
-
-    impl Service {
-        async fn submit(&mut self, vertx: &Vertx) -> Result<()> {
-            let source = ExecutionInfo::current().unwrap();
-            let (entered, ready) = oneshot::channel();
-            let task =
-                vertx.run_on_context_with(DispatchTarget::Instance, move |vertx| async move {
-                    let target = ExecutionInfo::current().unwrap();
-                    assert!(matches!(target.thread, ExecutorThread::EventLoop(_)));
-                    assert_ne!(target.context_id, source.context_id);
-                    assert!(target.deployment_id.is_none());
-                    assert!(vertx.current_deployment().is_none());
-                    entered.send(()).unwrap();
-                    vertx.stopping().await;
-                    Ok(())
-                })?;
-            ready.await.unwrap();
-            assert!(self.0.take().unwrap().send(task).is_ok());
-            Ok(())
-        }
-
-        fn check_stopping(vertx: &Vertx) {
-            let id = vertx.current_deployment().unwrap().id();
-            assert!(matches!(
-                vertx.run_on_context_with(DispatchTarget::Instance, |_| async { Ok(()) }),
-                Err(VertxError::DeploymentTerminated(deployment)) if deployment == id
-            ));
-        }
-    }
-
-    impl Verticle for Service {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            self.submit(vertx).await
-        }
-
-        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
-            Self::check_stopping(vertx);
-            Ok(())
-        }
-    }
-
-    impl WorkerVerticle for Service {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            self.submit(vertx).await
-        }
-
-        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
-            Self::check_stopping(vertx);
-            Ok(())
-        }
-    }
-
-    let (submitted, task) = oneshot::channel();
-    let factory = move || Service(Some(submitted));
-    let group = match model {
-        ThreadingModel::EventLoop => vx.deploy(factory).await,
-        ThreadingModel::Worker => vx.deploy_worker(factory).await,
-    }
-    .unwrap();
-    let mut task = task.await.unwrap();
-    group.stop().await.unwrap();
-    assert!(futures::poll!(&mut task).is_pending());
-    vx.close().await.unwrap();
-    task.await.unwrap();
-    assert!(matches!(
-        vx.run_on_context_with(DispatchTarget::Instance, |_| async { Ok(()) }),
-        Err(VertxError::VertxClosed)
-    ));
 }
 
 #[rstest]
@@ -315,7 +266,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         .unwrap();
     let (deployment, _) = capture(&vx).await;
     let (ready, registered) = oneshot::channel();
-    let task = vx
+    let mut task = vx
         .run_on_context(move |vertx| async move {
             let consumer = vertx.event_bus().consumer(&INSTANCE)?;
             let info = ExecutionInfo::current().unwrap();
@@ -336,9 +287,14 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     );
 
     deployment.stop().await.unwrap();
+    assert!(futures::poll!(&mut task).is_pending());
     vx.event_bus().try_send(&INSTANCE, 42).unwrap();
     assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 42);
     vx.close().await.unwrap();
+    assert!(matches!(
+        vx.run_on_context(|_| async { Ok(()) }),
+        Err(VertxError::VertxClosed)
+    ));
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert!(matches!(
         consumer.recv().await,

@@ -43,4 +43,4 @@ pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
 pub use threading_model::ThreadingModel;
 pub use timer::{Periodic, Timer};
 pub use verticle::{Verticle, WorkerVerticle};
-pub use vertx::{DispatchTarget, ShutdownOptions, Vertx, VertxBuilder};
+pub use vertx::{ShutdownOptions, Vertx, VertxBuilder};

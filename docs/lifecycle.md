@@ -61,10 +61,9 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 | 入口 | 约束 |
 |---|---|
-| `Vertx::run_on_context` | Send 闭包、Future 和结果。在本实例的执行中继承当前目标，框架外派发到实例的 EventLoop。闭包接收 `Vertx` |
-| `Vertx::run_on_context_with(DispatchTarget::Instance, ...)` | 显式派发到实例级 EventLoop。提交成功的任务由实例管理。停止中的部署无法继续提交 |
+| `Vertx::run_on_context` | Send 闭包、Future 和结果。继承本实例当前的 Context 和作用域，框架外调用则创建实例级 EventLoop Context。闭包接收 `Vertx` |
 | `Vertx::spawn_local` | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc` |
-| `Deployment::spawn` | 从任意线程定向提交 Send Future，到指定部署的 EventLoop 或 Worker |
+| `Deployment::spawn` | 从任意线程向指定部署提交 Send Future，任务随目标部署停止 |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行 |
 | `Vertx::stopping()` | 返回可移入任务的等待信号。调用时选定当前部署或实例作用域 |
 

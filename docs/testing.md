@@ -16,7 +16,7 @@
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
 - 校验 `run_on_context` 从外部线程、裸 Tokio、同实例 EventLoop/Worker 和跨实例调用时的执行器、归属及回调时机。本地任务和 TCP 入口在错误的执行环境返回 `ContextMismatch`。
-- 显式派发到实例级 EventLoop 的任务可跨越来源部署的停止，来源部署开始停止后拒绝新派发。
+- 应用从框架外提交的实例级任务在部署停止后仍可运行。部署停止期的派发返回 `DeploymentTerminated`，实例关闭后的派发返回 `VertxClosed`。
 - 验证 `run_on_context` 回调构造时的 panic、首次 poll 前的取消，以及 Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
 - 在单个 EventLoop 上停止一个部署，验证当前作用域的定时器取消且其他部署的定时器继续有效。将睡眠 Future 移出部署后，核对原期限和取消结果。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。

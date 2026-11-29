@@ -5,7 +5,6 @@ mod services;
 mod shutdown;
 
 pub use builder::{ShutdownOptions, VertxBuilder};
-pub use services::DispatchTarget;
 
 use crate::context::{Context, ExceptionSlot};
 use crate::deployment::DeploymentScope;

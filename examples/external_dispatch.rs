@@ -4,9 +4,7 @@ mod support;
 use std::sync::mpsc;
 use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::oneshot;
-use vertx_rs::{
-    DispatchTarget, ExecutionInfo, Result, ThreadOperation, Verticle, Vertx, VertxError,
-};
+use vertx_rs::{ExecutionInfo, Result, ThreadOperation, Verticle, Vertx, VertxError};
 
 struct Service {
     ready: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
@@ -45,16 +43,8 @@ async fn sample_blocking_work(vx: &Vertx) -> Result<()> {
     task.await
 }
 impl Verticle for Service {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
         let execution = ExecutionInfo::current().expect("managed start");
-        let instance_context = vertx
-            .run_on_context_with(DispatchTarget::Instance, |vertx| async move {
-                assert!(vertx.current_deployment().is_none());
-                Ok(ExecutionInfo::current().expect("managed task").context_id)
-            })?
-            .await?;
-        assert_ne!(instance_context, execution.context_id);
-        println!("explicit instance context {instance_context}");
         self.ready
             .take()
             .expect("start called once")

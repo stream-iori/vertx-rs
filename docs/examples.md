@@ -34,7 +34,7 @@
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
-| [external_dispatch](../examples/external_dispatch.rs) | 选择派发目标及在途 Worker 操作采样 | run_on_context、DispatchTarget、Deployment::spawn、diagnostics |
+| [external_dispatch](../examples/external_dispatch.rs) | 外部线程提交实例级任务或派发到指定部署，采样在途 Worker 操作 | `run_on_context`、`Deployment::spawn`、`diagnostics` |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | `fail`、`handler`、`set_exception_handler` |
 
@@ -174,11 +174,9 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ```text
 外部 OS 线程 ── Vertx::run_on_context ──→ 实例级 EventLoop 任务
              └─ Deployment::spawn ─────→ 指定部署及其 EventLoop
-部署内 ── run_on_context_with(Instance) → 实例级 EventLoop 任务
 ```
 
 外部线程持有一份 `Vertx` 来提交实例级任务，通过 `Deployment` 定向派发，再把结果句柄交给异步调用方等待。`run_on_context` 把实例句柄传入闭包，在 EventLoop 上执行，部署 ID 为 `None`。
-部署内部也能用 `run_on_context_with(DispatchTarget::Instance, ...)` 显式提交实例级任务。示例检查它拥有独立的 Context。
 定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
 示例用通道暂时留住一次 blocking 操作。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 主线程在 Tokio runtime 外 join 提交线程，并保留业务、关闭及 join 的错误。

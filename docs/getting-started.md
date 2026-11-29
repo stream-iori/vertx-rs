@@ -49,6 +49,8 @@ cargo run --example task_lifecycle
 
 `Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄取消该任务。示例通过 `group.single_member()` 验证部署仍可以接收其他任务。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
+部署内用 `run_on_context` 启动任务时，任务随当前部署停止。应用从框架外调用同一个方法，任务随实例停止。从外部线程定向派发到一个部署时，用 `Deployment::spawn`。 [外部派发示例](examples.md#external_dispatch-外部派发)
+
 ## 4. 按需要继续
 
 | 想学什么 | 从哪里开始 | 观察什么 |
