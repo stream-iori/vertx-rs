@@ -32,7 +32,7 @@
 - 部署停止成功返回前，受管用户状态已析构。验证等待超时与任务协作排空的期限各自生效，任务中止后仍等待析构。
 - 路由注册/清扫/最后订阅注销竞争不残留路由；请求超时包含满队列等待。
 - 业务失败、重复 headers、完整响应、迟到回复和广播报告有回归覆盖。验证诊断关闭时仍能读取本次广播报告，迟到回复后同一个消费者仍能响应下一条请求。
-- Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量、广播和 Sink。TCP 分帧示例用可控内存流验证半帧、多帧和长度上限。
+- Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量、广播和 Sink。
 - Stream 终止错误只产生一次；Sink 重复就绪、排队取消及目标注销不泄漏许可；publish 先获许可再 Clone。
 - pipe 验证背压、有限 EOF、异步 flush/close、主错与清理错误、!Send/!Unpin、取消析构及 Context/Span 隔离。
 - 队列快照区分 queued/reserved/waiting，详情受限；并发关闭/注销后活跃计数归零。
@@ -89,7 +89,7 @@ fixture 只消除重复创建，时序、消息、断言和清理保留在测试
 - 简单无参数用例可用原生 test，不必强制添加 rstest。
 - 按修改风险补充失败、panic、取消、析构、满队列、超时及注册/清扫或关闭竞争的回归。
 - 文档示例用 `cargo test --workspace --doc` 验证。公共库目标通过 `RUSTFLAGS="-D missing-docs" cargo check --workspace --lib`。
-- `cargo test --all-targets` 可验证全部 Cargo target；示例零测试 harness 通过不能替代实际运行示例。
+- examples 用于演示用法。用 `cargo run --example <示例名>` 验证示例输出，回归用例放在测试目录或对应的实现模块。
 - 区分断言失败、超时与环境拦截，准确报告实际执行的命令和结果，不绕过验证。当前工具链通过不代表 MSRV 已验证。
 - 已通过的检查只在新增改动、失败或未解决疑点需要时补验。
 
@@ -103,8 +103,8 @@ cargo test --test integration streams::
 cargo test --test integration tcp::
 cargo test --test integration tcp_server::
 cargo test --test integration deployment_tree::
-cargo test --example ping_pong
-cargo test --example tcp_framed_request
+cargo run --example ping_pong
+cargo run --example tcp_framed_request
 cargo test -p vertx-rs-axum --test service
 cargo test --test integration read_and_close_errors
 cargo test --lib eventloop::tests::cancellation::

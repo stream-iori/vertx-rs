@@ -200,6 +200,14 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     assert_eq!(*request.body(), 1);
     assert!(matches!(request.reply(()), Err(VertxError::ReplyClosed)));
     assert_eq!(vx.diagnostics().queued_messages, 0);
+
+    let reply = bus.request(&FULL, 3);
+    let handle = async {
+        let request = consumer.recv().await?.unwrap();
+        assert_eq!(*request.body(), 3);
+        request.reply(())
+    };
+    tokio::try_join!(reply, handle).unwrap();
     tokio::time::resume();
     vx.close().await.unwrap();
 }

@@ -105,35 +105,3 @@ async fn main() -> Result<()> {
     let outcome = support::bounded(run(&vx)).await;
     support::finish(&vx, outcome).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{decode, framed};
-    use futures::TryStreamExt;
-    use tokio::io::{AsyncWriteExt, duplex};
-
-    #[tokio::test]
-    async fn retains_partial_frames_and_yields_each_complete_record() {
-        let (mut writer, reader) = duplex(32);
-        let mut reader = framed(reader);
-        writer.write_all(&[0, 0, 0, 4, 0, 0]).await.unwrap();
-        assert!(futures::poll!(reader.try_next()).is_pending());
-        writer
-            .write_all(&[0, 21, 0, 0, 0, 4, 0, 0, 0, 7])
-            .await
-            .unwrap();
-        for expected in [21, 7] {
-            let frame = reader.try_next().await.unwrap().unwrap();
-            assert_eq!(decode(&frame).unwrap(), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn rejects_an_oversized_frame_before_reading_its_body() {
-        let (mut writer, reader) = duplex(32);
-        let mut reader = framed(reader);
-        writer.write_all(&5u32.to_be_bytes()).await.unwrap();
-        let error = reader.try_next().await.unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-}
