@@ -1,11 +1,12 @@
 use super::envelope::ErasedEnvelope;
 use super::queue::QueueState;
 use super::route::{Registration, SubscriptionRegistration};
-use crate::context::{ExceptionHandler, retire_exception_handler};
+use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::scope::ResourceOwner;
-use crate::{Envelope, Result, VertxError};
+use crate::{Envelope, MessageProcessing, Result, TaskHandle, VertxError};
 use futures::stream::FusedStream;
 use futures::{Stream, StreamExt};
+use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -42,6 +43,13 @@ impl ConsumerState {
 
     pub(super) fn address(&self) -> &str {
         self.registration.address()
+    }
+
+    pub(super) fn handler_context(&self) -> Result<Context> {
+        let owner = self.owner.as_ref().ok_or(VertxError::ContextMismatch)?;
+        Context::current()
+            .filter(|context| context.id() == owner.context_id)
+            .ok_or(VertxError::ContextMismatch)
     }
 
     pub(super) fn set_exception_handler(
@@ -116,7 +124,27 @@ impl Drop for ConsumerState {
     }
 }
 
-/// A pull consumer for one-way messages. Drop unregisters; scope cancellation
+pub(super) fn spawn_handler<M, Fut>(
+    context: Context,
+    mut inbox: impl Stream<Item = Result<M>> + Unpin + Send + 'static,
+    processing: fn(&M) -> MessageProcessing,
+    mut callback: impl FnMut(M) -> Fut + Send + 'static,
+) -> Result<TaskHandle<()>>
+where
+    M: Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    context.spawn(async move {
+        while let Some(message) = inbox.next().await.transpose()? {
+            let processing = processing(&message);
+            // Invoke the callback inside the message's tracing and panic boundary.
+            processing.run(async { callback(message).await }).await?;
+        }
+        Ok(())
+    })
+}
+
+/// A subscription for one-way messages. Drop unregisters; scope cancellation
 /// stops receiving even when messages remain buffered.
 /// Keeping a consumer does not keep the owning executors alive.
 pub struct Consumer<T> {
@@ -130,6 +158,29 @@ impl<T: Send + 'static> Consumer<T> {
             state,
             _marker: PhantomData,
         }
+    }
+
+    /// Starts a managed task that awaits the callback for each message before
+    /// receiving the next one. Call this in the Context that registered the
+    /// subscription, such as in `start`, or get [`VertxError::ContextMismatch`].
+    /// A failed start drops the subscription.
+    ///
+    /// [`MessageProcessing::run`] supplies per-message tracing and error
+    /// reporting. The returned handle can abort the task and wait for cleanup.
+    /// Dropping the handle leaves the task running under its owning scope.
+    pub fn handler<Fut>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> Fut + Send + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        spawn_handler(
+            self.state.handler_context()?,
+            self,
+            Envelope::processing,
+            callback,
+        )
     }
 
     /// Pulls one message. `None` marks the end of the stream. Cancellation and
@@ -170,7 +221,7 @@ impl<T: Send + 'static> Consumer<T> {
     }
 
     /// Sets the hook used when processing messages received after this call.
-    /// The hook is used by [`crate::MessageProcessing::run`].
+    /// The hook is used by [`Self::handler`] and [`MessageProcessing::run`].
     pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
         self.state.set_exception_handler(handler);
     }

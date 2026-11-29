@@ -311,20 +311,17 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(move || {
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
-            let mut inbox = vertx.event_bus().consumer(&DROP_TRACE)?;
-            vertx.spawn_local(async move {
-                if let Some(message) = inbox.recv().await? {
-                    message
-                        .processing()
-                        .run(async move {
-                            let _probe = DropProbe(id);
-                            send.send(()).ok();
-                            futures::future::pending::<()>().await;
-                            Ok(())
-                        })
-                        .await?;
+            let mut send = Some(send);
+            vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("message callback probe");
+                let send = send.take().unwrap();
+                async move {
+                    let _probe = DropProbe(id);
+                    send.send(()).ok();
+                    futures::future::pending::<()>().await;
+                    Ok(())
                 }
-                Ok(())
             })?;
             Ok(())
         })
@@ -339,8 +336,10 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         .unwrap();
     ready.await.unwrap();
     vx.close().await.unwrap();
-    assert!(sender.text().contains("message destructor probe"));
-    assert!(!receiver.text().contains("message destructor probe"));
+    for probe in ["message callback probe", "message destructor probe"] {
+        assert!(sender.text().contains(probe));
+        assert!(!receiver.text().contains(probe));
+    }
 }
 
 #[rstest]

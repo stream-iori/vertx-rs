@@ -238,30 +238,17 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |vertx: Vertx| {
         let bus = vertx.event_bus();
-        let mut keep = bus.consumer(&KEEP)?;
-        let mut cancel = bus.consumer(&CANCEL)?;
-        let keep = async move {
-            while let Some(request) = keep.recv().await? {
-                echo(request).await?;
+        drop(bus.consumer(&KEEP)?.handler(echo)?);
+        let mut signals = Some((started, destroyed));
+        let handle = bus.consumer(&CANCEL)?.handler(move |request| {
+            let (started, destroyed) = signals.take().expect("one in-flight request");
+            async move {
+                let _notice = DropNotice(Some(destroyed));
+                let _request = request;
+                started.send(()).unwrap();
+                pending::<Result<()>>().await
             }
-            Ok(())
-        };
-        let wait = async move {
-            let _notice = DropNotice(Some(destroyed));
-            let _request = cancel
-                .recv()
-                .await?
-                .expect("request for the cancellable task");
-            started.send(()).unwrap();
-            pending::<Result<()>>().await
-        };
-        let handle = if on_worker {
-            drop(vertx.run_on_context(move |_| keep)?);
-            vertx.run_on_context(move |_| wait)?
-        } else {
-            drop(vertx.spawn_local(keep)?);
-            vertx.spawn_local(wait)?
-        };
+        })?;
         ready_tx
             .send((handle, vertx.current_deployment().unwrap()))
             .map_err(|_| VertxError::ReplyClosed)

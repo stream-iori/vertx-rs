@@ -17,21 +17,20 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer(&DOUBLE)?;
-        vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
+        vertx
+            .event_bus()
+            .consumer(&DOUBLE)?
+            .handler(async |request| {
                 let Some(value) = decode(request.body()) else {
-                    support::ignore_late_reply(request.fail(400, "expected exactly four bytes"))?;
-                    continue;
+                    return support::ignore_late_reply(
+                        request.fail(400, "expected exactly four bytes"),
+                    );
                 };
                 let Some(doubled) = value.checked_mul(2) else {
-                    support::ignore_late_reply(request.fail(422, "result exceeds u32"))?;
-                    continue;
+                    return support::ignore_late_reply(request.fail(422, "result exceeds u32"));
                 };
-                support::ignore_late_reply(request.reply(encode(doubled)))?;
-            }
-            Ok(())
-        })?;
+                support::ignore_late_reply(request.reply(encode(doubled)))
+            })?;
         Ok(())
     }
 }

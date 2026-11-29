@@ -12,13 +12,9 @@ struct Uppercase;
 impl Verticle for Uppercase {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.consumer(&UPPERCASE)?;
-        vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
-                let response = request.body().to_uppercase();
-                support::ignore_late_reply(request.reply(response))?;
-            }
-            Ok(())
+        bus.consumer(&UPPERCASE)?.handler(async |request| {
+            let response = request.body().to_uppercase();
+            support::ignore_late_reply(request.reply(response))
         })?;
         Ok(())
     }
@@ -29,19 +25,13 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.consumer(&GREET)?;
-        vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
-                request
-                    .processing()
-                    .run(async {
-                        // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                        let name = bus.request(&UPPERCASE, request.body().clone()).await?;
-                        support::ignore_late_reply(request.reply(format!("Hello, {name}!")))
-                    })
-                    .await?;
+        bus.consumer(&GREET)?.handler(move |request| {
+            let bus = bus.clone();
+            async move {
+                // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
+                let name = bus.request(&UPPERCASE, request.body().clone()).await?;
+                support::ignore_late_reply(request.reply(format!("Hello, {name}!")))
             }
-            Ok(())
         })?;
         Ok(())
     }

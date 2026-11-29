@@ -1,9 +1,10 @@
-use super::consumer::ConsumerState;
+use super::consumer::{ConsumerState, spawn_handler};
 use super::envelope::{ErasedEnvelope, MessageTrace};
 use super::{DeliveryOptions, Envelope, Headers, MessageProcessing};
 use crate::context::ExceptionHandler;
-use crate::{Result, VertxError};
+use crate::{Result, TaskHandle, VertxError};
 use futures::{Stream, StreamExt, stream::FusedStream};
+use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -24,15 +25,14 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// let bus = vertx.event_bus();
-/// let mut consumer = bus.consumer(&LENGTH)?;
-/// let (length, handled) = tokio::join!(bus.request(&LENGTH, String::from("rust")), async {
-///     let request = consumer.recv().await?.unwrap();
-///     let length = request.body().len();
-///     request.reply(length)
-/// });
-/// handled?;
-/// assert_eq!(length?, 4);
+/// vertx.run_on_context(|vertx| async move {
+///     vertx.event_bus().consumer(&LENGTH)?.handler(async |request| {
+///         let length = request.body().len();
+///         request.reply(length)
+///     })?;
+///     Ok(())
+/// })?.await?;
+/// assert_eq!(vertx.event_bus().request(&LENGTH, String::from("rust")).await?, 4);
 /// vertx.close().await
 /// # }
 /// ```
@@ -61,9 +61,9 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// use vertx_rs::{EventBus, RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// async fn wrong_reply(bus: &EventBus) -> Result<()> {
-///     let mut consumer = bus.consumer(&LENGTH)?;
-///     consumer.recv().await?.unwrap().reply("four")
+/// fn wrong_reply(bus: &EventBus) -> Result<()> {
+///     bus.consumer(&LENGTH)?.handler(async |request| request.reply("four"))?;
+///     Ok(())
 /// }
 /// ```
 ///
@@ -123,6 +123,25 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
         }
     }
 
+    /// Starts a managed task that awaits the callback for each request before
+    /// receiving the next one. The callback can reply or fail using the request.
+    /// Call this in the Context that registered the subscription. See
+    /// [`super::Consumer::handler`] for tracing, errors and task ownership.
+    pub fn handler<Fut>(
+        self,
+        callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + Send + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        spawn_handler(
+            self.state.handler_context()?,
+            self,
+            IncomingRequest::processing,
+            callback,
+        )
+    }
+
     /// Returns the address of this subscription.
     pub fn address(&self) -> &str {
         self.state.address()
@@ -134,7 +153,7 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
     }
 
     /// Sets the hook used when processing requests received after this call.
-    /// The hook is used by [`MessageProcessing::run`].
+    /// The hook is used by [`Self::handler`] and [`MessageProcessing::run`].
     pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
         self.state.set_exception_handler(handler);
     }

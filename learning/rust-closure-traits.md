@@ -76,21 +76,37 @@ fn main() {
 
 ## EventBus 的异步循环如何持有状态
 
-`async move { ... }` 直接生成一个 Future。把它交给 `vertx.spawn_local(...)` 后，计数器是这个任务的局部变量，循环里的每条消息都能读写它。
+`handler` 每次调用同一个 `FnMut`，因此闭包可以保存计数。每条消息的 Future 只拿走这次的计数值。
 
 ```rust
+use vertx_rs::RequestAddress;
+
+const COUNT: RequestAddress<(), u64> = RequestAddress::new("count");
+
+let mut count = 0;
+vertx.event_bus().consumer(&COUNT)?.handler(move |request| {
+    count += 1;
+    async move { request.reply(count) }
+})?;
+```
+
+`handler` 的闭包和 Future 都要求 `Send`。需要在同一 EventLoop 上和 Verticle 共享 `Rc<Cell<_>>` 时，把订阅和 `Rc` 的克隆移入 `spawn_local`。每次 `recv` 后，任务可以继续访问同一份状态。
+
+```rust
+use std::{cell::Cell, rc::Rc};
 use vertx_rs::{RequestAddress, VertxError};
 
 const COUNT: RequestAddress<(), u64> = RequestAddress::new("count");
 
-// vertx 是框架传给 start 的实例句柄。
+// shared_count 可由 Verticle 持有，例如 Rc::clone(&self.count)。
+let shared_count = Rc::new(Cell::new(0));
+let count = Rc::clone(&shared_count);
 let mut inbox = vertx.event_bus().consumer(&COUNT)?;
 vertx.spawn_local(async move {
-    let mut count = 0u64;
     while let Some(request) = inbox.recv().await? {
         tokio::task::yield_now().await;
-        count += 1;
-        match request.reply(count) {
+        count.set(count.get() + 1);
+        match request.reply(count.get()) {
             Ok(()) | Err(VertxError::ReplyClosed) => {}
             Err(error) => return Err(error),
         }
@@ -99,6 +115,6 @@ vertx.spawn_local(async move {
 })?;
 ```
 
-普通 Verticle 的消费任务可持有 `Rc`。在 Worker Verticle 中，用 `vertx.run_on_context(move |_| async move { ... })` 提交到当前 Worker Context。`run_on_context` 在任务首次 poll 时调用一次 `FnOnce(Vertx)`，闭包、Future 和结果都要满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环) · [run_on_context 定义](../src/vertx/services.rs#L79)
+Worker Verticle 手动接收时，可以用 `vertx.run_on_context(move |_| async move { ... })` 提交给当前 Worker Context。它在任务首次 poll 时调用一次 `FnOnce(Vertx)`，闭包、Future 和结果都要满足 `Send`。 [EventBus 消费循环](../docs/eventbus.md#消费循环) · [run_on_context 定义](../src/vertx/services.rs#L79)
 
 `async move |connection| { ... }` 则先创建异步闭包，每次调用都产生一个 Future。受管 TCP 服务用 `AsyncFn`，因此可以通过共享引用反复调用服务函数，每次传入不同的连接。 [受管 TCP 服务](../docs/execution-model.md#受管-tcp-服务)

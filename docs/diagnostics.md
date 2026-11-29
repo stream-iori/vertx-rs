@@ -45,7 +45,7 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 框架在同步操作返回后发警告。要在操作仍运行时采样，可从外部读 `diagnostics().threads`，对每条记录用 `started_at.elapsed()` 计算时长，再按应用阈值筛选。记录包含任务 ID、逻辑 Context 和实际线程。 [外部采样示例](examples.md#external_dispatch-外部派发)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
-错误提供稳定的 `VertxError::kind()`。`MessageProcessing::run` 在消息 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。
+错误提供稳定的 `VertxError::kind()`。`handler` 用 `MessageProcessing::run` 在调用处理器及其 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。
 消息 Span 保留发送方的因果父链；`message_handler` 子 Span 单独标明接收方 Context/Task，不能把父链当作当前 Context。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
 默认摘要采集仍会在每次 poll 更新状态，并包装 Waker 跟踪就绪；轻量不等于零开销，可用 enabled=false 关闭采集。
@@ -60,17 +60,17 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 
 | 失败位置 | API 使用者如何看到失败 | 异常回调优先级 |
 |---|---|---|
-| 在错误的执行环境调用本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
+| 在错误的执行环境启动订阅处理器、本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
-| `MessageProcessing::run` | 报告该条消息的错误后返回 `Ok(())`，消费循环继续 | 订阅 → 部署 → 实例 |
+| EventBus `handler` / `MessageProcessing::run` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::wait_closed()` 返回错误 | 服务 → 部署 → 实例 |
 | TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `wait_closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
 | 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
 | 关闭时 Worker / EventLoop join | `Vertx::wait_closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
 
-每次报告只调用优先级最高的已配置回调。用 `Consumer` 或 `RequestConsumer` 的 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
+每次报告只调用优先级最高的已配置回调。启动 `handler` 前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
 
 - EventLoop 和 Worker 都按当前逻辑 Context 查找回调。回调同步执行，可用 `ExecutionInfo::current()` 查看所属部署和物理线程。单个 EventLoop 的回调执行期间同线程的任务也在等待。
 - 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。

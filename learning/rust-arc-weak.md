@@ -48,7 +48,7 @@ stop_ctx.data      ──┘
 
 `ContextData`、`ExceptionSlot` 和 `RwLock` 都无需实现 `Clone`，因为 `Arc<T>` 的 `Clone` 实现无需克隆 `T`。通过其中一个 `Context` 设置异常回调，另一个也会读到同一个槽位。可以把这次 `Context::clone()` 称为浅克隆，判断依据是 `data` 字段的具体类型。
 
-`pipeline` 的 Hasher 在 `start` 里克隆框架传入的 `Vertx`，把克隆移入消费循环。循环仍在 Hasher 部署的 Context 中，调用 `execute_blocking` 时使用该 Context 作为来源。
+`pipeline` 的 Hasher 在 `start` 里克隆框架传入的 `Vertx`，把克隆移入 `handler`。处理器在 Hasher 部署的 Context 中调用 `execute_blocking`，该 Context 决定有序任务的排队来源。
 
 [Hasher 消费任务](../examples/pipeline.rs) · [Context 定义](../src/context.rs) · [ExceptionSlot 定义](../src/context/exception_handler.rs)
 

@@ -2,38 +2,27 @@
 //! cargo run --example task_lifecycle
 mod support;
 
-use std::cell::Cell;
-use std::rc::Rc;
 use tokio::sync::oneshot;
 use vertx_rs::{Deployment, RequestAddress, Result, TaskHandle, Verticle, Vertx, VertxError};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 
 struct Counter {
-    count: Rc<Cell<u32>>,
     ready: Option<oneshot::Sender<TaskHandle<()>>>,
 }
 
 impl Verticle for Counter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer(&COUNT)?;
-        let count = Rc::clone(&self.count);
-        let owner_thread = std::thread::current().id();
-        let task = vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
-                assert_eq!(std::thread::current().id(), owner_thread);
-                count.set(count.get() + 1);
-                support::ignore_late_reply(request.reply(count.get()))?;
-            }
-            Ok(())
-        })?;
+        let mut count = 0;
+        let task = vertx
+            .event_bus()
+            .consumer(&COUNT)?
+            .handler(move |request| {
+                count += 1;
+                async move { support::ignore_late_reply(request.reply(count)) }
+            })?;
         let sent = self.ready.take().expect("start is called once").send(task);
         sent.map_err(|_| VertxError::Other("caller dropped the task receiver".into()))
-    }
-
-    async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
-        println!("counter stopped at {}", self.count.get());
-        Ok(())
     }
 }
 
@@ -54,18 +43,14 @@ async fn detach_task(deployment: &Deployment) -> Result<()> {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (ready, started) = oneshot::channel();
-    let group = vertx
-        .deploy(|| Counter {
-            count: Rc::new(Cell::new(0)),
-            ready: Some(ready),
-        })
-        .await?;
+    let group = vertx.deploy(|| Counter { ready: Some(ready) }).await?;
     let deployment = group.single_member().expect("deploy starts one member");
     let consumer_task = started.await.expect("start returned a task handle");
     detach_task(deployment).await?;
 
     let bus = vertx.event_bus();
     assert_eq!(bus.request(&COUNT, ()).await?, 1);
+    assert_eq!(bus.request(&COUNT, ()).await?, 2);
     consumer_task.abort();
     assert!(matches!(
         consumer_task.await,

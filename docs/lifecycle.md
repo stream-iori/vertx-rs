@@ -20,7 +20,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
-- 部署成功时，异步 `start` 已完成。`start` 中已注册的订阅可以继续由 `vertx.spawn_local(...)` 或 `vertx.run_on_context(...)` 启动的消费任务读取。
+- 部署成功时，异步 `start` 已完成。在 `start` 里调用订阅的 `handler` 会启动受管消费任务，持续接收消息。 [EventBus 消费循环](eventbus.md#消费循环)
 - 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 
@@ -71,7 +71,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 `TaskHandle<T>` 等待得到 `Result<T>`。丢弃句柄会分离等待者，任务继续由作用域管理。
 调用 `abort()` 或共享 `abort_handle()` 可以请求中止，等待结果发生在用户 Future 析构之后。
 任务提交时分配一次 `TaskId`，诊断和执行器使用同一个 ID。提交失败释放登记，关闭期间迟到的取消句柄会收到已请求的中止。
-普通任务向部署或实例报告失败，等待句柄也能读到错误。消费任务可用 `MessageProcessing::run` 上报单条错误并继续接收。
+普通任务向部署或实例报告失败，等待句柄也能读到错误。EventBus 的 `handler` 通过 `MessageProcessing::run` 上报单条错误并继续接收。
 
 ## 停止部署
 

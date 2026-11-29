@@ -28,7 +28,7 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 EventBus Consumer 通常不会自然 EOF，可用 take(n) 等组合器定义有限操作；部署终止不能当正常 EOF。
 `bus.sink(&address)` 用 `MessageAddress<T>` 创建单向发送端。`Envelope::into_body` 只取消息体，转发 headers 时在发送端显式设置。
 `sink_with` 和 `send_with` 的 `DeliveryOptions` 用来设置 headers。要限制排队时间，可以在调用处包裹 `tokio::time::timeout`。
-在消费循环里等待业务 Future 后再取下一条消息，即可逐条处理。同步慢操作交给 `execute_blocking`。
+EventBus 的 `handler` 等业务 Future 完成后才取下一条。需要用 `take` 定义终点、先拿并发名额或组合传输时，用 Consumer 的 `Stream` 或 `recv`。同步慢操作交给 `execute_blocking`。
 
 接入第三方流或 sink 时，先把错误转换为 `VertxError`。流用 `futures::TryStreamExt::map_err`，sink 用 `futures::SinkExt::sink_map_err`，转换后的两端可直接传给 `pipe_to`。
 

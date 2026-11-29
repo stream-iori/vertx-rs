@@ -23,7 +23,7 @@ request                  → 订阅队列 → IncomingRequest<Req, Resp>
 
 以上方法的 `_with` 版本显式传入配置。注册用 `ConsumerOptions` 设置容量，范围为 `1..=Semaphore::MAX_PERMITS`，默认 256。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
-`Consumer` 和 `RequestConsumer` 都可以用 `recv` 或 `Stream` 拉取，订阅异常回调也设在这两个句柄上。收到消息后，用 `processing().run(...)` 隔离单条消息的异常。
+`Consumer` 和 `RequestConsumer` 都通过 `handler` 启动受管消费任务，也支持用 `recv` 或 `Stream` 控制接收时机。
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
 ## 固定消息地址
@@ -35,7 +35,7 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
 发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
-`recv()` 取得 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
+处理器收到 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
 ## 固定请求地址
@@ -47,7 +47,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
-服务端用 `bus.consumer(&LOOKUP)?` 取得 `RequestConsumer`，通过 `recv().await?` 或 `Stream` 读取 `IncomingRequest<u64, String>`。
+服务端用 `bus.consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `IncomingRequest<u64, String>`。
 `reply`、`reply_with` 和 `fail` 消耗请求的回复能力。需要把回复交给其他任务时，`into_parts()` 可拆出请求体、headers 和 `TypedReplyHandle<String>`。
 请求取消或超时后，已入队的请求仍可被消费。迟到的回复返回 `ReplyClosed`。
 
@@ -73,8 +73,8 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 
 ## 消费循环
 
-在 `start` 中先注册订阅，再把它移进受管任务。`start` 返回成功时，其他部署已能投递消息。
-循环每次等上一条处理完成才读取下一条，可以直接使用任务里的 `mut` 局部变量。
+在 `start` 里用 `consumer` 注册，再用 `handler` 启动任务。`deploy().await` 成功时，调用方可直接投递消息。
+每个订阅等当前处理 Future 完成才取下一条。Future 等待时，同一 EventLoop 上的其他任务仍可运行。
 
 ```rust
 use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
@@ -87,31 +87,28 @@ impl Verticle for Service {
         let bus = vertx.event_bus();
         let mut inbox = bus.consumer(&DOUBLE)?;
         inbox.set_exception_handler(|error| eprintln!("{error}"));
-        vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
-                request.processing().run(async move {
-                    let replied = match request.body().checked_mul(2) {
-                        Some(value) => request.reply(value),
-                        None => request.fail(400, "value is too large"),
-                    };
-                    match replied {
-                        Err(VertxError::ReplyClosed) => Ok(()),
-                        result => result,
-                    }
-                }).await?;
+        inbox.handler(async |request| {
+            let reply = match request.body().checked_mul(2) {
+                Some(value) => request.reply(value),
+                None => request.fail(400, "value is too large"),
+            };
+            match reply {
+                Err(VertxError::ReplyClosed) => Ok(()),
+                result => result,
             }
-            Ok(())
         })?;
         Ok(())
     }
 }
 ```
 
-- 普通 Verticle 用 `vertx.spawn_local(...)`，可持有 `Rc` 和其他 `!Send` 状态。Worker Verticle 用 `vertx.run_on_context(...)`，由编译器检查闭包、Future 和结果可跨线程移动。
-- `processing()` 可在移走完整消息前取得。它的 `run()` 在本实例的受管执行中恢复消息追踪，把本条的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的回调，随后返回 `Ok(())`。
-- 订阅回调在取出消息时确定。设置、清除只影响之后取出的消息。部署和实例回调在报告时查找。`run()` 会返回作用域准入、执行位置错误及正常取消。
-- 可直接在循环里处理消息。此时 `?` 会退出循环，普通任务边界报告失败，订阅随任务释放。需要让循环继续时，可在循环里处理结果，或使用 `processing().run(...)`。
-- 成功调用 `fail` 会把业务失败交给请求方。对已经超时的请求，迟到的 `reply` 或 `fail` 会返回 `ReplyClosed`。在本条处理结束后继续接收下一条。 [超时示例](examples.md#request_timeout超时和迟到回复)
+- `handler` 消耗订阅，沿用注册时的 Context。在同一个 `start` 或受管任务中调用即可，库会选用所属 EventLoop 或 Worker。回调是 `FnMut`，回调和 Future 都要求 `Send + 'static`。框架外注册的订阅或在其他 Context 启动时返回 `ContextMismatch`。启动失败时释放订阅。
+- 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。接收终止错误和正常取消结束任务，可从 `TaskHandle` 读取结果。 [异常路由](diagnostics.md#异常路由)
+- `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
+
+### 手动接收
+
+用 `recv` 或 `Stream` 可以先等并发名额、读取有限条消息，或用 `spawn_local` 持有 `Rc` 状态。需要逐消息追踪和异常隔离时，在移走消息前取得 `processing()`，用它的 `run()` 包住处理 Future。在手写循环里直接用 `?` 处理失败会退出消费任务并释放订阅。 [延后回复](examples.md#deferred_reply显式移动响应能力) · [流传输](streams.md)
 
 ## 归属与竞态
 

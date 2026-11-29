@@ -205,9 +205,9 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
 
 #[rstest]
 #[case::event_loop_error(false, false)]
-#[case::event_loop_panic(false, true)]
+#[case::event_loop_callback_panic(false, true)]
 #[case::worker_error(true, false)]
-#[case::worker_panic(true, true)]
+#[case::worker_future_panic(true, true)]
 #[tokio::test]
 async fn message_error_and_panic_preserve_context_and_subscription(
     vx: Vertx,
@@ -225,26 +225,23 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     })
     .unwrap();
     let start = move |vertx: Vertx| {
-        let mut inbox = vertx.event_bus().consumer(&PANIC)?;
-        let consume = async move {
-            while let Some(env) = inbox.recv().await? {
-                env.processing()
-                    .run(async move {
-                        if *env.body() {
-                            assert!(!panic, "test panic");
-                            return Err(VertxError::Other("expected message failure".into()));
-                        }
-                        env.reply(42u32)
-                    })
-                    .await?;
+        let context = ExecutionInfo::current().unwrap().context_id;
+        vertx.event_bus().consumer(&PANIC)?.handler(move |env| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
+            let should_fail = *env.body();
+            if should_fail && panic && !worker_context {
+                panic!("test panic in callback");
             }
-            Ok(())
-        };
-        if worker_context {
-            vertx.run_on_context(move |_| consume)?;
-        } else {
-            vertx.spawn_local(consume)?;
-        }
+            async move {
+                tokio::task::yield_now().await;
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
+                if should_fail {
+                    assert!(!panic, "test panic in future");
+                    return Err(VertxError::Other("expected message failure".into()));
+                }
+                env.reply(42u32)
+            }
+        })?;
         Ok(())
     };
     let id = if worker_context {

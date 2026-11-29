@@ -3,9 +3,12 @@
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
 use tokio::sync::mpsc;
-use vertx_rs::{ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    ExecutionInfo, IncomingRequest, RequestAddress, Result, Verticle, Vertx, VertxError,
+};
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
+const FALLBACK: RequestAddress<Command, String> = RequestAddress::new("service.fallback");
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -13,41 +16,32 @@ enum Command {
     Error,
     Panic,
     Health,
-    ClearSubscriptionHook,
 }
+
+async fn handle(request: IncomingRequest<Command, String>) -> Result<()> {
+    let reply = match *request.body() {
+        Command::Reject => request.fail(409, "business rejected"),
+        Command::Error => return Err(VertxError::Other("message processing error".into())),
+        Command::Panic => panic!("expected message processing panic"),
+        Command::Health => request.reply("healthy".to_owned()),
+    };
+    support::ignore_late_reply(reply)
+}
+
 struct Service {
     reports: mpsc::UnboundedSender<(&'static str, &'static str)>,
 }
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer(&SERVICE)?;
+        let bus = vertx.event_bus();
+        let mut inbox = bus.consumer(&SERVICE)?;
         let reports = self.reports.clone();
         inbox.set_exception_handler(move |error| {
             assert!(ExecutionInfo::current().is_some());
             let _ = reports.send(("subscription", error.kind()));
         });
-        vertx.spawn_local(async move {
-            while let Some(request) = inbox.recv().await? {
-                let processing = request.processing();
-                processing
-                    .run(async {
-                        match *request.body() {
-                            Command::Reject => request.fail(409, "business rejected"),
-                            Command::Error => {
-                                Err(VertxError::Other("message processing error".into()))
-                            }
-                            Command::Panic => panic!("expected message processing panic"),
-                            Command::Health => request.reply("healthy".to_owned()),
-                            Command::ClearSubscriptionHook => {
-                                inbox.clear_exception_handler();
-                                request.reply("cleared".to_owned())
-                            }
-                        }
-                    })
-                    .await?;
-            }
-            Ok(())
-        })?;
+        inbox.handler(handle)?;
+        bus.consumer(&FALLBACK)?.handler(handle)?;
         Ok(())
     }
 }
@@ -83,20 +77,16 @@ async fn run(vx: &Vertx) -> Result<()> {
     assert!(matches!(error, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("subscription", "other")));
     println!("message error reached subscription hook");
-    let cleared = bus
-        .request(&SERVICE, Command::ClearSubscriptionHook)
-        .await?;
-    assert_eq!(cleared, "cleared");
-    let error = bus.request(&SERVICE, Command::Error).await;
+    let error = bus.request(&FALLBACK, Command::Error).await;
     assert!(matches!(error, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("deployment", "other")));
     println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
-    let panic = bus.request(&SERVICE, Command::Panic).await;
+    let panic = bus.request(&FALLBACK, Command::Panic).await;
     assert!(matches!(panic, Err(VertxError::ReplyClosed)));
     assert_eq!(received.recv().await, Some(("global", "panic")));
     println!("message panic reached instance hook");
-    let healthy = bus.request(&SERVICE, Command::Health).await?;
+    let healthy = bus.request(&FALLBACK, Command::Health).await?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(
         received.try_recv(),

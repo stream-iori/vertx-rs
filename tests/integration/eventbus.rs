@@ -2,12 +2,11 @@
 
 use super::support::{capture, echo, local, vx};
 use rstest::rstest;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
+    Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
     PublishReport, RequestAddress, Vertx, VertxError,
 };
 
@@ -254,9 +253,10 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
 #[tokio::test]
 async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
     const LATE: MessageAddress<()> = MessageAddress::new("late");
-    struct LateConsumer;
+    struct LateConsumer(Option<Consumer<()>>);
     impl vertx_rs::Verticle for LateConsumer {
-        async fn start(&mut self, _vertx: &Vertx) -> vertx_rs::Result<()> {
+        async fn start(&mut self, vertx: &Vertx) -> vertx_rs::Result<()> {
+            self.0 = Some(vertx.event_bus().consumer(&LATE)?);
             Ok(())
         }
         async fn stop(&mut self, vertx: &Vertx) -> vertx_rs::Result<()> {
@@ -265,11 +265,16 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
                 vertx.event_bus().consumer(&LATE),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
+            assert!(matches!(
+                self.0.take().unwrap().handler(async |_| Ok(())),
+                Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
+            ));
             Ok(())
         }
     }
-    let deployment = vx.deploy(|| LateConsumer).await.unwrap();
+    let deployment = vx.deploy(|| LateConsumer(None)).await.unwrap();
     deployment.stop().await.unwrap();
+    assert_eq!(vx.diagnostics().active_consumers, 0);
     vx.close().await.unwrap();
 }
 
@@ -346,7 +351,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn dropping_consumer_unregisters(vx: Vertx) {
+async fn dropping_consumer_or_failing_to_start_handler_unregisters(vx: Vertx) {
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let bus = vx.event_bus();
     let consumer = bus.consumer(&DROP).unwrap();
@@ -355,6 +360,30 @@ async fn dropping_consumer_unregisters(vx: Vertx) {
         bus.try_send(&DROP, ()),
         Err(VertxError::NoConsumer(_))
     ));
+    assert!(matches!(
+        bus.consumer(&DROP).unwrap().handler(async |_| Ok(())),
+        Err(VertxError::ContextMismatch)
+    ));
+    assert_eq!(vx.diagnostics().active_consumers, 0);
+
+    let (owner, _) = capture(&vx).await;
+    let owner_bus = bus.clone();
+    let inbox = owner
+        .spawn(async move { owner_bus.consumer(&DROP) })
+        .unwrap()
+        .await
+        .unwrap();
+    vx.run_on_context(move |_| async move {
+        assert!(matches!(
+            inbox.handler(async |_| Ok(())),
+            Err(VertxError::ContextMismatch)
+        ));
+        Ok(())
+    })
+    .unwrap()
+    .await
+    .unwrap();
+    assert_eq!(vx.diagnostics().active_consumers, 0);
     assert!(matches!(
         bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
@@ -423,7 +452,7 @@ async fn closing_unblocks_senders_waiting_for_capacity(vx: Vertx) {
 }
 
 #[tokio::test]
-async fn receive_loop_waits_for_each_message_before_the_next() {
+async fn handler_waits_for_each_message_before_the_next() {
     const SERIAL: RequestAddress<u8, u8> = RequestAddress::new("serial-future");
     let vx = Vertx::builder()
         .event_loop_threads(1)
@@ -435,40 +464,42 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
     let (done, finished) = oneshot::channel();
     let seen = Arc::new(AtomicUsize::new(0));
     let observed = seen.clone();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let mut first = Some((entered, wait));
-            let mut done = Some(done);
-            let mut history = Vec::<Rc<u8>>::new();
-            let context_id = ExecutionInfo::current().unwrap().context_id;
-            let thread = std::thread::current().id();
-            let mut inbox = vertx.event_bus().consumer(&SERIAL)?;
-            vertx.spawn_local(async move {
-                while let Some(env) = inbox.recv().await? {
+    let deployment = vx
+        .deploy(move || {
+            local(move |vertx| async move {
+                let mut first = Some((entered, wait));
+                let mut done = Some(done);
+                let mut history = Vec::new();
+                let context_id = ExecutionInfo::current().unwrap().context_id;
+                let thread = std::thread::current().id();
+                vertx.event_bus().consumer(&SERIAL)?.handler(move |env| {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                     assert_eq!(std::thread::current().id(), thread);
                     observed.fetch_add(1, Ordering::SeqCst);
-                    let history = &mut history;
-                    history.push(Rc::new(*env.body()));
-                    if let Some((entered, wait)) = first.take() {
-                        entered.send(()).unwrap();
-                        wait.await.unwrap();
+                    let value = *env.body();
+                    history.push(value);
+                    let first = first.take();
+                    if value == 2 {
+                        done.take()
+                            .unwrap()
+                            .send(std::mem::take(&mut history))
+                            .unwrap();
                     }
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                    assert_eq!(std::thread::current().id(), thread);
-                    if *env.body() == 2 {
-                        let values = history.iter().map(|value| **value).collect::<Vec<_>>();
-                        done.take().unwrap().send(values).unwrap();
+                    async move {
+                        if let Some((entered, wait)) = first {
+                            entered.send(()).unwrap();
+                            wait.await.unwrap();
+                        }
+                        assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
+                        assert_eq!(std::thread::current().id(), thread);
+                        env.reply(value)
                     }
-                    env.reply(**history.last().unwrap())?;
-                }
+                })?;
                 Ok(())
-            })?;
-            Ok(())
+            })
         })
-    })
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     let bus = vx.event_bus();
     let first_bus = bus.clone();
     let first = tokio::spawn(async move { first_bus.request(&SERIAL, 1).await });
@@ -478,8 +509,13 @@ async fn receive_loop_waits_for_each_message_before_the_next() {
     tokio::pin!(second);
     assert!(futures::poll!(&mut second).is_pending());
     assert_eq!(vx.diagnostics().queued_messages, 1);
-    let (ctx, _) = capture(&vx).await;
-    ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
+    deployment
+        .single_member()
+        .unwrap()
+        .spawn(async { Ok(()) })
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(seen.load(Ordering::SeqCst), 1);
     release.send(()).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), 1);

@@ -12,13 +12,10 @@ struct Lookup(Arc<AtomicBool>);
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut requests = vertx.event_bus().consumer(&LOOKUP)?;
-        vertx.run_on_context(move |_| async move {
-            while let Some(request) = requests.recv().await? {
-                support::ignore_late_reply(request.reply(42))?;
-            }
-            Ok(())
-        })?;
+        vertx
+            .event_bus()
+            .consumer(&LOOKUP)?
+            .handler(async |request| support::ignore_late_reply(request.reply(42)))?;
         Ok(())
     }
 }

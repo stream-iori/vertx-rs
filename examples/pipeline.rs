@@ -39,19 +39,19 @@ impl Verticle for Hasher {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let salt = self.salt;
         let bus = vertx.event_bus();
-        let mut inbox = bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?;
         let task_vertx = vertx.clone();
-        vertx.spawn_local(async move {
-            while let Some(env) = inbox.recv().await? {
-                let seed = env.into_body();
-                // 同步计算交给 Worker。结果队列满时等待，暂停读取下一个 seed。
-                let hash = task_vertx
-                    .execute_blocking(move || Ok(checksum(seed ^ salt)))
-                    .await?;
-                bus.send(&RESULTS, (seed, hash)).await?;
-            }
-            Ok(())
-        })?;
+        bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |env| {
+                let vertx = task_vertx.clone();
+                async move {
+                    let seed = env.into_body();
+                    // 同步计算交给 Worker。结果队列满时等待，暂停读取下一个 seed。
+                    let hash = vertx
+                        .execute_blocking(move || Ok(checksum(seed ^ salt)))
+                        .await?;
+                    vertx.event_bus().send(&RESULTS, (seed, hash)).await
+                }
+            })?;
         Ok(())
     }
 }

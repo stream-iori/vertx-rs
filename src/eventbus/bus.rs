@@ -38,6 +38,8 @@ impl EventBus {
     /// A [`super::RequestAddress`] selects a [`super::RequestConsumer`] with
     /// a fixed reply type. A [`super::MessageAddress`] selects a [`super::Consumer`].
     /// Either consumer owns its registration and unregisters on drop.
+    /// Use [`super::Consumer::handler`] or [`super::RequestConsumer::handler`]
+    /// to start a managed handler in the Context that registered it.
     ///
     /// ```compile_fail,E0277
     /// use vertx_rs::{Consumer, EventBus};
