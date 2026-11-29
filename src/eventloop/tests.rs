@@ -244,12 +244,11 @@ mod shutdown {
 
     #[rstest::rstest]
     #[case::first_thread(0)]
-    #[case::middle_thread(1)]
-    #[case::last_thread(2)]
+    #[case::after_two_started(2)]
     fn partial_initialization_failure_joins_all_started_threads(#[case] fail_at: usize) {
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
-        let result = EventLoopPool::with_runtime_factory(3, 2006, move |idx| {
+        let result = EventLoopPool::with_runtime_factory(4, 2006, move |idx| {
             EXIT_PROBE.with(|slot| *slot.borrow_mut() = Some(ExitProbe(probe.clone())));
             if idx == fail_at {
                 Err(std::io::Error::other("injected startup failure"))

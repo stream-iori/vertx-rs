@@ -30,26 +30,6 @@ async fn deployment_rejects_hook_updates_after_sealing_with_live_context() {
     vertx.close().await.unwrap();
 }
 
-#[rstest::rstest]
-#[case::normal_return(false)]
-#[case::unwind(true)]
-fn thread_identity_is_restored_on_exit(#[case] unwind: bool) {
-    assert!(thread_identity().is_none());
-    let event_loop = ThreadIdentity::EventLoop(1, EventLoopId(0));
-    let worker = ThreadIdentity::Worker(2);
-    {
-        let _event_loop = enter_thread(event_loop);
-        let result = std::panic::catch_unwind(|| {
-            let _worker = enter_thread(worker);
-            assert!(thread_identity() == Some(worker));
-            assert!(!unwind, "test unwind");
-        });
-        assert_eq!(result.is_err(), unwind);
-        assert!(thread_identity() == Some(event_loop));
-    }
-    assert!(thread_identity().is_none());
-}
-
 #[tokio::test]
 async fn context_restored_when_send_future_moves_between_os_threads() {
     let vx = Vertx::builder()
@@ -102,10 +82,10 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
 #[case::normal_return(false)]
 #[case::unwind(true)]
 #[tokio::test]
-async fn guard_restores_nested_context_and_panic(#[case] panic: bool) {
+async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool) {
     let vx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(2)
+        .worker_threads(1)
         .build()
         .unwrap();
     let make = || {
@@ -117,21 +97,39 @@ async fn guard_restores_nested_context_and_panic(#[case] panic: bool) {
             )),
         )
     };
-    let (a, b) = (make(), make());
+    let (outer, inner) = (make(), make());
+    let event_loop = ThreadIdentity::EventLoop(1, EventLoopId(0));
+    let worker = ThreadIdentity::Worker(2);
+    assert!(Context::current().is_none());
+    assert!(thread_identity().is_none());
     {
-        let _a = a.enter();
-        assert!(Context::current().unwrap().same(&a));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _b = b.enter();
-            assert!(Context::current().unwrap().same(&b));
-            if panic {
-                panic!("guard test");
+        let _event_loop = enter_thread(event_loop);
+        let _outer = outer.enter();
+        assert!(Context::current().unwrap().same(&outer));
+        assert!(thread_identity() == Some(event_loop));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inner = inner.enter();
+            assert!(thread_identity() == Some(event_loop));
+            let _worker = enter_thread(worker);
+            assert!(Context::current().unwrap().same(&inner));
+            assert!(thread_identity() == Some(worker));
+            if unwind {
+                std::panic::panic_any("guard test");
             }
         }));
-        assert_eq!(r.is_err(), panic);
-        assert!(Context::current().unwrap().same(&a));
+        if unwind {
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"guard test")
+            );
+        } else {
+            result.unwrap();
+        }
+        assert!(Context::current().unwrap().same(&outer));
+        assert!(thread_identity() == Some(event_loop));
     }
     assert!(Context::current().is_none());
+    assert!(thread_identity().is_none());
     vx.close().await.unwrap();
 }
 #[rstest::rstest]

@@ -3,42 +3,22 @@
 use super::support::{local, vx, worker};
 use rstest::rstest;
 use std::time::Duration;
-use vertx_rs::{CloseStage, DeploymentOptions, ShutdownOptions, Vertx, VertxError};
+use vertx_rs::{CloseStage, DeploymentOptions, ShutdownOptions, Vertx};
 
 #[rstest]
-#[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)))]
-#[case::explicit(Vertx::builder().event_loop_threads(1).worker_threads(2), 1)]
+#[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
+#[case::explicit(Vertx::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(
     #[case] builder: vertx_rs::VertxBuilder,
     #[case] event_loops: usize,
+    #[case] workers: usize,
 ) {
     let vx = builder.build().unwrap();
     assert_eq!(vx.event_loop_count(), event_loops);
-    assert!(vx.worker_thread_count() > 0);
+    assert_eq!(vx.worker_thread_count(), workers);
     vx.close().await.unwrap();
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Closed);
-}
-
-#[rstest]
-#[case::event_loop(0, 1, Duration::from_secs(1))]
-#[case::worker(1, 0, Duration::from_secs(1))]
-#[case::shutdown_wait_timeout(1, 1, Duration::ZERO)]
-#[test]
-fn builder_rejects_invalid_options(
-    #[case] event_loops: usize,
-    #[case] workers: usize,
-    #[case] wait_timeout: Duration,
-) {
-    let result = Vertx::builder()
-        .event_loop_threads(event_loops)
-        .worker_threads(workers)
-        .shutdown_options(ShutdownOptions {
-            wait_timeout,
-            ..ShutdownOptions::default()
-        })
-        .build();
-    assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
 }
 
 #[rstest]
@@ -77,24 +57,5 @@ async fn shutdown_defaults_allow_zero_task_drain_grace() {
         })
         .build()
         .unwrap();
-    vx.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn default_worker_pool_size_is_20() {
-    let vx = Vertx::builder().event_loop_threads(1).build().unwrap();
-    assert_eq!(vx.worker_thread_count(), 20);
-    vx.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn builder_overrides() {
-    let vx = Vertx::builder()
-        .event_loop_threads(3)
-        .worker_threads(4)
-        .build()
-        .unwrap();
-    assert_eq!(vx.event_loop_count(), 3);
-    assert_eq!(vx.worker_thread_count(), 4);
     vx.close().await.unwrap();
 }

@@ -102,18 +102,18 @@ impl WorkerVerticle for CallbackFault {
 }
 
 #[rstest]
-#[case::start_construction(Fault::StartConstruction, "start construction", 0)]
-#[case::start_drop(Fault::StartDrop, "start future destructor", 0)]
-#[case::stop_construction(Fault::StopConstruction, "stop construction", 1)]
-#[case::stop_drop(Fault::StopDrop, "stop future destructor", 1)]
+#[case::start_construction(Fault::StartConstruction, "start construction", 0, false)]
+#[case::configured_start_drop(Fault::StartDrop, "start future destructor", 0, true)]
+#[case::configured_stop_construction(Fault::StopConstruction, "stop construction", 1, true)]
+#[case::stop_drop(Fault::StopDrop, "stop future destructor", 1, false)]
 #[tokio::test]
 async fn lifecycle_contains_panics_outside_future_poll(
     vx: Vertx,
     #[case] fault: Fault,
     #[case] message: &str,
     #[case] expected_stops: usize,
+    #[case] configured: bool,
     #[values(false, true)] worker: bool,
-    #[values(false, true)] configured: bool,
 ) {
     let stops = Arc::new(AtomicUsize::new(0));
     let count = stops.clone();

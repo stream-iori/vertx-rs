@@ -7,44 +7,19 @@ use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn vertx_timer_fires_after_delay(vx: Vertx) {
-    let timer = vx.timer(Duration::from_millis(100)).unwrap();
+async fn delayed_timer_stays_completed_after_close(vx: Vertx) {
+    let mut timer = vx.timer(Duration::from_millis(100)).unwrap();
+    let initial_poll = std::pin::Pin::new(&mut timer);
+    assert!(futures::poll!(initial_poll).is_pending());
     tokio::time::advance(Duration::from_millis(200)).await;
-    tokio::time::timeout(Duration::from_millis(1), timer)
+    tokio::time::timeout(Duration::from_millis(1), &mut timer)
         .await
         .unwrap()
         .unwrap();
     tokio::time::resume();
     vx.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn vertx_timer_explicit_cancel(vx: Vertx) {
-    let timer = vx.timer(Duration::ZERO).unwrap();
     timer.cancel();
-    assert!(timer.is_cancelled());
-    assert!(matches!(timer.await, Err(VertxError::TimerCancelled)));
-    vx.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test(start_paused = true)]
-async fn vertx_periodic_ticks_multiple_times(vx: Vertx) {
-    let mut periodic = vx
-        .periodic(Duration::from_millis(10), Duration::from_millis(10))
-        .unwrap();
-    for _ in 0..3 {
-        periodic.tick().await.unwrap();
-    }
-    periodic.cancel();
-    assert!(periodic.is_cancelled());
-    assert!(matches!(
-        periodic.tick().await,
-        Err(VertxError::TimerCancelled)
-    ));
-    tokio::time::resume();
-    vx.close().await.unwrap();
+    assert!(!timer.is_cancelled());
 }
 
 #[tokio::test]
@@ -110,57 +85,59 @@ async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
 }
 
 #[rstest]
-#[tokio::test]
-async fn zero_period_is_invalid_and_cancel_wins_over_due_tick(vx: Vertx) {
-    assert!(matches!(
-        vx.periodic(Duration::ZERO, Duration::ZERO),
-        Err(VertxError::InvalidOptions(_))
-    ));
-    let mut p = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
-    p.cancel();
-    assert!(matches!(p.tick().await, Err(VertxError::TimerCancelled)));
-    vx.close().await.unwrap();
-}
-
-#[rstest]
 #[tokio::test(start_paused = true)]
-async fn periodic_skips_missed_ticks(vx: Vertx) {
-    let mut timer = vx
-        .periodic(Duration::ZERO, Duration::from_millis(10))
-        .unwrap();
-    timer.tick().await.unwrap();
+async fn periodic_ticks_at_intervals_and_skips_missed_ticks(vx: Vertx) {
+    let period = Duration::from_millis(10);
+    let start = tokio::time::Instant::now();
+    let mut periodic = vx.periodic(period, period).unwrap();
+    for tick in 1..=2 {
+        periodic.tick().await.unwrap();
+        assert!(start.elapsed() >= period * tick);
+    }
     tokio::time::advance(Duration::from_millis(95)).await;
-    timer.tick().await.unwrap();
+    periodic.tick().await.unwrap();
     let before = tokio::time::Instant::now();
-    timer.tick().await.unwrap();
-    assert!(tokio::time::Instant::now() - before >= Duration::from_millis(5));
+    periodic.tick().await.unwrap();
+    assert!(before.elapsed() >= Duration::from_millis(5));
+    periodic.cancel();
+    assert!(periodic.is_cancelled());
+    assert!(matches!(
+        periodic.tick().await,
+        Err(VertxError::TimerCancelled)
+    ));
     tokio::time::resume();
     vx.close().await.unwrap();
 }
 
 #[test]
-fn timers_can_be_constructed_without_an_entered_tokio_runtime() {
+fn timers_created_and_cancelled_without_a_runtime_stay_cancelled_when_due() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let timer = vx.timer(Duration::from_secs(1)).unwrap();
-    let periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        vx.periodic(Duration::ZERO, Duration::ZERO),
+        Err(VertxError::InvalidOptions(_))
+    ));
+    let timer = vx.timer(Duration::ZERO).unwrap();
+    let mut periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
     timer.cancel();
     periodic.cancel();
     assert!(timer.is_cancelled());
     assert!(periodic.is_cancelled());
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_timer_does_not_become_cancelled_on_close(vx: Vertx) {
-    let mut timer = vx.timer(Duration::ZERO).unwrap();
-    (&mut timer).await.unwrap();
-    vx.close().await.unwrap();
-    timer.cancel();
-    assert!(!timer.is_cancelled());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            assert!(matches!(timer.await, Err(VertxError::TimerCancelled)));
+            assert!(matches!(
+                periodic.tick().await,
+                Err(VertxError::TimerCancelled)
+            ));
+            vx.close().await.unwrap();
+        });
 }
 
 #[rstest]
