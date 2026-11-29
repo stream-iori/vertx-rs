@@ -1,10 +1,12 @@
 //! Read-only sampling diagnostics. No executor locks, user futures or Contexts
 //! are retained here; snapshots are not globally transactional.
 
+mod blocked_thread_checker;
 mod queue;
 mod snapshot;
 mod task;
 
+pub(crate) use blocked_thread_checker::BlockedThreadChecker;
 pub(crate) use queue::QueueStats;
 pub use snapshot::{
     DeploymentSnapshot, DiagnosticsSnapshot, QueueSnapshot, TaskSnapshot, ThreadSnapshot,
@@ -148,6 +150,10 @@ pub struct DiagnosticsOptions {
     pub worker_poll_threshold: Duration,
     /// Logs a long blocking closure after it returns.
     pub blocking_threshold: Duration,
+    /// Spawns a separate thread to warn about operations still running above
+    /// their threshold. `None` disables it and a zero interval is invalid.
+    /// Requires diagnostics to be enabled.
+    pub blocked_thread_check_interval: Option<Duration>,
 }
 impl Default for DiagnosticsOptions {
     fn default() -> Self {
@@ -160,6 +166,7 @@ impl Default for DiagnosticsOptions {
             event_loop_poll_threshold: Duration::from_millis(100),
             worker_poll_threshold: Duration::from_secs(1),
             blocking_threshold: Duration::from_secs(1),
+            blocked_thread_check_interval: None,
         }
     }
 }
@@ -184,9 +191,15 @@ struct State {
     summary: DiagnosticsSnapshot,
     tasks: HashMap<TaskId, (TaskSnapshot, Instant)>,
     queues: HashMap<u64, Weak<QueueStats>>,
-    threads: HashMap<std::thread::ThreadId, ThreadSnapshot>,
+    threads: HashMap<std::thread::ThreadId, ActiveOperation>,
     deployments: HashMap<DeploymentId, DeploymentRecord>,
     close_stage: CloseStage,
+}
+
+struct ActiveOperation {
+    snapshot: ThreadSnapshot,
+    threshold: Duration,
+    warned: bool,
 }
 
 struct DeploymentRecord {

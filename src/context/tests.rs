@@ -267,7 +267,7 @@ async fn rejected_dispatch_releases_its_task_registration() {
     vx.inner
         .executors
         .event_loops
-        .finish_shutdown(Vec::new(), completion);
+        .finish_shutdown(Vec::new(), completion, None);
     joined.changed().await.unwrap();
     assert!(matches!(joined.borrow().as_ref(), Some(Ok(()))));
     assert!(matches!(

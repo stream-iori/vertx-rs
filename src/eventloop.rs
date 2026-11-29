@@ -3,6 +3,7 @@ mod thread;
 
 use self::thread::EventLoop;
 use crate::context::{Context, ThreadIdentity, thread_identity};
+use crate::diagnostics::BlockedThreadChecker;
 use crate::error::{panic_error, retain_failure};
 use crate::{Result, TaskHandle, TaskId, VertxError};
 use std::future::Future;
@@ -160,12 +161,13 @@ impl EventLoopPool {
             event_loop.request_stop();
         }
     }
-    // Called as the last phase of close, after all deployments and Workers stop.
     // A temporary reaper can join the coordinating EventLoop without self-wait.
+    // The checker keeps sampling until all EventLoops have exited.
     pub fn finish_shutdown(
         &self,
         mut errors: Vec<VertxError>,
         result: watch::Sender<Option<Result<()>>>,
+        checker: Option<BlockedThreadChecker>,
     ) {
         self.request_stop();
         let handles = std::mem::take(&mut *self.handles.lock().unwrap());
@@ -178,6 +180,11 @@ impl EventLoopPool {
                     if let Err(error) = handle.join() {
                         errors.push(panic_error(error));
                     }
+                }
+                if let Some(checker) = checker
+                    && let Err(error) = checker.stop_and_join()
+                {
+                    errors.push(error);
                 }
                 result.send_replace(Some(if errors.is_empty() {
                     Ok(())

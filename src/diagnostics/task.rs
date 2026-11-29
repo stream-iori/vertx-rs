@@ -1,6 +1,6 @@
 use super::{
-    Diagnostics, DiagnosticsSnapshot, State, TaskSnapshot, TaskStage, ThreadOperation,
-    ThreadSnapshot,
+    ActiveOperation, Diagnostics, DiagnosticsSnapshot, State, TaskSnapshot, TaskStage,
+    ThreadOperation, ThreadSnapshot,
 };
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId, VertxError};
 use futures::task::{ArcWake, waker};
@@ -15,7 +15,7 @@ impl Diagnostics {
             .unwrap()
             .threads
             .get(&std::thread::current().id())
-            .map(|thread| thread.task_id)
+            .map(|thread| thread.snapshot.task_id)
     }
     pub fn task(
         self: &Arc<Self>,
@@ -75,11 +75,14 @@ impl Diagnostics {
             started_at: Instant::now(),
         };
         let prev = if self.options.enabled {
-            self.state
-                .lock()
-                .unwrap()
-                .threads
-                .insert(current.thread_id, current.clone())
+            self.state.lock().unwrap().threads.insert(
+                current.thread_id,
+                ActiveOperation {
+                    snapshot: current.clone(),
+                    threshold,
+                    warned: false,
+                },
+            )
         } else {
             None
         };
@@ -282,7 +285,7 @@ impl ReadyWake {
 pub(crate) struct OperationGuard {
     diagnostics: Arc<Diagnostics>,
     current: ThreadSnapshot,
-    prev: Option<ThreadSnapshot>,
+    prev: Option<ActiveOperation>,
     threshold: Duration,
 }
 impl Drop for OperationGuard {

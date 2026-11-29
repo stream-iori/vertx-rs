@@ -97,10 +97,10 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - `vertx.request_shutdown(&services, grace)` 发起显式排空。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表或零期限走普通关闭。请求参数错误时实例继续运行。
 - 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `vertx.request_close()` 发起普通关闭，可从实例自己的 EventLoop 或 Worker 调用。首次请求选定方式和参数，后续请求共享同一过程。
-- `Vertx::wait_closed().await` 等待最终结果，可以先开始等待，再由其他任务请求关闭。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池和 EventLoop 都完成 join 后才返回成功。
+- `Vertx::wait_closed().await` 等待最终结果，可以先开始等待，再由其他任务请求关闭。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后才返回成功。
 - `Vertx::close().await` 在首次调用时发起普通关闭，已有关闭请求时等待该请求。等待期限是 `ShutdownOptions.wait_timeout`。等待超时或丢弃 Future 后，清理继续，外部仍可用 `wait_closed()` 读取最终结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。需要为单次等待设限时，可给 `wait_closed()` 或 `wait_stopped()` 加 `tokio::time::timeout`。 [默认值与配置](timers-and-config.md#关闭选项)
-- 在本实例的受管执行或本实例的任一 EventLoop OS 线程上，`close()` 和 `wait_closed()` 都返回 `WouldDeadlock`。受管执行可先调用 `request_close()`，由外部异步等待。
+- 在本实例的受管执行、EventLoop 线程或阻塞检查线程上，`close()` 和 `wait_closed()` 返回 `WouldDeadlock`。可在这些线程调用 `request_close()`，由外部异步等待。
 - `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 - `build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享关闭所有权。最后一个这样的句柄释放时，实例发起后台关闭。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态、从外部等待关闭，后台关闭仍由应用侧句柄触发。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
 

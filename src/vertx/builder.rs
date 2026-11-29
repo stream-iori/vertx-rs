@@ -1,11 +1,13 @@
 use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner};
 use crate::context::ExceptionSlot;
+use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
+use crate::error::retain_failure;
 use crate::eventloop::EventLoopPool;
 use crate::scope::WorkScope;
 use crate::worker_pool::WorkerPool;
 use crate::{EventBus, Result, VertxError};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -49,7 +51,7 @@ impl Default for VertxBuilder {
 }
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 impl VertxBuilder {
-    /// Configures counters and optional bounded task and queue details.
+    /// Configures counters, bounded task and queue details, and slow operation reporting.
     pub fn diagnostics(mut self, options: crate::DiagnosticsOptions) -> Self {
         self.diagnostics = options;
         self
@@ -71,8 +73,8 @@ impl VertxBuilder {
     }
     /// Creates an instance, joining startup threads before returning a failure.
     ///
-    /// Zero thread counts, zero shutdown wait timeout, and thread counts whose pool
-    /// storage cannot be reserved return [`VertxError::InvalidOptions`].
+    /// Zero thread counts, a zero shutdown wait timeout or blocked thread check interval,
+    /// and thread counts whose pool storage cannot be reserved return [`VertxError::InvalidOptions`].
     /// Runtime/thread creation errors return [`VertxError::Other`] with the failed
     /// stage and underlying error text. Rollback errors are retained in
     /// [`VertxError::LifecycleFailed`]. No business work runs during rollback.
@@ -102,10 +104,32 @@ impl VertxBuilder {
                 .map(|n| n.get().saturating_mul(2))
                 .unwrap_or(2)
         });
-        let event_loops = event_loops(loop_count, instance)?;
-        let workers = workers(self.worker_threads, instance)
-            .map_err(|error| event_loops.rollback_initialization(error))?;
-        Ok(self.assemble(instance, event_loops, workers))
+        let diagnostics = Diagnostics::new(instance, self.diagnostics);
+        let checker = BlockedThreadChecker::start(&diagnostics)?;
+        let pools = event_loops(loop_count, instance).and_then(|event_loops| {
+            let workers = workers(self.worker_threads, instance)
+                .map_err(|error| event_loops.rollback_initialization(error))?;
+            Ok((event_loops, workers))
+        });
+        let (event_loops, workers) = match pools {
+            Ok(pools) => pools,
+            Err(error) => {
+                let mut outcome = Err(error);
+                if let Some(checker) = checker
+                    && let Err(cleanup) = checker.stop_and_join()
+                {
+                    retain_failure(&mut outcome, cleanup);
+                }
+                return Err(outcome.expect_err("startup failed"));
+            }
+        };
+        Ok(Self::assemble(
+            self.shutdown_options,
+            diagnostics,
+            checker,
+            event_loops,
+            workers,
+        ))
     }
 
     fn validate(&self) -> Result<()> {
@@ -119,11 +143,21 @@ impl VertxBuilder {
                 "shutdown wait timeout must be positive".into(),
             ));
         }
+        if self.diagnostics.blocked_thread_check_interval == Some(Duration::ZERO) {
+            return Err(VertxError::InvalidOptions(
+                "blocked thread check interval must be positive".into(),
+            ));
+        }
         Ok(())
     }
 
-    fn assemble(self, instance: u64, event_loops: EventLoopPool, workers: WorkerPool) -> Vertx {
-        let diagnostics = crate::diagnostics::Diagnostics::new(instance, self.diagnostics);
+    fn assemble(
+        shutdown_options: ShutdownOptions,
+        diagnostics: Arc<Diagnostics>,
+        checker: Option<BlockedThreadChecker>,
+        event_loops: EventLoopPool,
+        workers: WorkerPool,
+    ) -> Vertx {
         let scope = Arc::new(WorkScope::instance());
         let event_bus = EventBus::new(&scope, diagnostics.clone());
         let inner = Arc::new(VertxInner {
@@ -139,10 +173,11 @@ impl VertxBuilder {
             }),
             lifetime: Arc::new(InstanceLifetime {
                 scope,
-                shutdown_options: self.shutdown_options,
+                shutdown_options,
             }),
             deployments: Default::default(),
             close_result: watch::channel(None).0,
+            blocked_thread_checker: Mutex::new(checker),
         });
         Vertx::owned(inner)
     }
@@ -152,7 +187,7 @@ impl VertxBuilder {
 mod tests {
     use crate::eventloop::EventLoopPool;
     use crate::worker_pool::WorkerPool;
-    use crate::{Result, ShutdownOptions, Vertx, VertxError};
+    use crate::{DiagnosticsOptions, Result, ShutdownOptions, Vertx, VertxError};
     use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -169,17 +204,23 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::event_loop(0, 1, Duration::from_secs(1))]
-    #[case::worker(1, 0, Duration::from_secs(1))]
-    #[case::wait_timeout(1, 1, Duration::ZERO)]
+    #[case::event_loop(0, 1, Duration::from_secs(1), None)]
+    #[case::worker(1, 0, Duration::from_secs(1), None)]
+    #[case::wait_timeout(1, 1, Duration::ZERO, None)]
+    #[case::check_interval(1, 1, Duration::from_secs(1), Some(Duration::ZERO))]
     fn invalid_options_are_rejected_before_pool_creation(
         #[case] event_loops: usize,
         #[case] workers: usize,
         #[case] wait_timeout: Duration,
+        #[case] check_interval: Option<Duration>,
     ) {
         let result = Vertx::builder()
             .event_loop_threads(event_loops)
             .worker_threads(workers)
+            .diagnostics(DiagnosticsOptions {
+                blocked_thread_check_interval: check_interval,
+                ..Default::default()
+            })
             .shutdown_options(ShutdownOptions {
                 wait_timeout,
                 ..ShutdownOptions::default()
@@ -233,6 +274,10 @@ mod tests {
         let error = Vertx::builder()
             .event_loop_threads(2)
             .worker_threads(worker_threads)
+            .diagnostics(DiagnosticsOptions {
+                blocked_thread_check_interval: Some(Duration::from_secs(60)),
+                ..Default::default()
+            })
             .build_with_pools(
                 move |count, instance| {
                     EventLoopPool::with_runtime_factory(count, instance, move |_| {

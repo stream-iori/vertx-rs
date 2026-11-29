@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub(crate) enum ThreadIdentity {
     EventLoop(u64, EventLoopId),
     Worker(u64),
+    BlockedThreadChecker(u64),
 }
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
@@ -39,6 +40,7 @@ impl Context {
         let thread = match thread_identity()? {
             ThreadIdentity::EventLoop(_, id) => ExecutorThread::EventLoop(id),
             ThreadIdentity::Worker(_) => ExecutorThread::Worker,
+            ThreadIdentity::BlockedThreadChecker(_) => return None,
         };
         let event_loop_id = self.event_loop_id();
         Some(ExecutionInfo {

@@ -67,19 +67,33 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
 }
 
 #[tokio::test]
-async fn diagnostics_read_current_poll_without_waiting_for_blocked_eventloop() {
-    let output = TraceOutput::default();
-    let vx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .diagnostics(vertx_rs::DiagnosticsOptions {
-            event_loop_poll_threshold: Duration::ZERO,
-            ..Default::default()
+async fn diagnostics_reports_blocked_operations_before_they_return() {
+    async fn wait_for_warning(output: &TraceOutput, contains: impl Fn(&str) -> bool) -> bool {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !output.text().lines().any(&contains) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         })
-        .build()
-        .unwrap();
-    let (ctx, execution) = capture(&vx).await;
+        .await
+        .is_ok()
+    }
+
+    let output = TraceOutput::default();
     let dispatch = output.dispatch();
+    let vx = tracing::dispatcher::with_default(&dispatch, || {
+        Vertx::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .diagnostics(DiagnosticsOptions {
+                event_loop_poll_threshold: Duration::ZERO,
+                blocking_threshold: Duration::ZERO,
+                blocked_thread_check_interval: Some(Duration::from_millis(5)),
+                ..Default::default()
+            })
+            .build()
+            .unwrap()
+    });
+    let (ctx, execution) = capture(&vx).await;
     let (entered, ready) = oneshot::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let task = tracing::dispatcher::with_default(&dispatch, || {
@@ -92,24 +106,56 @@ async fn diagnostics_read_current_poll_without_waiting_for_blocked_eventloop() {
     .unwrap();
     ready.await.unwrap();
     let snapshot = vx.diagnostics();
-    let warned_before_return = output
-        .text()
-        .contains("slow synchronous operation returned");
+    let task_id = task.id();
+    let task_field = format!("task_id={task_id}");
+    let is_task = |line: &str| line.split_ascii_whitespace().any(|part| part == task_field);
+    let running = "slow synchronous operation still running";
+    let ended = "slow synchronous operation returned";
+    let poll_warning = |line: &str| line.contains(running) && is_task(line);
+    let poll_reported = wait_for_warning(&output, poll_warning).await;
+
+    // A second warning proves the checker sampled again while the first poll
+    // was still blocked. Both managed executors are busy during this scan.
+    let (release_worker, worker_gate) = std::sync::mpsc::channel();
+    let worker = tokio::spawn(vx.execute_blocking(move || {
+        worker_gate.recv().unwrap();
+        Ok(())
+    }));
+    let blocking_reported = wait_for_warning(&output, |line| {
+        line.contains(running) && line.contains("operation=\"blocking\"")
+    })
+    .await;
+    let while_running = output.text();
+    release_worker.send(()).unwrap();
+    release.send(()).unwrap();
+    worker.await.unwrap().unwrap();
+    task.await.unwrap();
+
     let operation = snapshot
         .threads
         .iter()
-        .find(|t| t.task_id == task.id())
+        .find(|t| t.task_id == task_id)
         .unwrap();
-    let correct = operation.context_id == execution.context_id
-        && operation.operation == ThreadOperation::FuturePoll;
-    release.send(()).unwrap();
-    task.await.unwrap();
-    assert!(correct);
-    assert!(!warned_before_return);
+    assert_eq!(operation.context_id, execution.context_id);
+    assert_eq!(operation.operation, ThreadOperation::FuturePoll);
+    assert!(poll_reported && blocking_reported, "trace: {while_running}");
+    assert_eq!(
+        while_running
+            .lines()
+            .filter(|line| poll_warning(line))
+            .count(),
+        1
+    );
+    assert!(
+        !while_running
+            .lines()
+            .any(|line| line.contains(ended) && is_task(line))
+    );
     assert!(
         output
             .text()
-            .contains("slow synchronous operation returned"),
+            .lines()
+            .any(|line| line.contains(ended) && is_task(line)),
         "trace: {}",
         output.text()
     );

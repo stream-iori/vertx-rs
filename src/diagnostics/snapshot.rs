@@ -135,7 +135,11 @@ impl Diagnostics {
             out.instance_id = self.instance;
             out.close_stage = state.close_stage;
             out.active_deployments = state.deployments.len();
-            out.threads = state.threads.values().cloned().collect();
+            out.threads = state
+                .threads
+                .values()
+                .map(|thread| thread.snapshot.clone())
+                .collect();
             out.task_details_truncated =
                 self.options.task_details && out.active_tasks > state.tasks.len();
             out.deployments = state

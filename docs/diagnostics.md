@@ -41,8 +41,22 @@
 | `synchronous_elapsed` | 单次同步 poll/drop 或 blocking 执行 |
 | `total_elapsed` | 任务提交到用户状态析构，包含异步等待；不能当成线程阻塞时间 |
 
-EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。两者均可配置。
-框架在同步操作返回后发警告。要在操作仍运行时采样，可从外部读 `diagnostics().threads`，对每条记录用 `started_at.elapsed()` 计算时长，再按应用阈值筛选。记录包含任务 ID、逻辑 Context 和实际线程。 [外部采样示例](examples.md#external_dispatch-外部派发)
+EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。达到阈值的同步操作在返回时记录完整耗时。
+应用可用 `DiagnosticsOptions::blocked_thread_check_interval` 开启进行中告警。
+
+```rust
+use std::time::Duration;
+use vertx_rs::{DiagnosticsOptions, Vertx};
+
+let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
+    blocked_thread_check_interval: Some(Duration::from_millis(250)),
+    ..Default::default()
+});
+```
+
+该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。
+
+应用也可直接读 `diagnostics().threads`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [外部采样示例](examples.md#external_dispatch-外部派发)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
 错误提供稳定的 `VertxError::kind()`。`handler` 用 `MessageProcessing::run` 在调用处理器及其 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。

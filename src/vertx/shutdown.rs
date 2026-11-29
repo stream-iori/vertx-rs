@@ -1,4 +1,5 @@
 use super::{Executors, Vertx, VertxInner};
+use crate::context::{ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
 use crate::worker_pool::WorkerPool;
@@ -38,9 +39,9 @@ impl Vertx {
     /// After a timeout or cancellation of this waiter, cleanup continues.
     /// Use [`Self::wait_closed`] to observe the final result.
     ///
-    /// Success means Workers, the internal cleanup pool, and EventLoops have exited and been joined.
-    /// Calling this from the instance's Context or EventLoop threads returns
-    /// [`VertxError::WouldDeadlock`] before requesting shutdown.
+    /// Success means the instance's executor and checker threads have been joined.
+    /// Calling this from the instance's Context, EventLoop threads, or checker thread
+    /// returns [`VertxError::WouldDeadlock`] before requesting shutdown.
     pub async fn close(&self) -> Result<()> {
         self.check_close_waiter()?;
         self.request_close()?;
@@ -51,9 +52,9 @@ impl Vertx {
     }
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
-    /// Success means Workers, the internal cleanup pool, and EventLoops have exited and been joined.
-    /// Waiting in this instance's Context or on any of its EventLoop threads
-    /// returns [`VertxError::WouldDeadlock`], including from raw Tokio tasks.
+    /// Success means the instance's executor and checker threads have been joined.
+    /// Waiting in this instance's Context or on its EventLoop or checker threads
+    /// returns [`VertxError::WouldDeadlock`].
     pub async fn wait_closed(&self) -> Result<()> {
         self.check_close_waiter()?;
         self.inner.wait_closed().await
@@ -62,6 +63,10 @@ impl Vertx {
     fn check_close_waiter(&self) -> Result<()> {
         if self.inner.executors.event_loops.owns_current_thread()
             || self.with_current_context(|current| current.is_some())
+            || thread_identity()
+                == Some(ThreadIdentity::BlockedThreadChecker(
+                    self.inner.services.diagnostics.instance,
+                ))
         {
             return Err(VertxError::WouldDeadlock);
         }
@@ -165,6 +170,8 @@ impl VertxInner {
             }
             self.executors.workers.request_stop();
             self.executors.event_loops.request_stop();
+            let checker = self.blocked_thread_checker.lock().unwrap().take();
+            drop(checker);
             self.close_result.send_replace(Some(Err(error.clone())));
             return Err(error);
         }
@@ -248,9 +255,10 @@ impl VertxInner {
         errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
         diagnostics.close_stage(CloseStage::EventLoopJoin);
+        let checker = self.blocked_thread_checker.lock().unwrap().take();
         self.executors
             .event_loops
-            .finish_shutdown(errors, self.close_result.clone());
+            .finish_shutdown(errors, self.close_result.clone(), checker);
         Ok(())
     }
 
@@ -309,7 +317,7 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 #[cfg(test)]
 mod tests {
     use super::shutdown_workers;
-    use crate::{MessageAddress, Vertx, VertxError};
+    use crate::{DiagnosticsOptions, MessageAddress, Vertx, VertxError};
     use std::cell::RefCell;
     use std::time::Duration;
     use tokio::sync::{oneshot, watch};
@@ -355,6 +363,10 @@ mod tests {
         let vx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
+            .diagnostics(DiagnosticsOptions {
+                blocked_thread_check_interval: Some(Duration::from_secs(60)),
+                ..Default::default()
+            })
             .build()
             .unwrap();
         let bus = vx.event_bus();
@@ -365,9 +377,10 @@ mod tests {
         vx.inner
             .executors
             .event_loops
-            .finish_shutdown(Vec::new(), done);
+            .finish_shutdown(Vec::new(), done, None);
         assert!(matches!(vx.request_close(), Err(VertxError::VertxClosed)));
         assert!(vx.is_admission_closed());
+        assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
             vx.inner.executors.workers.spawn_blocking(|| Ok(())),
             Err(VertxError::VertxClosed)

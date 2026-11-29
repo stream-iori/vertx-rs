@@ -9,7 +9,7 @@ pub use services::DispatchTarget;
 
 use crate::context::{Context, ExceptionSlot};
 use crate::deployment::DeploymentScope;
-use crate::diagnostics::{CloseStage, Diagnostics};
+use crate::diagnostics::{BlockedThreadChecker, CloseStage, Diagnostics};
 use crate::eventloop::EventLoopPool;
 use crate::scope::WorkScope;
 use crate::tcp::TcpListeners;
@@ -42,6 +42,7 @@ pub(crate) struct VertxInner {
     pub lifetime: Arc<InstanceLifetime>,
     deployments: Mutex<HashMap<DeploymentId, Arc<DeploymentScope>>>,
     close_result: watch::Sender<Option<Result<()>>>,
+    blocked_thread_checker: Mutex<Option<BlockedThreadChecker>>,
 }
 impl VertxInner {
     pub(crate) fn forget_deployment(&self, id: DeploymentId) {

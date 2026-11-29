@@ -35,7 +35,7 @@ impl Drop for OwnerDrop {
 }
 async fn finish(pool: &EventLoopPool) {
     let (sender, mut receiver) = watch::channel(None);
-    pool.finish_shutdown(Vec::new(), sender);
+    pool.finish_shutdown(Vec::new(), sender, None);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(result) = receiver.borrow().clone() {
@@ -233,7 +233,7 @@ mod shutdown {
             })
             .unwrap();
         let (done, mut result) = watch::channel(None);
-        pool.finish_shutdown(Vec::new(), done);
+        pool.finish_shutdown(Vec::new(), done, None);
         release.send(()).unwrap();
         occupied.await.unwrap();
         result.changed().await.unwrap();
@@ -311,7 +311,7 @@ mod shutdown {
         }
         barrier.wait();
         let (done, mut result) = watch::channel(None);
-        pool.finish_shutdown(Vec::new(), done);
+        pool.finish_shutdown(Vec::new(), done, None);
         let mut tasks = Vec::new();
         for submitter in submitters {
             tasks.extend(submitter.join().unwrap());
