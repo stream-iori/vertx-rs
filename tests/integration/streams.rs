@@ -524,7 +524,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
     );
     let observer = vx.clone();
     vx.run_on_context(move |vertx| async move {
-        vertx.request_close()?;
+        drop(vertx.close());
         // The close task can sweep routes after this poll returns.
         assert_eq!(observer.diagnostics().active_consumers, 1);
         assert!(matches!(
@@ -540,7 +540,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         waiting.send(()).await,
         Err(VertxError::VertxClosed)
     ));
-    vx.wait_closed().await.unwrap();
+    vx.closed().await.unwrap();
     assert_eq!(
         (
             vx.diagnostics().waiting_senders,

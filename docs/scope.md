@@ -2,38 +2,55 @@
 
 [返回文档索引](index.md)
 
-| 能力 | 对齐情况 / Rust 选择 |
-|---|---|
-| EventLoop 线程亲和性 | 对齐；支持 !Send 状态 |
-| 业务入口和 Context | 应用和受管代码都通过 `Vertx` 调用服务。框架在库内按执行位置选取 Context |
-| Worker 普通执行串行 | 对齐；允许线程迁移 |
-| start/stop 就绪与关闭 | 异步钩子、根部署与一层直接子部署、受管任务取消及等待超时 |
-| executeBlocking ordered | 默认有序，与 Worker Future 共用固定 OS 线程池，闭包返回一层 `Result` |
-| 内部 blocking 池 | 实例关闭时启动一个线程，负责框架回收 Worker |
-| 阻塞线程检查 | 可配置独立检查线程，按 EventLoop、Worker 和 blocking 的耗时阈值发出进行中告警 |
-| send/publish/request/reply/fail | 提供；send 的有界背压和 pull Consumer 是 Rust 扩展 |
-| 类型化消息与请求地址 | `MessageAddress<T>` 约束单向消息，`RequestAddress<Req, Resp>` 约束请求和回复。地址名支持常量和运行时字符串 |
-| Consumer | `consumer()` 立即注册，`handler` 自动启动消费任务。Rust 等处理 Future 完成才取下一条，Vert.x 的 `Handler` 在回调返回后可继续投递 |
-| ReadStream / WriteStream / Pipe | 使用 `recv`、`futures::Stream`、`Sink` 和 `pipe_to` 控制接收时机、背压、结束及失败 |
-| TCP 共享监听 | 同实例内多部署共享同一绑定地址。普通 Verticle 按等待顺序领取原生 Tokio TCP 连接 |
-| 受管 TCP 服务 | 同地址连接上限、服务级排空和实例显式排空。HTTP/1.1 由独立 Axum 适配 crate 提供 |
-| Timer / Periodic | Future / tick 拉模型；保留创建时间起点与取消语义 |
-| 多实例 | 返回 `DeploymentGroup`，按启动顺序访问成员，失败时回滚本批 |
-| Future/Promise | Rust Future、Result、oneshot；不重复实现 Java 类型 |
-| 任意成功的 Future 组合 | futures::future::select_ok；tokio::select! 等待先完成，不能等同 Future.any |
-| 配置 | factory 接收 Arc<C> 强类型配置；不提供动态 Context KV |
-| 外部调用 | `ExecutionInfo::current()` 返回 `None`。可通过 `Vertx::run_on_context` 提交实例级任务，或通过 `Deployment::spawn` 显式选定部署 |
-| SharedData | 使用 std/Tokio 共享原语；不提供框架门面 |
+## 能力总表
 
-本轮不包含 TCP 客户端门面、TCP/WebSocket/FileSystem/DNS 流适配、公开 reserve、字节预算、批量传输、集群 EventBus、EventBus 编解码器注册表、命名 WorkerExecutor、
-Java 虚拟线程、动态部署、旧式按 ID 取消 Timer 和 metrics 服务端点。
+以下对照 Vert.x Core 5 和 vertx-rs 的当前能力。vertx-rs 聚焦单进程执行核心，HTTP/1.1 放在独立的 Axum 适配 crate。 [Vert.x Core 手册](https://vertx.io/docs/vertx-core/java/) · [Vert.x API](https://vertx.io/docs/apidocs/io/vertx/core/Vertx.html)
 
-TCP 协议的编码和解码可由适配器完成。 [长度前缀示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求)
+| 能力 | Vert.x 5 | vertx-rs |
+|---|---|---|
+| EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
+| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供服务，框架按执行位置选择内部 Context。局部状态可放在 Verticle 或任务上 |
+| 外部派发 | `Vertx.runOnContext` 派发回调，持有 `Context` 时可以向其派发 | 外部调用 `run_on_context` 创建实例级任务，`Deployment::spawn` 向指定部署派发 |
+| Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
+| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `execute_blocking` 默认有序，`execute_blocking_with(f, false)` 可并行。闭包返回 `Result`，与 Worker Future 共用固定线程池 |
+| 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |
+| 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 提供实例级固定 Worker 池 |
+| 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
+| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy*` 接受 Rust 工厂，成功返回 `DeploymentGroup`。普通 Verticle 在目标 EventLoop 上构造 |
+| 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |
+| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `DeploymentOptions<C>` 向各工厂传递 `Arc<C>`。成员按顺序启动，本批失败时回滚 |
+| 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | `stop`、`close`、`close_with_drain` 和 TCP `shutdown` 同样在调用时发起。`stopped` / `closed` 可只观察结果，实例关闭成功时线程已 join |
+| 消息投递 | `send` 单发，`publish` 广播，`request` 等回复。消息可 `reply` 或 `fail` | 提供同类操作。`send` 等有界队列空位，`try_send` 立即尝试，`publish` 返回入队和丢弃计数 |
+| 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
+| 消费者 | `MessageConsumer` 提供回调，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer` 注册后用 `handler` 启动受管消费，每条处理 Future 完成后再取下一条。也可调用 `recv` 或使用 `Stream` |
+| EventBus 编解码 | 用 `MessageCodec` 注册自定义消息编解码 | 进程内可直接传 Rust 类型。需要字节协议时由应用显式编解码 |
+| 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `futures::Stream`、`Sink` 和 `pipe_to` 逐项传输。队列容量按消息数计，发送许可由 `Sink` 的就绪流程管理。 [流传输](streams.md) |
+| 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一 `Vertx` 内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
+| TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
+| HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
+| TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) |
+| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | `sleep`、`Timer` Future 和 `Periodic::tick` 由调用方等待，从创建时间计算期限，按句柄或作用域取消 |
+| Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
+| 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
+| 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics()` 快照与 `tracing` 事件，指标导出由应用接入 |
 
-官方语义依据：[Context](https://vertx.io/docs/apidocs/io/vertx/core/Context.html)、
-[VerticleBase](https://vertx.io/docs/apidocs/io/vertx/core/VerticleBase.html)、
-[Message](https://vertx.io/docs/apidocs/io/vertx/core/eventbus/Message.html)、
-[Vertx.close](https://vertx.io/docs/apidocs/io/vertx/core/Vertx.html)。
+## 父子部署对照
+
+vertx-rs 当前的部署深度是 `根部署 → 直接子部署`。应用可用平级部署控制组件的启停顺序，用子部署将专属组件的清理交给父部署。 [项目生命周期](lifecycle.md#父子部署) · [Vert.x 部署管理源码](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeploymentManager.java#L117)
+
+| 对比项 | Vert.x 5 | vertx-rs |
+|---|---|---|
+| 谁发起部署 | 应用或 Verticle 通过 `Vertx.deployVerticle` 发起 | 应用或 Verticle 通过 `Vertx::deploy*` 发起 |
+| 父部署如何选定 | 普通部署从调用时的 Context 取得父部署 ID。实例级调用创建根部署 | 同实例调用从当前 Context 记录父部署 ID，首次 poll 时准入和派发。无同实例部署 Context 时创建根部署 |
+| 子部署再发起部署 | 逐级关联，可创建孙部署 | 同实例调用返回 `DeploymentDepthExceeded` |
+| 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子就绪后再完成父启动 |
+| 停止单个子部署 | 可用子部署 ID 调用 `undeploy` | 可持子部署的 `Deployment` 或 `DeploymentGroup` 句柄调用 `stop().await` |
+| 停止父部署 | 向各子部署发起清理，等待成功后执行父的停止流程 | 向各直接子部署发出停止信号，等子部署清理完再执行父的 `stop`，收集子部署清理错误 |
+| 父启动失败 | 回滚已登记的子部署 | 已登记的子部署随父清理，包括尚在启动的子部署 |
+| 子启动与父停止并发 | 子启动成功后若无法登记到父，卸载该子部署并返回部署失败 | 子部署在派发前登记。父停止会等待已登记子部署完成清理，之后的新提交被拒绝 |
+| 平级部署的启停顺序 | 应用可按部署 ID 和 Future 串联启停 | 应用可按顺序等待 `deploy().await` 和 `stop().await` |
+
+[Vert.x 停止顺序测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L572) · [Vert.x 启动回滚测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L608) · [vertx-rs 父子部署示例](examples.md#nested_deployment-父子部署)
 
 ## 相关主题
 

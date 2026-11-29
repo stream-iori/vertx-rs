@@ -11,12 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// Wait and cooperative task drain limits for shutdown.
+/// Cooperative task drain options for shutdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownOptions {
-    /// Positive wait limit for `close()` and `stop()` (default: one second).
-    /// A timeout leaves cleanup running.
-    pub wait_timeout: Duration,
     /// Time to let scoped tasks finish after stopping (default: 500 ms).
     /// Zero requests immediate task abort. Cleanup still waits for tasks to exit.
     pub task_drain_grace: Duration,
@@ -25,7 +22,6 @@ pub struct ShutdownOptions {
 impl Default for ShutdownOptions {
     fn default() -> Self {
         Self {
-            wait_timeout: Duration::from_secs(1),
             task_drain_grace: Duration::from_millis(500),
         }
     }
@@ -138,11 +134,6 @@ impl VertxBuilder {
                 "thread counts must be positive".into(),
             ));
         }
-        if self.shutdown_options.wait_timeout.is_zero() {
-            return Err(VertxError::InvalidOptions(
-                "shutdown wait timeout must be positive".into(),
-            ));
-        }
         if self.diagnostics.blocked_thread_check_interval == Some(Duration::ZERO) {
             return Err(VertxError::InvalidOptions(
                 "blocked thread check interval must be positive".into(),
@@ -187,7 +178,7 @@ impl VertxBuilder {
 mod tests {
     use crate::eventloop::EventLoopPool;
     use crate::worker_pool::WorkerPool;
-    use crate::{DiagnosticsOptions, Result, ShutdownOptions, Vertx, VertxError};
+    use crate::{DiagnosticsOptions, Result, Vertx, VertxError};
     use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -204,14 +195,12 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::event_loop(0, 1, Duration::from_secs(1), None)]
-    #[case::worker(1, 0, Duration::from_secs(1), None)]
-    #[case::wait_timeout(1, 1, Duration::ZERO, None)]
-    #[case::check_interval(1, 1, Duration::from_secs(1), Some(Duration::ZERO))]
+    #[case::event_loop(0, 1, None)]
+    #[case::worker(1, 0, None)]
+    #[case::check_interval(1, 1, Some(Duration::ZERO))]
     fn invalid_options_are_rejected_before_pool_creation(
         #[case] event_loops: usize,
         #[case] workers: usize,
-        #[case] wait_timeout: Duration,
         #[case] check_interval: Option<Duration>,
     ) {
         let result = Vertx::builder()
@@ -220,10 +209,6 @@ mod tests {
             .diagnostics(DiagnosticsOptions {
                 blocked_thread_check_interval: check_interval,
                 ..Default::default()
-            })
-            .shutdown_options(ShutdownOptions {
-                wait_timeout,
-                ..ShutdownOptions::default()
             })
             .build_with_pools(
                 |_, _| panic!("invalid options must not create event loops"),

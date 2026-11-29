@@ -23,7 +23,6 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         .event_loop_threads(loops)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_secs(10),
             task_drain_grace: Duration::from_secs(5),
         })
         .diagnostics(DiagnosticsOptions {

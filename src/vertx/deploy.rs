@@ -11,7 +11,6 @@ use crate::{
 use std::future::Future;
 use std::mem::DropGuard;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 use tokio::sync::oneshot;
 
 impl Vertx {
@@ -105,10 +104,9 @@ impl DeploymentTarget {
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
         let submissions =
             std::iter::once_with(move || self.instance()?.submit_local(self.parent, factory));
-        deploy_group(submissions, wait_timeout).await
+        deploy_group(submissions).await
     }
 
     async fn deploy_worker<F, V>(self, factory: F) -> Result<DeploymentGroup>
@@ -116,10 +114,9 @@ impl DeploymentTarget {
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
         let submissions =
             std::iter::once_with(move || self.instance()?.submit_worker(self.parent, factory));
-        deploy_group(submissions, wait_timeout).await
+        deploy_group(submissions).await
     }
 
     async fn deploy_with<F, V, C>(
@@ -132,7 +129,7 @@ impl DeploymentTarget {
         V: Verticle,
         C: Send + Sync + 'static,
     {
-        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        self.instance()?;
         let config = options.shared_config();
         let factory = Arc::new(factory);
         let submissions = (0..options.instances_count().get()).map(|_| {
@@ -141,7 +138,7 @@ impl DeploymentTarget {
             self.instance()?
                 .submit_local(self.parent, move || factory(config))
         });
-        deploy_group(submissions, wait_timeout).await
+        deploy_group(submissions).await
     }
 
     async fn deploy_worker_with<F, V, C>(
@@ -154,7 +151,7 @@ impl DeploymentTarget {
         V: WorkerVerticle,
         C: Send + Sync + 'static,
     {
-        let wait_timeout = self.instance()?.lifetime.shutdown_options.wait_timeout;
+        self.instance()?;
         let config = options.shared_config();
         let factory = Arc::new(factory);
         let submissions = (0..options.instances_count().get()).map(|_| {
@@ -163,7 +160,7 @@ impl DeploymentTarget {
             self.instance()?
                 .submit_worker(self.parent, move || factory(config))
         });
-        deploy_group(submissions, wait_timeout).await
+        deploy_group(submissions).await
     }
 }
 
@@ -284,7 +281,6 @@ impl Drop for PendingDeployment {
 
 async fn deploy_group(
     submissions: impl ExactSizeIterator<Item = Result<PendingDeployment>>,
-    wait_timeout: Duration,
 ) -> Result<DeploymentGroup> {
     let count = submissions.len();
     let mut members = DropGuard::new(Vec::<Deployment>::new(), |members| {
@@ -309,10 +305,7 @@ async fn deploy_group(
             }
         }
     }
-    Ok(DeploymentGroup::new(
-        DropGuard::dismiss(members),
-        wait_timeout,
-    ))
+    Ok(DeploymentGroup::new(DropGuard::dismiss(members)))
 }
 
 #[cfg(test)]
@@ -338,8 +331,7 @@ mod tests {
             })
         });
         ready.await.unwrap();
-        vertx.request_close().unwrap();
-        let closed = vertx.wait_closed();
+        let closed = vertx.close();
         tokio::pin!(closed);
         assert!(futures::poll!(&mut closed).is_pending());
         assert_eq!(vertx.diagnostics().active_deployments, 1);
@@ -383,8 +375,7 @@ mod tests {
             })
         });
         ready.await.unwrap();
-        parent.request_stop();
-        let stopped = parent.wait_stopped();
+        let stopped = parent.stop();
         tokio::pin!(stopped);
         assert!(futures::poll!(&mut stopped).is_pending());
         fail.send(()).unwrap();

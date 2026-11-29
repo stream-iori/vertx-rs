@@ -46,14 +46,12 @@ async fn each_deploy_entry_defaults_to_one_member(vx: Vertx) {
 #[tokio::test]
 async fn shutdown_defaults_allow_zero_task_drain_grace() {
     let options = ShutdownOptions::default();
-    assert_eq!(options.wait_timeout, Duration::from_secs(1));
     assert_eq!(options.task_drain_grace, Duration::from_millis(500));
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
             task_drain_grace: Duration::ZERO,
-            ..options
         })
         .build()
         .unwrap();

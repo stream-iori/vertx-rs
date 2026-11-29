@@ -381,7 +381,7 @@ async fn thread_local_listener_allows_event_loop_to_exit_after_last_owner_drops(
         .await
         .expect("thread-local TcpIncoming held the EventLoop alive")
         .unwrap();
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
     drop(std::net::TcpListener::bind(addr).expect("the registered port should be released"));
 }
 
@@ -493,7 +493,7 @@ async fn cancelling_deploy_rolls_back_its_registration() {
     let (id, addr) = bound.await.unwrap();
     deploy.abort();
     assert!(deploy.await.unwrap_err().is_cancelled());
-    id.wait_stopped().await.unwrap();
+    id.stopped().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
     vx.close().await.unwrap();
@@ -548,7 +548,6 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(500),
             task_drain_grace: Duration::from_millis(250),
         })
         .build()

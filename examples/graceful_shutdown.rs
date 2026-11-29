@@ -1,6 +1,6 @@
 //! 实例任务请求关闭，外部等待共享 Worker 池完成 blocking 清理。
 //! cargo run --example graceful_shutdown
-//! 首次 ShutdownTimeout 是预期结果；不用 sleep 猜测清理进度。
+//! 调用方限时等待，超时后再观察最终关闭结果。
 mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -88,11 +88,14 @@ async fn run(vx: &Vertx) -> Result<()> {
     })?;
     instance_ready.await.map_err(|_| VertxError::ReplyClosed)?;
 
-    vx.run_on_context(|vertx| async move { vertx.request_close() })?
-        .await?;
+    vx.run_on_context(|vertx| async move {
+        drop(vertx.close());
+        Ok(())
+    })?
+    .await?;
     println!("instance task requested shutdown");
-    let first = vx.close().await;
-    assert!(matches!(first, Err(VertxError::ShutdownTimeout(_))));
+    let first = tokio::time::timeout(Duration::from_millis(250), vx.closed()).await;
+    assert!(first.is_err());
     instance_task.await?;
     saw_cancel.await.map_err(|_| VertxError::ReplyClosed)?;
     started.await.map_err(|_| VertxError::ReplyClosed)?;
@@ -104,7 +107,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     println!("close timed out; cooperative task exited; blocking cleanup is still running");
     release.send(()).map_err(|_| VertxError::ReplyClosed)?;
     finished.await.map_err(|_| VertxError::ReplyClosed)?;
-    vx.wait_closed().await?;
+    vx.closed().await?;
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.close_stage, CloseStage::Closed);
@@ -112,7 +115,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(snapshot.blocking_waiting + snapshot.blocking_running, 0);
-    println!("cleanup ran once and wait_closed confirmed all executor threads exited");
+    println!("cleanup ran once and closed confirmed all executor threads exited");
     Ok(())
 }
 #[tokio::main(flavor = "current_thread")]
@@ -122,7 +125,6 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(250),
             task_drain_grace: Duration::from_millis(125),
         })
         .build()?;

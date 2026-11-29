@@ -182,12 +182,11 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .unwrap()
         .unwrap()
         .forget();
-    vx.request_shutdown(std::slice::from_ref(&server), deadline)
-        .unwrap();
+    let closing = vx.close_with_drain(std::slice::from_ref(&server), deadline);
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     state.finish.add_permits(1);
     assert_eq!(response.await.unwrap().unwrap(), "PONG");
-    tokio::time::timeout(deadline, vx.wait_closed())
+    tokio::time::timeout(deadline, closing)
         .await
         .unwrap()
         .unwrap();
@@ -216,7 +215,7 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
     let addr = server.local_addr();
     assert_eq!(support::request(addr).await.unwrap(), "instance service");
     vertx.close().await.unwrap();
-    server.wait_closed().await.unwrap();
+    server.closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());
 }
 

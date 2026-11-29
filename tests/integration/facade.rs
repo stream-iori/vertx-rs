@@ -344,7 +344,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
         .unwrap()
         .unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    tokio::time::timeout(Duration::from_secs(3), retained.wait_stopped())
+    tokio::time::timeout(Duration::from_secs(3), retained.stopped())
         .await
         .unwrap()
         .unwrap();
@@ -451,7 +451,6 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(200),
             task_drain_grace: Duration::from_millis(100),
         })
         .build()
@@ -480,13 +479,14 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         .unwrap();
     drop(owner);
     assert!(!observer.is_admission_closed());
+    let closed = last_owner.closed();
     drop(last_owner);
     assert!(observer.is_admission_closed());
-    tokio::time::timeout(timeout, observer.wait_closed())
+    tokio::time::timeout(timeout, closed)
         .await
         .unwrap()
         .unwrap();
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
     cleaned.try_recv().unwrap();
     drop_notice.try_recv().unwrap();
     thread_exit.try_recv().unwrap();

@@ -1,7 +1,7 @@
 use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::error::retain_failure;
-use crate::task::ActiveTasks;
+use crate::task::{ActiveTasks, wait_with_context_check};
 use crate::{ContextId, Result, TaskAbortHandle, TaskId, VertxError};
 use std::cell::RefCell;
 use std::fmt;
@@ -189,35 +189,34 @@ impl TcpServer {
         self.control.addr
     }
 
-    /// Stops accepting and asks in-flight connections to finish without waiting.
+    /// Starts draining at the call and returns the cleanup future.
+    /// This stops accepting and asks in-flight connections to finish.
     /// The first successful request sets the drain deadline. Instance shutdown
-    /// can shorten it. This can be called in the service's owning Context.
-    /// Await cleanup with [`Self::wait_closed`] from another Context or outside
-    /// the runtime.
+    /// can shorten it. Dropping the future leaves cleanup running. The future
+    /// follows the waiting rules of [`Self::closed`].
     ///
-    /// Returns [`VertxError::InvalidOptions`] if the initial deadline cannot be
-    /// represented. A zero grace requests immediate cancellation of remaining work.
-    pub fn request_shutdown(&self, grace: Duration) -> Result<()> {
-        self.control.request_shutdown(grace)
+    /// A zero grace requests immediate cancellation of remaining work. The future
+    /// returns [`VertxError::InvalidOptions`] if the initial deadline is out of range.
+    pub fn shutdown(
+        &self,
+        grace: Duration,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let submitted = self.control.request_shutdown(grace);
+        let closed = self.closed();
+        async move {
+            submitted?;
+            closed.await
+        }
     }
 
-    /// Requests shutdown and waits for actual cleanup, as in [`Self::wait_closed`].
-    /// The grace period sets the drain deadline. Use an outer timeout to limit
-    /// the caller's wait. Dropping the waiter leaves cleanup running.
-    pub async fn shutdown(&self, grace: Duration) -> Result<()> {
-        self.check_waiter()?;
-        self.request_shutdown(grace)?;
-        self.wait().await
-    }
-
-    /// Waits for the listener registration and the connections to be cleaned up.
+    /// Observes the cleanup of the listener registration and connections.
     /// Returns the recorded outcome, including a terminal accept error or
     /// [`VertxError::TcpDrainTimeout`] if the service reached its drain deadline.
     /// Individual connection failures are reported through exception hooks.
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
-    pub async fn wait_closed(&self) -> Result<()> {
-        self.check_waiter()?;
-        self.wait().await
+    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let server = self.clone();
+        async move { wait_with_context_check(|| server.check_waiter(), server.wait()).await }
     }
 
     pub(crate) async fn wait(&self) -> Result<()> {
@@ -598,7 +597,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        server.request_shutdown(Duration::from_secs(30)).unwrap();
+        drop(server.shutdown(Duration::from_secs(30)));
         tokio::time::timeout(limit, connection.recv())
             .await
             .unwrap()
@@ -608,7 +607,7 @@ mod tests {
         let grace = Duration::from_millis(20);
         server.request_instance_drain(Instant::now() + grace, grace);
         assert!(matches!(
-            tokio::time::timeout(limit, server.wait_closed()).await.unwrap(),
+            tokio::time::timeout(limit, server.closed()).await.unwrap(),
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
         ));
         vx.close().await.unwrap();
@@ -646,7 +645,7 @@ mod tests {
         let addr = server.local_addr();
         let deadline = Duration::from_secs(2);
         assert!(
-            matches!(tokio::time::timeout(deadline, server.wait_closed()).await.unwrap(),
+            matches!(tokio::time::timeout(deadline, server.closed()).await.unwrap(),
             Err(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
         );
         assert!(
@@ -654,10 +653,9 @@ mod tests {
             Some(("service", VertxError::TcpIo { operation: "accept", addr: failed_addr, .. })) if failed_addr == addr)
         );
         drop(std::net::TcpListener::bind(addr).unwrap());
-        vx.request_shutdown(&[server.clone(), server], deadline)
-            .unwrap();
+        let closing = vx.close_with_drain(&[server.clone(), server], deadline);
         assert!(
-            matches!(vx.wait_closed().await, Err(VertxError::CleanupFailed(failures))
+            matches!(closing.await, Err(VertxError::CleanupFailed(failures))
             if matches!(failures.as_slice(), [VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }] if *failed_addr == addr))
         );
         assert!(matches!(

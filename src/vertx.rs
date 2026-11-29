@@ -62,7 +62,7 @@ impl Drop for InstanceOwner {
 /// The last clone of a handle created by the builder requests shutdown when
 /// dropped. Handles supplied to Verticle callbacks and [`Self::run_on_context`],
 /// including their clones, do not keep the instance running. Use [`Self::close`]
-/// or [`Self::wait_closed`] to observe cleanup and thread joins.
+/// or [`Self::closed`] to observe cleanup and thread joins.
 #[derive(Clone)]
 pub struct Vertx {
     _owner: Option<Arc<InstanceOwner>>,
@@ -121,7 +121,7 @@ impl Vertx {
         self.inner.executors.workers.threads()
     }
     /// Returns whether business admission has closed.
-    /// Cleanup and thread joins may still be in progress. Await [`Self::wait_closed`]
+    /// Cleanup and thread joins may still be in progress. Await [`Self::closed`]
     /// to confirm that all executor threads have exited.
     pub fn is_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()

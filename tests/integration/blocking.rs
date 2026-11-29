@@ -214,7 +214,6 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(40),
             task_drain_grace: Duration::from_millis(20),
         })
         .build()
@@ -241,10 +240,11 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
         .await
         .unwrap();
     started_rx.await.unwrap();
-    assert!(matches!(
-        id.stop().await,
-        Err(VertxError::ShutdownTimeout(_))
-    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), id.stop())
+            .await
+            .is_err()
+    );
     release_tx.send(()).unwrap();
     vx.close().await.unwrap();
 }
@@ -302,14 +302,14 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
         })
         .unwrap();
     ready.await.unwrap();
-    deployment.request_stop();
+    drop(deployment.stop());
     release.send(()).unwrap();
     assert_eq!(first.await.unwrap(), 42);
     assert!(matches!(
         queued.await,
         Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
     ));
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
     assert_eq!(executed.load(Ordering::SeqCst), 0);
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     vx.close().await.unwrap();

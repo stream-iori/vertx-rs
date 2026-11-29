@@ -23,7 +23,7 @@
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `parent_id`。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
 
-用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `wait_closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
+用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。
@@ -79,10 +79,10 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
 | EventBus `handler` / `MessageProcessing::run` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
-| 受管 TCP 接收循环遇到终止错误 | `TcpServer::wait_closed()` 返回错误 | 服务 → 部署 → 实例 |
-| TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `wait_closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
+| 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |
+| TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
 | 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
-| 关闭时 Worker / EventLoop join | `Vertx::wait_closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
+| 关闭时 Worker / EventLoop join | `Vertx::closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
 
 每次报告只调用优先级最高的已配置回调。启动 `handler` 前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
 

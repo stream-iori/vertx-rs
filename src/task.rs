@@ -1,11 +1,23 @@
 use crate::{Result, VertxError};
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use tokio::sync::oneshot;
+
+pub(crate) async fn wait_with_context_check(
+    check: impl Fn() -> Result<()>,
+    future: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let mut future = pin!(future);
+    poll_fn(|cx| match check() {
+        Ok(()) => future.as_mut().poll(cx),
+        Err(error) => Poll::Ready(Err(error)),
+    })
+    .await
+}
 
 /// Process-unique identifier, shared by the handle, logs and diagnostic records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

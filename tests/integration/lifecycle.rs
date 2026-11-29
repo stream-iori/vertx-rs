@@ -221,12 +221,14 @@ async fn deploy_runs_factory_then_start_then_undeploy_stops(vx: Vertx) {
 #[tokio::test]
 async fn stopped_deployment_retains_its_completion(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
+    let stopped = deployment.stop();
+    assert!(matches!(deployment.spawn(async { Ok(()) }),
+        Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()));
+    drop(stopped);
     deployment.stop().await.unwrap();
-    deployment.request_stop();
-    deployment.stop().await.unwrap();
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
     vx.close().await.unwrap();
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
 }
 
 #[rstest]

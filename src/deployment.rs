@@ -1,10 +1,10 @@
 use crate::context::{Context, ContextData};
 use crate::scope::WorkScope;
+use crate::task::wait_with_context_check;
 use crate::{Result, TaskHandle, VertxError};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 use tokio::sync::watch;
 
 /// Process-unique deployment identifier, assigned before the factory runs.
@@ -29,7 +29,6 @@ pub struct Deployment {
     id: DeploymentId,
     target: Weak<ContextData>,
     done: watch::Receiver<Option<Result<()>>>,
-    wait_timeout: Duration,
 }
 
 impl Deployment {
@@ -38,7 +37,6 @@ impl Deployment {
             id: scope.id,
             target: ctx.downgrade(),
             done: scope.done.subscribe(),
-            wait_timeout: ctx.shutdown_options().wait_timeout,
         }
     }
 
@@ -78,31 +76,27 @@ impl Deployment {
             .ok_or(VertxError::DeploymentTerminated(self.id))
     }
 
-    /// Requests stopping without waiting. Repeated calls are harmless.
-    pub fn request_stop(&self) {
+    pub(crate) fn request_stop(&self) {
         if let Some(data) = self.target.upgrade() {
             Context::from_data(data).scope().request_stop();
         }
     }
 
-    /// Requests stopping and waits up to the configured shutdown wait timeout.
-    /// After a timeout, cleanup continues and can be awaited with
-    /// [`Self::wait_stopped`]. Waiting from this deployment or a direct child returns
-    /// [`VertxError::WouldDeadlock`].
-    pub async fn stop(&self) -> Result<()> {
-        self.check_waiter()?;
+    /// Requests stopping at the call and returns the cleanup future.
+    /// Repeated calls observe the same result. Dropping the future leaves cleanup running.
+    /// Waiting from this deployment or its direct child returns [`VertxError::WouldDeadlock`]
+    /// after stopping has already been requested.
+    pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         self.request_stop();
-        tokio::time::timeout(self.wait_timeout, self.wait())
-            .await
-            .map_err(|_| VertxError::ShutdownTimeout(self.wait_timeout))?
+        self.stopped()
     }
 
-    /// Waits for cleanup and returns the recorded result, including after
-    /// the deployment has been removed from the instance. Waiting from this
+    /// Observes cleanup without requesting stop. Returns the recorded result even
+    /// after the deployment has been removed from the instance. Waiting from this
     /// deployment or a direct child returns [`VertxError::WouldDeadlock`].
-    pub async fn wait_stopped(&self) -> Result<()> {
-        self.check_waiter()?;
-        self.wait().await
+    pub fn stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let id = self.id;
+        wait_with_context_check(move || Self::check_waiter(id), self.wait())
     }
 
     fn context(&self) -> Result<Context> {
@@ -112,8 +106,8 @@ impl Deployment {
             .ok_or(VertxError::DeploymentTerminated(self.id))
     }
 
-    pub(crate) fn check_waiter(&self) -> Result<()> {
-        if Context::current().is_some_and(|ctx| ctx.is_deployment_or_direct_child(self.id)) {
+    pub(crate) fn check_waiter(id: DeploymentId) -> Result<()> {
+        if Context::current().is_some_and(|ctx| ctx.is_deployment_or_direct_child(id)) {
             return Err(VertxError::WouldDeadlock);
         }
         Ok(())

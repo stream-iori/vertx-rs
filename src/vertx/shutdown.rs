@@ -2,6 +2,7 @@ use super::{Executors, Vertx, VertxInner};
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
+use crate::task::wait_with_context_check;
 use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
 use futures::future::join_all;
@@ -11,17 +12,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl Vertx {
-    /// Requests ordinary instance shutdown without waiting.
-    /// This can be called from an EventLoop or Worker of the instance.
+    /// Starts ordinary shutdown at the call and returns the completion future.
     /// If an earlier request chose a drain, this call shares that shutdown.
-    /// Use [`Self::wait_closed`]
-    /// to observe the final result. The first call returns an error if it
-    /// cannot schedule the shutdown task.
-    pub fn request_close(&self) -> Result<()> {
-        self.inner.request_close()
+    /// Dropping the future leaves cleanup running. The future follows the waiting
+    /// rules of [`Self::closed`] and reports failures to schedule shutdown.
+    pub fn close(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        self.close_with_drain(&[], Duration::ZERO)
     }
 
-    /// Stops accepting on the selected TCP services, then closes the instance.
+    /// Starts draining the selected TCP services at the call, then closes the instance.
     /// All services must belong to this instance. Duplicate handles count once.
     /// An empty list or zero grace requests ordinary shutdown. Invalid arguments
     /// leave admission open. The first accepted shutdown request wins.
@@ -29,35 +28,34 @@ impl Vertx {
     /// During drain, existing connections can still use the EventBus and Worker
     /// pool. New deployments and listeners return [`VertxError::VertxDraining`].
     /// The common deadline requests abort of unfinished connections. Their cleanup,
-    /// any drain errors, and thread joins are observable with [`Self::wait_closed`].
-    pub fn request_shutdown(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
-        self.inner.request_shutdown(services, grace)
-    }
-
-    /// Requests shutdown, or waits for an earlier request to run its course,
-    /// up to the configured shutdown wait timeout.
-    /// After a timeout or cancellation of this waiter, cleanup continues.
-    /// Use [`Self::wait_closed`] to observe the final result.
-    ///
-    /// Success means the instance's executor and checker threads have been joined.
-    /// Calling this from the instance's Context, EventLoop threads, or checker thread
-    /// returns [`VertxError::WouldDeadlock`] before requesting shutdown.
-    pub async fn close(&self) -> Result<()> {
-        self.check_close_waiter()?;
-        self.request_close()?;
-        let wait_timeout = self.inner.lifetime.shutdown_options.wait_timeout;
-        tokio::time::timeout(wait_timeout, self.inner.wait_closed())
-            .await
-            .map_err(|_| VertxError::ShutdownTimeout(wait_timeout))?
+    /// any drain errors, and thread joins are observable with [`Self::closed`].
+    /// The returned future also reports invalid arguments and submission failures.
+    pub fn close_with_drain(
+        &self,
+        services: &[TcpServer],
+        grace: Duration,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let submitted = self.inner.request_shutdown(services, grace);
+        let closed = self.closed();
+        async move {
+            submitted?;
+            closed.await
+        }
     }
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
     /// Success means the instance's executor and checker threads have been joined.
     /// Waiting in this instance's Context or on its EventLoop or checker threads
     /// returns [`VertxError::WouldDeadlock`].
-    pub async fn wait_closed(&self) -> Result<()> {
-        self.check_close_waiter()?;
-        self.inner.wait_closed().await
+    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let observer = Self::for_execution(self.inner.clone());
+        async move {
+            wait_with_context_check(
+                || observer.check_close_waiter(),
+                observer.inner.wait_closed(),
+            )
+            .await
+        }
     }
 
     fn check_close_waiter(&self) -> Result<()> {
@@ -378,7 +376,7 @@ mod tests {
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
-        assert!(matches!(vx.request_close(), Err(VertxError::VertxClosed)));
+        let failed = vx.close();
         assert!(vx.is_admission_closed());
         assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
@@ -388,9 +386,9 @@ mod tests {
         assert_eq!(vx.diagnostics().active_consumers, 0);
         assert_eq!(vx.diagnostics().close_stage, crate::CloseStage::Failed);
 
-        vx.request_close().unwrap();
+        assert!(matches!(failed.await, Err(VertxError::VertxClosed)));
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(vx.wait_closed(), vx.wait_closed())
+            tokio::join!(vx.close(), vx.closed())
         })
         .await
         .unwrap();

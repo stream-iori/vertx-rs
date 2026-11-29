@@ -35,7 +35,7 @@
 | [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部线程提交实例级任务或派发到指定部署，采样在途 Worker 操作 | `run_on_context`、`Deployment::spawn`、`diagnostics` |
-| [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | request_close、close、wait_closed、execute_blocking |
+| [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | `close`、`closed`、`timeout`、`execute_blocking` |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | `fail`、`handler`、`set_exception_handler` |
 
 ### TCP 与 HTTP 示例
@@ -64,7 +64,7 @@ let server = vertx
 |---|---|---|
 | [tcp_framed_request](../examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn_local` |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`Vertx::request_shutdown`、`wait_closed` |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`Vertx::close_with_drain` |
 
 ## 运行方式
 
@@ -184,14 +184,14 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ## graceful_shutdown：超时停止等待，不停止清理
 
 ```text
-实例任务 request_close() → 任务收到取消 → stop → Worker 清理等待 gate
-外部 close().await → ShutdownTimeout → 放行 gate → wait_closed().await
+实例任务 drop(vertx.close()) → 任务收到取消 → stop → Worker 清理等待 gate
+外部 timeout(..., vx.closed()) → 等待超时 → 放行 gate → vx.closed().await
 ```
 
-部署任务和实例级任务就绪后，`run_on_context` 启动的任务用 `vertx.request_close()` 发出关闭请求。
-`stop` 中的 blocking 闭包通过 channel 等待放行，外部调用 `close()` 达到配置的 `wait_timeout` 后得到 `ShutdownTimeout`。
+部署任务和实例级任务就绪后，`run_on_context` 启动的任务调用 `drop(vertx.close())` 发起关闭后退出。
+`stop` 中的 blocking 闭包通过 channel 等待放行，外部用 `tokio::time::timeout` 限制这次等待。
 等到协作任务退出且 blocking 已启动后，确认实例拒绝新业务。
-随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `wait_closed()` 确认全部执行器线程退出。
+随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `closed()` 确认全部执行器线程退出。
 
 gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的等待，不留下永久阻塞的清理操作。
 这只是示例控制的可释放操作；框架不能强制中断任意 blocking 闭包。
@@ -245,7 +245,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调。Verticle 用 `start` 收到的实例调用 `serve_axum(vertx, ...)`，加入同一地址。内置客户端发起 HTTP/1.1 请求，
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
-预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::request_shutdown()`，用 `Vertx::wait_closed()` 等待实例清理和线程退出。
+预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
 
 应用和 Verticle 可通过 `TcpServerOptions` 设置连接上限和服务异常回调。
 

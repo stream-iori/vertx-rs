@@ -16,12 +16,10 @@ use vertx_rs::{
 
 #[tokio::test]
 async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
-    let wait_timeout = Duration::from_millis(30);
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            wait_timeout,
             task_drain_grace: Duration::from_secs(5),
         })
         .build()
@@ -39,11 +37,13 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
     ready.await.unwrap();
 
     assert!(
-        matches!(vx.close().await, Err(VertxError::ShutdownTimeout(duration)) if duration == wait_timeout)
+        tokio::time::timeout(Duration::ZERO, vx.close())
+            .await
+            .is_err()
     );
     release.send(()).unwrap();
     task.await.unwrap();
-    vx.wait_closed().await.unwrap();
+    vx.closed().await.unwrap();
 }
 
 #[tokio::test]
@@ -63,18 +63,19 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(30),
             task_drain_grace: Duration::from_millis(15),
         })
         .build()
         .unwrap();
     let (tx, rx) = oneshot::channel();
     let id = vx.deploy(|| SlowStop(Some(rx))).await.unwrap();
-    assert!(matches!(
-        id.stop().await,
-        Err(VertxError::ShutdownTimeout(_))
-    ));
+    assert!(
+        tokio::time::timeout(Duration::ZERO, id.stop())
+            .await
+            .is_err()
+    );
     tx.send(()).unwrap();
+    id.stopped().await.unwrap();
     vx.close().await.unwrap();
 }
 
@@ -149,7 +150,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
         .await
         .unwrap();
     let driver = thread_info.await.unwrap();
-    id.request_stop();
+    drop(id.stop());
     destruction.await.unwrap();
     // Let the owning EventLoop finish the poll that destroyed the verticle.
     driver.spawn(async {}).await.unwrap();
@@ -222,7 +223,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
 #[case::event_loop(ThreadingModel::EventLoop)]
 #[case::worker(ThreadingModel::Worker)]
 #[tokio::test]
-async fn managed_task_can_request_close_with_an_external_waiter(#[case] model: ThreadingModel) {
+async fn managed_task_can_start_close_and_transfer_the_waiter(#[case] model: ThreadingModel) {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -232,18 +233,19 @@ async fn managed_task_can_request_close_with_an_external_waiter(#[case] model: T
         ThreadingModel::EventLoop => capture(&vx).await,
         ThreadingModel::Worker => capture_worker(&vx).await,
     };
-    let closed = vx.wait_closed();
-    tokio::pin!(closed);
-    assert!(futures::poll!(&mut closed).is_pending());
+    let mut observer = Box::pin(vx.closed());
+    assert!(futures::poll!(&mut observer).is_pending());
     assert!(!vx.is_admission_closed());
 
     let (report, mut exited) = oneshot::channel();
     let vertx = vx.clone();
-    deployment
+    let closed = deployment
         .spawn(async move {
             assert_eq!(ExecutionInfo::current().unwrap().threading_model, model);
+            assert!(matches!(observer.await, Err(VertxError::WouldDeadlock)));
+            assert!(!vertx.is_admission_closed());
             report_on_thread_exit(report);
-            vertx.request_close()
+            Ok(vertx.close())
         })
         .unwrap()
         .await
@@ -255,7 +257,7 @@ async fn managed_task_can_request_close_with_an_external_waiter(#[case] model: T
         .unwrap()
         .unwrap();
     exited.try_recv().unwrap();
-    vx.wait_closed().await.unwrap();
+    vx.closed().await.unwrap();
 }
 
 #[rstest]
@@ -280,15 +282,15 @@ async fn concurrent_close_requests_run_stop_once(vx: Vertx) {
     std::thread::scope(|threads| {
         let request = threads.spawn(|| {
             ready.wait();
-            vx.request_close()
+            vx.close()
         });
         ready.wait();
-        vx.request_close().unwrap();
-        request.join().unwrap().unwrap();
+        drop(vx.close());
+        drop(request.join().unwrap());
     });
 
     let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(vx.wait_closed(), vx.wait_closed())
+        tokio::join!(vx.closed(), vx.closed())
     })
     .await
     .unwrap();
@@ -299,7 +301,7 @@ async fn concurrent_close_requests_run_stop_once(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn own_context_waiting_shutdown_is_rejected_and_request_stop_works(vx: Vertx) {
+async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(vx: Vertx) {
     let (tx, rx) = oneshot::channel();
     let owner = vx.clone();
     let deployment = vx
@@ -308,22 +310,21 @@ async fn own_context_waiting_shutdown_is_rejected_and_request_stop_works(vx: Ver
                 let current = vertx.current_deployment().unwrap();
                 vertx.spawn_local(async move {
                     assert!(matches!(
+                        current.stopped().await,
+                        Err(VertxError::WouldDeadlock)
+                    ));
+                    assert!(matches!(
+                        owner.closed().await,
+                        Err(VertxError::WouldDeadlock)
+                    ));
+                    assert!(matches!(
                         current.stop().await,
                         Err(VertxError::WouldDeadlock)
                     ));
                     assert!(matches!(
-                        current.wait_stopped().await,
-                        Err(VertxError::WouldDeadlock)
+                        current.spawn(async { Ok(()) }),
+                        Err(VertxError::DeploymentTerminated(_))
                     ));
-                    assert!(matches!(
-                        owner.close().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    assert!(matches!(
-                        owner.wait_closed().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    current.request_stop();
                     tx.send(()).ok();
                     Ok(())
                 })?;
@@ -336,7 +337,7 @@ async fn own_context_waiting_shutdown_is_rejected_and_request_stop_works(vx: Ver
         .await
         .unwrap()
         .unwrap();
-    deployment.wait_stopped().await.unwrap();
+    deployment.stopped().await.unwrap();
     assert!(!vx.is_admission_closed());
     vx.close().await.unwrap();
 }
@@ -455,11 +456,11 @@ async fn cancelled_close_waiter_does_not_cancel_cleanup(vx: Vertx) {
     }
     let (tx, rx) = oneshot::channel();
     vx.deploy(|| Gate(Some(rx))).await.unwrap();
-    let mut close = Box::pin(vx.close());
-    assert!(futures::poll!(close.as_mut()).is_pending());
+    let close = vx.close();
+    assert!(vx.is_admission_closed());
     drop(close);
     tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), vx.wait_closed())
+    tokio::time::timeout(Duration::from_secs(3), vx.closed())
         .await
         .unwrap()
         .unwrap();
@@ -514,7 +515,6 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(30),
             task_drain_grace: Duration::from_millis(15),
         })
         .build()
@@ -529,13 +529,10 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
     })
     .unwrap();
     started.await.unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(2), vx.close()).await;
+    let result = tokio::time::timeout(Duration::from_millis(30), vx.close()).await;
     release.send(()).unwrap();
-    assert!(matches!(
-        result.unwrap(),
-        Err(VertxError::ShutdownTimeout(_))
-    ));
-    tokio::time::timeout(Duration::from_secs(3), vx.wait_closed())
+    assert!(result.is_err());
+    tokio::time::timeout(Duration::from_secs(3), vx.closed())
         .await
         .unwrap()
         .unwrap();
@@ -593,11 +590,12 @@ async fn raw_tokio_task_on_owned_eventloop_cannot_wait_for_its_own_close() {
             assert!(ExecutionInfo::current().is_none());
             assert_eq!(std::thread::current().id(), thread);
             assert!(matches!(
-                owner.close().await,
+                owner.closed().await,
                 Err(VertxError::WouldDeadlock)
             ));
+            assert!(!owner.is_admission_closed());
             assert!(matches!(
-                tokio::time::timeout(Duration::from_secs(3), owner.wait_closed()).await,
+                tokio::time::timeout(Duration::from_secs(3), owner.close()).await,
                 Ok(Err(VertxError::WouldDeadlock))
             ));
         })
@@ -608,8 +606,8 @@ async fn raw_tokio_task_on_owned_eventloop_cannot_wait_for_its_own_close() {
     .unwrap()
     .await
     .unwrap();
-    assert!(!vx.is_admission_closed());
-    vx.close().await.unwrap();
+    assert!(vx.is_admission_closed());
+    vx.closed().await.unwrap();
 }
 
 #[tokio::test]
@@ -674,8 +672,7 @@ async fn eventloop_can_await_close_of_a_different_vertx_instance() {
     let id = Some(ctx.id());
     let target = second.clone();
     ctx.spawn(async move {
-        target.request_close()?;
-        target.wait_closed().await?;
+        target.close().await?;
         assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
         Ok(())
     })

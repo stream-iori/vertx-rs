@@ -5,9 +5,9 @@ mod support;
 
 use axum::{Router, extract::ConnectInfo, routing::get};
 use std::{collections::HashSet, net::SocketAddr, time::Duration};
-use vertx_rs::{ExecutionInfo, Result, TcpServerOptions, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Vertx, VertxError};
 
-async fn demo(vx: &Vertx) -> Result<()> {
+async fn demo(vx: &Vertx) -> Result<[TcpServer; 2]> {
     let router = Router::new().route(
         "/",
         get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
@@ -40,7 +40,7 @@ async fn demo(vx: &Vertx) -> Result<()> {
     }
     assert_eq!(owners.len(), 2);
     assert!(owners.contains(&format!("{:?}", deployment.event_loop_id.unwrap())));
-    vx.request_shutdown(&[first, second], Duration::from_secs(1))
+    Ok([first, second])
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -49,11 +49,14 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    let result = demo(&vx).await;
-    if result.is_err() {
-        let closed = vx.close().await;
-        return result.and(closed);
+    match demo(&vx).await {
+        Ok(services) => vx.close_with_drain(&services, Duration::from_secs(1)).await,
+        Err(cause) => match vx.close().await {
+            Ok(()) => Err(cause),
+            Err(cleanup) => Err(VertxError::LifecycleFailed {
+                cause: Box::new(cause),
+                cleanup: vec![cleanup],
+            }),
+        },
     }
-    let closed = vx.wait_closed().await;
-    result.and(closed)
 }

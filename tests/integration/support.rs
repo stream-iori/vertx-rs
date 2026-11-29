@@ -15,7 +15,6 @@ pub(super) fn vx() -> Vertx {
         .event_loop_threads(2)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            wait_timeout: Duration::from_millis(500),
             task_drain_grace: Duration::from_millis(250),
         })
         .build()

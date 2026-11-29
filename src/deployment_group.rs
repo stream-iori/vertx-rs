@@ -1,21 +1,18 @@
+use crate::task::wait_with_context_check;
 use crate::{Deployment, Result, VertxError};
 use futures::future::join_all;
-use std::time::Duration;
+use std::future::Future;
 
 /// One or more deployments started by a single deploy call.
 /// Dropping the group detaches its handles. The owning scopes track cleanup.
 #[derive(Clone, Debug)]
 pub struct DeploymentGroup {
     members: Vec<Deployment>,
-    wait_timeout: Duration,
 }
 
 impl DeploymentGroup {
-    pub(crate) fn new(members: Vec<Deployment>, wait_timeout: Duration) -> Self {
-        Self {
-            members,
-            wait_timeout,
-        }
+    pub(crate) fn new(members: Vec<Deployment>) -> Self {
+        Self { members }
     }
 
     /// Borrows all deployments in startup order.
@@ -31,33 +28,33 @@ impl DeploymentGroup {
         }
     }
 
-    /// Requests stopping every member without waiting.
-    pub fn request_stop(&self) {
-        request_stop_all(&self.members);
-    }
-
-    /// Requests stopping and waits up to one shared shutdown wait timeout.
-    /// On timeout, use [`Self::wait_stopped`] to continue waiting for cleanup.
+    /// Requests stopping every member at the call and returns the cleanup future.
+    /// Dropping the future leaves cleanup running.
     /// Waiting from a member or one of its direct children returns
-    /// [`VertxError::WouldDeadlock`] before requesting shutdown.
-    pub async fn stop(&self) -> Result<()> {
-        self.check_waiter()?;
-        self.request_stop();
-        tokio::time::timeout(self.wait_timeout, self.wait())
-            .await
-            .map_err(|_| VertxError::ShutdownTimeout(self.wait_timeout))?
+    /// [`VertxError::WouldDeadlock`] after stopping has already been requested.
+    pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        request_stop_all(&self.members);
+        self.stopped()
     }
 
-    /// Waits for every member. Returns a single member's cleanup error directly,
+    /// Observes each member's cleanup without requesting stop. Returns a single member's error directly,
     /// or collects errors with their member IDs in startup order.
     /// Waiting from a member or its direct child returns [`VertxError::WouldDeadlock`].
-    pub async fn wait_stopped(&self) -> Result<()> {
-        self.check_waiter()?;
-        self.wait().await
-    }
-
-    fn check_waiter(&self) -> Result<()> {
-        self.members.iter().try_for_each(Deployment::check_waiter)
+    pub fn stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let group = self.clone();
+        async move {
+            wait_with_context_check(
+                || {
+                    group
+                        .members
+                        .iter()
+                        .map(Deployment::id)
+                        .try_for_each(Deployment::check_waiter)
+                },
+                group.wait(),
+            )
+            .await
+        }
     }
 
     async fn wait(&self) -> Result<()> {

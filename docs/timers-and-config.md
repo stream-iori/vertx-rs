@@ -39,10 +39,9 @@ blocking 闭包使用独立的有序准入。作用域关闭后，等待有序�
 
 | `ShutdownOptions` 字段 | 默认 | 控制范围 |
 |---|---|---|
-| `wait_timeout` | 1 秒 | `Vertx::close()`、`DeploymentGroup::stop()` 和 `Deployment::stop()` 的等待期限，必须大于零 |
 | `task_drain_grace` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
 
-等待超时后，后台清理继续。用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 的 `grace` 设置连接排空截止点，`TcpServer::shutdown(grace)` 会一直等待实际清理。给 TCP 等待设置上限时，在调用方使用 `tokio::time::timeout`。 [生命周期](lifecycle.md#关闭实例与服务)
+用 `tokio::time::timeout` 设置单次调用的等待期限。超时后后台清理继续，用 `stopped()` 或 `closed()` 读取最终结果。TCP 的 `grace` 从发起时计时，控制连接排空截止点。排空到期后，框架请求中止剩余连接，再等清理完成。 [生命周期](lifecycle.md#关闭实例与服务)
 
 ## 工具链与依赖
 

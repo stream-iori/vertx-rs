@@ -11,8 +11,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Deployment, DeploymentOptions, ExecutionInfo, Result, ShutdownOptions, ThreadingModel,
-    Verticle, Vertx, VertxError, WorkerVerticle,
+    Deployment, DeploymentOptions, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx,
+    VertxError, WorkerVerticle,
 };
 
 #[tokio::test]
@@ -30,11 +30,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
                 ThreadingModel::Worker
             );
             assert!(matches!(
-                self.root.stop().await,
-                Err(VertxError::WouldDeadlock)
-            ));
-            assert!(matches!(
-                self.root.wait_stopped().await,
+                self.root.stopped().await,
                 Err(VertxError::WouldDeadlock)
             ));
             Ok(())
@@ -279,7 +275,7 @@ async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
             matches!(parent.await.unwrap(), Err(VertxError::StartFailed(reason)) if reason == "parent start failed")
         );
     }
-    tokio::time::timeout(Duration::from_secs(2), child.wait_stopped())
+    tokio::time::timeout(Duration::from_secs(2), child.stopped())
         .await
         .unwrap()
         .unwrap();
@@ -315,7 +311,7 @@ async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
     assert!(
         matches!(startup.await.unwrap(), Err(VertxError::DeploymentTerminated(id)) if id == child.id())
     );
-    child.wait_stopped().await.unwrap();
+    child.stopped().await.unwrap();
     vx.close().await.unwrap();
 }
 
@@ -349,7 +345,7 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
         if matches!(errors.as_slice(), [VertxError::Other(reason)] if reason == "child cleanup failed"))
     );
     assert!(
-        matches!(root.wait_stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
+        matches!(root.stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
     );
     assert!(reports.try_recv().unwrap().contains("child cleanup failed"));
     assert!(matches!(
@@ -401,7 +397,10 @@ async fn worker_group_shares_config_and_rejects_member_waits(vx: Vertx) {
     let copy = group.clone();
     group.members()[1]
         .spawn(async move {
-            assert!(matches!(copy.stop().await, Err(VertxError::WouldDeadlock)));
+            assert!(matches!(
+                copy.stopped().await,
+                Err(VertxError::WouldDeadlock)
+            ));
             Ok(())
         })
         .unwrap()
@@ -433,10 +432,6 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let vx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            wait_timeout: grace,
-            task_drain_grace: Duration::from_millis(500),
-        })
         .build()
         .unwrap();
     let (entering, mut stopping) = mpsc::unbounded_channel();
@@ -460,12 +455,11 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     assert!(group.single_member().is_none());
     let member_ids: Vec<_> = group.members().iter().map(Deployment::id).collect();
     let stop = group.stop();
-    tokio::pin!(stop);
-    tokio::time::pause();
-    assert!(futures::poll!(&mut stop).is_pending());
-    tokio::time::advance(grace).await;
-    assert!(matches!(stop.await, Err(VertxError::ShutdownTimeout(actual)) if actual == grace));
-    tokio::time::resume();
+    for member in group.members() {
+        assert!(matches!(member.spawn(async { Ok(()) }),
+            Err(VertxError::DeploymentTerminated(id)) if id == member.id()));
+    }
+    assert!(tokio::time::timeout(Duration::ZERO, stop).await.is_err());
     for _ in 0..2 {
         tokio::time::timeout(grace, stopping.recv())
             .await
@@ -473,7 +467,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
             .unwrap();
     }
     exit.add_permits(2);
-    let Err(VertxError::CleanupFailed(errors)) = group.wait_stopped().await else {
+    let Err(VertxError::CleanupFailed(errors)) = group.stopped().await else {
         panic!("expected both member failures");
     };
     assert_eq!(errors.len(), member_ids.len());

@@ -281,7 +281,7 @@ mod tests {
         let addr = server.local_addr();
         assert!(std::net::TcpListener::bind(addr).is_err());
         drop(ticket);
-        tokio::time::timeout(Duration::from_secs(3), server.wait_closed())
+        tokio::time::timeout(Duration::from_secs(3), server.closed())
             .await
             .unwrap()
             .unwrap();
