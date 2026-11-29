@@ -16,6 +16,7 @@ pub(crate) use task::{OperationGuard, TaskRecord};
 use crate::{DeploymentId, TaskId};
 use std::collections::HashMap;
 use std::fmt;
+use std::panic::catch_unwind;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -266,11 +267,14 @@ impl Diagnostics {
             return;
         }
         self.state.lock().unwrap().close_stage = stage;
-        tracing::debug!(
-            instance_id = self.instance,
-            stage = stage.as_str(),
-            "close stage"
-        );
+        // Keep cleanup running if a tracing subscriber panics.
+        let _ = catch_unwind(|| {
+            tracing::debug!(
+                instance_id = self.instance,
+                stage = stage.as_str(),
+                "close stage"
+            );
+        });
     }
     pub fn consumer(&self, delta: isize) {
         if self.options.enabled {

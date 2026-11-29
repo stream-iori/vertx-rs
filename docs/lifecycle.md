@@ -106,6 +106,23 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
 - 在本实例的受管执行、EventLoop 线程或阻塞检查线程中 poll 关闭 Future 会返回 `WouldDeadlock`。这些调用方可发起关闭，然后把 Future 交给外部等待。
 - `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
-- `build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享关闭所有权。最后一个这样的句柄释放时，实例发起后台关闭。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态、从外部等待关闭，后台关闭仍由应用侧句柄触发。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
+
+### 最后一个所有者释放时
+
+正常退出时用 `close().await?` 确认清理结果。提前退出时，最后一个应用所有者的析构发起关闭。
+
+```text
+Last app-owned Vertx is dropped
+               |
+               v
+InstanceOwner::drop -> request_close -> background cleanup and thread join
+                                                    |
+                                                    v
+                                         closed().await returns the result
+```
+
+`build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享 `Arc<InstanceOwner>`。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态，并从外部等关闭。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
+
+框架隔离关闭阶段日志订阅器的 panic，继续执行后台清理。
 
 [执行模型](execution-model.md) · [错误与诊断](diagnostics.md)

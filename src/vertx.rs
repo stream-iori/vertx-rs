@@ -53,6 +53,7 @@ struct InstanceOwner(Arc<VertxInner>);
 
 impl Drop for InstanceOwner {
     fn drop(&mut self) {
+        // Submission failures are recorded for Vertx::closed().
         let _ = self.0.request_close();
     }
 }

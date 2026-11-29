@@ -262,6 +262,52 @@ async fn managed_task_can_start_close_and_transfer_the_waiter(#[case] model: Thr
 
 #[rstest]
 #[tokio::test]
+async fn close_stage_log_panics_leave_owner_drop_cleanup_running(vx: Vertx) {
+    use tracing_subscriber::prelude::*;
+
+    struct PanicOnCloseStage(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PanicOnCloseStage {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if metadata.target() == "vertx_rs::diagnostics"
+                && metadata.fields().field("stage").is_some()
+                && metadata.fields().field("deployment_id").is_none()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                panic!("close stage subscriber panic");
+            }
+        }
+    }
+
+    let (report, mut exited) = oneshot::channel();
+    vx.run_on_context(move |_| async move {
+        report_on_thread_exit(report);
+        Ok(())
+    })
+    .unwrap()
+    .await
+    .unwrap();
+
+    let closed = vx.closed();
+    let events = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(PanicOnCloseStage(events.clone()));
+    tracing::subscriber::with_default(subscriber, || drop(vx));
+    assert_ne!(events.load(Ordering::Relaxed), 0);
+
+    tokio::time::timeout(Duration::from_secs(3), closed)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(events.load(Ordering::Relaxed) > 1);
+    exited.try_recv().unwrap();
+}
+
+#[rstest]
+#[tokio::test]
 async fn concurrent_close_requests_run_stop_once(vx: Vertx) {
     struct CountStops(Arc<AtomicUsize>);
     impl Verticle for CountStops {
