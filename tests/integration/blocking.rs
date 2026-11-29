@@ -42,7 +42,7 @@ async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
         let ordered = vertx.execute_blocking(|| Ok(()));
         let probe = move || {
             futures::executor::block_on(async move {
-                let unordered = instance.execute_blocking_unordered(|| Ok(()));
+                let unordered = instance.execute_blocking_with(|| Ok(()), false);
                 tokio::pin!(ordered, unordered);
                 assert!(matches!(
                     futures::poll!(&mut ordered),
@@ -55,11 +55,10 @@ async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
                 Ok(())
             })
         };
-        if ordered_outer {
-            vertx.execute_blocking(probe).await.unwrap();
-        } else {
-            vertx.execute_blocking_unordered(probe).await.unwrap();
-        }
+        vertx
+            .execute_blocking_with(probe, ordered_outer)
+            .await
+            .unwrap();
     }
     vertx.close().await.unwrap();
 }
@@ -194,7 +193,7 @@ async fn unordered_blocking_obeys_configured_limit_and_can_overlap(vx: Vertx) {
                         a.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
                     };
-                    vertx.execute_blocking_unordered(operation).await
+                    vertx.execute_blocking_with(operation, false).await
                 }
             });
             for r in futures::future::join_all(jobs).await {
@@ -264,11 +263,14 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let first = deployment
         .spawn(async move {
             vertx
-                .execute_blocking_unordered(move || {
-                    entered.send(()).ok();
-                    wait.recv().unwrap();
-                    Ok(42)
-                })
+                .execute_blocking_with(
+                    move || {
+                        entered.send(()).ok();
+                        wait.recv().unwrap();
+                        Ok(42)
+                    },
+                    false,
+                )
                 .await
         })
         .unwrap();
@@ -285,11 +287,14 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let vertx = vx.clone();
     let queued = deployment
         .spawn(async move {
-            let job = vertx.execute_blocking_unordered(move || {
-                let _probe = probe;
-                count.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            });
+            let job = vertx.execute_blocking_with(
+                move || {
+                    let _probe = probe;
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                false,
+            );
             tokio::pin!(job);
             assert!(futures::poll!(&mut job).is_pending());
             submitted.send(()).unwrap();

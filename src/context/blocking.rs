@@ -9,11 +9,6 @@ use std::time::Instant;
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-enum BlockingOrder {
-    Ordered,
-    Unordered,
-}
-
 #[derive(Clone, Copy)]
 struct BlockingExecution {
     instance: u64,
@@ -25,33 +20,11 @@ thread_local! {
 }
 
 impl Context {
-    /// Runs a Send closure on the shared Worker pool, FIFO per source Context.
+    /// Runs a Send closure on the shared Worker pool, optionally FIFO per source Context.
     /// The logical Context is retained. Queued work is skipped after cancellation;
     /// started work finishes even if the waiter is dropped. Cleanup blocking is
     /// admitted only during the actual stop callback.
-    pub async fn execute_blocking<F, R>(&self, f: F) -> Result<R>
-    where
-        F: FnOnce() -> Result<R> + Send + 'static,
-        R: Send + 'static,
-    {
-        self.execute_blocking_with(f, BlockingOrder::Ordered).await
-    }
-    /// Executes blocking work without the per-Context FIFO lock.
-    ///
-    /// Operations may overlap up to the shared Worker pool limit. The source
-    /// logical Context is retained, but execution takes place on a Worker.
-    /// Queued work is skipped on scope cancellation; started work cannot be
-    /// interrupted. Dropping the waiter does not retract submitted work.
-    pub async fn execute_blocking_unordered<F, R>(&self, f: F) -> Result<R>
-    where
-        F: FnOnce() -> Result<R> + Send + 'static,
-        R: Send + 'static,
-    {
-        self.execute_blocking_with(f, BlockingOrder::Unordered)
-            .await
-    }
-
-    async fn execute_blocking_with<F, R>(&self, f: F, order: BlockingOrder) -> Result<R>
+    pub(crate) async fn execute_blocking<F, R>(&self, f: F, ordered: bool) -> Result<R>
     where
         F: FnOnce() -> Result<R> + Send + 'static,
         R: Send + 'static,
@@ -59,13 +32,12 @@ impl Context {
         if ACTIVE_BLOCKING.get().is_some_and(|active| {
             (active.instance == self.diagnostics().instance
                 && self.data.executors.workers.threads() == 1)
-                || (matches!(order, BlockingOrder::Ordered)
-                    && active.ordered_context == Some(self.id()))
+                || (ordered && active.ordered_context == Some(self.id()))
         }) {
             return Err(VertxError::WouldDeadlock);
         }
         let mut task = BlockingTask::admit(self)?;
-        let order = task.wait_for_order(order).await?;
+        let order = task.wait_for_order(ordered).await?;
         task.record.stage(TaskStage::BlockingQueued);
         let queued_at = Instant::now();
         let result = self
@@ -120,10 +92,9 @@ impl BlockingTask {
         })
     }
 
-    async fn wait_for_order(&self, ordering: BlockingOrder) -> Result<Option<OwnedMutexGuard<()>>> {
+    async fn wait_for_order(&self, ordered: bool) -> Result<Option<OwnedMutexGuard<()>>> {
         let ctx = &self.ctx;
         let started = Instant::now();
-        let ordered = matches!(ordering, BlockingOrder::Ordered);
         let order = if ordered {
             Some(tokio::select! { biased;
                 _ = ctx.scope().cancel.cancelled(), if !ctx.stopping => {

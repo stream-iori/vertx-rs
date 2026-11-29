@@ -26,7 +26,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 | 消费者容量 | 256；consumer_with 可覆盖 |
 | 请求 timeout | 30 秒 |
 
-有序 blocking 使用每个来源 Context 的公平锁保持 FIFO。独立的外部调用各有自己的来源，可以并行占用 Worker。
+`execute_blocking(f)` 等价于 `execute_blocking_with(f, true)`，用每个来源 Context 的公平锁保持 FIFO。`execute_blocking_with(f, false)` 跳过该锁，实际并行度受共享 Worker 池限制。独立的外部调用各有自己的来源，可以并行占用 Worker。
 如果有序闭包首次 poll 同一 Context 的另一个有序 blocking Future，框架会在排队前返回 `WouldDeadlock`。占用同池唯一 Worker 的 blocking 闭包首次 poll 任一 blocking 入口时，也会得到该错误。可以在闭包内构造 Future，等外层闭包结束后再 poll。
 跟踪记录覆盖排队、实际执行及调用方取消。
 blocking 闭包使用独立的有序准入。作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。

@@ -179,23 +179,24 @@ impl Vertx {
         F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let ctx = self.execution_context();
-        async move { ctx.execute_blocking(operation).await }
+        self.execute_blocking_with(operation, true)
     }
 
-    /// Runs a closure on the Worker pool without the source's FIFO slot.
-    /// First polling from a blocking closure occupying this pool's only
-    /// Worker returns [`VertxError::WouldDeadlock`].
-    pub fn execute_blocking_unordered<F, T>(
+    /// Runs a closure on the Worker pool. Set `ordered` to `false` to allow
+    /// work from the same source Context to run in parallel within the pool limit.
+    /// Ordering, when enabled, and reentry follow [`Self::execute_blocking`].
+    /// The source is selected at the call and submission starts on first poll.
+    pub fn execute_blocking_with<F, T>(
         &self,
         operation: F,
+        ordered: bool,
     ) -> impl Future<Output = Result<T>> + Send + 'static + use<F, T>
     where
         F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let ctx = self.execution_context();
-        async move { ctx.execute_blocking_unordered(operation).await }
+        async move { ctx.execute_blocking(operation, ordered).await }
     }
 
     /// Returns a read-only stop signal. When called from one of this instance's

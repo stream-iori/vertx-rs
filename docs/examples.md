@@ -207,6 +207,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ```
 
 消费循环最多领取两个 `Semaphore` 许可，先取许可再接收和派发请求。循环拆出消息体、headers 和 `TypedReplyHandle`，交给任务用共享 Worker 池计算校验和。许可至少持有到阻塞计算真正结束。
+计算使用 `execute_blocking_with(f, false)`，同一来源的两个任务拿到名额后可以并行。
 调用方用 `bus.request_message_with` 得到 `Response`，检查响应体和应用显式返回的关联 header。预期看到 `job-0` 至 `job-2` 的结果，输出顺序由实际调度决定。
 
 ## eventbus_codec 字节编解码

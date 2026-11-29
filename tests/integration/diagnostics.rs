@@ -243,7 +243,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let third = ctx
             .spawn(async move {
                 submitted.send(()).ok();
-                vertx.execute_blocking_unordered(|| Ok(())).await
+                vertx.execute_blocking_with(|| Ok(()), false).await
             })
             .unwrap();
         observed.await.unwrap();

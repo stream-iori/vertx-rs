@@ -258,14 +258,17 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
     let mut jobs = Vec::new();
     for _ in 0..2 {
         let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
-        jobs.push(tokio::spawn(vx.execute_blocking_unordered(move || {
-            barrier.wait();
-            if std::thread::current().id() == first {
-                blocked.lock().unwrap().take().unwrap().send(()).ok();
-                wait.lock().unwrap().recv().unwrap();
-            }
-            Ok(())
-        })));
+        jobs.push(tokio::spawn(vx.execute_blocking_with(
+            move || {
+                barrier.wait();
+                if std::thread::current().id() == first {
+                    blocked.lock().unwrap().take().unwrap().send(()).ok();
+                    wait.lock().unwrap().recv().unwrap();
+                }
+                Ok(())
+            },
+            false,
+        )));
     }
     blocking.await.unwrap();
     wake.wake();

@@ -56,7 +56,7 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[c
     let vertx = vx.clone();
     let task = deployment
         .spawn(async move {
-            let business: Result<()> = vertx.execute_blocking_unordered(|| Err(VertxError::Other("blocking rejected input".into()))).await;
+            let business: Result<()> = vertx.execute_blocking_with(|| Err(VertxError::Other("blocking rejected input".into())), false).await;
             assert!(matches!(business, Err(VertxError::Other(message)) if message == "blocking rejected input"));
             let result: Result<()> = vertx.execute_blocking(|| panic!("blocking failed")).await;
             assert!(

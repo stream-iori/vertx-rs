@@ -46,7 +46,7 @@ impl Verticle for Transformer {
                     };
                     // 计算持有名额，等待者取消时也要等计算真正结束才释放。
                     let (response, _permit) = blocking
-                        .execute_blocking_unordered(move || Ok((transform(&body), permit)))
+                        .execute_blocking_with(move || Ok((transform(&body), permit)), false)
                         .await?;
                     support::ignore_late_reply(reply.reply_with(
                         response,
