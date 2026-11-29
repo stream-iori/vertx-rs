@@ -136,7 +136,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 受管服务沿用同一监听器的 FIFO 等待顺序。领取连接的 EventLoop 负责该连接的 I/O 和处理任务。Axum 适配 crate 为请求提供 `ConnectInfo<SocketAddr>`，路由和中间件在该任务中运行。
 - `TcpServerOptions::with_exception_handler` 可为每个服务配置异常回调。同地址的服务独立上报。启动错误由启动 Future 返回，连接失败后服务仍接收新连接，终止接收的错误也可通过 `wait_closed()` 读取。
 - 单个服务的连接登记表只由所属 EventLoop 读写，使用 `Rc<RefCell<_>>`。`TcpServer` 可以跨线程传递关闭期限和取消信号，并接收最终结果。同地址的监听登记和连接预算由多个 EventLoop 共享，仍使用同步原语。
-- 实例可用 `request_shutdown(&[TcpServer], grace)` 同时启动指定服务的排空，并在排空后关闭。服务按句柄身份选择，共享端口的其他服务可继续接收，直到实例开始关闭。
+- 实例可用 `request_shutdown(&[TcpServer], grace)` 同时启动指定服务的排空，并在排空后关闭。服务按句柄身份选择，共享端口的其他服务可继续接收，直到实例开始关闭。排空使用统一的单调时钟，过期结果在监听登记与连接完成清理后发布。
 
 [网络示例与运行命令](examples.md#tcp-与-http-示例) · [服务关闭](lifecycle.md#关闭实例与服务)
 

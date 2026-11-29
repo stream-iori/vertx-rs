@@ -168,8 +168,9 @@ impl Vertx {
     /// Runs a closure on the Worker pool, FIFO per source execution.
     /// Independent external calls each have their own source.
     /// Already-started work finishes if the waiter is dropped. First polling
-    /// an ordered call from an ordered closure of the same source returns
-    /// [`VertxError::WouldDeadlock`].
+    /// an ordered call from an ordered closure of the same source, or first
+    /// polling from a blocking closure occupying this pool's only Worker,
+    /// returns [`VertxError::WouldDeadlock`].
     pub fn execute_blocking<F, T>(
         &self,
         operation: F,
@@ -183,6 +184,8 @@ impl Vertx {
     }
 
     /// Runs a closure on the Worker pool without the source's FIFO slot.
+    /// First polling from a blocking closure occupying this pool's only
+    /// Worker returns [`VertxError::WouldDeadlock`].
     pub fn execute_blocking_unordered<F, T>(
         &self,
         operation: F,

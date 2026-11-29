@@ -15,7 +15,7 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 - 每个 Context 同时只有一个队列执行权，每次 poll 后重新排到共享队尾，避免单个 Context 连续独占。
 - poll 中发生 wake，记录为再次就绪；已入队任务不重复入队，完成后的迟到 wake 被忽略。
 - 执行器持有全部存活任务，包括 Pending 状态；取消在所属 Worker 的 Context 执行权下完成析构。
-- Future 和 blocking 共用线程；blocking 有序锁独立于普通 Context 执行权，单线程池内 await execute_blocking 不占住线程。
+- Future 和 blocking 共用线程。有序锁独立于普通 Context 执行权，Worker 的异步 `execute_blocking(...).await` 等待期间会让出线程。同步闭包占用同池唯一线程时，首次 poll 同池 blocking Future 会返回 `WouldDeadlock`。已有的同 Context 有序重入也会在排队前返回该错误。
 - Worker 每次 poll 进入分配的 EventLoop runtime Handle，Tokio 仅提供 IO/Timer 注册和驱动。
   Handle::enter 不推进 Future，也不创建 Worker Tokio runtime。实际 Future 调度由原生池完成。
 - 原生线程池只提供普通 Future 执行环境，不提供 Tokio 多线程任务环境特有的 block_in_place 等保证。

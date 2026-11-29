@@ -5,6 +5,7 @@ mod support;
 use futures::{SinkExt, TryStreamExt};
 use std::io;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
@@ -90,7 +91,8 @@ async fn run(vx: &Vertx) -> Result<()> {
         assert_eq!(decode(&frame)?, expected);
     }
     println!("decoded two TCP responses: 42 and 14");
-    Ok(())
+    drop(replies);
+    server.shutdown(Duration::from_secs(1)).await
 }
 
 #[tokio::main(flavor = "current_thread")]

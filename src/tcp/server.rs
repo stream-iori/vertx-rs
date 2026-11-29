@@ -1,5 +1,6 @@
 use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
+use crate::error::retain_failure;
 use crate::task::ActiveTasks;
 use crate::{ContextId, Result, TaskAbortHandle, TaskId, VertxError};
 use std::cell::RefCell;
@@ -10,13 +11,12 @@ use std::num::NonZeroUsize;
 use std::ops::AsyncFn;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{self, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
@@ -168,16 +168,18 @@ impl TcpServer {
     }
 
     pub(crate) fn request_instance_drain(&self, deadline: Instant, grace: Duration) {
-        self.control.begin_drain(Drain {
-            deadline,
-            grace,
-            coordinator: DrainCoordinator::Instance,
+        self.control.drain.send_if_modified(|pending| {
+            if pending.is_some_and(|drain| drain.deadline <= deadline) {
+                return false;
+            }
+            *pending = Some(Drain { deadline, grace });
+            true
         });
+        self.control.stop.cancel();
     }
 
-    pub(crate) fn force_if_open(&self) {
-        let open = self.control.done.borrow().is_none();
-        if open {
+    pub(crate) fn force_at_deadline(&self) {
+        if self.control.record_drain_timeout() {
             self.control.force.cancel();
         }
     }
@@ -188,44 +190,29 @@ impl TcpServer {
     }
 
     /// Stops accepting and asks in-flight connections to finish without waiting.
-    /// The first successful request sets the drain deadline. This can be called
-    /// in the service's owning Context. Await cleanup with [`Self::wait_closed`]
-    /// from another Context or from outside the runtime.
+    /// The first successful request sets the drain deadline. Instance shutdown
+    /// can shorten it. This can be called in the service's owning Context.
+    /// Await cleanup with [`Self::wait_closed`] from another Context or outside
+    /// the runtime.
     ///
     /// Returns [`VertxError::InvalidOptions`] if the initial deadline cannot be
     /// represented. A zero grace requests immediate cancellation of remaining work.
     pub fn request_shutdown(&self, grace: Duration) -> Result<()> {
-        self.control.request_shutdown(grace).map(|_| ())
+        self.control.request_shutdown(grace)
     }
 
-    /// Requests shutdown and waits until the drain deadline set by the first
-    /// successful request. Cancelling a waiter leaves cleanup running.
-    /// At the deadline, the service or its instance requests abort. Use
-    /// [`Self::wait_closed`] to await actual cleanup.
-    /// The owning Context may use [`Self::request_shutdown`] instead of waiting.
+    /// Requests shutdown and waits for actual cleanup, as in [`Self::wait_closed`].
+    /// The grace period sets the drain deadline. Use an outer timeout to limit
+    /// the caller's wait. Dropping the waiter leaves cleanup running.
     pub async fn shutdown(&self, grace: Duration) -> Result<()> {
         self.check_waiter()?;
-        let drain = self.control.request_shutdown(grace)?;
-        match tokio::time::timeout_at(drain.deadline, self.wait_closed()).await {
-            Ok(outcome) => {
-                outcome?;
-                if self.control.force.is_cancelled() {
-                    Err(VertxError::ShutdownTimeout(drain.grace))
-                } else {
-                    Ok(())
-                }
-            }
-            Err(_) => {
-                if drain.coordinator == DrainCoordinator::Server {
-                    self.control.force.cancel();
-                }
-                Err(VertxError::ShutdownTimeout(drain.grace))
-            }
-        }
+        self.request_shutdown(grace)?;
+        self.wait().await
     }
 
     /// Waits for the listener registration and the connections to be cleaned up.
-    /// Returns a terminal accept error if the service stopped after one.
+    /// Returns the recorded outcome, including a terminal accept error or
+    /// [`VertxError::TcpDrainTimeout`] if the service reached its drain deadline.
     /// Individual connection failures are reported through exception hooks.
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
     pub async fn wait_closed(&self) -> Result<()> {
@@ -278,9 +265,10 @@ impl Context {
             owner: self.id(),
             instance_id: self.diagnostics().instance,
             task_id,
-            drain: OnceLock::new(),
+            drain: watch::channel(None).0,
             stop: CancellationToken::new(),
             force: CancellationToken::new(),
+            completion: Mutex::new(Completion::Pending),
             done: watch::channel(None).0,
         });
         let task = ServerTask {
@@ -329,9 +317,10 @@ struct Control {
     addr: SocketAddr,
     instance_id: u64,
     task_id: TaskId,
-    drain: OnceLock<Drain>,
+    drain: watch::Sender<Option<Drain>>,
     stop: CancellationToken,
     force: CancellationToken,
+    completion: Mutex<Completion>,
     done: watch::Sender<Option<Result<()>>>,
 }
 
@@ -339,35 +328,58 @@ struct Control {
 struct Drain {
     deadline: Instant,
     grace: Duration,
-    coordinator: DrainCoordinator,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DrainCoordinator {
-    Server,
-    Instance,
+enum Completion {
+    Pending,
+    TimedOut(Drain),
+    Finished,
 }
 
 impl Control {
-    fn request_shutdown(&self, grace: Duration) -> Result<Drain> {
-        if let Some(&drain) = self.drain.get() {
-            self.stop.cancel();
-            return Ok(drain);
+    fn request_shutdown(&self, grace: Duration) -> Result<()> {
+        if self.drain.borrow().is_none() {
+            let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
+                VertxError::InvalidOptions("TCP shutdown deadline is out of range".into())
+            })?;
+            self.drain.send_if_modified(|pending| {
+                if pending.is_some() {
+                    return false;
+                }
+                *pending = Some(Drain { deadline, grace });
+                true
+            });
         }
-        let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
-            VertxError::InvalidOptions("TCP shutdown deadline is out of range".into())
-        })?;
-        Ok(self.begin_drain(Drain {
-            deadline,
-            grace,
-            coordinator: DrainCoordinator::Server,
-        }))
+        self.stop.cancel();
+        Ok(())
     }
 
-    fn begin_drain(&self, drain: Drain) -> Drain {
-        let drain = *self.drain.get_or_init(|| drain);
-        self.stop.cancel();
-        drain
+    // Record a deadline before signalling force, even if the owning scope
+    // aborts the server driver before it can poll again.
+    fn record_drain_timeout(&self) -> bool {
+        let mut completion = self.completion.lock().unwrap();
+        if matches!(*completion, Completion::Finished) {
+            return false;
+        }
+        let drain = self.drain.borrow().expect("a deadline requires a drain");
+        *completion = Completion::TimedOut(drain);
+        true
+    }
+
+    fn finish(&self, mut outcome: Result<()>) {
+        let completion =
+            std::mem::replace(&mut *self.completion.lock().unwrap(), Completion::Finished);
+        if let Completion::TimedOut(drain) = completion {
+            retain_failure(
+                &mut outcome,
+                VertxError::TcpDrainTimeout {
+                    addr: self.addr,
+                    task_id: self.task_id,
+                    grace: drain.grace,
+                },
+            );
+        }
+        self.done.send_replace(Some(outcome));
     }
 }
 
@@ -381,7 +393,7 @@ struct ServerState {
 
 impl ServerState {
     fn register(self: &Rc<Self>, id: TaskId) -> Option<ConnectionRegistration> {
-        if self.control.stop.is_cancelled() || self.control.drain.get().is_some() {
+        if self.control.stop.is_cancelled() || self.control.drain.borrow().is_some() {
             return None;
         }
         self.children.borrow_mut().register(id);
@@ -399,7 +411,6 @@ impl ServerState {
     }
 
     fn abort_connections(&self) {
-        self.control.force.cancel();
         let children = self.children.borrow_mut().take_abort_handles();
         for child in children {
             child.abort();
@@ -409,9 +420,7 @@ impl ServerState {
 
 impl Drop for ServerState {
     fn drop(&mut self) {
-        self.control
-            .done
-            .send_replace(Some(self.outcome.get_mut().clone()));
+        self.control.finish(self.outcome.get_mut().clone());
     }
 }
 
@@ -471,13 +480,24 @@ where
         task.connections.wait().await;
     };
     let mut cleaned = std::pin::pin!(cleaned);
-    if let Some(drain) = control.drain.get() {
+    let mut deadlines = control.drain.subscribe();
+    loop {
+        let Some(drain) = *deadlines.borrow_and_update() else {
+            break;
+        };
         tokio::select! {
             biased;
             _ = cleaned.as_mut() => return outcome,
-            _ = control.force.cancelled() => {}
-            _ = ctx.scope().cancel.cancelled() => {}
-            _ = tokio::time::sleep_until(drain.deadline), if drain.coordinator == DrainCoordinator::Server => {}
+            _ = control.force.cancelled() => break,
+            _ = ctx.scope().cancel.cancelled() => break,
+            // An instance shutdown can shorten a drain already in progress.
+            changed = deadlines.changed() => {
+                changed.expect("the server owns the deadline sender");
+            }
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(drain.deadline)) => {
+                control.record_drain_timeout();
+                break;
+            }
         }
     }
     task.state.abort_connections();
@@ -543,11 +563,56 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, TcpServerOptions, VertxError};
+    use super::{Context, Instant, TcpConnection, TcpServerOptions, VertxError};
     use crate::Vertx;
+    use std::future::pending;
     use std::net::Ipv4Addr;
     use std::time::Duration;
+    use tokio::net::TcpStream;
     use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
+        let vx = Vertx::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let (events, mut connection) = mpsc::unbounded_channel();
+        let server = vx
+            .serve_tcp(
+                (Ipv4Addr::LOCALHOST, 0).into(),
+                TcpServerOptions::default(),
+                async move |socket: TcpConnection<'_>| {
+                    events.send(()).unwrap();
+                    socket.stopping().await;
+                    events.send(()).unwrap();
+                    pending().await
+                },
+            )
+            .await
+            .unwrap();
+        let _client = TcpStream::connect(server.local_addr()).await.unwrap();
+        let limit = Duration::from_secs(2);
+        tokio::time::timeout(limit, connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        server.request_shutdown(Duration::from_secs(30)).unwrap();
+        tokio::time::timeout(limit, connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Deliver the instance deadline without running its coordinator.
+        let grace = Duration::from_millis(20);
+        server.request_instance_drain(Instant::now() + grace, grace);
+        assert!(matches!(
+            tokio::time::timeout(limit, server.wait_closed()).await.unwrap(),
+            Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
+        ));
+        vx.close().await.unwrap();
+    }
 
     #[tokio::test]
     async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup() {

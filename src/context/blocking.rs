@@ -14,8 +14,14 @@ enum BlockingOrder {
     Unordered,
 }
 
+#[derive(Clone, Copy)]
+struct BlockingExecution {
+    instance: u64,
+    ordered_context: Option<ContextId>,
+}
+
 thread_local! {
-    static ORDERED_CONTEXT: Cell<Option<ContextId>> = const { Cell::new(None) };
+    static ACTIVE_BLOCKING: Cell<Option<BlockingExecution>> = const { Cell::new(None) };
 }
 
 impl Context {
@@ -50,7 +56,12 @@ impl Context {
         F: FnOnce() -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        if matches!(order, BlockingOrder::Ordered) && ORDERED_CONTEXT.get() == Some(self.id()) {
+        if ACTIVE_BLOCKING.get().is_some_and(|active| {
+            (active.instance == self.diagnostics().instance
+                && self.data.executors.workers.threads() == 1)
+                || (matches!(order, BlockingOrder::Ordered)
+                    && active.ordered_context == Some(self.id()))
+        }) {
             return Err(VertxError::WouldDeadlock);
         }
         let mut task = BlockingTask::admit(self)?;
@@ -160,12 +171,12 @@ impl BlockingTask {
         );
 
         // Keep tracking and FIFO ownership until the closure and diagnostics are finished.
-        let ordered = order.is_some();
+        let previous = ACTIVE_BLOCKING.replace(Some(BlockingExecution {
+            instance: diagnostics.instance,
+            ordered_context: order.is_some().then_some(ctx.id()),
+        }));
+        let _blocking = DropGuard::new(previous, |previous| ACTIVE_BLOCKING.set(previous));
         let _tracking_and_order = (scope_token, order);
-        let _ordered_context = ordered.then(|| {
-            let previous = ORDERED_CONTEXT.replace(Some(ctx.id()));
-            DropGuard::new(previous, |previous| ORDERED_CONTEXT.set(previous))
-        });
         let mut blocking_context = ctx.clone();
         blocking_context.stopping = false;
         let _context = blocking_context.enter();

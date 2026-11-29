@@ -26,7 +26,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 | 请求 timeout | 30 秒 |
 
 有序 blocking 使用每个来源 Context 的公平锁保持 FIFO。独立的外部调用各有自己的来源，可以并行占用 Worker。
-如果有序闭包在当前 Worker 线程上首次 poll 同一 Context 的另一个有序 blocking Future，框架会在排队前返回 `WouldDeadlock`。可以在闭包内构造 Future，等外层闭包结束后再 poll。
+如果有序闭包首次 poll 同一 Context 的另一个有序 blocking Future，框架会在排队前返回 `WouldDeadlock`。占用同池唯一 Worker 的 blocking 闭包首次 poll 任一 blocking 入口时，也会得到该错误。可以在闭包内构造 Future，等外层闭包结束后再 poll。
 跟踪记录覆盖排队、实际执行及调用方取消。
 blocking 闭包使用独立的有序准入。作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。
 阻塞任务提交后，等待方取消不撤回操作；跟踪记录保持到实际闭包结束。
@@ -41,7 +41,7 @@ blocking 闭包使用独立的有序准入。作用域关闭后，等待有序�
 | `wait_timeout` | 1 秒 | `Vertx::close()`、`DeploymentGroup::stop()` 和 `Deployment::stop()` 的等待期限，必须大于零 |
 | `task_drain_grace` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
 
-等待超时后，后台清理继续。用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 服务排空的期限由 `request_shutdown` 等入口的 `grace` 参数决定。 [生命周期](lifecycle.md#关闭实例与服务)
+等待超时后，后台清理继续。用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 的 `grace` 设置连接排空截止点，`TcpServer::shutdown(grace)` 会一直等待实际清理。给 TCP 等待设置上限时，在调用方使用 `tokio::time::timeout`。 [生命周期](lifecycle.md#关闭实例与服务)
 
 ## 工具链与依赖
 

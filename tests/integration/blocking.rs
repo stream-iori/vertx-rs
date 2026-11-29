@@ -4,6 +4,7 @@ use super::support::{WorkerDropProbe, capture, in_test_subprocess, local, vx};
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
@@ -25,6 +26,41 @@ async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
         })
         .await;
     assert!(matches!(result, Err(VertxError::WouldDeadlock)));
+    vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
+    let vertx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    for ordered_outer in [true, false] {
+        let instance = vertx.clone();
+        // A separately created future also targets the occupied pool.
+        let ordered = vertx.execute_blocking(|| Ok(()));
+        let probe = move || {
+            futures::executor::block_on(async move {
+                let unordered = instance.execute_blocking_unordered(|| Ok(()));
+                tokio::pin!(ordered, unordered);
+                assert!(matches!(
+                    futures::poll!(&mut ordered),
+                    Poll::Ready(Err(VertxError::WouldDeadlock))
+                ));
+                assert!(matches!(
+                    futures::poll!(&mut unordered),
+                    Poll::Ready(Err(VertxError::WouldDeadlock))
+                ));
+                Ok(())
+            })
+        };
+        if ordered_outer {
+            vertx.execute_blocking(probe).await.unwrap();
+        } else {
+            vertx.execute_blocking_unordered(probe).await.unwrap();
+        }
+    }
     vertx.close().await.unwrap();
 }
 

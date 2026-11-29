@@ -36,7 +36,8 @@ pub fn serve_axum(
 /// the future. An HTTP response status belongs to the router's response.
 ///
 /// Await the returned server's shutdown before closing Vertx to keep application
-/// services available while in-flight HTTP requests finish.
+/// services available while in-flight HTTP requests finish. The server reports
+/// a drain timeout after its connections have been cleaned up.
 pub fn serve_axum_with_options(
     vertx: &Vertx,
     addr: SocketAddr,

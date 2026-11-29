@@ -42,11 +42,21 @@ pub enum VertxError {
     #[error("operation requires the owning Context and execution thread")]
     ContextMismatch,
     /// The caller would wait for execution or cleanup that depends on itself.
-    #[error("waiting for this operation from its own Context would deadlock")]
+    #[error("waiting for this operation would deadlock")]
     WouldDeadlock,
     /// The wait deadline elapsed while background cleanup was still pending.
     #[error("shutdown did not complete within {0:?}; cleanup continues")]
     ShutdownTimeout(std::time::Duration),
+    /// A TCP service reached its drain deadline before cleanup completed.
+    #[error("TCP service {task_id} on {addr} reached its drain deadline after {grace:?}")]
+    TcpDrainTimeout {
+        /// Bound address of the service.
+        addr: std::net::SocketAddr,
+        /// Identity of the service's accept task, including on a shared address.
+        task_id: crate::TaskId,
+        /// Grace period that set the effective deadline.
+        grace: std::time::Duration,
+    },
     /// The timer or its owning scope was cancelled before the tick.
     #[error("timer was cancelled")]
     TimerCancelled,
@@ -158,6 +168,7 @@ impl VertxError {
             Self::ContextMismatch => "context_mismatch",
             Self::WouldDeadlock => "would_deadlock",
             Self::ShutdownTimeout(_) => "shutdown_timeout",
+            Self::TcpDrainTimeout { .. } => "tcp_drain_timeout",
             Self::TimerCancelled => "timer_cancelled",
             Self::InvalidOptions(_) => "invalid_options",
             Self::TcpIo { .. } => "tcp_io",

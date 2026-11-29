@@ -75,9 +75,10 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 - `TcpServer::request_shutdown(grace)` 通知服务停止接收、排空连接，调用后立即返回。服务可以在所属 Context 中发起关闭。首个有效请求确定期限，零宽限期会立即请求中止剩余连接。
 - 连接处理器可用 `connection.stopping()` 等待服务排空信号，并继续使用该连接完成在途工作。
-- 从外部或其他 Context 调用 `wait_closed()`，可以等到监听登记和连接清理完成，并读取终止接收的错误。`shutdown(grace)` 同时发起关闭并等待到同一个期限，超时返回 `ShutdownTimeout`。清理继续在所属 EventLoop 执行，仍可用 `wait_closed()` 等结果。在所属 Context 中等待任一接口都会返回 `WouldDeadlock`。
+- `TcpServer::shutdown(grace)` 发起排空并等待实际清理，`wait_closed()` 读取同一份结果。到截止时间时若服务仍未清理，框架请求中止，等监听登记和连接都清理后返回 `TcpDrainTimeout`。终止接收错误仍保留，和排空超时并存时作为主因。
+- 调用方可以用 `tokio::time::timeout` 给自己的 TCP 等待设限。丢弃等待 Future 后清理继续。在服务所属 Context 中，等待任一接口都会返回 `WouldDeadlock`，可用 `request_shutdown(grace)` 发起。
 - `vertx.request_shutdown(&services, grace)` 发起显式排空。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表或零期限走普通关闭。请求参数错误时实例继续运行。
-- 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。共同截止时间到期会请求中止剩余连接，最终结果保留实例排空超时及服务错误。已单独发起排空的服务也受实例截止时间约束。
+- 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `vertx.request_close()` 发起普通关闭，可从实例自己的 EventLoop 或 Worker 调用。首次请求选定方式和参数，后续请求共享同一过程。
 - `Vertx::wait_closed().await` 等待最终结果，可以先开始等待，再由其他任务请求关闭。EventLoop 在清理期间继续驱动任务、I/O 和停止回调。所有 Worker 和 EventLoop 完成 join 后才返回成功。
 - `Vertx::close().await` 在首次调用时发起普通关闭，已有关闭请求时等待该请求。等待期限是 `ShutdownOptions.wait_timeout`。等待超时或丢弃 Future 后，清理继续，外部仍可用 `wait_closed()` 读取最终结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。

@@ -6,8 +6,7 @@ use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::Instant;
+use std::time::{Duration, Instant};
 
 impl Vertx {
     /// Requests ordinary instance shutdown without waiting.
@@ -98,10 +97,9 @@ impl VertxInner {
                 return Ok(());
             }
 
-            let deadline =
-                Instant::from_std(std::time::Instant::now().checked_add(grace).ok_or_else(
-                    || VertxError::InvalidOptions("instance drain deadline is out of range".into()),
-                )?);
+            let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
+                VertxError::InvalidOptions("instance drain deadline is out of range".into())
+            })?;
             if services
                 .iter()
                 .any(|service| service.instance_id() != self.services.diagnostics.instance)
@@ -193,26 +191,22 @@ impl VertxInner {
     async fn drain_then_close(self: Arc<Self>, drain: DrainRequest) -> Result<()> {
         let services = join_all(drain.services.iter().map(TcpServer::wait));
         tokio::pin!(services);
-        let drained = tokio::time::timeout_at(drain.deadline, services.as_mut()).await;
+        let deadline = tokio::time::Instant::from_std(drain.deadline);
+        let drained = tokio::time::timeout_at(deadline, services.as_mut()).await;
         if drained.is_err() {
             for service in &drain.services {
-                service.force_if_open();
+                service.force_at_deadline();
             }
         }
         let scopes = self.close_after_drain();
         self.stop_work(&scopes);
 
         let wait_services = async {
-            let mut errors = Vec::new();
             let outcomes = match drained {
                 Ok(outcomes) => outcomes,
-                Err(_) => {
-                    errors.push(VertxError::ShutdownTimeout(drain.grace));
-                    services.await
-                }
+                Err(_) => services.await,
             };
-            errors.extend(outcomes.into_iter().filter_map(Result::err));
-            errors
+            outcomes.into_iter().filter_map(Result::err).collect()
         };
         self.finish_close(scopes, wait_services).await
     }
