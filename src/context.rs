@@ -152,11 +152,11 @@ impl Context {
     pub(crate) fn deployment_id(&self) -> Option<DeploymentId> {
         self.data.deployment.as_ref().map(|scope| scope.id)
     }
-    pub(crate) fn is_in_deployment_tree(&self, root: DeploymentId) -> bool {
+    pub(crate) fn is_deployment_or_direct_child(&self, id: DeploymentId) -> bool {
         self.data
             .deployment
             .as_ref()
-            .is_some_and(|scope| scope.is_in_tree(root))
+            .is_some_and(|scope| scope.id == id || scope.parent_id() == Some(id))
     }
     pub(crate) fn instance(&self) -> Option<Arc<VertxInner>> {
         self.data.vertx.upgrade()

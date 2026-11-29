@@ -1,4 +1,4 @@
-//! 父部署启动 Worker 子部署，停止父部署会等待子部署析构。
+//! 根部署 Application 启动直接子部署 Lookup，停止 Application 会等待 Lookup 析构。
 //! cargo run --example nested_deployment
 mod support;
 

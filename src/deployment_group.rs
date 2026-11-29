@@ -38,7 +38,7 @@ impl DeploymentGroup {
 
     /// Requests stopping and waits up to one shared shutdown wait timeout.
     /// On timeout, use [`Self::wait_stopped`] to continue waiting for cleanup.
-    /// Waiting from a member or one of its descendants returns
+    /// Waiting from a member or one of its direct children returns
     /// [`VertxError::WouldDeadlock`] before requesting shutdown.
     pub async fn stop(&self) -> Result<()> {
         self.check_waiter()?;
@@ -50,7 +50,7 @@ impl DeploymentGroup {
 
     /// Waits for every member. Returns a single member's cleanup error directly,
     /// or collects errors with their member IDs in startup order.
-    /// Waiting from a member or a descendant returns [`VertxError::WouldDeadlock`].
+    /// Waiting from a member or its direct child returns [`VertxError::WouldDeadlock`].
     pub async fn wait_stopped(&self) -> Result<()> {
         self.check_waiter()?;
         self.wait().await

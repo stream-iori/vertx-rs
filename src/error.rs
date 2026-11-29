@@ -32,6 +32,9 @@ pub enum VertxError {
     /// The owning deployment is stopping or has already finished.
     #[error("deployment {0} has been terminated")]
     DeploymentTerminated(crate::DeploymentId),
+    /// The specified child deployment attempted to create a child of its own.
+    #[error("child deployment {0} cannot create another child deployment")]
+    DeploymentDepthExceeded(crate::DeploymentId),
     /// The instance no longer accepts ordinary work.
     #[error("Vertx has been closed")]
     VertxClosed,
@@ -172,6 +175,7 @@ impl VertxError {
             Self::QueueFull(_) => "queue_full",
             Self::ChannelClosed(_) => "channel_closed",
             Self::DeploymentTerminated(_) => "deployment_terminated",
+            Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",
             Self::VertxClosed => "vertx_closed",
             Self::VertxDraining => "vertx_draining",
             Self::ContextMismatch => "context_mismatch",

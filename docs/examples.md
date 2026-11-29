@@ -146,8 +146,8 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## nested_deployment 父子部署
 
-应用部署 `Application`。其 `start` 用 `vertx.deploy_worker(...)` 启动 `Lookup` 子部署，子部署通过类型化地址回复 `42`。
-应用只停止父部署，父 `stop` 断言子状态已经析构。随后请求同一地址得到 `NoConsumer`。
+应用创建根部署 `Application`。其 `start` 用 `vertx.deploy_worker(...)` 启动直接子部署 `Lookup`，由 `Lookup` 通过类型化地址回复 `42`。
+停止 `Application` 会等待 `Lookup` 清理完成。随后请求同一地址得到 `NoConsumer`。 [父子部署规则](lifecycle.md#父子部署)
 
 ## external_dispatch 外部派发
 

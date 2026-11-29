@@ -20,10 +20,27 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
-- 用传入的 `vertx` 调用 `deploy` 或 `deploy_worker` 可以启动子部署。父部署在调用时选定，首次 poll 才登记和派发。应用、实例级任务及其他实例创建根部署。父部署已停止时，延后 poll 的 Future 返回 `DeploymentTerminated`。
 - 部署成功时，异步 `start` 已完成。`start` 中已注册的订阅可以继续由 `vertx.spawn_local(...)` 或 `vertx.run_on_context(...)` 启动的消费任务读取。
 - 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
+
+## 父子部署
+
+一个根部署可以启动多个直接子部署。四个部署入口都遵守同一规则。
+
+```text
+根部署
+├─ 子部署 A
+└─ 子部署 B
+```
+
+| 调用部署方法的位置 | 结果 |
+|---|---|
+| 应用、实例级任务或其他实例的部署 | 在目标实例创建根部署 |
+| 同一实例的根部署 | 创建该根部署的直接子部署 |
+| 同一实例的子部署 | 拒绝创建，错误为 `DeploymentDepthExceeded(子部署 ID)` |
+
+调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentTerminated`。多成员部署把拒绝原因放在 `DeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#nested_deployment-父子部署)
 
 ## 部署组
 
@@ -35,7 +52,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 四个入口都返回 `DeploymentGroup`。成员按顺序启动，共用调用时确定的父部署。用 `group.stop().await` 停止整组。
 需要查看 ID、设置异常回调或用 `spawn()` 定向派发时，从 `group.members()` 选择一个 `Deployment`。要求恰好一个成员时用 `group.single_member()`。部署内部用 `vertx.current_deployment()` 获取当前成员。
 
-- `request_stop()` 会先通知所有成员。`stop().await` 用一个 `ShutdownOptions.wait_timeout` 等待整组，超时后可用 `wait_stopped()` 读取最终结果。组内或成员的子孙部署等待整组时返回 `WouldDeadlock`。
+- `request_stop()` 会先通知所有成员。`stop().await` 用一个 `ShutdownOptions.wait_timeout` 等待整组，超时后可用 `wait_stopped()` 读取最终结果。组内成员或成员的直接子部署等待整组时返回 `WouldDeadlock`。
 - 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`DeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
 [成功批量部署](examples.md#pipeline配置多实例与背压) · [批量启动失败](examples.md#deployment_rollback失败实例也需要清理)
@@ -60,7 +77,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 `deployment.request_stop()` 幂等发起停止。`stop().await` 发起停止并按 `ShutdownOptions.wait_timeout` 等待，默认 1 秒。
 超时可用 `wait_stopped().await` 接着等。两种等待均返回最终清理结果，部署从登记表移除之后仍可查询。
-当前部署可通过 `request_stop()` 发起自身或祖先部署的停止。等待自身或祖先停止返回 `WouldDeadlock`。
+当前部署可通过 `request_stop()` 发起自身或父部署的停止。等待自身或父部署停止返回 `WouldDeadlock`。
 
 1. 封住部署准入，向子部署发停止信号。取出订阅与监听登记，在锁外逐项注销。
 2. 让受管任务在 `ShutdownOptions.task_drain_grace` 内协作退出，再中止剩余异步任务，等待用户 Future 析构。默认 500 毫秒，设为零会立即发出中止请求。
@@ -69,7 +86,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 中止只能在执行器取得控制权后生效，已开始的 blocking 会自然结束。丢弃 `TcpIncoming` 会注销监听。最后一个登记退出时释放端口。
 已接收的 socket 由调用者持有，可交给受管任务随任务清理。
-子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。清理错误沿部署树汇总，异常回调由发生错误的部署调用。 [父子部署示例](examples.md#nested_deployment-父子部署)
+子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署的清理错误汇总到父部署，异常回调由发生错误的部署调用。 [父子部署示例](examples.md#nested_deployment-父子部署)
 
 ## 关闭实例与服务
 

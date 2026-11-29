@@ -87,7 +87,7 @@ impl Deployment {
 
     /// Requests stopping and waits up to the configured shutdown wait timeout.
     /// After a timeout, cleanup continues and can be awaited with
-    /// [`Self::wait_stopped`]. Waiting from this deployment or a descendant returns
+    /// [`Self::wait_stopped`]. Waiting from this deployment or a direct child returns
     /// [`VertxError::WouldDeadlock`].
     pub async fn stop(&self) -> Result<()> {
         self.check_waiter()?;
@@ -99,7 +99,7 @@ impl Deployment {
 
     /// Waits for cleanup and returns the recorded result, including after
     /// the deployment has been removed from the instance. Waiting from this
-    /// deployment or a descendant returns [`VertxError::WouldDeadlock`].
+    /// deployment or a direct child returns [`VertxError::WouldDeadlock`].
     pub async fn wait_stopped(&self) -> Result<()> {
         self.check_waiter()?;
         self.wait().await
@@ -113,7 +113,7 @@ impl Deployment {
     }
 
     pub(crate) fn check_waiter(&self) -> Result<()> {
-        if Context::current().is_some_and(|ctx| ctx.is_in_deployment_tree(self.id)) {
+        if Context::current().is_some_and(|ctx| ctx.is_deployment_or_direct_child(self.id)) {
             return Err(VertxError::WouldDeadlock);
         }
         Ok(())
@@ -146,37 +146,20 @@ impl DeploymentScope {
         }
     }
 
-    pub fn new_child(id: DeploymentId, parent: &Arc<Self>) -> Self {
+    pub fn new_child(id: DeploymentId, parent: &Arc<Self>) -> Result<Self> {
+        if parent.parent.is_some() {
+            return Err(VertxError::DeploymentDepthExceeded(parent.id));
+        }
         let mut child = Self::new(id, &parent.work);
         child.parent = Some(ParentDeployment {
             id: parent.id,
             scope: Arc::downgrade(parent),
         });
-        child
+        Ok(child)
     }
 
     pub fn parent_id(&self) -> Option<DeploymentId> {
         self.parent.as_ref().map(|parent| parent.id)
-    }
-
-    pub fn is_in_tree(&self, root: DeploymentId) -> bool {
-        if self.id == root || self.parent_id() == Some(root) {
-            return true;
-        }
-        let mut ancestor = self
-            .parent
-            .as_ref()
-            .and_then(|parent| parent.scope.upgrade());
-        while let Some(scope) = ancestor {
-            if scope.parent_id() == Some(root) {
-                return true;
-            }
-            ancestor = scope
-                .parent
-                .as_ref()
-                .and_then(|parent| parent.scope.upgrade());
-        }
-        false
     }
 
     pub fn finish(&self, outcome: Result<()>) {

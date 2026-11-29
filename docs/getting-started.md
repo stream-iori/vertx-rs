@@ -70,6 +70,6 @@ cargo run --example task_lifecycle
 | 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
 | Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `run_on_context` 收集五个结果。 [执行模型](execution-model.md) |
 | 业务错误和异常 | `cargo run --example error_handling` | `fail` 回复业务拒绝，`processing().run(...)` 上报单条错误并让消费循环继续。 [诊断](diagnostics.md) |
-| 部署树和关闭 | `cargo run --example nested_deployment`，再运行 `cargo run --example graceful_shutdown` | 父部署等待子部署清理，外部关闭等待超时后仍可继续等待。 [生命周期](lifecycle.md) |
+| 父子部署和关闭 | `cargo run --example nested_deployment`，再运行 `cargo run --example graceful_shutdown` | 根部署等待直接子部署清理，外部关闭等待超时后仍可继续等待。 [生命周期](lifecycle.md#父子部署) |
 
 其余场景按需查阅 [示例目录](examples.md)。

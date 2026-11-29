@@ -1,4 +1,4 @@
-//! Ownership of nested deployments and multi-instance batches.
+//! Ownership of direct child deployments and multi-instance batches.
 
 use super::support::{capture, local, vx, worker};
 use rstest::rstest;
@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -15,7 +16,7 @@ use vertx_rs::{
 };
 
 #[tokio::test]
-async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
+async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
     type Events = mpsc::UnboundedSender<&'static str>;
 
     struct WorkerChild {
@@ -52,16 +53,10 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
     struct Child {
         state: Rc<Cell<u32>>,
         thread: ThreadId,
-        root: Deployment,
         events: Events,
     }
     impl Verticle for Child {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            let root = self.root.clone();
-            let events = self.events.clone();
-            vertx
-                .deploy_worker(move || WorkerChild { root, events })
-                .await?;
+        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
             assert_eq!(std::thread::current().id(), self.thread);
             self.state.set(42);
             Ok(())
@@ -86,12 +81,15 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
             let events = self.0.clone();
             let root = vertx.current_deployment().unwrap();
+            vertx
+                .deploy_worker(move || WorkerChild { root, events })
+                .await?;
+            let events = self.0.clone();
             let thread = std::thread::current().id();
             vertx
                 .deploy(move || Child {
                     state: Rc::new(Cell::new(0)),
                     thread,
-                    root,
                     events,
                 })
                 .await?;
@@ -115,28 +113,89 @@ async fn parent_stop_waits_for_the_whole_tree_and_keeps_thread_affinity() {
         .unwrap()
         .unwrap();
     let snapshot = vx.diagnostics();
-    let child = snapshot
-        .deployments
-        .iter()
-        .find(|entry| entry.parent_id == Some(root.members()[0].id()))
-        .unwrap();
-    assert!(
+    assert_eq!(snapshot.deployments.len(), 3);
+    assert_eq!(
         snapshot
             .deployments
             .iter()
-            .any(|entry| entry.parent_id == Some(child.deployment_id))
+            .filter(|entry| entry.parent_id == Some(root.members()[0].id()))
+            .count(),
+        2,
     );
     root.stop().await.unwrap();
 
-    for expected in [
-        "worker dropped",
-        "child stop",
-        "child dropped",
-        "parent stop",
-    ] {
-        assert_eq!(observed.try_recv().unwrap(), expected);
+    let mut child_events = Vec::new();
+    let mut worker_dropped = false;
+    for _ in 0..3 {
+        match observed.try_recv().unwrap() {
+            "worker dropped" => worker_dropped = true,
+            event => child_events.push(event),
+        }
     }
+    assert!(worker_dropped);
+    assert_eq!(child_events, ["child stop", "child dropped"]);
+    assert_eq!(observed.try_recv().unwrap(), "parent stop");
     assert_eq!(vx.diagnostics().active_deployments, 0);
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn child_cannot_submit_deployments_even_when_polled_outside(vx: Vertx) {
+    let (parent, _) = capture(&vx).await;
+    let vertx = vx.clone();
+    let group = parent
+        .spawn(async move { vertx.deploy(|| local(|_| async { Ok(()) })).await })
+        .unwrap()
+        .await
+        .unwrap();
+    let child = group.single_member().unwrap();
+    let child_id = child.id();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let local_invoked = invoked.clone();
+    let worker_invoked = invoked.clone();
+    let vertx = vx.clone();
+    let (local_pending, worker_pending, local_batch, worker_batch) = child
+        .spawn(async move {
+            let local_factory = move || {
+                local_invoked.store(true, Ordering::Relaxed);
+                local(|_| async { Ok(()) })
+            };
+            let worker_factory = move || {
+                worker_invoked.store(true, Ordering::Relaxed);
+                worker(|_| async { Ok(()) })
+            };
+            let batch = DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap());
+            Ok((
+                vertx.deploy(local_factory.clone()),
+                vertx.deploy_worker(worker_factory.clone()),
+                vertx.deploy_with(move |_| local_factory(), batch.clone()),
+                vertx.deploy_worker_with(move |_| worker_factory(), batch),
+            ))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+
+    for error in [
+        local_pending.await.unwrap_err(),
+        worker_pending.await.unwrap_err(),
+    ] {
+        assert!(matches!(error, VertxError::DeploymentDepthExceeded(id) if id == child_id));
+    }
+    for error in [
+        local_batch.await.unwrap_err(),
+        worker_batch.await.unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, VertxError::DeploymentFailed { cause, rollback }
+                if matches!(*cause, VertxError::DeploymentDepthExceeded(id) if id == child_id)
+                    && rollback.is_empty())
+        );
+    }
+    assert!(!invoked.load(Ordering::Relaxed));
+    assert_eq!(vx.diagnostics().active_deployments, 2);
+    parent.stop().await.unwrap();
     vx.close().await.unwrap();
 }
 
@@ -162,15 +221,23 @@ async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn a_different_instance_deploys_a_root(vx: Vertx) {
+async fn a_child_can_deploy_a_root_on_a_different_instance(vx: Vertx) {
     let (parent, _) = capture(&vx).await;
+    let vertx = vx.clone();
+    let child = parent
+        .spawn(async move { vertx.deploy(|| local(|_| async { Ok(()) })).await })
+        .unwrap()
+        .await
+        .unwrap();
     let other = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
     let target = other.clone();
-    let independent = parent
+    let independent = child
+        .single_member()
+        .unwrap()
         .spawn(async move { target.deploy(|| local(|_| async { Ok(()) })).await })
         .unwrap()
         .await

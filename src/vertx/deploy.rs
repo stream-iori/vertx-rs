@@ -18,8 +18,11 @@ impl Vertx {
     /// Starts one Verticle on an EventLoop and returns its deployment group.
     /// The factory is Send. The Verticle and its lifecycle futures may be local.
     ///
-    /// Calls from this instance's deployments create children. Other calls
-    /// create root deployments. Submission occurs on first poll. Keep a
+    /// Calls from this instance's root deployments create direct children.
+    /// A child calling this method on the same instance gets
+    /// [`VertxError::DeploymentDepthExceeded`] at submission. Calls without
+    /// a deployment in the target instance create roots.
+    /// Parent ownership is captured at the call. Submission occurs on first poll. Keep a
     /// `Vertx` owner alive while waiting for startup.
     /// Dropping the waiter after submission requests cleanup.
     pub fn deploy<F, V>(
@@ -47,6 +50,8 @@ impl Vertx {
 
     /// Starts a group of Verticles in order with shared typed configuration.
     /// All members use the parent captured at the call, as in [`Self::deploy`].
+    /// For multiple members, an invalid parent is returned as the cause of
+    /// [`VertxError::DeploymentFailed`].
     /// Startup failure waits for rollback and retains cleanup errors. With one
     /// configured instance, the error is returned directly, as in [`Self::deploy`].
     pub fn deploy_with<F, V, C>(
@@ -224,7 +229,7 @@ impl VertxInner {
                 let parent = deployments
                     .get(&parent_id)
                     .ok_or(VertxError::DeploymentTerminated(parent_id))?;
-                let child = Arc::new(DeploymentScope::new_child(id, parent));
+                let child = Arc::new(DeploymentScope::new_child(id, parent)?);
                 parent.work.register_child(&child)?;
                 child
             } else {
