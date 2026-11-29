@@ -24,6 +24,7 @@ Vertx
  │    └─ Verticle C / Context C
  ├─ Worker pool：固定 N 个 OS 线程，Context 就绪队列串行派发 Future poll
  │    └─ execute_blocking 共用该池，默认每来源 Context FIFO
+ ├─ 内部清理池：关闭时启动一个线程回收 Worker
  └─ EventBus：进程内共享地址路由，每个消费者一个有界队列
 ```
 

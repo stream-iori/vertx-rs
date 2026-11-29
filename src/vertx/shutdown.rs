@@ -1,6 +1,7 @@
-use super::{Vertx, VertxInner};
+use super::{Executors, Vertx, VertxInner};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
+use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
@@ -37,7 +38,7 @@ impl Vertx {
     /// After a timeout or cancellation of this waiter, cleanup continues.
     /// Use [`Self::wait_closed`] to observe the final result.
     ///
-    /// Success means all Worker and EventLoop threads have exited and been joined.
+    /// Success means Workers, the internal cleanup pool, and EventLoops have exited and been joined.
     /// Calling this from the instance's Context or EventLoop threads returns
     /// [`VertxError::WouldDeadlock`] before requesting shutdown.
     pub async fn close(&self) -> Result<()> {
@@ -50,7 +51,7 @@ impl Vertx {
     }
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
-    /// Success means all Worker and EventLoop threads have exited and been joined.
+    /// Success means Workers, the internal cleanup pool, and EventLoops have exited and been joined.
     /// Waiting in this instance's Context or on any of its EventLoop threads
     /// returns [`VertxError::WouldDeadlock`], including from raw Tokio tasks.
     pub async fn wait_closed(&self) -> Result<()> {
@@ -242,7 +243,9 @@ impl VertxInner {
             errors.push(error);
         }
         diagnostics.close_stage(CloseStage::WorkerJoin);
-        errors.extend(self.executors.workers.shutdown().await);
+        let cleanup_pool =
+            WorkerPool::with_thread_name(1, diagnostics.instance, "vertx-rs-cleanup");
+        errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
         diagnostics.close_stage(CloseStage::EventLoopJoin);
         self.executors
@@ -265,6 +268,36 @@ impl VertxInner {
     }
 }
 
+async fn shutdown_workers(
+    executors: &Arc<Executors>,
+    cleanup_pool: Result<WorkerPool>,
+) -> Vec<VertxError> {
+    executors.workers.request_stop();
+    let (joined, cleanup_errors) = match cleanup_pool {
+        Ok(pool) => {
+            let executors = executors.clone();
+            let joined = async {
+                let job = pool.spawn_blocking(move || Ok(executors.workers.join_threads()))?;
+                job.await
+                    .map_err(|_| VertxError::Join("worker cleanup result channel closed".into()))?
+            }
+            .await;
+            (joined, pool.shutdown().await)
+        }
+        Err(error) => (Err(error), Vec::new()),
+    };
+    let mut errors = match joined {
+        Ok(errors) => errors,
+        Err(error) => {
+            let mut errors = vec![error];
+            errors.extend(executors.workers.shutdown().await);
+            errors
+        }
+    };
+    errors.extend(cleanup_errors);
+    errors
+}
+
 fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<DeploymentScope>> {
     deployments
         .values()
@@ -275,9 +308,46 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 
 #[cfg(test)]
 mod tests {
+    use super::shutdown_workers;
     use crate::{MessageAddress, Vertx, VertxError};
+    use std::cell::RefCell;
     use std::time::Duration;
-    use tokio::sync::watch;
+    use tokio::sync::{oneshot, watch};
+
+    #[tokio::test]
+    async fn cleanup_pool_start_failure_still_joins_workers() {
+        thread_local! {
+            static EXIT: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let vx = Vertx::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let executors = &vx.inner.executors;
+        let (exit, mut ended) = oneshot::channel();
+        executors
+            .workers
+            .spawn_blocking(move || {
+                EXIT.with(|slot| *slot.borrow_mut() = Some(exit));
+                Ok(())
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let error = VertxError::Other("injected cleanup pool start failure".into());
+        let errors = shutdown_workers(executors, Err(error)).await;
+        assert!(
+            matches!(&errors[..], [VertxError::Other(message)] if message == "injected cleanup pool start failure")
+        );
+        assert!(matches!(
+            ended.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        vx.close().await.unwrap();
+    }
 
     #[tokio::test]
     async fn request_close_records_dispatch_failure_and_clears_routes() {

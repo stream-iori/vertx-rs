@@ -22,6 +22,10 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub fn new(threads: usize, instance: u64) -> Result<Self> {
+        Self::with_thread_name(threads, instance, "vertx-rs-worker")
+    }
+
+    pub(crate) fn with_thread_name(threads: usize, instance: u64, name: &str) -> Result<Self> {
         assert!(threads > 0, "worker thread count must be > 0");
         let mut handles = Vec::new();
         handles.try_reserve_exact(threads).map_err(|error| {
@@ -33,13 +37,13 @@ impl WorkerPool {
             let worker = scheduler.clone();
             let exit = exited.clone();
             match std::thread::Builder::new()
-                .name("vertx-rs-worker".into())
+                .name(name.into())
                 .spawn(move || {
                     worker.run();
                     exit.notify_one();
                 }) {
                 Ok(handle) => handles.push(handle),
-                Err(error) => return Err(rollback_startup(&scheduler, handles, error)),
+                Err(error) => return Err(rollback_startup(&scheduler, handles, name, error)),
             }
         }
         Ok(Self {
@@ -91,12 +95,18 @@ impl WorkerPool {
     pub async fn shutdown(&self) -> Vec<VertxError> {
         self.request_stop();
         self.wait_for_exit().await;
-        self.handles
-            .lock()
-            .unwrap()
-            .drain(..)
-            .filter_map(|handle| handle.join().err().map(panic_error))
-            .collect()
+        self.join_threads()
+    }
+
+    // After requesting stop, join from outside the pool. A join can block
+    // until the thread finishes running its thread-local destructors.
+    pub(crate) fn join_threads(&self) -> Vec<VertxError> {
+        let threads = std::mem::take(&mut *self.handles.lock().unwrap());
+        let panics: Vec<_> = threads
+            .into_iter()
+            .filter_map(|handle| handle.join().err())
+            .collect();
+        panics.into_iter().map(panic_error).collect()
     }
 
     async fn wait_for_exit(&self) {
@@ -128,11 +138,12 @@ impl Drop for WorkerPool {
 fn rollback_startup(
     scheduler: &Scheduler,
     handles: Vec<JoinHandle<()>>,
+    name: &str,
     error: std::io::Error,
 ) -> VertxError {
     scheduler.close();
     let mut outcome = Err(VertxError::Other(format!(
-        "failed to initialize worker pool: {error}"
+        "failed to start {name} thread: {error}"
     )));
     for handle in handles {
         if let Err(error) = handle.join() {

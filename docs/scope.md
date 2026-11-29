@@ -9,6 +9,7 @@
 | Worker 普通执行串行 | 对齐；允许线程迁移 |
 | start/stop 就绪与关闭 | 异步钩子、根部署与一层直接子部署、受管任务取消及等待超时 |
 | executeBlocking ordered | 默认有序，与 Worker Future 共用固定 OS 线程池，闭包返回一层 `Result` |
+| 内部 blocking 池 | 实例关闭时启动一个线程，负责框架回收 Worker |
 | send/publish/request/reply/fail | 提供；send 的有界背压和 pull Consumer 是 Rust 扩展 |
 | 类型化消息与请求地址 | `MessageAddress<T>` 约束单向消息，`RequestAddress<Req, Resp>` 约束请求和回复。地址名支持常量和运行时字符串 |
 | Consumer | `consumer()` 立即注册，`handler` 自动启动消费任务。Rust 等处理 Future 完成才取下一条，Vert.x 的 `Handler` 在回调返回后可继续投递 |
