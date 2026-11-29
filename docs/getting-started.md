@@ -51,9 +51,10 @@ cargo run --example task_lifecycle
 
 ## 4. 按需要继续
 
-| 想学什么 | 运行什么 | 观察什么 |
+| 想学什么 | 从哪里开始 | 观察什么 |
 |---|---|---|
-| 定时广播 | `cargo run --example timers` | 两个 `MessageAddress<u32>` 订阅者分别用 `recv` 读到三条广播。`publish` 返回入队和丢弃计数。 [定时器](timers-and-config.md) |
+| 定时广播 | `cargo run --example timers` | 应用等三次 `tick` 并逐次广播。两个订阅者分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
+| 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，队列里仍可取到请求，迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
 | 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
 | Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `run_on_context` 收集五个结果。 [执行模型](execution-model.md) |

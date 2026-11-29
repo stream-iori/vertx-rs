@@ -21,7 +21,7 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `MessageAddress`、`publish`、`recv` |
+| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `periodic`、`tick`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
@@ -40,11 +40,31 @@
 
 ### TCP 与 HTTP 示例
 
+用 `serve_tcp` 启动普通 TCP 服务。库负责接收连接、限制并发和关闭服务，应用只写每条连接的处理逻辑。
+
+```rust
+use tokio::io::AsyncWriteExt;
+use vertx_rs::{TcpConnection, TcpServerOptions, VertxError};
+
+let server = vertx
+    .serve_tcp(
+        ([127, 0, 0, 1], 0).into(),
+        TcpServerOptions::default(),
+        async |mut connection: TcpConnection<'_>| {
+            connection.write_all(b"hello\n").await
+                .map_err(|error| VertxError::Other(error.to_string()))
+        },
+    )
+    .await?;
+```
+
+端口 `0` 由系统分配，用 `server.local_addr()` 取得实际地址。处理器写完一行后返回，库关闭这条连接。`server.shutdown(grace).await` 停止服务并等待连接清理。
+
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个 EventLoop 共用一个 TCP 端口并回显 | listen_tcp、local_addr、accept、spawn_local |
-| [tcp_framed_request](../examples/tcp_framed_request.rs) | TCP 分帧、类型化请求和服务清理 | `LengthDelimitedCodec`、`RequestAddress`、`TcpServer::shutdown` |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | ConnectInfo、Vertx::request_shutdown、wait_closed |
+| [tcp_framed_request](../examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
+| [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn_local` |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`Vertx::request_shutdown`、`wait_closed` |
 
 ## 运行方式
 
@@ -93,7 +113,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## timers：定时广播
 
-先用 `HEARTBEAT` 注册两个消费者，再从应用用 `run_on_context` 启动心跳任务。`sleep` 等待一次延迟，`periodic` 产生三次 tick。每次 `publish` 检查入队 2 条、丢弃 0 条。等待发布任务结束后，两边各读到 `[1, 2, 3]`。`cancel()` 后再次 `tick()` 得到 `TimerCancelled`。 [定时器](timers-and-config.md)
+用 `HEARTBEAT` 注册两个消费者。`periodic(period, period)` 等一个周期后到达第一次 tick，此后按同一周期到期。应用用 `for` 等三次 tick，每次 `publish` 入队 2 条。取消定时器后，两边各读到 `[1, 2, 3]`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
@@ -207,20 +227,20 @@ service.fallback 上的 Err → 部署回调
 最后用正常请求验证消费者继续工作，每次异常只通知一个回调。
 演示 panic 时默认 Rust panic hook 会打印 `expected message processing panic`，程序仍以退出码 0 结束。
 
-## tcp_shared_listener：手动接收 TCP 连接
-
-第一个普通 Verticle 绑定 `127.0.0.1:0`，第二个用返回的实际地址加入。两个 Verticle 各用一个 `spawn_local`
-任务接收一条连接并回显一个字节。示例内置客户端，向同一端口发送 `41` 和 `42`，并核对回显。
-预期输出同一个本地地址和两个不同的 `EventLoopId`，端口及处理顺序由实际调度决定。
-
 ## tcp_framed_request TCP 分帧与类型化请求
 
 ```text
 TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> → 编码回复
 ```
 
-示例限制帧体为 4 字节，帧头使用大端 `u32` 长度。客户端跨两次写入发送第一帧的长度前缀，并将余下字节和第二帧一起发送，验证 `21` 和 `7` 得到 `42` 和 `14`。
+`serve_tcp` 为每条连接调用一次处理器。处理器用 `Framed` 在连接内循环读帧，每帧发一次 EventBus 请求。帧体为 4 字节，帧头使用大端 `u32` 长度。客户端拆分第一帧的长度前缀，并将余下字节和第二帧一起发送，验证 `21` 和 `7` 得到 `42` 和 `14`。
 客户端退出后用 `server.shutdown(grace).await` 等到套接字和监听登记清理完成。
+
+## tcp_shared_listener：手动接收 TCP 连接
+
+第一个普通 Verticle 绑定 `127.0.0.1:0`，第二个用返回的实际地址加入。两个 Verticle 各用一个 `spawn_local`
+任务接收一条连接并回显一个字节。示例内置客户端，向同一端口发送 `41` 和 `42`，并核对回显。
+预期输出同一个本地地址和两个不同的 `EventLoopId`，端口及处理顺序由实际调度决定。
 
 ## axum_http1：在受管任务中运行 Axum Router
 

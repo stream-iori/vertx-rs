@@ -5,7 +5,8 @@
 | 入口 | 用途 |
 |---|---|
 | `vertx.sleep(delay).await?` | 在调用方等待一次延迟 |
-| `vertx.timer(delay)?` / `vertx.periodic(initial_delay, period)?` | 创建可单独取消的定时器 |
+| `vertx.timer(delay)?` | 创建可单独取消的一次性 Future |
+| `vertx.periodic(initial_delay, period)?` | 用 `tick().await?` 逐次等待，调用方决定等待几次 |
 
 Timer 创建时记录绝对 deadline，首次 poll 再晚也不会重新计算延迟。
 Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval；错过 tick 使用 Skip 策略。

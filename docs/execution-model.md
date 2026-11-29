@@ -100,15 +100,14 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 
 ## 共享 TCP 监听
 
-同一 Vertx 实例对同一个 `SocketAddr` 只绑定一次。普通 Verticle 用
-`vertx.listen_tcp(addr).await` 注册，用 `incoming.accept().await` 领取连接。
+同一 Vertx 实例对同一个 `SocketAddr` 只绑定一次。常规服务通过 `serve_tcp` 注册处理器，由框架接收连接并派发任务。
 端口 `0` 每次申请新地址，其他部署用 `incoming.local_addr()` 返回的地址加入。
 每个作用域在同一地址可以登记一次，重复登记返回 `InvalidOptions`。
 
 | 入口 | 适用场景 | 谁持有连接 |
 |---|---|---|
-| `Vertx::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
 | `Vertx::serve_tcp` / `Vertx::serve_tcp_local` | 需要统一的连接限额、关闭信号和服务句柄 | 框架为每条连接启动受管任务，处理函数借用 `TcpConnection` |
+| `Vertx::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
 | `vertx_rs_axum::serve_axum(&vertx, ...)` | 已有 Axum Router，需要在 EventLoop 提供 HTTP 服务 | TCP 任务持有连接，Hyper 驱动 HTTP/1.1，Axum 执行路由 |
 
 ```text

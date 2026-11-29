@@ -1,4 +1,4 @@
-//! 定时任务发出三次心跳，两个订阅者收到相同的序列。
+//! 等待三次周期 tick 并广播心跳，两个订阅者收到相同的序列。
 //! cargo run --example timers
 mod support;
 
@@ -13,24 +13,20 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let mut monitor = bus.consumer(&HEARTBEAT)?;
     let mut audit = bus.consumer(&HEARTBEAT)?;
 
-    let publisher = vertx.run_on_context(move |vertx| async move {
-        vertx.sleep(Duration::from_millis(10)).await?;
-        let mut timer = vertx.periodic(Duration::ZERO, Duration::from_millis(10))?;
-        for sequence in 1..=3 {
-            timer.tick().await?;
-            let report = bus.publish(&HEARTBEAT, sequence)?;
-            assert_eq!(report.enqueued, 2);
-            assert_eq!(report.dropped, 0);
-        }
-        timer.cancel();
-        assert!(matches!(
-            timer.tick().await,
-            Err(VertxError::TimerCancelled)
-        ));
-        Ok(())
-    })?;
+    let period = Duration::from_millis(10);
+    let mut heartbeat = vertx.periodic(period, period)?;
+    for sequence in 1..=3 {
+        heartbeat.tick().await?;
+        let report = bus.publish(&HEARTBEAT, sequence)?;
+        assert_eq!(report.enqueued, 2);
+        assert_eq!(report.dropped, 0);
+    }
+    heartbeat.cancel();
+    assert!(matches!(
+        heartbeat.tick().await,
+        Err(VertxError::TimerCancelled)
+    ));
 
-    publisher.await?;
     for expected in 1..=3 {
         assert_eq!(
             monitor
