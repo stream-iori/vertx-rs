@@ -2,7 +2,6 @@
 //! cargo run --example pipeline
 mod support;
 
-use futures::{StreamExt, TryStreamExt};
 use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
 use vertx_rs::{
@@ -60,20 +59,21 @@ struct Collector {
 }
 impl WorkerVerticle for Collector {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let done = self.done.take().expect("start is called once");
-        let consumer = vertx
+        let mut done = self.done.take();
+        let mut results = Vec::with_capacity(SEEDS.len());
+        vertx
             .event_bus()
-            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?;
-        vertx.run_on_context(move |_| async move {
-            // EventBus 订阅持续接收，用已知的输入数量定义这次传输的终点。
-            let results = consumer
-                .take(SEEDS.len())
-                .map_ok(|env| env.into_body())
-                .try_collect::<Vec<_>>()
-                .await?;
-            done.send(results).ok();
-            Ok(())
-        })?;
+            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |message| {
+                if done.is_some() {
+                    results.push(message.into_body());
+                    if results.len() == SEEDS.len() {
+                        let done = done.take().expect("batch still collecting");
+                        done.send(std::mem::take(&mut results)).ok();
+                    }
+                }
+                std::future::ready(Ok(()))
+            })?;
         Ok(())
     }
 }

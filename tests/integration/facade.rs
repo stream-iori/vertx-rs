@@ -1,4 +1,4 @@
-use super::support::{capture, local, report_on_thread_exit, vx};
+use super::support::{capture, local, observe, report_on_thread_exit, vx};
 use rstest::rstest;
 use std::future::{Ready, pending};
 use std::net::Ipv4Addr;
@@ -48,16 +48,17 @@ async fn an_external_thread_can_use_the_instance_and_dispatch_work(vx: Vertx) {
                 async move {
                     assert!(vertx.current_deployment().is_none());
                     assert_eq!(ExecutionInfo::current(), Some(execution));
-                    vertx.event_bus().send(&EXTERNAL, 42).await
+                    let (_handler, observed) = observe(inbox, None)?;
+                    vertx.event_bus().send(&EXTERNAL, 42).await?;
+                    Ok(observed)
                 }
             })
             .unwrap();
         assert!(ExecutionInfo::current().is_none());
-        (inbox, task)
+        task
     });
-    let (mut inbox, task) = task.join().unwrap();
-    task.await.unwrap();
-    assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), 42);
+    let mut observed = task.join().unwrap().await.unwrap();
+    assert_eq!(observed.recv().await.unwrap().into_body(), 42);
     assert!(ExecutionInfo::current().is_none());
     vx.close().await.unwrap();
 }
@@ -268,13 +269,13 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     let (ready, registered) = oneshot::channel();
     let mut task = vx
         .run_on_context(move |vertx| async move {
-            let consumer = vertx.event_bus().consumer(&INSTANCE)?;
+            let consumer = observe(vertx.event_bus().consumer(&INSTANCE)?, None)?;
             let info = ExecutionInfo::current().unwrap();
             ready.send((consumer, info)).ok();
             std::future::pending::<Result<()>>().await
         })
         .unwrap();
-    let (mut consumer, info) = registered.await.unwrap();
+    let ((consumer, mut observed), info) = registered.await.unwrap();
     assert_eq!(info.deployment_id, None);
     let snapshot = vx.diagnostics();
     assert!(
@@ -289,17 +290,14 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     deployment.stop().await.unwrap();
     assert!(futures::poll!(&mut task).is_pending());
     vx.event_bus().try_send(&INSTANCE, 42).unwrap();
-    assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 42);
+    assert_eq!(observed.recv().await.unwrap().into_body(), 42);
     vx.close().await.unwrap();
     assert!(matches!(
         vx.run_on_context(|_| async { Ok(()) }),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    assert!(matches!(
-        consumer.recv().await,
-        Err(VertxError::VertxClosed)
-    ));
+    assert!(matches!(consumer.await, Err(VertxError::VertxClosed)));
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.active_consumers, 0);
@@ -351,7 +349,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
 }
 
 #[tokio::test]
-async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
+async fn retained_handler_handle_allows_event_loop_to_exit_after_last_owner_drops() {
     const RETAINED: MessageAddress<()> = MessageAddress::new("retained");
     let vx = Vertx::builder()
         .event_loop_threads(1)
@@ -359,10 +357,13 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
         .build()
         .unwrap();
     let (report, exited) = oneshot::channel();
-    let mut consumer = vx
+    let consumer = vx
         .run_on_context(move |vertx| async move {
             report_on_thread_exit(report);
-            vertx.event_bus().consumer(&RETAINED)
+            vertx
+                .event_bus()
+                .consumer(&RETAINED)?
+                .handler(async |_| Ok(()))
         })
         .unwrap()
         .await
@@ -371,13 +372,9 @@ async fn retained_consumer_allows_event_loop_to_exit_after_last_owner_drops() {
     drop(vx);
     tokio::time::timeout(Duration::from_secs(3), exited)
         .await
-        .expect("retained Consumer held the EventLoop alive")
+        .expect("retained handler handle held the EventLoop alive")
         .unwrap();
-    assert!(matches!(
-        consumer.recv().await,
-        Err(VertxError::VertxClosed)
-    ));
-    assert!(consumer.recv().await.unwrap().is_none());
+    assert!(matches!(consumer.await, Err(VertxError::VertxClosed)));
 }
 
 #[rstest]

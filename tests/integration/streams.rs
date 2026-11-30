@@ -1,13 +1,13 @@
-//! Pull consumption, readiness reservations, backpressure and pipe ending policies.
+//! Readiness reservations, backpressure and pipe ending policies.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, vx};
+use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vx};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, Vertx, VertxError,
 };
@@ -18,9 +18,13 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     use futures::{Sink, SinkExt};
     const SINK: MessageAddress<u32> = MessageAddress::new("sink");
     let bus = vx.event_bus();
-    let mut consumer = bus
-        .consumer_with(&SINK, ConsumerOptions::new().with_capacity(1))
-        .unwrap();
+    let (_handler, mut observed) = observe_on_instance(
+        &vx,
+        bus.consumer_with(&SINK, ConsumerOptions::new().with_capacity(1))
+            .unwrap(),
+        None,
+    )
+    .await;
     let mut sink = bus
         .sink_with(&SINK, DeliveryOptions::new().header("source", "sink"))
         .unwrap();
@@ -36,7 +40,7 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     ));
     std::pin::Pin::new(&mut sink).start_send(7).unwrap();
     sink.flush().await.unwrap();
-    let envelope = consumer.recv().await.unwrap().unwrap();
+    let envelope = observed.recv().await.unwrap();
     assert_eq!(envelope.headers().get("source"), Some("sink"));
     assert_eq!(envelope.into_body(), 7);
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
@@ -45,7 +49,7 @@ async fn message_sink_reserves_once_and_only_closes_its_adapter(vx: Vertx) {
     sink.close().await.unwrap();
     assert_eq!(vx.diagnostics().reserved_slots, 0);
     bus.send(&SINK, 8).await.unwrap();
-    assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 8);
+    assert_eq!(observed.recv().await.unwrap().into_body(), 8);
     assert!(sink.send(9).await.is_err());
     vx.close().await.unwrap();
 }
@@ -57,8 +61,22 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
     const STICKY: MessageAddress<u32> = MessageAddress::new("sticky");
     let bus = vx.event_bus();
     let options = ConsumerOptions::new().with_capacity(1);
-    let mut a = bus.consumer_with(&STICKY, options.clone()).unwrap();
-    let _b = bus.consumer_with(&STICKY, options.clone()).unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    let (_a, mut a) = observe_on_instance(
+        &vx,
+        bus.consumer_with(&STICKY, options.clone()).unwrap(),
+        Some(gate.clone()),
+    )
+    .await;
+    let (_b, mut b) = observe_on_instance(
+        &vx,
+        bus.consumer_with(&STICKY, options.clone()).unwrap(),
+        Some(Arc::new(Semaphore::new(0))),
+    )
+    .await;
+    bus.publish(&STICKY, 0).unwrap();
+    a.recv().await.unwrap();
+    b.recv().await.unwrap();
     bus.try_send(&STICKY, 1).unwrap();
     bus.try_send(&STICKY, 2).unwrap();
     let mut sink = bus.sink(&STICKY).unwrap();
@@ -70,7 +88,8 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
             .is_pending()
         );
     }
-    let _available = bus.consumer_with(&STICKY, options).unwrap();
+    let _available =
+        observe_on_instance(&vx, bus.consumer_with(&STICKY, options).unwrap(), None).await;
     assert!(
         futures::poll!(futures::future::poll_fn(
             |cx| std::pin::Pin::new(&mut sink).poll_ready(cx)
@@ -80,7 +99,8 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
     let waiting = vx.diagnostics();
     assert_eq!(waiting.waiting_senders, 1);
     assert_eq!(waiting.queue_full_events, 1);
-    a.recv().await.unwrap().unwrap();
+    gate.add_permits(1);
+    assert_eq!(a.recv().await.unwrap().into_body(), 1);
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
         .await
         .unwrap();
@@ -97,21 +117,22 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
         .is_pending()
     );
     drop(sink);
-    assert_eq!(a.recv().await.unwrap().unwrap().into_body(), 3);
+    gate.add_permits(1);
+    assert_eq!(a.recv().await.unwrap().into_body(), 3);
     assert_eq!(vx.diagnostics().waiting_senders, 0);
     vx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn stream_and_sink_observe_scope_termination_with_retained_consumer(vx: Vertx) {
-    use futures::{Sink, StreamExt};
+async fn handler_and_sink_observe_scope_termination(vx: Vertx) {
+    use futures::Sink;
     const RETAINED: MessageAddress<u32> = MessageAddress::new("retained");
     let (deployment, _) = capture(&vx).await;
     let bus = vx.event_bus();
     let mut sink = bus.sink(&RETAINED).unwrap();
-    let mut consumer = deployment
-        .spawn(async move { bus.consumer(&RETAINED) })
+    let handler = deployment
+        .spawn(async move { bus.consumer(&RETAINED)?.handler(async |_| Ok(())) })
         .unwrap()
         .await
         .unwrap();
@@ -124,25 +145,43 @@ async fn stream_and_sink_observe_scope_termination_with_retained_consumer(vx: Ve
         Err(VertxError::ChannelClosed(_))
     ));
     assert!(
-        matches!(consumer.next().await, Some(Err(VertxError::DeploymentTerminated(i))) if i == deployment.id())
+        matches!(handler.await, Err(VertxError::DeploymentTerminated(i)) if i == deployment.id())
     );
-    assert!(consumer.next().await.is_none());
-    assert!(consumer.recv().await.unwrap().is_none());
     assert_eq!(vx.diagnostics().reserved_slots, 0);
     vx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: Vertx) {
-    use futures::{SinkExt, StreamExt};
+async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
+    use futures::SinkExt;
     struct PinnedMessage {
         value: u32,
         _pin: std::marker::PhantomPinned,
     }
     const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
     let bus = vx.event_bus();
-    let mut consumer = bus.consumer(&PINNED).unwrap();
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let handler = vx
+        .run_on_context(move |vertx| async move {
+            let mut stopping = Some(vertx.stopping());
+            vertx
+                .event_bus()
+                .consumer(&PINNED)?
+                .handler(move |envelope| {
+                    sent.send(envelope.body().value).unwrap();
+                    let stopping = stopping.take();
+                    async move {
+                        if let Some(stopping) = stopping {
+                            stopping.await;
+                        }
+                        Ok(())
+                    }
+                })
+        })
+        .unwrap()
+        .await
+        .unwrap();
     let mut sink = bus.sink(&PINNED).unwrap();
     sink.send(PinnedMessage {
         value: 42,
@@ -150,7 +189,7 @@ async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: 
     })
     .await
     .unwrap();
-    assert_eq!(consumer.next().await.unwrap().unwrap().body().value, 42);
+    assert_eq!(seen.recv().await.unwrap(), 42);
     sink.send(PinnedMessage {
         value: 43,
         _pin: std::marker::PhantomPinned,
@@ -158,11 +197,8 @@ async fn consumer_stream_supports_non_unpin_messages_and_global_cancel_wins(vx: 
     .await
     .unwrap();
     vx.close().await.unwrap();
-    assert!(matches!(
-        consumer.next().await,
-        Some(Err(VertxError::VertxClosed))
-    ));
-    assert!(consumer.next().await.is_none());
+    assert!(matches!(handler.await, Err(VertxError::VertxClosed)));
+    assert!(seen.recv().await.is_none());
 }
 
 #[tokio::test]
@@ -409,9 +445,16 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
     }
     let (ctx, execution) = capture(&vx).await;
     let bus = vx.event_bus();
-    let mut consumer = bus
-        .consumer_with(&BLOCKED_PIPE, ConsumerOptions::new().with_capacity(1))
-        .unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    let (_handler, mut observed) = observe_on_instance(
+        &vx,
+        bus.consumer_with(&BLOCKED_PIPE, ConsumerOptions::new().with_capacity(1))
+            .unwrap(),
+        Some(gate.clone()),
+    )
+    .await;
+    bus.send(&BLOCKED_PIPE, 99).await.unwrap();
+    assert_eq!(observed.recv().await.unwrap().into_body(), 99);
     bus.try_send(&BLOCKED_PIPE, 0).unwrap();
     let (send, receive) = oneshot::channel();
     let mut send = Some(send);
@@ -444,7 +487,8 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
     .await;
     assert!(result.is_err());
     assert_eq!(vx.diagnostics().waiting_senders, 0);
-    assert_eq!(consumer.recv().await.unwrap().unwrap().into_body(), 0);
+    gate.add_permits(1);
+    assert_eq!(observed.recv().await.unwrap().into_body(), 0);
     vx.close().await.unwrap();
 }
 
@@ -456,20 +500,23 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     #[case] same_scope: bool,
     vx: Vertx,
 ) {
-    use futures::TryStreamExt;
-    const PIPE_STOP: MessageAddress<u32> = MessageAddress::new("pipe-stop");
     let (owner, _) = capture(&vx).await;
     let source = if same_scope {
         owner.clone()
     } else {
         capture(&vx).await.0
     };
-    let bus = vx.event_bus();
-    let consumer = source
-        .spawn(async move { bus.consumer(&PIPE_STOP) })
+    let instance = vx.clone();
+    let stopping = source
+        .spawn(async move { Ok(instance.stopping()) })
         .unwrap()
         .await
         .unwrap();
+    let source_id = source.id();
+    let stream = futures::stream::once(async move {
+        stopping.await;
+        Err(VertxError::DeploymentTerminated(source_id))
+    });
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -481,10 +528,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
         .unwrap();
     let before = vx.diagnostics();
     let task = owner
-        .spawn(vertx_rs::pipe_to(
-            consumer.map_ok(|env| env.into_body()),
-            ProbeSink::new(probe.clone()),
-        ))
+        .spawn(vertx_rs::pipe_to(stream, ProbeSink::new(probe.clone())))
         .unwrap();
     owner.spawn(async { Ok(()) }).unwrap().await.unwrap();
     source.stop().await.unwrap();
@@ -507,9 +551,13 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .build()
         .unwrap();
     let bus = vx.event_bus();
-    let _consumer = bus
-        .consumer_with(&CLOSING, ConsumerOptions::new().with_capacity(1))
-        .unwrap();
+    let (_handler, _) = observe_on_instance(
+        &vx,
+        bus.consumer_with(&CLOSING, ConsumerOptions::new().with_capacity(1))
+            .unwrap(),
+        None,
+    )
+    .await;
     let mut reserved = bus.sink(&CLOSING).unwrap();
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut reserved).poll_ready(cx))
         .await

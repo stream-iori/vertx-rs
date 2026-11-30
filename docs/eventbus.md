@@ -5,15 +5,15 @@
 `EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
 
 ```text
-send / try_send / publish → 订阅队列 → Envelope<T>
-request                  → 订阅队列 → IncomingRequest<Req, Resp>
-   ↑                                         │
-   └────────────── reply(Resp) ──────────────┘
+send / try_send / publish → 订阅队列 → handler(Envelope<T>)
+request                  → 订阅队列 → handler(IncomingRequest<Req, Resp>)
+   ↑                                                 │
+   └────────────────── reply(Resp) ──────────────────┘
 ```
 
 | `EventBus` 方法 | 地址参数 | 职责 |
 |---|---|---|
-| `consumer` | `&MessageAddress<T>` 或 `&RequestAddress<Req, Resp>` | 注册消费者，分别返回 `Consumer<T>` 或 `RequestConsumer<Req, Resp>` |
+| `consumer` | `&MessageAddress<T>` 或 `&RequestAddress<Req, Resp>` | 配置消费者，分别返回 `Consumer<T>` 或 `RequestConsumer<Req, Resp>` |
 | `send` | `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
 | `try_send` | `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
 | `publish` | `&MessageAddress<T>` | 向所有订阅者尝试投递，返回 `PublishReport { enqueued, dropped }` |
@@ -21,9 +21,8 @@ request                  → 订阅队列 → IncomingRequest<Req, Resp>
 | `request` | `&RequestAddress<Req, Resp>` | 轮询选择一个消费者并等待回复体 |
 | `request_message` | `&RequestAddress<Req, Resp>` | 等待包括回复体和 headers 的 `Response<Resp>` |
 
-以上方法的 `_with` 版本显式传入配置。注册用 `ConsumerOptions` 设置容量，范围为 `1..=Semaphore::MAX_PERMITS`，默认 256。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
+以上方法的 `_with` 版本显式传入配置。`ConsumerOptions` 设置邮箱容量和处理并发数。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。处理并发数为正数，默认 1。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
-`Consumer` 和 `RequestConsumer` 都通过 `handler` 启动受管消费任务，也支持用 `recv` 或 `Stream` 控制接收时机。
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
 ## 固定消息地址
@@ -34,7 +33,7 @@ use vertx_rs::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
+发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)?.handler(...)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
 处理器收到 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
@@ -55,7 +54,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 ## 运行时地址名与类型检查
 
-地址名可以来自配置。用同一个构造方法借用 `&str`，并声明消息协议。注册后的消费者和 `MessageSink` 各自持有地址名。
+地址名可以来自配置。用同一个构造方法借用 `&str`，并声明消息协议。消费者配置和 `MessageSink` 各自持有地址名。
 
 ```rust
 use vertx_rs::{EventBus, RequestAddress, Result};
@@ -73,8 +72,7 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 
 ## 消费循环
 
-在 `start` 里用 `consumer` 注册，再用 `handler` 启动任务。`deploy().await` 成功时，调用方可直接投递消息。
-每个订阅等当前处理 Future 完成才取下一条。Future 等待时，同一 EventLoop 上的其他任务仍可运行。
+在 `start` 里用 `consumer` 创建配置，再用 `handler` 注册并启动任务。`handler` 返回成功后即可投递，部署成功也表示其 `start` 中注册的处理器已就绪。框架从邮箱取消息并调用回调。
 
 ```rust
 use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
@@ -85,9 +83,9 @@ struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.consumer(&DOUBLE)?;
-        inbox.set_exception_handler(|error| eprintln!("{error}"));
-        inbox.handler(async |request| {
+        let mut consumer = bus.consumer(&DOUBLE)?;
+        consumer.set_exception_handler(|error| eprintln!("{error}"));
+        consumer.handler(async |request| {
             let reply = match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "value is too large"),
@@ -102,32 +100,36 @@ impl Verticle for Service {
 }
 ```
 
-- `handler` 消耗订阅，沿用注册时的 Context。在同一个 `start` 或受管任务中调用即可，库会选用所属 EventLoop 或 Worker。回调是 `FnMut`，回调和 Future 都要求 `Send + 'static`。框架外注册的订阅或在其他 Context 启动时返回 `ContextMismatch`。启动失败时释放订阅。
+- 两种入口都消耗消费者配置。`handler` 接受 `FnMut`，回调和 Future 要求 `Send + 'static`。需要在 EventLoop 上跨 `.await` 持有 `Rc` 时，用 `handler_local`，回调和 Future 只要求 `'static`。
 - 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。接收终止错误和正常取消结束任务，可从 `TaskHandle` 读取结果。 [异常路由](diagnostics.md#异常路由)
 - `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
 
-### 手动接收
+### 邮箱与并发
 
-用 `recv` 或 `Stream` 可以先等并发名额、读取有限条消息，或用 `spawn_local` 持有 `Rc` 状态。需要逐消息追踪和异常隔离时，在移走消息前取得 `processing()`，用它的 `run()` 包住处理 Future。在手写循环里直接用 `?` 处理失败会退出消费任务并释放订阅。 [延后回复](examples.md#deferred_reply显式移动响应能力) · [流传输](streams.md)
+默认等当前处理 Future 完成后才取下一条。Future 等待时，同一 EventLoop 上的其他任务仍可运行。
+
+```text
+with_capacity(16) → 邮箱最多 16 条等待或预留
+with_concurrency(2) → 同一个订阅最多 2 条正在处理
+```
+
+并发名额用完时，后续消息留在邮箱。邮箱满时，`send` 等空位，`try_send` 返回 `QueueFull`，`publish` 计入丢弃。并发数大于 1 时，处理仍在同一 Context 内推进，回复可以乱序。需要处理有限批次时，在回调内计数并通知上层。 [有界并发示例](examples.md#deferred_reply显式移动响应能力) · [有限批次示例](examples.md#pipeline配置多实例与背压)
 
 ## 归属与竞态
 
-应用和 Verticle 都用 `vertx.event_bus()` 克隆同一实例的路由句柄。注册时决定消费者的归属，发送按地址查表。实例关闭后，新取或已持有的句柄都会在执行操作时拒绝准入。
+应用和 Verticle 都用 `vertx.event_bus()` 获取同一实例的路由句柄。订阅在调用 `handler` 或 `handler_local` 后加入路由，并按当时的 Context 确定归属。
 
-| 注册位置 | 归属 |
+| 启动回调的位置 | 归属或结果 |
 |---|---|
 | 同实例的部署任务 | 当前部署 |
 | 同实例的实例级任务 | 实例 |
-| 框架外、裸 Tokio 任务或其他实例 | 目标实例路由 |
+| 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch`。应用可先用目标实例的 `run_on_context` 提交注册任务 |
+| Worker 上的 `handler_local` | 返回 `ContextMismatch` |
 
-- `recv` 和 `Stream` 可以在框架外使用。把消费者移进其他任务后，订阅仍按注册时的作用域注销。
-- 丢弃消费任务的 `TaskHandle` 会分离等待者。任务持有订阅时，调用 `abort()` 再等待该句柄，可以确认当前处理 Future 已析构、订阅已注销。取消在执行器取得控制权后生效。
-- EventBus 路由表拥有订阅和队列。受管消费者在作用域登记地址和注册 ID，生命周期可以按登记准确注销。
-- 受管消费者记录所属 Context 的 ID，并弱引用作用域。保留消费者时，实例仍可关闭并回收执行器。取消后，`recv()` 或 Stream 最多返回一次终止错误，后续读取结束。
-- 注册受管消费者时，在同一次准入内写入路由和作用域登记。进入 Stopping 后拒绝新订阅。
-- 停止部署会清除该部署及其直接子部署拥有的订阅。关闭 EventBus 清除所有路由，包括框架外的注册。发送始终按地址查表。
-- 丢弃消费者时按地址和订阅 ID 注销单条记录。每次移除都和路由更新原子进行，移除地址下最后一个订阅时同时清除轮询状态。
-- 注销先在路由锁内标记失活、移除目标并更新计数，再释放相关注册表锁，取消并释放 sender；Waker 可重入路由。
+- 丢弃 `TaskHandle` 会分离等待者，任务继续处理消息。调用 `abort()` 再等待任务句柄，可确认在途 Future 已析构、订阅已注销。
+- 停止部署或关闭实例会注销路由并停止分发缓冲消息。已经开始的回调可在作用域的宽限期内完成，超期由作用域中止。任务因接收终止而退出时，部署级任务返回 `DeploymentTerminated`，实例级任务返回 `VertxClosed`。
+- 框架在同一次作用域准入中登记地址、订阅 ID 和路由。作用域开始停止后拒绝新订阅。
+- 注销时先在路由锁内标记失活、移除目标并更新计数，随后在锁外取消并释放 sender。最后一个订阅注销时一并移除该地址的轮询状态。
 
 ## 相关主题
 

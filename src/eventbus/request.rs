@@ -1,13 +1,10 @@
-use super::consumer::{ConsumerState, spawn_handler};
+use super::consumer::ConsumerConfig;
 use super::envelope::{ErasedEnvelope, MessageTrace};
-use super::{DeliveryOptions, Envelope, Headers, MessageProcessing};
-use crate::context::ExceptionHandler;
+use super::route::RouteKind;
+use super::{DeliveryOptions, Envelope, Headers};
 use crate::{Result, TaskHandle, VertxError};
-use futures::{Stream, StreamExt, stream::FusedStream};
 use std::future::Future;
 use std::marker::PhantomData;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 
 // The route is registered against the exact TypeIds of both parameters.
@@ -103,29 +100,22 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
     }
 }
 
-/// A request subscription with a fixed reply type. Dropping it unregisters
-/// the subscription.
+/// Configuration for a request subscription with a fixed reply type.
 pub struct RequestConsumer<Req, Resp> {
-    state: ConsumerState,
+    config: ConsumerConfig,
     types: RequestTypes<Req, Resp>,
-    _request: PhantomData<Req>,
 }
 
-// The request type is a marker. The cancellation future is pinned in the state.
-impl<Req, Resp> Unpin for RequestConsumer<Req, Resp> {}
-
 impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
-    pub(super) fn new(state: ConsumerState) -> Self {
+    pub(super) fn new(config: ConsumerConfig) -> Self {
         Self {
-            state,
+            config,
             types: PhantomData,
-            _request: PhantomData,
         }
     }
 
-    /// Starts a managed task that awaits the callback for each request before
-    /// receiving the next one. The callback can reply or fail using the request.
-    /// Call this in the Context that registered the subscription. See
+    /// Registers and starts a managed request handler in the current Context.
+    /// The callback can reply or fail using the received request. See
     /// [`super::Consumer::handler`] for tracing, errors and task ownership.
     pub fn handler<Fut>(
         self,
@@ -134,49 +124,42 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
     where
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        spawn_handler(
-            self.state.handler_context()?,
-            self,
-            IncomingRequest::processing,
+        self.config.handler(
+            RouteKind::request::<Req, Resp>(),
+            IncomingRequest::from_erased,
             callback,
         )
     }
 
-    /// Returns the address of this subscription.
+    /// Registers and starts a potentially non-Send handler on the current
+    /// EventLoop. See [`super::Consumer::handler_local`].
+    pub fn handler_local<Fut>(
+        self,
+        callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        Fut: Future<Output = Result<()>> + 'static,
+    {
+        self.config.handler_local(
+            RouteKind::request::<Req, Resp>(),
+            IncomingRequest::from_erased,
+            callback,
+        )
+    }
+
+    /// Returns the configured address.
     pub fn address(&self) -> &str {
-        self.state.address()
+        self.config.address()
     }
 
-    /// Pulls the next request. A terminal failure is returned once.
-    pub async fn recv(&mut self) -> Result<Option<IncomingRequest<Req, Resp>>> {
-        self.next().await.transpose()
-    }
-
-    /// Sets the hook used when processing requests received after this call.
-    /// The hook is used by [`Self::handler`] and [`MessageProcessing::run`].
+    /// Sets the hook used to report individual request failures after startup.
     pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
-        self.state.set_exception_handler(handler);
+        self.config.set_exception_handler(handler);
     }
 
-    /// Restores the deployment and instance fallback for later requests.
+    /// Restores the deployment and instance fallback before startup.
     pub fn clear_exception_handler(&mut self) {
-        self.state.clear_exception_handler();
-    }
-}
-
-impl<Req: Send + 'static, Resp: Send + 'static> Stream for RequestConsumer<Req, Resp> {
-    type Item = Result<IncomingRequest<Req, Resp>>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.get_mut()
-            .state
-            .poll_next_with(cx, IncomingRequest::from_erased)
-    }
-}
-
-impl<Req: Send + 'static, Resp: Send + 'static> FusedStream for RequestConsumer<Req, Resp> {
-    fn is_terminated(&self) -> bool {
-        self.state.is_terminated()
+        self.config.clear_exception_handler();
     }
 }
 
@@ -195,11 +178,7 @@ pub struct IncomingRequest<Req, Resp> {
 }
 
 impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
-    fn from_erased(
-        mut envelope: ErasedEnvelope,
-        address: &str,
-        exception_handler: Option<ExceptionHandler>,
-    ) -> Result<Self>
+    fn from_erased(mut envelope: ErasedEnvelope, address: &str) -> Result<(Self, MessageTrace)>
     where
         Req: Send + 'static,
     {
@@ -207,15 +186,18 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
             .reply_to
             .take()
             .ok_or_else(|| VertxError::Other("typed request has no reply channel".into()))?;
-        let trace = envelope.trace.clone();
-        Ok(Self {
-            message: envelope.into_message(address, exception_handler)?,
-            reply: TypedReplyHandle {
-                tx,
-                trace,
-                response: PhantomData,
+        let (message, trace) = envelope.into_message(address)?;
+        Ok((
+            Self {
+                message,
+                reply: TypedReplyHandle {
+                    tx,
+                    trace: trace.clone(),
+                    response: PhantomData,
+                },
             },
-        })
+            trace,
+        ))
     }
 
     /// Borrows the request body.
@@ -226,12 +208,6 @@ impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
     /// Returns the request headers.
     pub fn headers(&self) -> &Headers {
         self.message.headers()
-    }
-
-    /// Captures the request's tracing and subscription hook for one operation.
-    /// This lets the operation own the request and reply with its declared type.
-    pub fn processing(&self) -> MessageProcessing {
-        self.message.processing()
     }
 
     /// Consumes the request and replies with the declared response type.

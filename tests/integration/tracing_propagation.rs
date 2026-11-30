@@ -1,11 +1,13 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, local, vx, worker};
+use super::support::{
+    PipeProbe, ProbeSink, TraceOutput, capture, local, observe_on_instance, vx, worker,
+};
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{ExecutionInfo, MessageAddress, RequestAddress, RequestOptions, Vertx, VertxError};
 
 #[tokio::test]
@@ -136,8 +138,28 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
     async {
         let vx = vx();
         let bus = vx.event_bus();
-        let mut consumer = bus.consumer(&STAGES).unwrap();
-        let _requests = bus.consumer(&TIMED).unwrap();
+        let gate = Arc::new(Semaphore::new(0));
+        let (_handler, mut observed) =
+            observe_on_instance(&vx, bus.consumer(&STAGES).unwrap(), Some(gate.clone())).await;
+        vx.run_on_context(|vertx| async move {
+            vertx
+                .event_bus()
+                .consumer(&TIMED)?
+                .handler(move |request| {
+                    let stopping = vertx.stopping();
+                    async move {
+                        stopping.await;
+                        drop(request);
+                        Ok(())
+                    }
+                })?;
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
+        bus.try_send(&STAGES, ()).unwrap();
+        observed.recv().await.unwrap();
         for _ in 0..256 {
             bus.try_send(&STAGES, ()).unwrap();
         }
@@ -152,8 +174,8 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         assert!(matches!(reply, Err(VertxError::Timeout(_))));
         assert_eq!(vx.diagnostics().request_timeouts, 1);
         assert_eq!(vx.diagnostics().broadcast_dropped, 1);
-        let envelope = consumer.recv().await.unwrap().unwrap();
-        drop(envelope);
+        gate.add_permits(1);
+        observed.recv().await.unwrap();
         bus.send(&STAGES, ()).await.unwrap();
         let (ctx, _) = capture(&vx).await;
         let hook = Arc::new(AtomicUsize::new(0));
@@ -357,19 +379,14 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            let mut inbox = vertx.event_bus().consumer(&TRACE_HOP)?;
-            vertx.spawn_local(async move {
-                while let Some(env) = inbox.recv().await? {
-                    env.processing()
-                        .run(async move {
-                            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                            tracing::info!("receiver execution probe");
-                            env.reply(())
-                        })
-                        .await?;
-                }
-                Ok(())
-            })?;
+            vertx
+                .event_bus()
+                .consumer(&TRACE_HOP)?
+                .handler(move |env| {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                    tracing::info!("receiver execution probe");
+                    std::future::ready(env.reply(()))
+                })?;
             Ok(())
         })
     })

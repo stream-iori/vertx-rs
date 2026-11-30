@@ -42,7 +42,7 @@ Vertx
 `run_on_context` 在调用时选定执行环境并提交任务，闭包在任务首次 poll 时执行。闭包、Future 和返回值均要求 `Send`。用返回的 `TaskHandle` 等待结果或请求取消。
 跨部署停启的协调任务可由应用层通过 `run_on_context` 启动，挂在实例作用域。部署通过 EventBus 向协调任务发请求。
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
-普通任务与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)
+普通任务、EventBus 回调与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)
 同实例的部署进入停止阶段后，普通操作返回 `DeploymentTerminated`。实例关闭准入后返回 `VertxClosed`。
 `Vertx::spawn_local`、`Vertx::serve_tcp_local` 和 `Vertx::listen_tcp` 要求当前正在本实例所属的 EventLoop 上执行。TCP 本地启动 Future 也要在同一个逻辑 Context 内 poll。执行位置不匹配时返回 `ContextMismatch`。
 
@@ -51,7 +51,7 @@ Vertx
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
 Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
-同 Context 的其他任务可在该 Future 等待时执行。消费循环在一次迭代中等当条消息处理完，再读取下一条。
+同 Context 的其他任务可在该 Future 等待时执行。EventBus 默认等当条处理完再取下一条，也可为订阅开启有界并发。
 
 ```text
 poll(A): CURRENT=A → poll user A → restore

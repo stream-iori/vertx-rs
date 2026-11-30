@@ -367,8 +367,16 @@ mod tests {
             })
             .build()
             .unwrap();
-        let bus = vx.event_bus();
-        let _consumer = bus.consumer(&ADDRESS).unwrap();
+        vx.run_on_context(|vertx| async move {
+            vertx
+                .event_bus()
+                .consumer(&ADDRESS)?
+                .handler(async |_| Ok(()))?;
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
         assert_eq!(vx.diagnostics().active_consumers, 1);
 
         let (done, mut event_loops_exited) = watch::channel(None);

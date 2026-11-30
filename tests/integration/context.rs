@@ -80,19 +80,22 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                 .unwrap()
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let mut inbox = vertx.event_bus().consumer(&AFFINITY)?;
             let instance = vertx.clone();
-            vertx.spawn_local(async move {
-                while let Some(env) = inbox.recv().await? {
-                    samples.lock().unwrap().push(std::thread::current().id());
-                    tokio::task::yield_now().await;
-                    instance.execute_blocking(|| Ok(42)).await?;
-                    samples.lock().unwrap().push(std::thread::current().id());
-                    count.set(count.get() + 1);
-                    env.reply(count.get())?;
-                }
-                Ok(())
-            })?;
+            vertx
+                .event_bus()
+                .consumer(&AFFINITY)?
+                .handler_local(move |env| {
+                    let (samples, count, instance) =
+                        (samples.clone(), count.clone(), instance.clone());
+                    async move {
+                        samples.lock().unwrap().push(std::thread::current().id());
+                        tokio::task::yield_now().await;
+                        instance.execute_blocking(|| Ok(42)).await?;
+                        samples.lock().unwrap().push(std::thread::current().id());
+                        count.set(count.get() + 1);
+                        env.reply(count.get())
+                    }
+                })?;
             Ok(())
         }
         async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
@@ -135,14 +138,9 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
             let count = Cell::new(0u64);
-            let mut inbox = vertx.event_bus().consumer(&INC)?;
-            vertx.spawn_local(async move {
-                while let Some(env) = inbox.recv().await? {
-                    count.set(count.get() + 1);
-                    let n = count.get();
-                    env.reply(n)?;
-                }
-                Ok(())
+            vertx.event_bus().consumer(&INC)?.handler(move |env| {
+                count.set(count.get() + 1);
+                std::future::ready(env.reply(count.get()))
             })?;
             Ok(())
         })
@@ -246,17 +244,16 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         vx.deploy(move || {
             local(move |vertx| async move {
                 let id = vertx.current_deployment().unwrap().id();
-                let mut inbox = vertx.event_bus().consumer(address)?;
-                vertx.spawn_local(async move {
-                    while let Some(env) = inbox.recv().await? {
+                vertx
+                    .event_bus()
+                    .consumer(address)?
+                    .handler(move |env| async move {
                         for _ in 0..100 {
                             tokio::task::yield_now().await;
                             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, Some(id));
                         }
-                        env.reply(id)?;
-                    }
-                    Ok(())
-                })?;
+                        env.reply(id)
+                    })?;
                 Ok(())
             })
         })
@@ -301,7 +298,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     let (first, _) = capture(&vx).await;
     let bus = vx.event_bus();
     let registration_bus = bus.clone();
-    let mut inbox = first
+    let consumer = first
         .spawn(async move { registration_bus.consumer(&FIRST) })
         .unwrap()
         .await
@@ -329,34 +326,33 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     let owner = first.id();
     let receiver = second.id();
     let (processed, ready) = oneshot::channel();
-    let consumption = second
+    let handler = second
         .spawn(async move {
-            let message = inbox
-                .recv()
-                .await?
-                .expect("the owner registered a live subscription");
-            let processing = message.processing();
-            processing
-                .run(async {
-                    assert_eq!(
-                        ExecutionInfo::current().unwrap().deployment_id,
-                        Some(receiver)
-                    );
-                    Ok(())
-                })
-                .await?;
-            processed.send(()).unwrap();
-            assert!(matches!(
-                inbox.recv().await,
-                Err(VertxError::DeploymentTerminated(id)) if id == owner
-            ));
-            Ok(())
+            let mut processed = Some(processed);
+            consumer.handler(move |_| {
+                assert_eq!(
+                    ExecutionInfo::current().unwrap().deployment_id,
+                    Some(receiver)
+                );
+                if let Some(processed) = processed.take() {
+                    processed.send(()).unwrap();
+                }
+                std::future::ready(Ok(()))
+            })
         })
+        .unwrap()
+        .await
         .unwrap();
     bus.send(&FIRST, ()).await.unwrap();
     ready.await.unwrap();
     first.stop().await.unwrap();
-    consumption.await.unwrap();
+    assert_ne!(owner, receiver);
+    assert!(bus.try_send(&FIRST, ()).is_ok());
+    second.stop().await.unwrap();
+    assert!(matches!(
+        handler.await,
+        Err(VertxError::DeploymentTerminated(id)) if id == receiver
+    ));
     vx.close().await.unwrap();
 }
 

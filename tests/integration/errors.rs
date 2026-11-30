@@ -79,20 +79,23 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[c
 
 #[rstest]
 #[tokio::test]
-async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consumer(vx: Vertx) {
+async fn exception_hook_update_after_stop_is_rejected_even_with_retained_handler(vx: Vertx) {
     const RETAINED: MessageAddress<()> = MessageAddress::new("retained-hook-owner");
     let (ready, registered) = oneshot::channel();
     let deployment = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let consumer = vertx.event_bus().consumer(&RETAINED)?;
-                ready.send(consumer).ok().unwrap();
+                let handler = vertx
+                    .event_bus()
+                    .consumer(&RETAINED)?
+                    .handler(async |_| Ok(()))?;
+                ready.send(handler).ok().unwrap();
                 Ok(())
             })
         })
         .await
         .unwrap();
-    let consumer = registered.await.unwrap();
+    let handler = registered.await.unwrap();
     deployment.stop().await.unwrap();
     let deployment = &deployment.members()[0];
 
@@ -100,7 +103,7 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_consume
         deployment.set_exception_handler(|_| {}),
         Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
     ));
-    drop(consumer);
+    drop(handler);
     assert!(matches!(
         deployment.clear_exception_handler(),
         Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
@@ -183,16 +186,10 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
     .unwrap();
     vx.deploy(|| {
         local(|vertx| async move {
-            let mut inbox = vertx.event_bus().consumer(&ERROR)?;
-            vertx.spawn_local(async move {
-                while let Some(message) = inbox.recv().await? {
-                    message
-                        .processing()
-                        .run(async { Err(VertxError::Other("expected".into())) })
-                        .await?;
-                }
-                Ok(())
-            })?;
+            vertx
+                .event_bus()
+                .consumer(&ERROR)?
+                .handler(async |_| Err(VertxError::Other("expected".into())))?;
             Ok(())
         })
     })
@@ -288,8 +285,9 @@ async fn message_error_and_panic_preserve_context_and_subscription(
 
 #[rstest]
 #[tokio::test]
-async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Vertx) {
-    const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("hook-snapshot");
+async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: Vertx) {
+    const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("hook-configured");
+    const FALLBACK: RequestAddress<u32, u32> = RequestAddress::new("hook-fallback");
     let (reports, mut received) = mpsc::unbounded_channel();
     let instance_reports = reports.clone();
     vx.set_exception_handler(move |error| {
@@ -305,33 +303,31 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
                     .send(("deployment", error.clone()))
                     .unwrap();
             })?;
-            let mut inbox = vertx.event_bus().consumer(&ADDRESS)?;
-            inbox.set_exception_handler(move |error| {
+            let bus = vertx.event_bus();
+            let mut configured = bus.consumer(&ADDRESS)?;
+            configured.set_exception_handler(move |error| {
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
             });
-            vertx.spawn_local(async move {
-                while let Some(request) = inbox.recv().await? {
+            let handle = move |request: vertx_rs::IncomingRequest<u32, u32>| {
+                let deployment = deployment.clone();
+                async move {
                     let command = *request.body();
-                    let processing = request.processing();
-                    if command == 1 {
-                        inbox.clear_exception_handler();
-                    }
                     if command == 3 {
                         deployment.clear_exception_handler()?;
                     }
-                    processing
-                        .run(async move {
-                            match command {
-                                1..=3 => Err(VertxError::Other(command.to_string())),
-                                4 => request.fail(400, "business failure"),
-                                value => request.reply(value * 2),
-                            }
-                        })
-                        .await?;
+                    match command {
+                        1..=3 => Err(VertxError::Other(command.to_string())),
+                        4 => request.fail(400, "business failure"),
+                        value => request.reply(value * 2),
+                    }
                 }
-                Ok(())
-            })?;
+            };
+            let mut fallback = bus.consumer(&FALLBACK)?;
+            fallback.set_exception_handler(|_| panic!("cleared before startup"));
+            fallback.clear_exception_handler();
+            configured.handler(handle.clone())?;
+            fallback.handler(handle)?;
             Ok(())
         })
     })
@@ -339,9 +335,13 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
     .unwrap();
 
     let bus = vx.event_bus();
-    for (command, expected) in [(1, "subscription"), (2, "deployment"), (3, "instance")] {
+    for (address, command, expected) in [
+        (&ADDRESS, 1, "subscription"),
+        (&FALLBACK, 2, "deployment"),
+        (&FALLBACK, 3, "instance"),
+    ] {
         assert!(matches!(
-            bus.request(&ADDRESS, command).await,
+            bus.request(address, command).await,
             Err(VertxError::ReplyClosed)
         ));
         assert!(
@@ -366,80 +366,52 @@ async fn typed_subscription_snapshots_its_hook_and_falls_back_after_clear(vx: Ve
 async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: Vertx) {
     const DROP_PANIC: MessageAddress<()> = MessageAddress::new("drop-panic");
     let bus = vx.event_bus();
-    let mut inbox = bus.consumer(&DROP_PANIC).unwrap();
+    let mut consumer = bus
+        .consumer_with(
+            &DROP_PANIC,
+            vertx_rs::ConsumerOptions::new().with_concurrency(2),
+        )
+        .unwrap();
     let (reports, mut received) = mpsc::unbounded_channel();
     let instance_reports = reports.clone();
     vx.set_exception_handler(move |error| {
         instance_reports.send(("instance", error.clone())).unwrap();
     })
     .unwrap();
-    inbox.set_exception_handler(move |error| {
+    consumer.set_exception_handler(move |error| {
         reports.send(("subscription", error.clone())).unwrap();
     });
 
-    let (entered, started) = oneshot::channel();
+    let (entered, mut started) = mpsc::unbounded_channel();
     let task = vx
         .run_on_context(move |_| async move {
-            let message = inbox.recv().await?.unwrap();
-            message
-                .processing()
-                .run(async move {
+            consumer.handler(move |_| {
+                let entered = entered.clone();
+                async move {
                     let _probe = OnDrop(Some(|| panic!("message destructor failed")));
                     entered.send(()).unwrap();
                     std::future::pending::<Result<()>>().await
-                })
-                .await
-        })
-        .unwrap();
-    bus.send(&DROP_PANIC, ()).await.unwrap();
-    started.await.unwrap();
-    task.abort();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    assert!(
-        matches!(received.try_recv(), Ok(("subscription", VertxError::Panic(message))) if message == "message destructor failed")
-    );
-    assert!(matches!(
-        received.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
-    vx.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn message_processing_requires_managed_execution_of_its_instance(vx: Vertx) {
-    const PROCESS: MessageAddress<()> = MessageAddress::new("managed-processing");
-    let bus = vx.event_bus();
-    let mut inbox = bus.consumer(&PROCESS).unwrap();
-    bus.send(&PROCESS, ()).await.unwrap();
-    let message = inbox.recv().await.unwrap().unwrap();
-    assert!(matches!(
-        message
-            .processing()
-            .run(async { panic!("must not poll outside Vertx") })
-            .await,
-        Err(VertxError::ContextMismatch)
-    ));
-    let other = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    other
-        .run_on_context(move |_| async move {
-            assert!(matches!(
-                message
-                    .processing()
-                    .run(async { panic!("must not poll in another instance") })
-                    .await,
-                Err(VertxError::ContextMismatch)
-            ));
-            Ok(())
+                }
+            })
         })
         .unwrap()
         .await
         .unwrap();
-    other.close().await.unwrap();
+    for _ in 0..2 {
+        bus.send(&DROP_PANIC, ()).await.unwrap();
+        started.recv().await.unwrap();
+    }
+    task.abort();
+    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+    for _ in 0..2 {
+        assert!(
+            matches!(received.try_recv(), Ok(("subscription", VertxError::Panic(message))) if message == "message destructor failed")
+        );
+    }
+    assert!(matches!(
+        received.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     vx.close().await.unwrap();
 }
 
@@ -465,16 +437,10 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
                     tx.send(()).ok();
                 }
             })?;
-            let mut inbox = vertx.event_bus().consumer(&FAIL)?;
-            vertx.spawn_local(async move {
-                while let Some(message) = inbox.recv().await? {
-                    message
-                        .processing()
-                        .run(async { Err(VertxError::Other("error".into())) })
-                        .await?;
-                }
-                Ok(())
-            })?;
+            vertx
+                .event_bus()
+                .consumer(&FAIL)?
+                .handler(async |_| Err(VertxError::Other("error".into())))?;
             Ok(())
         })
     })

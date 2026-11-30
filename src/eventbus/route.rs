@@ -119,7 +119,7 @@ impl Router {
         self: &Arc<Self>,
         address: &str,
         kind: RouteKind,
-        owner: Option<SubscriptionOwner>,
+        owner: SubscriptionOwner,
         cancel: CancellationToken,
         capacity: usize,
     ) -> Result<Registration> {
@@ -135,8 +135,8 @@ impl Router {
             id.0,
             address,
             capacity,
-            owner.as_ref().map(|owner| owner.context_id),
-            owner.and_then(|owner| owner.deployment_id),
+            Some(owner.context_id),
+            owner.deployment_id,
         );
         let (sender, rx) =
             QueueSender::channel(address, capacity, self.closed.clone(), cancel, stats);

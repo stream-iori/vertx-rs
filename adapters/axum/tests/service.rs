@@ -22,13 +22,10 @@ const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut inbox = vertx.event_bus().consumer(&WORK)?;
-        vertx.spawn_local(async move {
-            while let Some(message) = inbox.recv().await? {
-                message.reply("pong".to_owned())?;
-            }
-            Ok(())
-        })?;
+        vertx
+            .event_bus()
+            .consumer(&WORK)?
+            .handler(async |message| message.reply("pong".to_owned()))?;
         Ok(())
     }
 }

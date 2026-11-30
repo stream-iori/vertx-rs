@@ -1,12 +1,12 @@
-use super::route::RouteKind;
+use super::consumer::ConsumerConfig;
 use super::{Consumer, ConsumerOptions, EventBus, MessageAddress, RequestAddress, RequestConsumer};
 use crate::Result;
 
 mod sealed {
     use super::{ConsumerOptions, EventBus, Result};
 
-    pub trait RegisterConsumer<C> {
-        fn register(self, bus: &EventBus, options: ConsumerOptions) -> Result<C>;
+    pub trait ConfigureConsumer<C> {
+        fn configure(self, bus: &EventBus, options: ConsumerOptions) -> Result<C>;
     }
 }
 
@@ -14,26 +14,24 @@ mod sealed {
 ///
 /// A [`MessageAddress`] reference selects [`Consumer`].
 /// A [`RequestAddress`] reference selects [`RequestConsumer`], preserving the reply type.
-pub trait ConsumerTarget<C>: sealed::RegisterConsumer<C> {}
+pub trait ConsumerTarget<C>: sealed::ConfigureConsumer<C> {}
 
-impl<C, A: sealed::RegisterConsumer<C>> ConsumerTarget<C> for A {}
+impl<C, A: sealed::ConfigureConsumer<C>> ConsumerTarget<C> for A {}
 
-impl<T: Send + 'static> sealed::RegisterConsumer<Consumer<T>> for &MessageAddress<'_, T> {
-    fn register(self, bus: &EventBus, options: ConsumerOptions) -> Result<Consumer<T>> {
-        bus.register_consumer(self.address(), options, RouteKind::message::<T>())
-            .map(Consumer::new)
+impl<T: Send + 'static> sealed::ConfigureConsumer<Consumer<T>> for &MessageAddress<'_, T> {
+    fn configure(self, bus: &EventBus, options: ConsumerOptions) -> Result<Consumer<T>> {
+        ConsumerConfig::new(bus, self.address(), options).map(Consumer::new)
     }
 }
 
-impl<Req: Send + 'static, Resp: Send + 'static> sealed::RegisterConsumer<RequestConsumer<Req, Resp>>
-    for &RequestAddress<'_, Req, Resp>
+impl<Req: Send + 'static, Resp: Send + 'static>
+    sealed::ConfigureConsumer<RequestConsumer<Req, Resp>> for &RequestAddress<'_, Req, Resp>
 {
-    fn register(
+    fn configure(
         self,
         bus: &EventBus,
         options: ConsumerOptions,
     ) -> Result<RequestConsumer<Req, Resp>> {
-        bus.register_consumer(self.address(), options, RouteKind::request::<Req, Resp>())
-            .map(RequestConsumer::new)
+        ConsumerConfig::new(bus, self.address(), options).map(RequestConsumer::new)
     }
 }

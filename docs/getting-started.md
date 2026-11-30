@@ -21,7 +21,7 @@ main 构建 Vertx
 
 - `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
 - `deploy(...).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
-- 服务端用 `bus.consumer(&PING)?.handler(...)` 启动受管任务，库在每条请求到达时调用处理器。应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
+- 服务端用 `bus.consumer(&PING)?.handler(...)` 注册并启动受管任务，库负责从邮箱取消息并调用处理器。应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
 - `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。示例末尾的 `support::finish` 调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
@@ -57,7 +57,7 @@ cargo run --example task_lifecycle
 |---|---|---|
 | 定时广播 | `cargo run --example timers` | 应用等三次 `tick` 并逐次广播。两个订阅者分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
 | 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
-| 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，队列里仍可取到请求，迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
+| 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，请求仍在队列，处理器的迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
 | 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
 | Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `run_on_context` 收集五个结果。 [执行模型](execution-model.md) |
 | 业务错误和异常 | `cargo run --example error_handling` | `fail` 回复业务拒绝，`handler` 上报单条错误并继续接收。 [诊断](diagnostics.md) |

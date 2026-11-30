@@ -452,18 +452,23 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         })
         .build()
         .unwrap();
-    let bus = vx.event_bus();
-    let a = bus.consumer(&A).unwrap();
-    let b = bus.consumer(&B).unwrap();
-    bus.send(&A, ()).await.unwrap();
-    let snapshot = vx.diagnostics();
+    let snapshot = vx
+        .run_on_context(|vertx| async move {
+            let bus = vertx.event_bus();
+            bus.consumer(&A)?.handler(async |_| Ok(()))?;
+            bus.consumer(&B)?.handler(async |_| Ok(()))?;
+            bus.try_send(&A, ())?;
+            Ok(vertx.diagnostics())
+        })
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(snapshot.enabled, enabled);
     assert_eq!(snapshot.active_consumers, 2 * usize::from(enabled));
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
     vx.close().await.unwrap();
-    drop((a, b));
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(

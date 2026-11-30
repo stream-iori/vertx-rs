@@ -223,7 +223,9 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let register = std::thread::spawn(move || {
             b.wait();
             let _entered = c.enter();
-            c.instance_event_bus().consumer(&RACE)
+            c.instance_event_bus()
+                .consumer(&RACE)?
+                .handler(async |_| Ok(()))
         });
         let c = ctx.clone();
         let b = barrier.clone();
@@ -234,14 +236,14 @@ async fn registration_and_stop_share_one_admission_transaction() {
         });
         let result = register.join().unwrap();
         stop.join().unwrap();
-        // Check the route while a successful registration still owns its receiver.
+        // Check the route before awaiting the handler or dropping its handle.
         assert!(matches!(
             vx.event_bus().try_send(&RACE, ()),
             Err(crate::VertxError::NoConsumer(_))
         ));
         match result {
-            Ok(mut consumer) => assert!(matches!(
-                consumer.recv().await,
+            Ok(task) => assert!(matches!(
+                task.await,
                 Err(VertxError::DeploymentTerminated(_))
             )),
             Err(crate::VertxError::DeploymentTerminated(_)) => {}

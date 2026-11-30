@@ -1,10 +1,10 @@
 //! Route lifecycle, reentrant wakeups and admission accounting.
 
-use super::{RouteKind, Router};
+use super::{Registration, RouteKind, Router, SubscriptionOwner};
 use crate::diagnostics::Diagnostics;
 use crate::eventbus::envelope::{ErasedEnvelope, MessageTrace};
 use crate::scope::WorkScope;
-use crate::{ConsumerOptions, EventBus, Headers, MessageAddress, RequestAddress, VertxError};
+use crate::{ContextId, EventBus, Headers, MessageAddress, RequestAddress, Vertx, VertxError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,12 +16,44 @@ fn bus() -> EventBus {
     )
 }
 
-#[rstest::rstest]
+fn register(bus: &EventBus, address: &str, kind: RouteKind) -> Registration {
+    let router = bus.router();
+    router
+        .register(
+            address,
+            kind,
+            SubscriptionOwner {
+                context_id: ContextId(0),
+                deployment_id: None,
+            },
+            router.closed.child_token(),
+            1,
+        )
+        .unwrap()
+}
+
+fn instance() -> Vertx {
+    Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap()
+}
+
 #[tokio::test]
-async fn malformed_envelope_reports_conversion_failure_once(bus: EventBus) {
+async fn malformed_envelope_terminates_the_handler() {
     const TYPED: MessageAddress<u32> = MessageAddress::new("typed");
-    let mut consumer = bus
-        .consumer_with(&TYPED, ConsumerOptions::new().with_capacity(1))
+    let vx = instance();
+    let bus = vx.event_bus();
+    let task = vx
+        .run_on_context(|vertx| async move {
+            vertx
+                .event_bus()
+                .consumer(&TYPED)?
+                .handler(async |_| panic!("malformed messages must never reach the handler"))
+        })
+        .unwrap()
+        .await
         .unwrap();
     bus.router()
         .select(TYPED.address(), RouteKind::message::<u32>())
@@ -35,19 +67,25 @@ async fn malformed_envelope_reports_conversion_failure_once(bus: EventBus) {
             reply_to: None,
         })
         .unwrap();
-    assert!(matches!(
-        consumer.recv().await,
-        Err(VertxError::TypeMismatch(_))
-    ));
-    assert!(consumer.recv().await.unwrap().is_none());
+    assert!(matches!(task.await, Err(VertxError::TypeMismatch(_))));
     assert!(bus.router().routes.is_empty());
+    vx.close().await.unwrap();
 }
 
-#[rstest::rstest]
 #[tokio::test]
-async fn request_without_reply_channel_terminates_the_consumer(bus: EventBus) {
+async fn request_without_reply_channel_terminates_the_handler() {
     const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
-    let mut consumer = bus.consumer(&LOOKUP).unwrap();
+    let vx = instance();
+    let bus = vx.event_bus();
+    let task = vx
+        .run_on_context(|vertx| async move {
+            vertx.event_bus().consumer(&LOOKUP)?.handler(async |_| {
+                panic!("requests without a reply channel must never reach the handler")
+            })
+        })
+        .unwrap()
+        .await
+        .unwrap();
     bus.router()
         .select(LOOKUP.address(), RouteKind::request::<u32, String>())
         .unwrap()
@@ -61,11 +99,11 @@ async fn request_without_reply_channel_terminates_the_consumer(bus: EventBus) {
         })
         .unwrap();
     assert!(matches!(
-        consumer.recv().await,
+        task.await,
         Err(VertxError::Other(message)) if message == "typed request has no reply channel"
     ));
-    assert!(consumer.recv().await.unwrap().is_none());
     assert!(bus.router().routes.is_empty());
+    vx.close().await.unwrap();
 }
 
 #[rstest::rstest]
@@ -73,23 +111,25 @@ async fn request_without_reply_channel_terminates_the_consumer(bus: EventBus) {
 async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: EventBus) {
     const RACE: MessageAddress<u32> = MessageAddress::new("race");
     for _ in 0..100 {
-        let old = bus.consumer(&RACE).unwrap();
+        let old = register(&bus, RACE.address(), RouteKind::message::<u32>());
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let b = barrier.clone();
         let dropper = std::thread::spawn(move || {
             b.wait();
-            drop(old);
+            old.subscription.unregister();
         });
         let b = barrier.clone();
         let router = bus.clone();
         let creator = std::thread::spawn(move || {
             b.wait();
-            router.consumer(&RACE).unwrap()
+            register(&router, RACE.address(), RouteKind::message::<u32>())
         });
         dropper.join().unwrap();
         let mut new = creator.join().unwrap();
         bus.try_send(&RACE, 42u32).unwrap();
-        assert_eq!(new.recv().await.unwrap().unwrap().into_body(), 42);
+        let message = new.rx.recv().await.unwrap();
+        assert_eq!(*message.body.downcast::<u32>().unwrap(), 42);
+        new.subscription.unregister();
     }
     assert!(bus.router().routes.is_empty());
 }
@@ -112,9 +152,7 @@ fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let consumer = bus
-        .consumer_with(&WAKE, ConsumerOptions::new().with_capacity(1))
-        .unwrap();
+    let consumer = register(&bus, WAKE.address(), RouteKind::message::<u32>());
     bus.try_send(&WAKE, 1u32).unwrap();
     let mut reservation = bus
         .router()
@@ -128,7 +166,7 @@ fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
     let waker = std::task::Waker::from(reenter.clone());
     let mut cx = std::task::Context::from_waker(&waker);
     assert!(reservation.poll_ready(&mut cx).is_pending());
-    drop(consumer);
+    consumer.subscription.unregister();
     assert!(reenter.wakes.load(Ordering::SeqCst) > 0);
     assert!(matches!(
         reservation.poll_ready(&mut cx),
@@ -141,14 +179,12 @@ fn concurrent_close_and_unregister_leave_no_queue_counts() {
     const CLOSE_RACE: MessageAddress<u32> = MessageAddress::new("close-race");
     for _ in 0..100 {
         let bus = bus();
-        let consumer = bus
-            .consumer_with(&CLOSE_RACE, ConsumerOptions::new().with_capacity(1))
-            .unwrap();
+        let consumer = register(&bus, CLOSE_RACE.address(), RouteKind::message::<u32>());
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let gate = barrier.clone();
         let dropper = std::thread::spawn(move || {
             gate.wait();
-            drop(consumer);
+            consumer.subscription.unregister();
         });
         barrier.wait();
         bus.close();

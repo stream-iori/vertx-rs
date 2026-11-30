@@ -1,8 +1,6 @@
 //! Stop/close ordering, deadlines, joins and deadlock rejection.
 
-use super::support::{
-    capture, capture_worker, drain_consumer, echo, local, report_on_thread_exit, vx,
-};
+use super::support::{capture, capture_worker, echo, local, report_on_thread_exit, vx};
 use rstest::rstest;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -170,7 +168,8 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
     const EXTERNAL: MessageAddress<()> = MessageAddress::new("external");
     echo(&vx, &ECHO).await;
     let bus = vx.event_bus();
-    let mut external = bus.consumer(&EXTERNAL).unwrap();
+    let (external, _) =
+        super::support::observe_on_instance(&vx, bus.consumer(&EXTERNAL).unwrap(), None).await;
     let timer = vx.timer(Duration::from_secs(99)).unwrap();
     let mut periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
     let (a, b) = tokio::join!(vx.close(), vx.close());
@@ -184,10 +183,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
         periodic.tick().await,
         Err(VertxError::TimerCancelled)
     ));
-    assert!(matches!(
-        external.recv().await,
-        Err(VertxError::VertxClosed)
-    ));
+    assert!(matches!(external.await, Err(VertxError::VertxClosed)));
     assert!(matches!(
         bus.send(&EXTERNAL, ()).await,
         Err(VertxError::VertxClosed)
@@ -418,8 +414,10 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            let inbox = vertx.event_bus().consumer(&BAD_STOP)?;
-            vertx.spawn_local(drain_consumer(inbox))?;
+            vertx
+                .event_bus()
+                .consumer(&BAD_STOP)?
+                .handler(async |_| Ok(()))?;
             Ok(())
         }
         async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {

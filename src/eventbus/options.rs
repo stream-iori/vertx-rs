@@ -142,23 +142,27 @@ impl RequestOptions {
     }
 }
 
-/// Per-consumer hard queue capacity, measured in messages, not bytes.
+/// Mailbox capacity and processing concurrency for a subscription.
 #[derive(Debug, Clone)]
 #[must_use = "options take effect only when passed to an operation"]
 pub struct ConsumerOptions {
     capacity: usize,
+    concurrency: usize,
 }
 impl Default for ConsumerOptions {
     fn default() -> Self {
-        Self { capacity: 256 }
+        Self {
+            capacity: 256,
+            concurrency: 1,
+        }
     }
 }
 impl ConsumerOptions {
-    /// Creates options with the default capacity of 256 messages.
+    /// Creates options with a mailbox capacity of 256 and serial processing.
     pub fn new() -> Self {
         Self::default()
     }
-    /// Sets the capacity, validated at registration against Tokio's permit bounds.
+    /// Sets the capacity, validated against Tokio's permit bounds.
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
         self
@@ -167,10 +171,25 @@ impl ConsumerOptions {
     pub fn capacity(&self) -> usize {
         self.capacity
     }
+    /// Sets the maximum number of in-flight callback futures. Must be positive.
+    /// Concurrent callbacks can complete out of order on the same Context.
+    pub fn with_concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+
+    pub(super) fn concurrency(&self) -> usize {
+        self.concurrency
+    }
+
     pub(crate) fn validate(&self) -> crate::Result<()> {
         if self.capacity == 0 || self.capacity > tokio::sync::Semaphore::MAX_PERMITS {
             Err(crate::VertxError::InvalidOptions(
                 "consumer capacity must be in 1..=Semaphore::MAX_PERMITS".into(),
+            ))
+        } else if self.concurrency == 0 {
+            Err(crate::VertxError::InvalidOptions(
+                "consumer concurrency must be positive".into(),
             ))
         } else {
             Ok(())

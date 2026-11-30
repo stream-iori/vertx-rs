@@ -1,55 +1,75 @@
-use super::envelope::ErasedEnvelope;
+use super::envelope::{ErasedEnvelope, MessageTrace};
+use super::message_processing::ProcessingFuture;
 use super::queue::QueueState;
-use super::route::{Registration, SubscriptionRegistration};
+use super::route::{Registration, RouteKind, SubscriptionRegistration};
+use super::{ConsumerOptions, Envelope, EventBus};
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::scope::ResourceOwner;
-use crate::{Envelope, MessageProcessing, Result, TaskHandle, VertxError};
-use futures::stream::FusedStream;
-use futures::{Stream, StreamExt};
+use crate::{Result, TaskHandle, VertxError};
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::future::Future;
 use std::marker::PhantomData;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct ConsumerState {
     rx: mpsc::Receiver<ErasedEnvelope>,
     registration: SubscriptionRegistration,
-    owner: Option<ResourceOwner>,
+    owner: ResourceOwner,
     queue: Arc<QueueState>,
-    cancellation: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
     exception_handler: Option<ExceptionHandler>,
-    terminal: bool,
 }
 
 impl ConsumerState {
-    pub(super) fn new(registration: Registration, owner: Option<ResourceOwner>) -> Self {
-        let Registration {
-            rx,
-            subscription,
-            state: queue,
-        } = registration;
+    pub(super) fn new(registration: Registration, owner: ResourceOwner) -> Self {
         Self {
-            rx,
-            registration: subscription,
+            rx: registration.rx,
+            registration: registration.subscription,
             owner,
-            cancellation: queue.cancellation(),
+            queue: registration.state,
             exception_handler: None,
-            terminal: false,
-            queue,
         }
     }
 
-    pub(super) fn address(&self) -> &str {
-        self.registration.address()
+    async fn receive(&mut self) -> Option<ErasedEnvelope> {
+        let envelope = self.rx.recv().await?;
+        self.queue.dequeued();
+        envelope.trace.dequeue();
+        Some(envelope)
+    }
+}
+
+impl Drop for ConsumerState {
+    fn drop(&mut self) {
+        self.registration.unregister();
+        self.owner.forget_resource(self.registration.id);
+        retire_exception_handler(self.exception_handler.take());
+    }
+}
+
+type Decode<M> = fn(ErasedEnvelope, &str) -> Result<(M, MessageTrace)>;
+
+pub(super) struct ConsumerConfig {
+    bus: EventBus,
+    address: String,
+    options: ConsumerOptions,
+    exception_handler: Option<ExceptionHandler>,
+}
+
+impl ConsumerConfig {
+    pub(super) fn new(bus: &EventBus, address: &str, options: ConsumerOptions) -> Result<Self> {
+        options.validate()?;
+        bus.ensure_open()?;
+        Ok(Self {
+            bus: bus.clone(),
+            address: address.into(),
+            options,
+            exception_handler: None,
+        })
     }
 
-    pub(super) fn handler_context(&self) -> Result<Context> {
-        let owner = self.owner.as_ref().ok_or(VertxError::ContextMismatch)?;
-        Context::current()
-            .filter(|context| context.id() == owner.context_id)
-            .ok_or(VertxError::ContextMismatch)
+    pub(super) fn address(&self) -> &str {
+        &self.address
     }
 
     pub(super) fn set_exception_handler(
@@ -64,219 +84,180 @@ impl ConsumerState {
         retire_exception_handler(self.exception_handler.take());
     }
 
-    fn unregister(&self) {
-        self.registration.unregister();
-        if let Some(owner) = &self.owner {
-            owner.forget_resource(self.registration.id);
-        }
+    pub(super) fn handler<M, F>(
+        self,
+        kind: RouteKind,
+        decode: Decode<M>,
+        callback: impl FnMut(M) -> F + Send + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+        M: 'static,
+    {
+        let context = self.bus.handler_context()?;
+        let (ready, inbox) = oneshot::channel();
+        let task = context.spawn(run_handler(
+            inbox,
+            self.options.concurrency(),
+            decode,
+            callback,
+        ))?;
+        self.activate(&context, kind, ready)?;
+        Ok(task)
     }
 
-    fn terminate(&mut self) {
-        self.terminal = true;
-        self.rx.close();
-        self.unregister();
+    pub(super) fn handler_local<M, F>(
+        self,
+        kind: RouteKind,
+        decode: Decode<M>,
+        callback: impl FnMut(M) -> F + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        F: Future<Output = Result<()>> + 'static,
+        M: 'static,
+    {
+        let context = self.bus.handler_context()?;
+        let (ready, inbox) = oneshot::channel();
+        let task = context.spawn_local(run_handler(
+            inbox,
+            self.options.concurrency(),
+            decode,
+            callback,
+        ))?;
+        self.activate(&context, kind, ready)?;
+        Ok(task)
     }
 
-    pub(super) fn is_terminated(&self) -> bool {
-        self.terminal
-    }
-
-    pub(super) fn poll_next_with<T>(
-        &mut self,
-        cx: &mut TaskContext<'_>,
-        decode: impl FnOnce(ErasedEnvelope, &str, Option<ExceptionHandler>) -> Result<T>,
-    ) -> Poll<Option<Result<T>>> {
-        if self.terminal {
-            return Poll::Ready(None);
-        }
-        if self.cancellation.as_mut().poll(cx).is_ready() {
-            let error = self
-                .owner
-                .as_ref()
-                .map(ResourceOwner::terminated)
-                .unwrap_or(VertxError::VertxClosed);
-            self.terminate();
-            return Poll::Ready(Some(Err(error)));
-        }
-        match self.rx.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(None) => {
-                self.terminate();
-                Poll::Ready(None)
-            }
-            Poll::Ready(Some(envelope)) => {
-                self.queue.dequeued();
-                envelope.trace.dequeue();
-                let result = decode(envelope, self.address(), self.exception_handler.clone());
-                if result.is_err() {
-                    self.terminate();
-                }
-                Poll::Ready(Some(result))
-            }
-        }
+    fn activate(
+        mut self,
+        context: &Context,
+        kind: RouteKind,
+        ready: oneshot::Sender<ConsumerState>,
+    ) -> Result<()> {
+        // Publish only after task admission. On a registration error, closing
+        // the handoff lets the task exit without a subscription or a second error.
+        let mut inbox =
+            self.bus
+                .register_consumer(context, &self.address, kind, self.options.capacity())?;
+        inbox.exception_handler = self.exception_handler.take();
+        ready.send(inbox).map_err(|_| context.scope().terminated())
     }
 }
 
-impl Drop for ConsumerState {
+impl Drop for ConsumerConfig {
     fn drop(&mut self) {
-        self.unregister();
         self.clear_exception_handler();
     }
 }
 
-pub(super) fn spawn_handler<M, Fut>(
-    context: Context,
-    mut inbox: impl Stream<Item = Result<M>> + Unpin + Send + 'static,
-    processing: fn(&M) -> MessageProcessing,
-    mut callback: impl FnMut(M) -> Fut + Send + 'static,
-) -> Result<TaskHandle<()>>
+async fn run_handler<M, F>(
+    inbox: oneshot::Receiver<ConsumerState>,
+    concurrency: usize,
+    decode: Decode<M>,
+    mut callback: impl FnMut(M) -> F,
+) -> Result<()>
 where
-    M: Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
+    F: Future<Output = Result<()>>,
 {
-    context.spawn(async move {
-        while let Some(message) = inbox.next().await.transpose()? {
-            let processing = processing(&message);
-            // Invoke the callback inside the message's tracing and panic boundary.
-            processing.run(async { callback(message).await }).await?;
+    let mut in_flight = FuturesUnordered::new();
+    let Ok(mut inbox) = inbox.await else {
+        return Ok(());
+    };
+    let mut cancellation = inbox.queue.cancellation();
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            () = &mut cancellation => break Err(inbox.owner.terminated()),
+            Some(result) = in_flight.next() => result?,
+            envelope = inbox.receive(), if in_flight.len() < concurrency => {
+                let Some(envelope) = envelope else {
+                    break Ok(());
+                };
+                let (message, trace) = decode(envelope, inbox.registration.address())?;
+                match ProcessingFuture::start(trace, inbox.exception_handler.as_ref(), || callback(message)) {
+                    Ok(Some(operation)) => in_flight.push(operation.run()),
+                    Ok(None) => {}
+                    Err(error) => break Err(error),
+                }
+            }
         }
-        Ok(())
-    })
+    };
+    // Release buffered messages as soon as reception stops. The scope's
+    // existing grace period still applies to the callbacks already started.
+    drop(inbox);
+    while let Some(result) = in_flight.next().await {
+        if outcome.is_ok() {
+            result?;
+        }
+    }
+    outcome
 }
 
-/// A subscription for one-way messages. Drop unregisters; scope cancellation
-/// stops receiving even when messages remain buffered.
-/// Keeping a consumer does not keep the owning executors alive.
+/// Configuration for a subscription to one-way messages.
+///
+/// Start it with [`Self::handler`] or [`Self::handler_local`] to register the route.
 pub struct Consumer<T> {
-    state: ConsumerState,
-    _marker: PhantomData<T>,
+    config: ConsumerConfig,
+    _marker: PhantomData<fn(T) -> T>,
 }
 
 impl<T: Send + 'static> Consumer<T> {
-    pub(super) fn new(state: ConsumerState) -> Self {
+    pub(super) fn new(config: ConsumerConfig) -> Self {
         Self {
-            state,
+            config,
             _marker: PhantomData,
         }
     }
 
-    /// Starts a managed task that awaits the callback for each message before
-    /// receiving the next one. Call this in the Context that registered the
-    /// subscription, such as in `start`, or get [`VertxError::ContextMismatch`].
-    /// A failed start drops the subscription.
+    /// Registers and starts a managed handler in the current Context of this
+    /// instance, such as in `start` or a task started with `run_on_context`.
+    /// Returns [`VertxError::ContextMismatch`] without a matching Context.
     ///
-    /// [`MessageProcessing::run`] supplies per-message tracing and error
-    /// reporting. The returned handle can abort the task and wait for cleanup.
-    /// Dropping the handle leaves the task running under its owning scope.
-    pub fn handler<Fut>(
+    /// The framework traces each callback and reports individual errors before
+    /// continuing with later messages. Dropping the returned handle detaches
+    /// the waiter. Abort and await it to cancel processing and unregister.
+    pub fn handler<F>(
         self,
-        callback: impl FnMut(Envelope<T>) -> Fut + Send + 'static,
+        callback: impl FnMut(Envelope<T>) -> F + Send + 'static,
     ) -> Result<TaskHandle<()>>
     where
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
     {
-        spawn_handler(
-            self.state.handler_context()?,
-            self,
-            Envelope::processing,
+        self.config.handler(
+            RouteKind::message::<T>(),
+            ErasedEnvelope::into_message,
             callback,
         )
     }
 
-    /// Pulls one message. `None` marks the end of the stream. Cancellation and
-    /// conversion failures are returned once, followed by `None`.
-    ///
-    /// Register the consumer in `start` and move it into a managed task to keep
-    /// the receive loop alive after deployment readiness.
-    ///
-    /// ```
-    /// use std::rc::Rc;
-    /// use vertx_rs::{MessageAddress, Result, Verticle, Vertx};
-    ///
-    /// const DELTA: MessageAddress<u64> = MessageAddress::new("counter.delta");
-    /// struct Service;
-    /// impl Verticle for Service {
-    ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-    ///         let mut inbox = vertx.event_bus().consumer(&DELTA)?;
-    ///         let label = Rc::new(String::from("count"));
-    ///         vertx.spawn_local(async move {
-    ///             let mut count = 0u64;
-    ///             while let Some(message) = inbox.recv().await? {
-    ///                 tokio::task::yield_now().await;
-    ///                 count += message.into_body();
-    ///                 println!("{label}: {count}");
-    ///             }
-    ///             Ok(())
-    ///         })?;
-    ///         Ok(())
-    ///     }
-    /// }
-    /// ```
-    pub async fn recv(&mut self) -> Result<Option<Envelope<T>>> {
-        self.next().await.transpose()
+    /// Registers and starts a handler with a potentially non-Send callback and
+    /// Future on the current EventLoop of this instance.
+    pub fn handler_local<F>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> F + 'static,
+    ) -> Result<TaskHandle<()>>
+    where
+        F: Future<Output = Result<()>> + 'static,
+    {
+        self.config.handler_local(
+            RouteKind::message::<T>(),
+            ErasedEnvelope::into_message,
+            callback,
+        )
     }
-    /// Returns the address this consumer was registered for.
+
+    /// Returns the configured address.
     pub fn address(&self) -> &str {
-        self.state.address()
+        self.config.address()
     }
 
-    /// Sets the hook used when processing messages received after this call.
-    /// The hook is used by [`Self::handler`] and [`MessageProcessing::run`].
+    /// Sets the hook used to report individual message failures after startup.
     pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
-        self.state.set_exception_handler(handler);
+        self.config.set_exception_handler(handler);
     }
 
-    /// Restores the deployment and instance fallback for later messages.
+    /// Restores the deployment and instance fallback before startup.
     pub fn clear_exception_handler(&mut self) {
-        self.state.clear_exception_handler();
-    }
-}
-
-// T is only a type marker; no pinned T lives in this struct. The cancellation
-// future remains pinned in its Box even when the Consumer moves.
-impl<T> Unpin for Consumer<T> {}
-
-impl<T: Send + 'static> Stream for Consumer<T> {
-    type Item = Result<Envelope<T>>;
-    fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
-        self.get_mut()
-            .state
-            .poll_next_with(cx, ErasedEnvelope::into_message)
-    }
-}
-
-impl<T: Send + 'static> FusedStream for Consumer<T> {
-    fn is_terminated(&self) -> bool {
-        self.state.is_terminated()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::MessageAddress;
-
-    #[tokio::test]
-    async fn stream_drains_buffer_before_eof_and_only_unregisters_its_consumer() {
-        let vx = crate::Vertx::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
-        const EOF: MessageAddress<u32> = MessageAddress::new("eof");
-        let bus = vx.event_bus();
-        let mut consumer = bus.consumer(&EOF).unwrap();
-        bus.send(&EOF, 1).await.unwrap();
-        bus.send(&EOF, 2).await.unwrap();
-        let mut other = bus.consumer(&EOF).unwrap();
-        consumer.state.rx.close();
-        assert_eq!(consumer.next().await.unwrap().unwrap().into_body(), 1);
-        assert_eq!(consumer.next().await.unwrap().unwrap().into_body(), 2);
-        assert!(consumer.next().await.is_none());
-        assert!(consumer.next().await.is_none());
-        assert!(consumer.is_terminated());
-        bus.send(&EOF, 3).await.unwrap();
-        assert_eq!(other.recv().await.unwrap().unwrap().into_body(), 3);
-        vx.close().await.unwrap();
+        self.config.clear_exception_handler();
     }
 }

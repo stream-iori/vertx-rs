@@ -34,13 +34,13 @@ struct Service {
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut inbox = bus.consumer(&SERVICE)?;
+        let mut consumer = bus.consumer(&SERVICE)?;
         let reports = self.reports.clone();
-        inbox.set_exception_handler(move |error| {
+        consumer.set_exception_handler(move |error| {
             assert!(ExecutionInfo::current().is_some());
             let _ = reports.send(("subscription", error.kind()));
         });
-        inbox.handler(handle)?;
+        consumer.handler(handle)?;
         bus.consumer(&FALLBACK)?.handler(handle)?;
         Ok(())
     }

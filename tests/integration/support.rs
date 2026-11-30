@@ -3,10 +3,10 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Consumer, Deployment, ExecutionInfo, ExecutorThread, RequestAddress, Result, ShutdownOptions,
-    Verticle, Vertx, VertxError, WorkerVerticle,
+    Consumer, Deployment, Envelope, ExecutionInfo, ExecutorThread, RequestAddress, Result,
+    ShutdownOptions, TaskHandle, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[fixture]
@@ -21,9 +21,35 @@ pub(super) fn vx() -> Vertx {
         .unwrap()
 }
 
-pub(super) async fn drain_consumer<T: Send + 'static>(mut inbox: Consumer<T>) -> Result<()> {
-    while inbox.recv().await?.is_some() {}
-    Ok(())
+type Observed<T> = (TaskHandle<()>, mpsc::UnboundedReceiver<Envelope<T>>);
+
+pub(super) fn observe<T: Send + 'static>(
+    consumer: Consumer<T>,
+    gate: Option<Arc<Semaphore>>,
+) -> Result<Observed<T>> {
+    let (sent, received) = mpsc::unbounded_channel();
+    let task = consumer.handler(move |message| {
+        sent.send(message).ok();
+        let gate = gate.clone();
+        async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("test gate is open").forget();
+            }
+            Ok(())
+        }
+    })?;
+    Ok((task, received))
+}
+
+pub(super) async fn observe_on_instance<T: Send + 'static>(
+    vx: &Vertx,
+    consumer: Consumer<T>,
+    gate: Option<Arc<Semaphore>>,
+) -> Observed<T> {
+    vx.run_on_context(move |_| async move { observe(consumer, gate) })
+        .unwrap()
+        .await
+        .unwrap()
 }
 
 /// Gates a test body on running in a child that the parent can stop on deadlock.
@@ -135,13 +161,9 @@ pub(super) async fn echo(
     let group = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus().consumer(address)?;
-                vertx.spawn_local(async move {
-                    while let Some(env) = inbox.recv().await? {
-                        let body = env.body().clone();
-                        env.reply(body)?;
-                    }
-                    Ok(())
+                vertx.event_bus().consumer(address)?.handler(async |env| {
+                    let body = env.body().clone();
+                    env.reply(body)
                 })?;
                 Ok(())
             })

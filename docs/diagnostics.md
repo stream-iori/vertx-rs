@@ -27,7 +27,7 @@
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。
-消费者数量指有效路由订阅；scope 清扫、close 与 Consumer Drop 不重复扣减。
+消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 诊断锁内取样计数、阶段和详情元数据。耗时换算、队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
@@ -59,14 +59,13 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 应用也可直接读 `diagnostics().threads`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [外部采样示例](examples.md#external_dispatch-外部派发)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
-错误提供稳定的 `VertxError::kind()`。`handler` 用 `MessageProcessing::run` 在调用处理器及其 Future 的每次 poll/drop 恢复消息 Span，跨线程保留发送方 Dispatch。
+错误提供稳定的 `VertxError::kind()`。框架在调用 EventBus 回调及其 Future 的每次 poll 和 drop 时恢复消息 Span，跨线程保留发送方 Dispatch。
 消息 Span 保留发送方的因果父链；`message_handler` 子 Span 单独标明接收方 Context/Task，不能把父链当作当前 Context。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
 默认摘要采集仍会在每次 poll 更新状态，并包装 Waker 跟踪就绪；轻量不等于零开销，可用 enabled=false 关闭采集。
 队列摘要只统计当前已注册队列，注销即移除，累计满事件保留到实例结束。
 满事件在非阻塞准入返回 Full，或一次异步准入首次等待且观察到容量耗尽时计数；重复 poll 不重复计数，Tokio 的协作让出本身不算队列满。
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。
-注销后被外部保留的 Consumer 可能仍持有缓冲消息，直到 Consumer Drop 才释放；它们不再计入队列摘要。
 容量按消息数量计算，待发送 Future、单条消息大小及任务数量均没有全局上限，不能据此宣称整个进程内存有界。
 日志细节主要在 debug/trace；开启这些级别会增加开销，不承诺未经测量的性能提升。
 
@@ -77,7 +76,7 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 | 在错误的执行环境启动订阅处理器、本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
-| EventBus `handler` / `MessageProcessing::run` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
+| EventBus `handler` / `handler_local` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |
 | TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
@@ -90,7 +89,7 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 - 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。
 - `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
 - 显式取消、所属部署停止或实例关闭产生的预期取消直接交给任务结果。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
-- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。按消息处理的失败由 `run` 消化，消费任务仍可正常完成。
+- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。接收终止错误则通过消费任务句柄返回。
 
 | 错误 | 用途 |
 |---|---|

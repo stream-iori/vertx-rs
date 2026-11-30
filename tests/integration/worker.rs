@@ -14,17 +14,20 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
     const DOUBLE: RequestAddress<u64, u64> = RequestAddress::new("worker");
     vx.deploy_worker(|| {
         worker(|vertx| async move {
-            let mut inbox = vertx.event_bus().consumer(&DOUBLE)?;
-            vertx.run_on_context(move |_| async move {
-                while let Some(env) = inbox.recv().await? {
-                    assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
-                        Some(ExecutorThread::Worker)
-                    ));
-                    let n = *env.body() * 2;
-                    env.reply(n)?;
-                }
-                Ok(())
+            let bus = vertx.event_bus();
+            assert!(matches!(
+                bus.consumer(&DOUBLE)?
+                    .handler_local(async |env| env.reply(0)),
+                Err(VertxError::ContextMismatch)
+            ));
+            assert_eq!(vertx.diagnostics().active_consumers, 0);
+            bus.consumer(&DOUBLE)?.handler(async |env| {
+                assert!(matches!(
+                    ExecutionInfo::current().map(|info| info.thread),
+                    Some(ExecutorThread::Worker)
+                ));
+                let n = *env.body() * 2;
+                env.reply(n)
             })?;
             Ok(())
         })

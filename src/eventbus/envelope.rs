@@ -1,5 +1,4 @@
-use super::{Headers, MessageProcessing};
-use crate::context::ExceptionHandler;
+use super::Headers;
 use crate::{Result, VertxError};
 use std::any::Any;
 use tokio::sync::oneshot;
@@ -49,10 +48,6 @@ impl MessageTrace {
             enqueued: None,
         }
     }
-    pub(super) fn instance(&self) -> u64 {
-        self.instance
-    }
-
     pub(super) fn processing_span(&self, ctx: &crate::context::Context) -> tracing::Span {
         if !self.enabled {
             return tracing::Span::none();
@@ -102,18 +97,19 @@ impl ErasedEnvelope {
     pub(super) fn into_message<T: Send + 'static>(
         self,
         address: &str,
-        exception_handler: Option<ExceptionHandler>,
-    ) -> Result<Envelope<T>> {
+    ) -> Result<(Envelope<T>, MessageTrace)> {
         if self.reply_to.is_some() {
             return Err(VertxError::Other(
                 "message has an unexpected reply channel".into(),
             ));
         }
-        Ok(Envelope {
-            body: decode_body(self.body, address)?,
-            headers: self.headers,
-            processing: MessageProcessing::new(self.trace, exception_handler),
-        })
+        Ok((
+            Envelope {
+                body: decode_body(self.body, address)?,
+                headers: self.headers,
+            },
+            self.trace,
+        ))
     }
 
     pub(super) fn into_response<T: Send + 'static>(self, address: &str) -> Result<Response<T>> {
@@ -130,20 +126,18 @@ fn decode_body<T: Send + 'static>(body: Box<dyn Any + Send>, address: &str) -> R
         .map_err(|_| VertxError::TypeMismatch(address.into()))
 }
 
-/// A received one-way message with headers and a processing context.
+/// A received one-way message with headers.
 ///
 /// ```compile_fail,E0599
 /// use vertx_rs::{EventBus, MessageAddress, Result};
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-/// async fn reply_to_broadcast(bus: &EventBus) -> Result<()> {
-///     let mut inbox = bus.consumer(&NEWS)?;
-///     bus.publish(&NEWS, 1)?;
-///     inbox.recv().await?.unwrap().reply(2)
+/// fn reply_to_broadcast(bus: &EventBus) -> Result<()> {
+///     bus.consumer(&NEWS)?.handler(async |message| message.reply(2))?;
+///     Ok(())
 /// }
 /// ```
 pub struct Envelope<T> {
-    processing: MessageProcessing,
     body: T,
     headers: Headers,
 }
@@ -159,11 +153,6 @@ impl<T> Envelope<T> {
     /// Returns the headers attached by the sender.
     pub fn headers(&self) -> &Headers {
         &self.headers
-    }
-    /// Captures the message's tracing and subscription hook for one operation.
-    /// This lets the operation own the message.
-    pub fn processing(&self) -> MessageProcessing {
-        self.processing.clone()
     }
     /// Takes both the body and headers.
     pub fn into_parts(self) -> (T, Headers) {

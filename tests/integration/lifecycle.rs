@@ -1,6 +1,6 @@
 //! Deployment readiness, rollback, cancellation and resource ownership.
 
-use super::support::{Local, capture, capture_worker, drain_consumer, echo, local, vx, worker};
+use super::support::{Local, capture, capture_worker, echo, local, vx, worker};
 use rstest::rstest;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Consumer, DeploymentId, DeploymentOptions, ExecutionInfo, MessageAddress, RequestAddress,
-    Result, Verticle, Vertx, VertxError, WorkerVerticle,
+    DeploymentId, DeploymentOptions, ExecutionInfo, MessageAddress, RequestAddress, Result,
+    TaskHandle, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
@@ -49,14 +49,21 @@ impl Drop for ReadyCallback {
 
 struct CallbackFault {
     fault: Fault,
-    consumer: Option<Consumer<()>>,
+    handler: Option<TaskHandle<()>>,
     stops: Arc<AtomicUsize>,
 }
 
 impl CallbackFault {
     fn start_callback(&mut self, vertx: &Vertx) -> ReadyCallback {
         let execution = ExecutionInfo::current().unwrap();
-        self.consumer = Some(vertx.event_bus().consumer(&CALLBACK_FAULT).unwrap());
+        self.handler = Some(
+            vertx
+                .event_bus()
+                .consumer(&CALLBACK_FAULT)
+                .unwrap()
+                .handler(async |_| Ok(()))
+                .unwrap(),
+        );
         assert!(
             !matches!(self.fault, Fault::StartConstruction),
             "start construction"
@@ -119,7 +126,7 @@ async fn lifecycle_contains_panics_outside_future_poll(
     let count = stops.clone();
     let factory = move || CallbackFault {
         fault,
-        consumer: None,
+        handler: None,
         stops: count.clone(),
     };
     let deployment = match (worker, configured) {
@@ -286,14 +293,13 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
         .deploy_with(
             |cfg: Arc<String>| {
                 local(move |vertx| async move {
-                    let mut inbox = vertx.event_bus().consumer(&CONFIGURED)?;
-                    vertx.spawn_local(async move {
-                        while let Some(env) = inbox.recv().await? {
+                    vertx
+                        .event_bus()
+                        .consumer(&CONFIGURED)?
+                        .handler(move |env| {
                             let body = format!("{}:{}", cfg, env.body());
-                            env.reply(body)?;
-                        }
-                        Ok(())
-                    })?;
+                            std::future::ready(env.reply(body))
+                        })?;
                     Ok(())
                 })
             },
@@ -324,8 +330,10 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let result = vx
         .deploy(|| {
             local(|vertx| async move {
-                let inbox = vertx.event_bus().consumer(&FAILED)?;
-                vertx.spawn_local(drain_consumer(inbox))?;
+                vertx
+                    .event_bus()
+                    .consumer(&FAILED)?
+                    .handler(async |_| Ok(()))?;
                 Err(VertxError::StartFailed("expected".into()))
             })
         })
@@ -338,7 +346,11 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let bus = vx.event_bus();
     let result = vx
         .deploy::<_, Local<fn(Vertx) -> std::future::Ready<Result<()>>>>(move || {
-            let _c = bus.consumer(&PANIC).unwrap();
+            let _c = bus
+                .consumer(&PANIC)
+                .unwrap()
+                .handler(async |_| Ok(()))
+                .unwrap();
             panic!("factory panic")
         })
         .await;
@@ -424,8 +436,10 @@ async fn cancellation_of_pending_deploy_cleans_startup(vx: Vertx) {
     let deploy = tokio::spawn(async move {
         v.deploy(move || {
             local(move |vertx| async move {
-                let inbox = vertx.event_bus().consumer(&STARTUP)?;
-                vertx.spawn_local(drain_consumer(inbox))?;
+                vertx
+                    .event_bus()
+                    .consumer(&STARTUP)?
+                    .handler(async |_| Ok(()))?;
                 tx.send(vertx.current_deployment().unwrap()).ok();
                 std::future::pending::<Result<()>>().await
             })
@@ -457,8 +471,10 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
                 .lock()
                 .unwrap()
                 .push(vertx.current_deployment().unwrap().id());
-            let inbox = vertx.event_bus().consumer(&GROUP)?;
-            vertx.spawn_local(drain_consumer(inbox))?;
+            vertx
+                .event_bus()
+                .consumer(&GROUP)?
+                .handler(async |_| Ok(()))?;
             Ok(())
         }
 
@@ -526,18 +542,15 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     let id = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let mut inbox = vertx.event_bus().consumer(&HANG)?;
-                vertx.spawn_local(async move {
-                    if let Some(env) = inbox.recv().await? {
-                        env.processing()
-                            .run(async move {
-                                let _guard = OnDrop(d);
-                                started_tx.send(()).ok();
-                                std::future::pending::<Result<()>>().await
-                            })
-                            .await?;
+                let mut started = Some(started_tx);
+                vertx.event_bus().consumer(&HANG)?.handler(move |_| {
+                    let started = started.take().unwrap();
+                    let drops = d.clone();
+                    async move {
+                        let _guard = OnDrop(drops);
+                        started.send(()).ok();
+                        std::future::pending::<Result<()>>().await
                     }
-                    Ok(())
                 })?;
                 Ok(())
             })
@@ -558,8 +571,10 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vx: Vertx) {
     let result = vx
         .deploy_worker(|| {
             worker(|vertx| async move {
-                let inbox = vertx.event_bus().consumer(&WORKER_START)?;
-                vertx.run_on_context(move |_| drain_consumer(inbox))?;
+                vertx
+                    .event_bus()
+                    .consumer(&WORKER_START)?
+                    .handler(async |_| Ok(()))?;
                 Err(VertxError::StartFailed("worker startup failed".into()))
             })
         })
@@ -583,8 +598,10 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
     }
     impl Verticle for Instance {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            let inbox = vertx.event_bus().consumer(&CANCEL_GROUP)?;
-            vertx.spawn_local(drain_consumer(inbox))?;
+            vertx
+                .event_bus()
+                .consumer(&CANCEL_GROUP)?
+                .handler(async |_| Ok(()))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;

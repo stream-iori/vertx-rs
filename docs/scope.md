@@ -22,9 +22,9 @@
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | `stop`、`close`、`close_with_drain` 和 TCP `shutdown` 同样在调用时发起。`stopped` / `closed` 可只观察结果，实例关闭成功时线程已 join |
 | 消息投递 | `send` 单发，`publish` 广播，`request` 等回复。消息可 `reply` 或 `fail` | 提供同类操作。`send` 等有界队列空位，`try_send` 立即尝试，`publish` 返回入队和丢弃计数 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
-| 消费者 | `MessageConsumer` 提供回调，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer` 注册后用 `handler` 启动受管消费，每条处理 Future 完成后再取下一条。也可调用 `recv` 或使用 `Stream` |
+| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `handler` 在当前 Context 注册并触发回调。默认串行，可设置每个订阅的在途处理数 |
 | EventBus 编解码 | 用 `MessageCodec` 注册自定义消息编解码 | 进程内可直接传 Rust 类型。需要字节协议时由应用显式编解码 |
-| 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `futures::Stream`、`Sink` 和 `pipe_to` 逐项传输。队列容量按消息数计，发送许可由 `Sink` 的就绪流程管理。 [流传输](streams.md) |
+| 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 可把通用 `Stream` 的元素交给 `MessageSink` 发送。邮箱按消息数计，发送许可由 `Sink` 的就绪流程管理。 [流传输](streams.md) |
 | 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一 `Vertx` 内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |

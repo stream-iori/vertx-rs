@@ -18,7 +18,6 @@ pub use consumer::Consumer;
 pub use delivery::PublishReport;
 pub use envelope::{Envelope, Response};
 pub use message_address::MessageAddress;
-pub use message_processing::MessageProcessing;
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
 pub use request::{IncomingRequest, RequestAddress, RequestConsumer, TypedReplyHandle};
 pub(crate) use route::SubscriptionRegistration;

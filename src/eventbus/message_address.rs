@@ -7,14 +7,15 @@ use std::marker::PhantomData;
 /// Use [`crate::RequestAddress`] to share a request and reply type.
 ///
 /// ```
-/// use vertx_rs::{EventBus, MessageAddress, Result};
+/// use vertx_rs::{MessageAddress, Result, Vertx};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
-/// async fn heartbeat(bus: &EventBus) -> Result<()> {
-///     let mut inbox = bus.consumer(&HEARTBEAT)?;
-///     bus.publish(&HEARTBEAT, 1)?;
-///     assert_eq!(*inbox.recv().await?.unwrap().body(), 1);
+/// fn subscribe(vertx: &Vertx) -> Result<()> {
+///     vertx.event_bus().consumer(&HEARTBEAT)?.handler(async |message| {
+///         println!("heartbeat {}", message.into_body());
+///         Ok(())
+///     })?;
 ///     Ok(())
 /// }
 /// ```

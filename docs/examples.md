@@ -113,17 +113,17 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## timers：定时广播
 
-用 `HEARTBEAT` 注册两个消费者。`periodic(period, period)` 等一个周期后到达第一次 tick，此后按同一周期到期。应用用 `for` 等三次 tick，每次 `publish` 入队 2 条。取消定时器后，两边各读到 `[1, 2, 3]`。 [定时器](timers-and-config.md)
+用 `HEARTBEAT` 注册两个回调。`periodic(period, period)` 等一个周期后到达第一次 tick，此后按同一周期到期。应用用 `for` 等三次 tick，每次 `publish` 入队 2 条。应用取消定时器后，通过两个 oneshot 获取回调各自收集的 `[1, 2, 3]`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
-先创建外部消费者，暂缓接收。用 `bus.request_with` 发起带 `RequestOptions` 的请求并等到 `Timeout`，再从消费者取出同一条请求。`reply` 得到 `ReplyClosed`。这条时序由调用顺序保证，适合观察超时发生后的队列和回复状态。
+第一条请求进入串行回调后等待放行。用 `bus.request_with` 发起第二条带超时的请求。调用方得到 `Timeout` 后放行第一条，框架随后把第二条交给回调，其 `reply` 返回 `ReplyClosed`。
 
 ## pipeline：配置、多实例与背压
 
 ```text
 有限源 1..=5 ── pipe_to ──→ Hasher × 2 ── send ──→ Worker Collector
-                            共享 HashConfig        Stream.take(5)
+                            共享 HashConfig        handler 收集 5 条
                                    │
                             execute_blocking
 ```
@@ -131,8 +131,8 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 - 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1。Collector 接收慢时，Hasher 等待 `send`，上游 `pipe_to` 也会等待空位。
-- Hasher 用 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Context 用 `run_on_context` 启动消费任务。
-- Collector 用 `take(5)` 定义结束条件。收集结果按 seed 排序，再在调用方复算校验。
+- Hasher 用 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里直接注册回调。
+- Collector 收到第五条时通过 oneshot 通知应用。应用按 seed 排序并复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
 两个 Hasher 可以并行，结果到达顺序可能和输入顺序不同。`execute_blocking` 的 FIFO 以来源 Context 为单位。
@@ -141,16 +141,16 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ## bounded_mailbox：确定性观察满队列
 
 ```text
-容量 1 的 mailbox 已有消息 1
+回调暂停处理消息 0，容量为 1 的邮箱中已有消息 1
  ├─ try_send(2) → QueueFull
  ├─ send(3) → Pending → 取出 1 → 完成入队
  └─ publish(99) → 满队列丢弃
 最终接收 [1, 3]
 ```
 
-消费者使用外部 pull 模式。手动 poll send Future 后，检查 `waiting_senders=1`。
+用 oneshot 暂停第一条回调，再向邮箱放入消息 1。poll 一次 `send(3)` 后检查 `waiting_senders=1`。
 满队列时从 `publish` 返回的报告读到 `enqueued=0`、`dropped=1`。
-取出消息后 send 才能完成。示例不使用 sleep，不依赖调度恰好出现队列满。
+放行回调后，框架取出消息 1，空位让 `send(3)` 完成。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -199,18 +199,16 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：显式移动响应能力
 
 ```text
-三个请求 → 等处理名额 → recv → request.into_parts() → 受管任务
-                                                  → blocking 计算
-                                                  → reply_with() → 请求方
+三个请求 → 邮箱 → handler（最多两条在途）
+                   └→ 拆出回复句柄 → blocking 计算 → reply_with()
 ```
 
-消费循环最多领取两个 `Semaphore` 许可，先取许可再接收和派发请求。循环拆出消息体、headers 和 `TypedReplyHandle`，交给任务用共享 Worker 池计算校验和。许可至少持有到阻塞计算真正结束。
-计算使用 `execute_blocking_with(f, false)`，同一来源的两个任务拿到名额后可以并行。
+`with_concurrency(2)` 让框架在有名额时才从邮箱取请求。回调拆出消息体、headers 和 `TypedReplyHandle`，等计算完成后带 header 回复。计算使用 `execute_blocking_with(f, false)`，两个回调的闭包可以在共享 Worker 池并行执行。
 调用方用 `bus.request_message_with` 得到 `Response`，检查响应体和应用显式返回的关联 header。预期看到 `job-0` 至 `job-2` 的结果，输出顺序由实际调度决定。
 
 ## eventbus_codec 字节编解码
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。调用方把 `u32` 编码成四字节大端序，消费循环解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。调用方把 `u32` 编码成四字节大端序，回调解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。
 
 ## error_handling 业务拒绝与异常
 
@@ -261,7 +259,7 @@ let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, option
 
 ## 共享状态
 
-`handler` 的闭包可以保存计数等消费状态。要在同一 EventLoop 的多个本地任务间共享状态，可用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。 [消费任务示例](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
+`handler` 的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在 `handler_local` 中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。 [消费任务示例](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
 ## 相关主题
 
