@@ -44,7 +44,7 @@ impl Verticle for Hasher {
         let bus = vertx.event_bus();
         let instance = vertx.clone();
         bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |message| {
+            .processor(move |message| {
                 let instance = instance.clone();
                 async move { hash_seed(&instance, message.into_body(), salt).await }
             })?;
@@ -83,10 +83,10 @@ impl WorkerVerticle for Collector {
             .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
             .handler(move |message| {
                 if results_ready.is_none() {
-                    return std::future::ready(Ok(()));
+                    return Ok(());
                 }
                 batch.push(message.into_body());
-                let result = if batch.len() == SEEDS.len() {
+                if batch.len() == SEEDS.len() {
                     results_ready
                         .take()
                         .expect("batch is still collecting")
@@ -94,8 +94,7 @@ impl WorkerVerticle for Collector {
                         .map_err(|_| support::channel_closed("collector output"))
                 } else {
                     Ok(())
-                };
-                std::future::ready(result)
+                }
             })?;
         Ok(())
     }

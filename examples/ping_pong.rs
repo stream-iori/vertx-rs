@@ -12,7 +12,7 @@ impl Verticle for Pinger {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
         bus.consumer(&PING)?
-            .handler(async |request| support::ignore_late_reply(request.reply("pong")))?;
+            .handler(|request| support::ignore_late_reply(request.reply("pong")))?;
         Ok(())
     }
 }

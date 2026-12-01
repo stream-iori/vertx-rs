@@ -283,7 +283,7 @@ async fn close_stage_log_panics_leave_owner_drop_cleanup_running(vx: Vertx) {
     }
 
     let (report, mut exited) = oneshot::channel();
-    vx.run_on_context(move |_| async move {
+    vx.run_on_context(move |_| {
         report_on_thread_exit(report);
         Ok(())
     })
@@ -417,10 +417,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            vertx
-                .event_bus()
-                .consumer(&BAD_STOP)?
-                .handler(async |_| Ok(()))?;
+            vertx.event_bus().consumer(&BAD_STOP)?.handler(|_| Ok(()))?;
             Ok(())
         }
         async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {

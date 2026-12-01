@@ -21,7 +21,7 @@ main 构建 Vertx
 
 - `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
 - `deploy(...).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
-- 服务端用 `bus.consumer(&PING)?.handler(...)` 注册并启动受管任务，库负责从邮箱取消息并调用处理器。应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
+- 服务端用 `bus.consumer(&PING)?.handler(...)` 注册回调。回调直接返回 `Result<()>`，应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
 - `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
@@ -30,7 +30,7 @@ main 构建 Vertx
 cargo run --example verticle_to_verticle
 ```
 
-预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样使用同一个 EventBus 调另一个服务。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
+预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用 `processor` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
 
 这里用 `RequestAddress<String, String>` 声明固定的请求和回复类型。试着把 `Uppercase` 处理器里的回复改成 `request.reply(42)`，看编译器在哪里报错，再恢复。 [固定请求地址](eventbus.md#固定请求地址)
 
@@ -47,7 +47,7 @@ cargo run --example task_lifecycle
 | `group.stop().await` | 停止部署组 |
 | `vertx.close().await` | 清理实例并等待所有执行器线程退出 |
 
-`Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄取消该任务。示例通过 `group.single_member()` 验证部署仍可以接收其他任务。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
+`Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。示例通过 `group.single_member()` 验证部署仍可以接收其他任务。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
 部署内用 `run_on_context` 启动任务时，任务随当前部署停止。应用从框架外调用同一个方法，任务随实例停止。从外部线程定向派发到一个部署时，用 `Deployment::spawn`。 [外部派发示例](examples.md#external_dispatch-外部派发)
 
@@ -59,7 +59,7 @@ cargo run --example task_lifecycle
 | 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，请求仍在队列，处理器的迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
 | 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
-| Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `run_on_context` 收集五个结果。 [执行模型](execution-model.md) |
+| Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `handler` 收集五个结果。 [执行模型](execution-model.md) |
 | 业务错误和异常 | `cargo run --example error_handling` | `fail` 回复业务拒绝，`handler` 上报单条错误并继续接收。 [诊断](diagnostics.md) |
 | 父子部署和关闭 | `cargo run --example nested_deployment`，再运行 `cargo run --example graceful_shutdown` | 根部署等待直接子部署清理，外部关闭等待超时后仍可继续等待。 [生命周期](lifecycle.md#父子部署) |
 

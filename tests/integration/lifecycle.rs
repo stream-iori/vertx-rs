@@ -61,7 +61,7 @@ impl CallbackFault {
                 .event_bus()
                 .consumer(&CALLBACK_FAULT)
                 .unwrap()
-                .handler(async |_| Ok(()))
+                .handler(|_| Ok(()))
                 .unwrap(),
         );
         assert!(
@@ -298,7 +298,7 @@ async fn deploy_with_instances_and_typed_config(vx: Vertx) {
                         .consumer(&CONFIGURED)?
                         .handler(move |env| {
                             let body = format!("{}:{}", cfg, env.body());
-                            std::future::ready(env.reply(body))
+                            env.reply(body)
                         })?;
                     Ok(())
                 })
@@ -330,10 +330,7 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let result = vx
         .deploy(|| {
             local(|vertx| async move {
-                vertx
-                    .event_bus()
-                    .consumer(&FAILED)?
-                    .handler(async |_| Ok(()))?;
+                vertx.event_bus().consumer(&FAILED)?.handler(|_| Ok(()))?;
                 Err(VertxError::StartFailed("expected".into()))
             })
         })
@@ -346,11 +343,7 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
     let bus = vx.event_bus();
     let result = vx
         .deploy::<_, Local<fn(Vertx) -> std::future::Ready<Result<()>>>>(move || {
-            let _c = bus
-                .consumer(&PANIC)
-                .unwrap()
-                .handler(async |_| Ok(()))
-                .unwrap();
+            let _c = bus.consumer(&PANIC).unwrap().handler(|_| Ok(())).unwrap();
             panic!("factory panic")
         })
         .await;
@@ -436,10 +429,7 @@ async fn cancellation_of_pending_deploy_cleans_startup(vx: Vertx) {
     let deploy = tokio::spawn(async move {
         v.deploy(move || {
             local(move |vertx| async move {
-                vertx
-                    .event_bus()
-                    .consumer(&STARTUP)?
-                    .handler(async |_| Ok(()))?;
+                vertx.event_bus().consumer(&STARTUP)?.handler(|_| Ok(()))?;
                 tx.send(vertx.current_deployment().unwrap()).ok();
                 std::future::pending::<Result<()>>().await
             })
@@ -471,10 +461,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
                 .lock()
                 .unwrap()
                 .push(vertx.current_deployment().unwrap().id());
-            vertx
-                .event_bus()
-                .consumer(&GROUP)?
-                .handler(async |_| Ok(()))?;
+            vertx.event_bus().consumer(&GROUP)?.handler(|_| Ok(()))?;
             Ok(())
         }
 
@@ -543,7 +530,7 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
         .deploy(move || {
             local(move |vertx| async move {
                 let mut started = Some(started_tx);
-                vertx.event_bus().consumer(&HANG)?.handler(move |_| {
+                vertx.event_bus().consumer(&HANG)?.processor(move |_| {
                     let started = started.take().unwrap();
                     let drops = d.clone();
                     async move {
@@ -574,7 +561,7 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vx: Vertx) {
                 vertx
                     .event_bus()
                     .consumer(&WORKER_START)?
-                    .handler(async |_| Ok(()))?;
+                    .handler(|_| Ok(()))?;
                 Err(VertxError::StartFailed("worker startup failed".into()))
             })
         })
@@ -601,7 +588,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
             vertx
                 .event_bus()
                 .consumer(&CANCEL_GROUP)?
-                .handler(async |_| Ok(()))?;
+                .handler(|_| Ok(()))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;

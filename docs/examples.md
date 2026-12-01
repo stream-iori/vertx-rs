@@ -14,7 +14,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `RequestAddress`、`request`、`reply` |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `processor`、`request`、`reply` |
 | [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`Deployment::spawn` |
 
 ### 消息与背压
@@ -24,7 +24,7 @@
 | [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `set_periodic`、`TimerHandle::cancel`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
-| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
+| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`handler` |
 | [deferred_reply](../examples/deferred_reply.rs) | 把类型化回复能力交给限量并发的后台任务 | `TypedReplyHandle`、`Response`、`Semaphore` |
 | [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
 
@@ -131,7 +131,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 - 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1。Collector 接收慢时，Hasher 等待 `send`，上游 `pipe_to` 也会等待空位。
-- Hasher 用 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里直接注册回调。
+- Hasher 用 `processor` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
 - Collector 收到第五条时通过 oneshot 通知应用。应用按 seed 排序并复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
@@ -197,7 +197,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：显式移动响应能力
 
 ```text
-三个请求 → 邮箱 → handler（最多两条在途）
+三个请求 → 邮箱 → processor（最多两条在途）
                    └→ 拆出回复句柄 → blocking 计算 → reply_with()
 ```
 
@@ -257,7 +257,7 @@ let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, option
 
 ## 共享状态
 
-`handler` 的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在 `handler_local` 中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`，在 `.await` 前结束 `RefCell` 借用。跨部署可用 EventBus 协调。 [消费任务示例](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
+`handler` 的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在 `handler_local` 或 `processor_local` 中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`。`processor_local` 里的 `RefCell` 借用应在 `.await` 前结束。跨部署可用 EventBus 协调。 [消费任务示例](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
 ## 相关主题
 

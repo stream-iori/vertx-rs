@@ -85,10 +85,7 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_handler
     let deployment = vx
         .deploy(move || {
             local(move |vertx| async move {
-                let handler = vertx
-                    .event_bus()
-                    .consumer(&RETAINED)?
-                    .handler(async |_| Ok(()))?;
+                let handler = vertx.event_bus().consumer(&RETAINED)?.handler(|_| Ok(()))?;
                 ready.send(handler).ok().unwrap();
                 Ok(())
             })
@@ -189,7 +186,7 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
             vertx
                 .event_bus()
                 .consumer(&ERROR)?
-                .handler(async |_| Err(VertxError::Other("expected".into())))?;
+                .handler(|_| Err(VertxError::Other("expected".into())))?;
             Ok(())
         })
     })
@@ -223,7 +220,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     .unwrap();
     let start = move |vertx: Vertx| {
         let context = ExecutionInfo::current().unwrap().context_id;
-        vertx.event_bus().consumer(&PANIC)?.handler(move |env| {
+        vertx.event_bus().consumer(&PANIC)?.processor(move |env| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
             let should_fail = *env.body();
             if should_fail && panic && !worker_context {
@@ -310,17 +307,15 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
                 panic!("the exception hook itself failed");
             });
             let handle = move |request: vertx_rs::IncomingRequest<u32, u32>| {
-                let deployment = deployment.clone();
-                async move {
-                    let command = *request.body();
-                    if command == 3 {
-                        deployment.clear_exception_handler()?;
-                    }
-                    match command {
-                        1..=3 => Err(VertxError::Other(command.to_string())),
-                        4 => request.fail(400, "business failure"),
-                        value => request.reply(value * 2),
-                    }
+                let command = *request.body();
+                if command == 3 {
+                    deployment.clear_exception_handler()?;
+                }
+                match command {
+                    1..=3 => Err(VertxError::Other(command.to_string())),
+                    4 => request.fail(400, "business failure"),
+                    5 => panic!("synchronous callback failed"),
+                    value => request.reply(value * 2),
                 }
             };
             let mut fallback = bus.consumer(&FALLBACK)?;
@@ -353,6 +348,14 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
         bus.request(&ADDRESS, 4).await,
         Err(VertxError::RecipientFailure { code: 400, .. })
     ));
+    assert!(matches!(
+        bus.request(&ADDRESS, 5).await,
+        Err(VertxError::ReplyClosed)
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), received.recv()).await,
+        Ok(Some(("subscription", VertxError::Panic(message)))) if message == "synchronous callback failed"
+    ));
     assert_eq!(bus.request(&ADDRESS, 21).await.unwrap(), 42);
     assert!(matches!(
         received.try_recv(),
@@ -384,8 +387,8 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = vx
-        .run_on_context(move |_| async move {
-            consumer.handler(move |_| {
+        .run_on_context(move |_| {
+            consumer.processor(move |_| {
                 let entered = entered.clone();
                 async move {
                     let _probe = OnDrop(Some(|| panic!("message destructor failed")));
@@ -442,7 +445,7 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
             vertx
                 .event_bus()
                 .consumer(&FAIL)?
-                .handler(async |_| Err(VertxError::Other("error".into())))?;
+                .handler(|_| Err(VertxError::Other("error".into())))?;
             Ok(())
         })
     })

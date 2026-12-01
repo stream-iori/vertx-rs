@@ -109,7 +109,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
     // 在实例任务中只发起关闭。等待关闭由外部调用方负责。
     vertx
-        .run_on_context(|vertx| async move {
+        .run_on_context(|vertx| {
             drop(vertx.close());
             Ok(())
         })?
@@ -130,7 +130,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     );
     assert!(vertx.is_admission_closed());
     assert!(matches!(
-        vertx.run_on_context(|_| async { Ok(()) }),
+        vertx.run_on_context(|_| Ok(())),
         Err(VertxError::VertxClosed)
     ));
     println!("close timed out; cooperative task exited; blocking cleanup is still running");

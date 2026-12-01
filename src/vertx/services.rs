@@ -3,8 +3,8 @@ use crate::context::Context;
 use crate::scope::WorkScope;
 use crate::timer::TimerCompletion;
 use crate::{
-    Deployment, EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpIncoming, TcpServer,
-    TcpServerOptions, Timer, TimerHandle, VertxError,
+    CallbackOutput, Deployment, EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpIncoming,
+    TcpServer, TcpServerOptions, Timer, TimerHandle, VertxError,
 };
 use std::future::Future;
 use std::mem::DropGuard;
@@ -55,15 +55,17 @@ impl Vertx {
     /// The task inherits the scope and executor of this instance's current
     /// execution when present. Other callers submit instance-level work to an
     /// EventLoop. The callback runs on the first poll of the admitted task.
+    /// It can return a `Result<T>` directly or a Future that yields one.
     /// Dropping the result handle detaches the waiter.
     ///
     /// ```
     /// use vertx_rs::{Result, Vertx};
     ///
     /// async fn dispatch(vertx: &Vertx) -> Result<()> {
+    ///     let value = vertx.run_on_context(|_| Ok(42))?.await?;
+    ///     assert_eq!(value, 42);
     ///     vertx.run_on_context(|vertx| async move {
-    ///         let _bus = vertx.event_bus();
-    ///         Ok(())
+    ///         vertx.sleep(std::time::Duration::ZERO).await
     ///     })?.await
     /// }
     /// ```
@@ -77,15 +79,16 @@ impl Vertx {
     ///     let _ = vertx.run_on_context(move |_| async move { Ok(*local) });
     /// }
     /// ```
-    pub fn run_on_context<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
+    pub fn run_on_context<F, Output, Mode, T>(&self, callback: F) -> Result<TaskHandle<T>>
     where
-        F: FnOnce(Vertx) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T>> + Send + 'static,
+        F: FnOnce(Vertx) -> Output + Send + 'static,
+        Output: CallbackOutput<T, Mode>,
+        Output::Future: Send + 'static,
         T: Send + 'static,
     {
         let ctx = self.execution_context();
         let vertx = Self::for_execution(self.inner.clone());
-        ctx.spawn(async move { callback(vertx).await })
+        ctx.spawn(async move { callback(vertx).into_callback_future().await })
     }
 
     /// Queues a local future on the current scope's EventLoop. Both the future
@@ -125,11 +128,13 @@ impl Vertx {
 
     /// Schedules a managed callback once, measuring the delay from this call.
     /// Inherits the scope and executor selected by [`Self::run_on_context`].
+    /// The callback returns `Result<()>` directly or through a Future.
     /// A callback error ends the timer and is observable through its handle.
-    pub fn set_timer<F, Fut>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
+    pub fn set_timer<F, Output, Mode>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
     where
-        F: FnOnce(Vertx) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        F: FnOnce(Vertx) -> Output + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
     {
         let mut timer = self.timer(delay)?;
         let cancel = timer.cancel_token();
@@ -138,7 +143,7 @@ impl Vertx {
             if !timer_can_trigger(&vertx, wait, || timer.cancellation_requested())? {
                 return Ok(TimerCompletion::Cancelled);
             }
-            callback(vertx).await?;
+            callback(vertx).into_callback_future().await?;
             Ok(TimerCompletion::Fired)
         })?;
         Ok(TimerHandle::new(cancel, task))
@@ -146,16 +151,18 @@ impl Vertx {
 
     /// Schedules serial callbacks starting at the initial deadline. Missed
     /// ticks use Skip. A callback error ends the timer and is observable
-    /// through its handle. The period must be positive.
-    pub fn set_periodic<F, Fut>(
+    /// through its handle. Each callback returns `Result<()>` directly or
+    /// through a Future. The period must be positive.
+    pub fn set_periodic<F, Output, Mode>(
         &self,
         initial_delay: Duration,
         period: Duration,
         mut callback: F,
     ) -> Result<TimerHandle>
     where
-        F: FnMut(Vertx) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        F: FnMut(Vertx) -> Output + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
     {
         let mut timer = self.periodic(initial_delay, period)?;
         let cancel = timer.cancel_token();
@@ -165,7 +172,7 @@ impl Vertx {
                 if !timer_can_trigger(&vertx, wait, || timer.is_cancelled())? {
                     return Ok(TimerCompletion::Cancelled);
                 }
-                callback(vertx.clone()).await?;
+                callback(vertx.clone()).into_callback_future().await?;
             }
         })?;
         Ok(TimerHandle::new(cancel, task))

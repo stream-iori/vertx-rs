@@ -5,8 +5,8 @@
 `EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
 
 ```text
-send / try_send / publish → 订阅队列 → handler(Envelope<T>)
-request                  → 订阅队列 → handler(IncomingRequest<Req, Resp>)
+send / try_send / publish → 订阅队列 → 回调(Envelope<T>)
+request                  → 订阅队列 → 回调(IncomingRequest<Req, Resp>)
    ↑                                                 │
    └────────────────── reply(Resp) ──────────────────┘
 ```
@@ -72,7 +72,16 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 
 ## 消费循环
 
-在 `start` 里用 `consumer` 创建配置，再用 `handler` 注册并启动任务。`handler` 返回成功后即可投递，部署成功也表示其 `start` 中注册的处理器已就绪。框架从邮箱取消息并调用回调。
+在 `start` 里用 `consumer` 创建配置，再按回调的返回类型选择注册入口。单向消息和请求使用同一组方法。
+
+| 入口 | 回调的返回类型 | 执行位置 |
+|---|---|---|
+| `handler` | `Result<()>` | 当前 EventLoop 或 Worker |
+| `processor` | `Future<Output = Result<()>>` | 当前 EventLoop 或 Worker |
+| `handler_local` | `Result<()>` | 所属 EventLoop，可捕获 `Rc` 等本地状态 |
+| `processor_local` | `Future<Output = Result<()>>` | 所属 EventLoop，可跨 `.await` 持有本地状态 |
+
+注册方法返回 `Result<Subscription>`。注册成功后即可投递，部署成功也表示其 `start` 中注册的订阅已就绪。框架从邮箱取消息，调用回调，再根据回调的 `Result<()>` 处理单条消息的结果。
 
 ```rust
 use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
@@ -85,7 +94,7 @@ impl Verticle for Service {
         let bus = vertx.event_bus();
         let mut consumer = bus.consumer(&DOUBLE)?;
         consumer.set_exception_handler(|error| eprintln!("{error}"));
-        consumer.handler(async |request| {
+        consumer.handler(|request| {
             let reply = match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "value is too large"),
@@ -100,13 +109,13 @@ impl Verticle for Service {
 }
 ```
 
-- 两种入口都消耗消费者配置。`handler` 接受 `FnMut`，回调和 Future 要求 `Send + 'static`。需要在 EventLoop 上跨 `.await` 持有 `Rc` 时，用 `handler_local`，回调和 Future 只要求 `'static`。
+- 四种入口都消耗消费者配置，都接受 `FnMut`。普通入口要求回调及其 Future 满足 `Send + 'static`，本地入口只要求 `'static`。EventLoop 上的同步回调应尽快返回。
 - 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。消费任务的终止错误可从 `Subscription::closed()` 读取。 [异常路由](diagnostics.md#异常路由)
 - `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
 
 ### 邮箱与并发
 
-默认等当前处理 Future 完成后才取下一条。Future 等待时，同一 EventLoop 上的其他任务仍可运行。
+默认等当前消息处理完成后才取下一条。用 `processor` 时，以回调返回的 Future 完成为准，它等待期间同一 EventLoop 上的其他任务仍可运行。
 
 ```text
 with_capacity(16) → 邮箱最多 16 条等待或预留
@@ -117,14 +126,14 @@ with_concurrency(2) → 同一个订阅最多 2 条正在处理
 
 ## 归属与竞态
 
-应用和 Verticle 都用 `vertx.event_bus()` 获取同一实例的路由句柄。订阅在调用 `handler` 或 `handler_local` 后加入路由，并按当时的 Context 确定归属。
+应用和 Verticle 都用 `vertx.event_bus()` 获取同一实例的路由句柄。注册回调时订阅加入路由，并按当时的 Context 确定归属。
 
 | 启动回调的位置 | 归属或结果 |
 |---|---|
 | 同实例的部署任务 | 当前部署 |
 | 同实例的实例级任务 | 实例 |
 | 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch`。应用可先用目标实例的 `run_on_context` 提交注册任务 |
-| Worker 上的 `handler_local` | 返回 `ContextMismatch` |
+| Worker 上的 `handler_local` 或 `processor_local` | 返回 `ContextMismatch` |
 
 - 丢弃 `Subscription` 后，订阅继续由所属作用域管理。调用 `unregister()` 当场摘路由，清掉排队消息，并等已开始的回调收尾和状态析构。清理成功返回 `Ok(())`。
 - `closed()` 可独立观察最终结果，重复等待得到同一结果。回调可以发起自身注销，但在自身任务里等待返回 `WouldDeadlock`。

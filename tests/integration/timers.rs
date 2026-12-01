@@ -4,7 +4,7 @@ use super::support::{capture, capture_worker, vx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ExecutionInfo, ShutdownOptions, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, Result, ShutdownOptions, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
@@ -72,7 +72,7 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
 #[tokio::test(start_paused = true)]
 async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
     let sleep = vx
-        .run_on_context(|vertx| async move { Ok(vertx.sleep(Duration::from_secs(60))) })
+        .run_on_context(|vertx| Ok(vertx.sleep(Duration::from_secs(60))))
         .unwrap()
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let occupy_loop = vx
-        .run_on_context(move |_| async move {
+        .run_on_context(move |_| {
             entered.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
             Ok(())
@@ -189,7 +189,7 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
         .unwrap();
     started.await.unwrap();
     let cancelled = vx
-        .set_timer(Duration::ZERO, |_| async {
+        .set_timer(Duration::ZERO, |_| -> Result<()> {
             panic!("cancelled before the due tick could start");
         })
         .unwrap();
@@ -219,7 +219,7 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
 
     let (send, fired) = oneshot::channel();
     drop(
-        vx.set_timer(Duration::ZERO, move |_| async {
+        vx.set_timer(Duration::ZERO, move |_| {
             send.send(()).unwrap();
             Ok(())
         })
@@ -276,11 +276,11 @@ async fn periodic_callbacks_drain_serially_and_report_errors(vx: Vertx) {
     let failing = vx
         .set_periodic(Duration::ZERO, period, move |_| {
             ticks += 1;
-            std::future::ready(if ticks == 1 {
+            if ticks == 1 {
                 Ok(())
             } else {
                 Err(VertxError::Other("periodic callback failed".into()))
-            })
+            }
         })
         .unwrap();
     assert!(
@@ -325,7 +325,7 @@ async fn scheduled_callbacks_follow_their_scope(#[case] on_worker: bool, vx: Ver
                     execution.deployment_id
                 );
                 started.take().unwrap().send(()).unwrap();
-                std::future::ready(Ok(()))
+                Ok(())
             })
         })
         .unwrap()

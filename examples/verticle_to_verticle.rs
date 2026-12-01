@@ -12,7 +12,7 @@ struct Uppercase;
 impl Verticle for Uppercase {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        bus.consumer(&UPPERCASE)?.handler(async |request| {
+        bus.consumer(&UPPERCASE)?.handler(|request| {
             let response = request.body().to_uppercase();
             support::ignore_late_reply(request.reply(response))
         })?;
@@ -25,7 +25,7 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        bus.consumer(&GREET)?.handler(move |request| {
+        bus.consumer(&GREET)?.processor(move |request| {
             let bus = bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。

@@ -24,10 +24,7 @@ struct BatchMember {
 
 impl Verticle for BatchMember {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        vertx
-            .event_bus()
-            .consumer(&BATCH)?
-            .handler(async |_| Ok(()))?;
+        vertx.event_bus().consumer(&BATCH)?.handler(|_| Ok(()))?;
         if self.fail {
             return Err(VertxError::StartFailed(format!(
                 "instance {} rejected configuration",

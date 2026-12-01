@@ -29,19 +29,19 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = vx
-        .run_on_context(move |vertx| async move {
-            let task = subscription.handler(async |request| request.reply("ok".to_owned()))?;
+        .run_on_context(move |vertx| {
+            let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
             let bus = vertx.event_bus();
             assert!(matches!(
-                bus.consumer(&WRONG_BODY)?.handler(async |_| Ok(())),
+                bus.consumer(&WRONG_BODY)?.handler(|_| Ok(())),
                 Err(VertxError::TypeMismatch(_))
             ));
             assert!(matches!(
-                bus.consumer(&WRONG_REPLY)?.handler(async |_| Ok(())),
+                bus.consumer(&WRONG_REPLY)?.handler(|_| Ok(())),
                 Err(VertxError::TypeMismatch(_))
             ));
             assert!(matches!(
-                bus.consumer(&MESSAGE)?.handler(async |_| Ok(())),
+                bus.consumer(&MESSAGE)?.handler(|_| Ok(())),
                 Err(VertxError::TypeMismatch(_))
             ));
             Ok(task)
@@ -82,11 +82,11 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let replacement = vx
-        .run_on_context(|vertx| async move {
+        .run_on_context(|vertx| {
             let bus = vertx.event_bus();
-            let task = bus.consumer(&MESSAGE)?.handler(async |_| Ok(()))?;
+            let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
             assert!(matches!(
-                bus.consumer(&LOOKUP)?.handler(async |_| Ok(())),
+                bus.consumer(&LOOKUP)?.handler(|_| Ok(())),
                 Err(VertxError::TypeMismatch(_))
             ));
             Ok(task)
@@ -99,11 +99,11 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     replacement.unregister().await.unwrap();
-    vx.run_on_context(|vertx| async move {
+    vx.run_on_context(|vertx| {
         vertx
             .event_bus()
             .consumer(&WRONG_REPLY)?
-            .handler(async |request| request.reply(true))?;
+            .handler(|request| request.reply(true))?;
         Ok(())
     })
     .unwrap()
@@ -124,8 +124,8 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     let name = String::from("lookup.runtime");
     assert_eq!(consumer.address(), name);
     let lookup = RequestAddress::<u32, String>::new(&name);
-    vx.run_on_context(move |_| async move {
-        consumer.handler(async |request| {
+    vx.run_on_context(move |_| {
+        consumer.handler(|request| {
             let answer = request.body().to_string();
             request.reply(answer)
         })?;
@@ -144,9 +144,9 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
 async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
-    vx.run_on_context(|vertx| async move {
+    vx.run_on_context(|vertx| {
         let bus = vertx.event_bus();
-        bus.consumer(&FIND)?.handler(async |request| {
+        bus.consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
                 return request.fail(404, "missing");
             }
@@ -161,7 +161,7 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
                 DeliveryOptions::new().header("matched", "yes"),
             )
         })?;
-        bus.consumer(&FIND)?.handler(async |request| {
+        bus.consumer(&FIND)?.handler(|request| {
             assert_eq!(*request.body(), 43);
             request.reply_with(
                 "second".to_owned(),
@@ -209,13 +209,13 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();
-    vx.run_on_context(move |vertx| async move {
+    vx.run_on_context(move |vertx| {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
         vertx
             .event_bus()
             .consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |request| {
+            .processor(move |request| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -290,7 +290,7 @@ impl Drop for DropNotice {
     }
 }
 
-async fn echo(request: IncomingRequest<u32, u32>) -> Result<()> {
+fn echo(request: IncomingRequest<u32, u32>) -> Result<()> {
     let value = *request.body();
     request.reply(value)
 }
@@ -312,7 +312,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
         let mut signals = Some((started, destroyed, gate));
         let handle = bus
             .consumer_with(&CANCEL, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |request| {
+            .processor(move |request| {
                 let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                 async move {
                     let _notice = DropNotice(Some(destroyed));

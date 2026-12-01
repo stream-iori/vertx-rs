@@ -20,11 +20,11 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
             let bus = vertx.event_bus();
             bus.consumer(&PUT)?.handler_local(move |env| {
                 writer.borrow_mut().push(*env.body());
-                std::future::ready(env.reply(()))
+                env.reply(())
             })?;
             bus.consumer(&GET)?.handler_local(move |env| {
                 let n = values.borrow().len();
-                std::future::ready(env.reply(n))
+                env.reply(n)
             })?;
             Ok(())
         })
@@ -48,10 +48,10 @@ async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
             let bus = vertx.event_bus();
             bus.consumer(&PUT)?.handler_local(move |env| {
                 writer.set(*env.body());
-                std::future::ready(env.reply(()))
+                env.reply(())
             })?;
             bus.consumer(&GET)?
-                .handler_local(move |env| std::future::ready(env.reply(value.get())))?;
+                .handler_local(move |env| env.reply(value.get()))?;
             Ok(())
         })
     })
@@ -73,7 +73,7 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
             local(move |vertx| async move {
                 vertx.event_bus().consumer(&COUNT)?.handler(move |env| {
                     let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                    std::future::ready(env.reply(n))
+                    env.reply(n)
                 })?;
                 Ok(())
             })
@@ -98,7 +98,7 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
             local(move |vertx| async move {
                 vertx.event_bus().consumer(&SNAPSHOT)?.handler(move |env| {
                     let values = (*snapshot).clone();
-                    std::future::ready(env.reply(values))
+                    env.reply(values)
                 })?;
                 Ok(())
             })

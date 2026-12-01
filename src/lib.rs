@@ -2,6 +2,7 @@
 //!
 //! See `docs/index.md` in the repository for the design rationale.
 
+mod callback;
 mod context;
 mod deployment;
 mod deployment_group;
@@ -21,6 +22,7 @@ mod verticle;
 mod vertx;
 mod worker_pool;
 
+pub use callback::CallbackOutput;
 pub use context::ContextId;
 pub use deployment::{Deployment, DeploymentId};
 pub use deployment_group::DeploymentGroup;

@@ -20,7 +20,7 @@ enum Command {
     Health,
 }
 
-async fn handle_command(request: IncomingRequest<Command, String>) -> Result<()> {
+fn handle_command(request: IncomingRequest<Command, String>) -> Result<()> {
     let reply = match *request.body() {
         Command::Reject => request.fail(409, "business rejected"),
         Command::Error => return Err(VertxError::Other("message processing error".into())),

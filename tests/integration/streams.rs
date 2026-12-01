@@ -132,7 +132,7 @@ async fn handler_and_sink_observe_scope_termination(vx: Vertx) {
     let bus = vx.event_bus();
     let mut sink = bus.sink(&RETAINED).unwrap();
     let handler = deployment
-        .spawn(async move { bus.consumer(&RETAINED)?.handler(async |_| Ok(())) })
+        .spawn(async move { bus.consumer(&RETAINED)?.handler(|_| Ok(())) })
         .unwrap()
         .await
         .unwrap();
@@ -163,12 +163,12 @@ async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
     let bus = vx.event_bus();
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let handler = vx
-        .run_on_context(move |vertx| async move {
+        .run_on_context(move |vertx| {
             let mut stopping = Some(vertx.stopping());
             vertx
                 .event_bus()
                 .consumer(&PINNED)?
-                .handler(move |envelope| {
+                .processor(move |envelope| {
                     sent.send(envelope.body().value).unwrap();
                     let stopping = stopping.take();
                     async move {
@@ -574,7 +574,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .is_pending()
     );
     let observer = vx.clone();
-    vx.run_on_context(move |vertx| async move {
+    vx.run_on_context(move |vertx| {
         drop(vertx.close());
         // The close task can sweep routes after this poll returns.
         assert_eq!(observer.diagnostics().active_consumers, 1);

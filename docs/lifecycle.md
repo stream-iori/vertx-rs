@@ -20,7 +20,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
-- 部署成功时，异步 `start` 已完成。在 `start` 里调用 `handler` 会注册路由并启动受管消费任务。 [EventBus 消费循环](eventbus.md#消费循环)
+- 部署成功时，异步 `start` 已完成。在 `start` 里用 `handler` 或 `processor` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
 - 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 
@@ -61,7 +61,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 | 入口                                         | 约束                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `Vertx::run_on_context`                      | Send 闭包、Future 和结果。继承本实例当前的 Context 和作用域，框架外调用则创建实例级 EventLoop Context。闭包接收 `Vertx` |
+| `Vertx::run_on_context`                      | 闭包接收 `Vertx`，直接返回结果或返回 Future。继承当前 Context 和作用域，框架外调用则创建实例级 EventLoop Context |
 | `Vertx::spawn_local`                         | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc`                                                                     |
 | `Deployment::spawn`                          | 从任意线程向指定部署提交 Send Future，任务随目标部署停止                                                                |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行                       |

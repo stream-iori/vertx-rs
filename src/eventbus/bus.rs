@@ -34,9 +34,9 @@ impl EventBus {
     /// Configures a consumer with a mailbox capacity of 256 and serial processing.
     /// A [`super::RequestAddress`] selects a [`super::RequestConsumer`] with
     /// a fixed reply type. A [`super::MessageAddress`] selects a [`super::Consumer`].
-    /// Calling [`super::Consumer::handler`] or [`super::RequestConsumer::handler`]
-    /// registers the route in the current managed Context and checks it for type
-    /// or protocol conflicts.
+    /// Calling [`super::Consumer::handler`], [`super::Consumer::processor`] or the
+    /// corresponding request or local methods registers the route in the
+    /// current managed Context and checks it for type or protocol conflicts.
     ///
     /// ```compile_fail,E0277
     /// use vertx_rs::{Consumer, EventBus};

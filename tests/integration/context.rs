@@ -36,7 +36,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
                 })?
                 .await?;
             vertx
-                .run_on_context(move |vertx| async move {
+                .run_on_context(move |vertx| {
                     assert!(vertx.current_deployment().is_none());
                     let execution = ExecutionInfo::current().unwrap();
                     assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
@@ -84,7 +84,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
             vertx
                 .event_bus()
                 .consumer(&AFFINITY)?
-                .handler_local(move |env| {
+                .processor_local(move |env| {
                     let (samples, count, instance) =
                         (samples.clone(), count.clone(), instance.clone());
                     async move {
@@ -140,7 +140,7 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
             let count = Cell::new(0u64);
             vertx.event_bus().consumer(&INC)?.handler(move |env| {
                 count.set(count.get() + 1);
-                std::future::ready(env.reply(count.get()))
+                env.reply(count.get())
             })?;
             Ok(())
         })
@@ -247,7 +247,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 vertx
                     .event_bus()
                     .consumer(address)?
-                    .handler(move |env| async move {
+                    .processor(move |env| async move {
                         for _ in 0..100 {
                             tokio::task::yield_now().await;
                             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, Some(id));
@@ -328,16 +328,17 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     let (processed, ready) = oneshot::channel();
     let handler = second
         .spawn(async move {
-            let mut processed = Some(processed);
-            consumer.handler(move |_| {
-                assert_eq!(
-                    ExecutionInfo::current().unwrap().deployment_id,
-                    Some(receiver)
-                );
+            let execution = ExecutionInfo::current().unwrap();
+            assert_eq!(execution.deployment_id, Some(receiver));
+            let thread = std::thread::current().id();
+            let processed = Rc::new(Cell::new(Some(processed)));
+            consumer.handler_local(move |_| {
+                assert_eq!(ExecutionInfo::current(), Some(execution));
+                assert_eq!(std::thread::current().id(), thread);
                 if let Some(processed) = processed.take() {
                     processed.send(()).unwrap();
                 }
-                std::future::ready(Ok(()))
+                Ok(())
             })
         })
         .unwrap()
@@ -514,7 +515,7 @@ async fn cancel_during_poll_preserves_ready_result(
     });
     let handle = match submission {
         Submission::Local => vx
-            .run_on_context(move |vertx| async move { vertx.spawn_local(task) })
+            .run_on_context(move |vertx| vertx.spawn_local(task))
             .unwrap()
             .await
             .unwrap(),

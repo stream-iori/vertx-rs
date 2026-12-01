@@ -76,14 +76,14 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 | 在错误的执行环境启动订阅处理器、本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
-| EventBus `handler` / `handler_local` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
+| EventBus `handler`、`processor` 及其本地版本 | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |
 | TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
 | 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
 | 关闭时 Worker / EventLoop join | `Vertx::closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
 
-每次报告只调用优先级最高的已配置回调。启动 `handler` 前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
+每次报告只调用优先级最高的已配置回调。注册订阅前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
 
 - EventLoop 和 Worker 都按当前逻辑 Context 查找回调。回调同步执行，可用 `ExecutionInfo::current()` 查看所属部署和物理线程。单个 EventLoop 的回调执行期间同线程的任务也在等待。
 - 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。

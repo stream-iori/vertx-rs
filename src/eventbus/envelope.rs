@@ -133,7 +133,7 @@ fn decode_body<T: Send + 'static>(body: Box<dyn Any + Send>, address: &str) -> R
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
 /// fn reply_to_broadcast(bus: &EventBus) -> Result<()> {
-///     bus.consumer(&NEWS)?.handler(async |message| message.reply(2))?;
+///     bus.consumer(&NEWS)?.handler(|message| message.reply(2))?;
 ///     Ok(())
 /// }
 /// ```

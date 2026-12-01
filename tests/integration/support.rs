@@ -28,7 +28,7 @@ pub(super) fn observe<T: Send + 'static>(
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
-    let task = consumer.handler(move |message| {
+    let task = consumer.processor(move |message| {
         sent.send(message).ok();
         let gate = gate.clone();
         async move {
@@ -46,7 +46,7 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     consumer: Consumer<T>,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
-    vx.run_on_context(move |_| async move { observe(consumer, gate) })
+    vx.run_on_context(move |_| observe(consumer, gate))
         .unwrap()
         .await
         .unwrap()
@@ -161,7 +161,7 @@ pub(super) async fn echo(
     let group = vx
         .deploy(move || {
             local(move |vertx| async move {
-                vertx.event_bus().consumer(address)?.handler(async |env| {
+                vertx.event_bus().consumer(address)?.handler(|env| {
                     let body = env.body().clone();
                     env.reply(body)
                 })?;

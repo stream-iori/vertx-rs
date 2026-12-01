@@ -118,7 +118,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
 
     let services = [first.clone(), first.clone()];
     let drained = vx
-        .run_on_context(move |vertx| async move { Ok(vertx.close_with_drain(&services, GRACE)) })
+        .run_on_context(move |vertx| Ok(vertx.close_with_drain(&services, GRACE)))
         .unwrap()
         .await
         .unwrap();

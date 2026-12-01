@@ -23,7 +23,7 @@ impl Verticle for Double {
     }
 }
 
-async fn double(request: IncomingRequest<Vec<u8>, Vec<u8>>) -> Result<()> {
+fn double(request: IncomingRequest<Vec<u8>, Vec<u8>>) -> Result<()> {
     let Some(value) = decode(request.body()) else {
         return support::ignore_late_reply(request.fail(400, "expected exactly four bytes"));
     };

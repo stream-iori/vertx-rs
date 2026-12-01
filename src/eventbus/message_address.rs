@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
 /// fn subscribe(vertx: &Vertx) -> Result<()> {
-///     vertx.event_bus().consumer(&HEARTBEAT)?.handler(async |message| {
+///     vertx.event_bus().consumer(&HEARTBEAT)?.handler(|message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;

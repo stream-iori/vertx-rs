@@ -8,7 +8,7 @@ use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
 use crate::{Result, TaskHandle, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
-use std::future::Future;
+use std::future::{Future, ready};
 use std::marker::PhantomData;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -132,7 +132,7 @@ impl ConsumerConfig {
         retire_exception_handler(self.exception_handler.take());
     }
 
-    pub(super) fn handler<M, F>(
+    pub(super) fn processor<M, F>(
         self,
         kind: RouteKind,
         decode: Decode<M>,
@@ -153,7 +153,7 @@ impl ConsumerConfig {
         self.activate(&context, kind, ready, task)
     }
 
-    pub(super) fn handler_local<M, F>(
+    pub(super) fn processor_local<M, F>(
         self,
         kind: RouteKind,
         decode: Decode<M>,
@@ -258,7 +258,8 @@ where
 
 /// Configuration for a subscription to one-way messages.
 ///
-/// Start it with [`Self::handler`] or [`Self::handler_local`] to register the route.
+/// Register the route with [`Self::handler`] or [`Self::processor`], or use
+/// their local variants on the owning EventLoop.
 pub struct Consumer<T> {
     config: ConsumerConfig,
     _marker: PhantomData<fn(T) -> T>,
@@ -272,37 +273,57 @@ impl<T: Send + 'static> Consumer<T> {
         }
     }
 
-    /// Registers and starts a managed handler in the current Context of this
-    /// instance, such as in `start` or a task started with `run_on_context`.
-    /// Returns [`VertxError::ContextMismatch`] without a matching Context.
+    /// Registers a synchronous callback in the current managed Context.
+    /// The callback returns the result of handling one message directly.
+    /// Keep it short on an EventLoop. Use [`Self::processor`] to await work.
+    pub fn handler(
+        self,
+        mut callback: impl FnMut(Envelope<T>) -> Result<()> + Send + 'static,
+    ) -> Result<Subscription> {
+        self.processor(move |message| ready(callback(message)))
+    }
+
+    /// Registers a synchronous callback that may hold non-Send state.
+    /// Call it on the current EventLoop of this instance.
+    pub fn handler_local(
+        self,
+        mut callback: impl FnMut(Envelope<T>) -> Result<()> + 'static,
+    ) -> Result<Subscription> {
+        self.processor_local(move |message| ready(callback(message)))
+    }
+
+    /// Registers a managed callback that returns a Future for each message.
+    /// Call it in the current Context of this instance, such as in `start`
+    /// or a task started with `run_on_context`. Returns
+    /// [`VertxError::ContextMismatch`] without a matching Context.
     ///
     /// The framework traces each callback and reports individual errors before
     /// continuing with later messages. Use [`Subscription::unregister`] to
     /// stop receiving messages and wait for cleanup.
-    pub fn handler<F>(
+    pub fn processor<F>(
         self,
         callback: impl FnMut(Envelope<T>) -> F + Send + 'static,
     ) -> Result<Subscription>
     where
         F: Future<Output = Result<()>> + Send + 'static,
     {
-        self.config.handler(
+        self.config.processor(
             RouteKind::message::<T>(),
             ErasedEnvelope::into_message,
             callback,
         )
     }
 
-    /// Registers and starts a handler with a potentially non-Send callback and
+    /// Registers a processor with a potentially non-Send callback and
     /// Future on the current EventLoop of this instance.
-    pub fn handler_local<F>(
+    pub fn processor_local<F>(
         self,
         callback: impl FnMut(Envelope<T>) -> F + 'static,
     ) -> Result<Subscription>
     where
         F: Future<Output = Result<()>> + 'static,
     {
-        self.config.handler_local(
+        self.config.processor_local(
             RouteKind::message::<T>(),
             ErasedEnvelope::into_message,
             callback,

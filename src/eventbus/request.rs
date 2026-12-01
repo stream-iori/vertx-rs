@@ -3,7 +3,7 @@ use super::envelope::{ErasedEnvelope, MessageTrace};
 use super::route::RouteKind;
 use super::{DeliveryOptions, Envelope, Headers};
 use crate::{Result, Subscription, VertxError};
-use std::future::Future;
+use std::future::{Future, ready};
 use std::marker::PhantomData;
 use tokio::sync::oneshot;
 
@@ -22,8 +22,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// vertx.run_on_context(|vertx| async move {
-///     vertx.event_bus().consumer(&LENGTH)?.handler(async |request| {
+/// vertx.run_on_context(|vertx| {
+///     vertx.event_bus().consumer(&LENGTH)?.handler(|request| {
 ///         let length = request.body().len();
 ///         request.reply(length)
 ///     })?;
@@ -59,7 +59,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn wrong_reply(bus: &EventBus) -> Result<()> {
-///     bus.consumer(&LENGTH)?.handler(async |request| request.reply("four"))?;
+///     bus.consumer(&LENGTH)?.handler(|request| request.reply("four"))?;
 ///     Ok(())
 /// }
 /// ```
@@ -114,33 +114,51 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
         }
     }
 
-    /// Registers and starts a managed request handler in the current Context.
+    /// Registers a synchronous request handler in the current managed Context.
+    /// Use [`Self::processor`] to await work before replying.
+    pub fn handler(
+        self,
+        mut callback: impl FnMut(IncomingRequest<Req, Resp>) -> Result<()> + Send + 'static,
+    ) -> Result<Subscription> {
+        self.processor(move |request| ready(callback(request)))
+    }
+
+    /// Registers a synchronous request handler that may hold non-Send state.
+    /// Call it on the current EventLoop of this instance.
+    pub fn handler_local(
+        self,
+        mut callback: impl FnMut(IncomingRequest<Req, Resp>) -> Result<()> + 'static,
+    ) -> Result<Subscription> {
+        self.processor_local(move |request| ready(callback(request)))
+    }
+
+    /// Registers a managed request callback that returns a Future.
     /// The callback can reply or fail using the received request. See
-    /// [`super::Consumer::handler`] for tracing, errors and task ownership.
-    pub fn handler<Fut>(
+    /// [`super::Consumer::processor`] for tracing, errors and task ownership.
+    pub fn processor<Fut>(
         self,
         callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + Send + 'static,
     ) -> Result<Subscription>
     where
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        self.config.handler(
+        self.config.processor(
             RouteKind::request::<Req, Resp>(),
             IncomingRequest::from_erased,
             callback,
         )
     }
 
-    /// Registers and starts a potentially non-Send handler on the current
-    /// EventLoop. See [`super::Consumer::handler_local`].
-    pub fn handler_local<Fut>(
+    /// Registers a potentially non-Send processor on the current EventLoop.
+    /// See [`super::Consumer::processor_local`].
+    pub fn processor_local<Fut>(
         self,
         callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + 'static,
     ) -> Result<Subscription>
     where
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.config.handler_local(
+        self.config.processor_local(
             RouteKind::request::<Req, Resp>(),
             IncomingRequest::from_erased,
             callback,

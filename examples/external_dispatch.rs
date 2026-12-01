@@ -33,7 +33,7 @@ fn submit_tasks(
 ) -> Result<(TaskHandle<ContextId>, TaskHandle<ContextId>)> {
     assert!(ExecutionInfo::current().is_none());
 
-    let instance_task = vertx.run_on_context(|vertx| async move {
+    let instance_task = vertx.run_on_context(|vertx| {
         assert!(vertx.current_deployment().is_none());
         Ok(ExecutionInfo::current().expect("managed task").context_id)
     })?;

@@ -46,11 +46,11 @@ async fn malformed_envelope_terminates_the_handler() {
     let vx = instance();
     let bus = vx.event_bus();
     let task = vx
-        .run_on_context(|vertx| async move {
+        .run_on_context(|vertx| {
             vertx
                 .event_bus()
                 .consumer(&TYPED)?
-                .handler(async |_| panic!("malformed messages must never reach the handler"))
+                .handler(|_| panic!("malformed messages must never reach the handler"))
         })
         .unwrap()
         .await
@@ -81,8 +81,8 @@ async fn request_without_reply_channel_terminates_the_handler() {
     let vx = instance();
     let bus = vx.event_bus();
     let task = vx
-        .run_on_context(|vertx| async move {
-            vertx.event_bus().consumer(&LOOKUP)?.handler(async |_| {
+        .run_on_context(|vertx| {
+            vertx.event_bus().consumer(&LOOKUP)?.handler(|_| {
                 panic!("requests without a reply channel must never reach the handler")
             })
         })

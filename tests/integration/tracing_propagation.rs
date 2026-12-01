@@ -141,11 +141,11 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) =
             observe_on_instance(&vx, bus.consumer(&STAGES).unwrap(), Some(gate.clone())).await;
-        vx.run_on_context(|vertx| async move {
+        vx.run_on_context(|vertx| {
             vertx
                 .event_bus()
                 .consumer(&TIMED)?
-                .handler(move |request| {
+                .processor(move |request| {
                     let stopping = vertx.stopping();
                     async move {
                         stopping.await;
@@ -337,17 +337,20 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             let mut send = Some(send);
-            vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                tracing::info!("message callback probe");
-                let send = send.take().unwrap();
-                async move {
-                    let _probe = DropProbe(id);
-                    send.send(()).ok();
-                    futures::future::pending::<()>().await;
-                    Ok(())
-                }
-            })?;
+            vertx
+                .event_bus()
+                .consumer(&DROP_TRACE)?
+                .processor(move |_| {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                    tracing::info!("message callback probe");
+                    let send = send.take().unwrap();
+                    async move {
+                        let _probe = DropProbe(id);
+                        send.send(()).ok();
+                        futures::future::pending::<()>().await;
+                        Ok(())
+                    }
+                })?;
             Ok(())
         })
     })
@@ -385,7 +388,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
                 .handler(move |env| {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                     tracing::info!("receiver execution probe");
-                    std::future::ready(env.reply(()))
+                    env.reply(())
                 })?;
             Ok(())
         })

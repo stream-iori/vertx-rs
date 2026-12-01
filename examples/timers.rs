@@ -13,10 +13,9 @@ const PERIOD: Duration = Duration::from_millis(10);
 fn subscribe(bus: &EventBus) -> Result<mpsc::UnboundedReceiver<u32>> {
     let (record, received) = mpsc::unbounded_channel();
     bus.consumer(&HEARTBEAT)?.handler(move |message| {
-        let result = record
+        record
             .send(message.into_body())
-            .map_err(|_| support::channel_closed("heartbeat observation"));
-        std::future::ready(result)
+            .map_err(|_| support::channel_closed("heartbeat observation"))
     })?;
     Ok(received)
 }
@@ -24,26 +23,23 @@ fn subscribe(bus: &EventBus) -> Result<mpsc::UnboundedReceiver<u32>> {
 fn start_broadcast(vertx: &Vertx) -> Result<TimerHandle> {
     let mut sequences = SEQUENCES.into_iter();
     vertx.set_periodic(PERIOD, PERIOD, move |vertx| {
-        let next = sequences.next();
-        async move {
-            if let Some(sequence) = next {
-                let report = vertx.event_bus().publish(&HEARTBEAT, sequence)?;
-                assert_eq!(
-                    report,
-                    PublishReport {
-                        enqueued: 2,
-                        dropped: 0
-                    }
-                );
-            }
-            Ok(())
+        if let Some(sequence) = sequences.next() {
+            let report = vertx.event_bus().publish(&HEARTBEAT, sequence)?;
+            assert_eq!(
+                report,
+                PublishReport {
+                    enqueued: 2,
+                    dropped: 0
+                }
+            );
         }
+        Ok(())
     })
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (mut monitor, mut audit) = vertx
-        .run_on_context(|vertx| async move {
+        .run_on_context(|vertx| {
             let bus = vertx.event_bus();
             Ok((subscribe(&bus)?, subscribe(&bus)?))
         })?

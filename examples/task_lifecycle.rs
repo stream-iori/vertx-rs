@@ -19,7 +19,7 @@ impl Verticle for Counter {
             .consumer(&COUNT)?
             .handler(move |request| {
                 count += 1;
-                async move { support::ignore_late_reply(request.reply(count)) }
+                support::ignore_late_reply(request.reply(count))
             })?;
         self.subscription_ready
             .take()

@@ -39,7 +39,7 @@ Vertx
 | 框架外、裸 Tokio 任务或从其他实例调用 `Vertx` | `run_on_context` 和 `serve_tcp` 选择目标实例的 EventLoop。blocking 交给目标实例的 Worker | 调用目标实例 |
 | `Deployment::spawn` | 指定部署的 EventLoop 或 Worker | 指定部署 |
 
-`run_on_context` 在调用时选定执行环境并提交任务，闭包在任务首次 poll 时执行。闭包、Future 和返回值均要求 `Send`。用返回的 `TaskHandle` 等待结果或请求取消。
+`run_on_context` 在调用时选定执行环境并提交任务，闭包在任务首次 poll 时执行。闭包可以直接返回 `Result<T>`，也可以返回产出该结果的 Future。闭包、Future 和结果值均要求 `Send + 'static`。调用得到 `Result<TaskHandle<T>>`，通过句柄等待任务结果或请求取消。
 跨部署停启的协调任务可由应用层通过 `run_on_context` 启动，挂在实例作用域。部署通过 EventBus 向协调任务发请求。
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
 普通任务、EventBus 回调与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)

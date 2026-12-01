@@ -39,13 +39,13 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
     .await;
     bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
-    vx.run_on_context(|vertx| async move {
+    vx.run_on_context(|vertx| {
         let bus = vertx.event_bus();
         assert!(
-            matches!(bus.consumer(&OTHER_TYPE)?.handler(async |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         assert!(
-            matches!(bus.consumer(&REQUEST)?.handler(async |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(bus.consumer(&REQUEST)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         Ok(())
     }).unwrap().await.unwrap();
@@ -228,7 +228,7 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         PublishReport::default()
     );
     let (enqueued, dropped, mut observed) = vx
-        .run_on_context(|vertx| async move {
+        .run_on_context(|vertx| {
             let bus = vertx.event_bus();
             let (_task, observed) = observe(
                 bus.consumer_with(&BROADCAST, ConsumerOptions::new().with_capacity(1))?,
@@ -272,7 +272,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
             let bus = vertx.event_bus();
-            bus.consumer(&CALLER)?.handler(move |env| {
+            bus.consumer(&CALLER)?.processor(move |env| {
                 let bus = bus.clone();
                 async move {
                     let response = bus.request(&UPSTREAM, env.body().clone()).await?;
@@ -307,11 +307,11 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
         async fn stop(&mut self, vertx: &Vertx) -> vertx_rs::Result<()> {
             let deployment = vertx.current_deployment().unwrap();
             assert!(matches!(
-                vertx.event_bus().consumer(&LATE)?.handler(async |_| Ok(())),
+                vertx.event_bus().consumer(&LATE)?.handler(|_| Ok(())),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
             assert!(matches!(
-                self.0.take().unwrap().handler(async |_| Ok(())),
+                self.0.take().unwrap().handler(|_| Ok(())),
                 Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
             ));
             Ok(())
@@ -369,10 +369,10 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
         .deploy(move || {
             local(move |_| async move {
                 assert!(matches!(
-                    other_bus.consumer(&FOREIGN)?.handler(async |_| Ok(())),
+                    other_bus.consumer(&FOREIGN)?.handler(|_| Ok(())),
                     Err(VertxError::ContextMismatch)
                 ));
-                own_bus.consumer(&OWNED)?.handler(async |_| Ok(()))?;
+                own_bus.consumer(&OWNED)?.handler(|_| Ok(()))?;
                 Ok(())
             })
         })
@@ -408,7 +408,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
     ));
     assert_eq!(bus.publish(&DROP, ()).unwrap(), PublishReport::default());
     assert!(matches!(
-        bus.consumer(&DROP).unwrap().handler(async |_| Ok(())),
+        bus.consumer(&DROP).unwrap().handler(|_| Ok(())),
         Err(VertxError::ContextMismatch)
     ));
     assert_eq!(vx.diagnostics().active_consumers, 0);
@@ -431,7 +431,7 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
     let (subscription, same_context_waiter) = vx
-        .run_on_context(move |vertx| async move {
+        .run_on_context(move |vertx| {
             let execution = ExecutionInfo::current().unwrap();
             let thread = std::thread::current().id();
             let local = Rc::new(());
@@ -441,18 +441,21 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
                 finished.send(()).unwrap();
             });
             let mut pending = Some((handle, on_drop));
-            let subscription = vertx.event_bus().consumer(&SELF)?.handler_local(move |_| {
-                let (handle, on_drop) = pending.take().expect("exactly one callback");
-                async move {
-                    let _on_drop = on_drop;
-                    let subscription = handle.await.unwrap();
-                    assert!(matches!(
-                        subscription.unregister().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    Ok(())
-                }
-            })?;
+            let subscription = vertx
+                .event_bus()
+                .consumer(&SELF)?
+                .processor_local(move |_| {
+                    let (handle, on_drop) = pending.take().expect("exactly one callback");
+                    async move {
+                        let _on_drop = on_drop;
+                        let subscription = handle.await.unwrap();
+                        assert!(matches!(
+                            subscription.unregister().await,
+                            Err(VertxError::WouldDeadlock)
+                        ));
+                        Ok(())
+                    }
+                })?;
             let waiter = vertx.spawn_local(subscription.closed())?;
             Ok((subscription, waiter))
         })
@@ -483,11 +486,11 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
             let bus = vertx.event_bus();
-            bus.consumer(&DOUBLE)?.handler(async |env| {
+            bus.consumer(&DOUBLE)?.handler(|env| {
                 let n = *env.body() * 2;
                 env.reply(n)
             })?;
-            bus.consumer(&FORWARD)?.handler(move |env| {
+            bus.consumer(&FORWARD)?.processor(move |env| {
                 let bus = bus.clone();
                 async move {
                     let n = bus.request(&DOUBLE, *env.body()).await?;
@@ -560,7 +563,7 @@ async fn handler_respects_the_limit_before_dequeueing(
                 let consumer = vertx.event_bus().consumer_with(&WORK, options)?;
                 let context_id = ExecutionInfo::current().unwrap().context_id;
                 let thread = std::thread::current().id();
-                consumer.handler(move |request| {
+                consumer.processor(move |request| {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                     assert_eq!(std::thread::current().id(), thread);
                     let value = *request.body();

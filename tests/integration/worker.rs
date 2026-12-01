@@ -16,12 +16,16 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
         worker(|vertx| async move {
             let bus = vertx.event_bus();
             assert!(matches!(
+                bus.consumer(&DOUBLE)?.handler_local(|env| env.reply(0)),
+                Err(VertxError::ContextMismatch)
+            ));
+            assert!(matches!(
                 bus.consumer(&DOUBLE)?
-                    .handler_local(async |env| env.reply(0)),
+                    .processor_local(async |env| env.reply(0)),
                 Err(VertxError::ContextMismatch)
             ));
             assert_eq!(vertx.diagnostics().active_consumers, 0);
-            bus.consumer(&DOUBLE)?.handler(async |env| {
+            bus.consumer(&DOUBLE)?.handler(|env| {
                 assert!(matches!(
                     ExecutionInfo::current().map(|info| info.thread),
                     Some(ExecutorThread::Worker)

@@ -79,6 +79,29 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
 
         let called = Arc::new(AtomicBool::new(false));
         let called_in_task = called.clone();
+        let direct = vertx.run_on_context(move |vertx| {
+            assert_eq!(ExecutionInfo::current(), Some(execution));
+            assert_eq!(std::thread::current().id(), thread);
+            assert_eq!(
+                vertx.current_deployment().map(|deployment| deployment.id()),
+                execution.deployment_id
+            );
+            called_in_task.store(true, Ordering::Relaxed);
+            Ok(42)
+        })?;
+        assert!(!called.load(Ordering::Relaxed));
+        assert_eq!(direct.await?, 42);
+        assert!(called.load(Ordering::Relaxed));
+
+        let failed = vertx.run_on_context(|_| -> Result<()> {
+            Err(VertxError::Other("direct callback failed".into()))
+        })?;
+        assert!(
+            matches!(failed.await, Err(VertxError::Other(message)) if message == "direct callback failed")
+        );
+
+        let called = Arc::new(AtomicBool::new(false));
+        let called_in_task = called.clone();
         let task = vertx.run_on_context(move |vertx| {
             assert_eq!(ExecutionInfo::current(), Some(execution));
             assert_eq!(std::thread::current().id(), thread);
@@ -118,7 +141,7 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
         }
         let (dropped, mut drop_notice) = oneshot::channel();
         let probe = Probe(Some(dropped));
-        let cancelled = vertx.run_on_context(move |_| -> Ready<Result<()>> {
+        let cancelled = vertx.run_on_context(move |_| -> Result<()> {
             let _probe = probe;
             panic!("cancelled callback ran");
         })?;
@@ -132,7 +155,7 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
     fn check_stopping(vertx: &Vertx) -> Result<()> {
         let id = vertx.current_deployment().unwrap().id();
         assert!(matches!(
-            vertx.run_on_context(|_| async { Ok(()) }),
+            vertx.run_on_context(|_| Ok(())),
             Err(VertxError::DeploymentTerminated(deployment)) if deployment == id
         ));
         Ok(())
@@ -230,7 +253,7 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
             assert_local_apis_require_the_owning_event_loop(&other).await;
             let source_thread = std::thread::current().id();
             let received = other
-                .run_on_context(move |vertx| async move {
+                .run_on_context(move |vertx| {
                     let info = ExecutionInfo::current().expect("destination execution");
                     assert_ne!(info.context_id, execution.context_id);
                     assert_ne!(std::thread::current().id(), source_thread);
@@ -293,7 +316,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     assert_eq!(observed.recv().await.unwrap().into_body(), 42);
     vx.close().await.unwrap();
     assert!(matches!(
-        vx.run_on_context(|_| async { Ok(()) }),
+        vx.run_on_context(|_| Ok(())),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
@@ -361,12 +384,9 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_last_owner_drop
         .unwrap();
     let (report, exited) = oneshot::channel();
     let consumer = vx
-        .run_on_context(move |vertx| async move {
+        .run_on_context(move |vertx| {
             report_on_thread_exit(report);
-            vertx
-                .event_bus()
-                .consumer(&RETAINED)?
-                .handler(async |_| Ok(()))
+            vertx.event_bus().consumer(&RETAINED)?.handler(|_| Ok(()))
         })
         .unwrap()
         .await
