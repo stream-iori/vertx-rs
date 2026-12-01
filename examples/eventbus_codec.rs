@@ -1,7 +1,8 @@
 //! 在类型化请求地址上传输字节，调用方和消费任务各自编解码四字节大端整数。
+//! cargo run --example eventbus_codec
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{IncomingRequest, RequestAddress, Result, Verticle, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("codec.double");
 
@@ -17,22 +18,20 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        vertx
-            .event_bus()
-            .consumer(&DOUBLE)?
-            .handler(async |request| {
-                let Some(value) = decode(request.body()) else {
-                    return support::ignore_late_reply(
-                        request.fail(400, "expected exactly four bytes"),
-                    );
-                };
-                let Some(doubled) = value.checked_mul(2) else {
-                    return support::ignore_late_reply(request.fail(422, "result exceeds u32"));
-                };
-                support::ignore_late_reply(request.reply(encode(doubled)))
-            })?;
+        vertx.event_bus().consumer(&DOUBLE)?.handler(double)?;
         Ok(())
     }
+}
+
+async fn double(request: IncomingRequest<Vec<u8>, Vec<u8>>) -> Result<()> {
+    let Some(value) = decode(request.body()) else {
+        return support::ignore_late_reply(request.fail(400, "expected exactly four bytes"));
+    };
+    let reply = match value.checked_mul(2) {
+        Some(doubled) => request.reply(encode(doubled)),
+        None => request.fail(422, "result exceeds u32"),
+    };
+    support::ignore_late_reply(reply)
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
@@ -57,6 +56,5 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vertx)).await;
-    support::finish(&vertx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

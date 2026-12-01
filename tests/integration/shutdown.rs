@@ -183,7 +183,10 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
         periodic.tick().await,
         Err(VertxError::TimerCancelled)
     ));
-    assert!(matches!(external.await, Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        external.closed().await,
+        Err(VertxError::VertxClosed)
+    ));
     assert!(matches!(
         bus.send(&EXTERNAL, ()).await,
         Err(VertxError::VertxClosed)

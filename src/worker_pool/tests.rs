@@ -54,7 +54,7 @@ mod scheduling {
     #[case::pending(false)]
     #[case::ready(true)]
     #[tokio::test]
-    async fn abort_during_poll_wins_over_wakes(#[case] returns_ready: bool) {
+    async fn cancel_during_poll_prevents_a_wake_from_polling_again(#[case] returns_ready: bool) {
         struct DropProbe(Arc<AtomicUsize>);
         impl Drop for DropProbe {
             fn drop(&mut self) {
@@ -91,13 +91,17 @@ mod scheduling {
             .unwrap();
         let wake = first_poll.await.unwrap();
         wake.wake_by_ref();
-        task.abort();
+        task.cancel();
         wake.wake_by_ref();
         assert!(!task.is_finished());
         release.send(()).unwrap();
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
-        assert!(matches!(result.unwrap(), Err(VertxError::TaskCancelled)));
+        if returns_ready {
+            result.unwrap().unwrap();
+        } else {
+            assert!(matches!(result.unwrap(), Err(VertxError::TaskCancelled)));
+        }
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
         assert!(pool.shutdown().await.is_empty());

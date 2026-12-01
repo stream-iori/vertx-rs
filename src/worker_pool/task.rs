@@ -239,8 +239,8 @@ impl Task {
         };
         let error = match (result, pending) {
             (Err(error), _) => Some(error),
-            (_, Some(TaskSignal::Abort)) => Some(VertxError::TaskCancelled),
             (Ok(Poll::Ready(())), _) => None,
+            (Ok(Poll::Pending), Some(TaskSignal::Abort)) => Some(VertxError::TaskCancelled),
             (Ok(Poll::Pending), Some(signal @ TaskSignal::Wake)) => {
                 *state = TaskState::Queued { work, signal };
                 return PollOutcome::Requeue;

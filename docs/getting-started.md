@@ -22,7 +22,7 @@ main 构建 Vertx
 - `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
 - `deploy(...).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
 - 服务端用 `bus.consumer(&PING)?.handler(...)` 注册并启动受管任务，库负责从邮箱取消息并调用处理器。应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
-- `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。示例末尾的 `support::finish` 调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
+- `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
 
@@ -43,7 +43,7 @@ cargo run --example task_lifecycle
 | 动作 | 示例里的结果 |
 |---|---|
 | `drop(task)` | 调用方放下结果句柄，任务仍能完成 |
-| `task.abort()` 后 `task.await` | 收到 `TaskCancelled`，消费循环已释放订阅，再请求得到 `NoConsumer` |
+| `subscription.unregister().await` | 注销订阅并确认清理完成，再请求得到 `NoConsumer` |
 | `group.stop().await` | 停止部署组 |
 | `vertx.close().await` | 清理实例并等待所有执行器线程退出 |
 

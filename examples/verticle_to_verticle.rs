@@ -29,8 +29,9 @@ impl Verticle for Greeter {
             let bus = bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let name = bus.request(&UPPERCASE, request.body().clone()).await?;
-                support::ignore_late_reply(request.reply(format!("Hello, {name}!")))
+                let (name, _, reply) = request.into_parts();
+                let uppercase = bus.request(&UPPERCASE, name).await?;
+                support::ignore_late_reply(reply.reply(format!("Hello, {uppercase}!")))
             }
         })?;
         Ok(())
@@ -54,6 +55,5 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vertx)).await;
-    support::finish(&vertx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

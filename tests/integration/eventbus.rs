@@ -2,12 +2,13 @@
 
 use super::support::{capture, echo, local, observe, observe_on_instance, vx};
 use rstest::rstest;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
-    PublishReport, RequestAddress, Vertx, VertxError,
+    PublishReport, RequestAddress, Subscription, Vertx, VertxError,
 };
 
 #[tokio::test]
@@ -98,8 +99,8 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
     let third = observed.recv().await.unwrap();
     assert_eq!(third.body().0, 3);
     assert_eq!(third.headers().get("path"), Some("sink"));
-    task.abort();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+    gate.add_permits(1);
+    task.unregister().await.unwrap();
     assert!(vx.diagnostics().queues.is_empty());
     let _replacement = observe_on_instance(&vx, bus.consumer(&OTHER_TYPE).unwrap(), None).await;
     vx.close().await.unwrap();
@@ -345,7 +346,7 @@ async fn undeploy_removes_only_its_own_subscribers(vx: Vertx) {
     assert_eq!(retained.recv().await.unwrap().into_body(), 42);
     assert_eq!(instance.recv().await.unwrap().into_body(), 42);
     assert!(matches!(
-        removed.await,
+        removed.closed().await,
         Err(VertxError::DeploymentTerminated(id)) if id == first.id()
     ));
     vx.close().await.unwrap();
@@ -414,11 +415,61 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
     let (task, mut observed) = observe_on_instance(&vx, consumer, None).await;
     bus.try_send(&DROP, ()).unwrap();
     observed.recv().await.unwrap();
-    task.abort();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+    task.unregister().await.unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
     assert!(matches!(
         bus.send(&DROP, ()).await,
+        Err(VertxError::NoConsumer(_))
+    ));
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
+    const SELF: MessageAddress<()> = MessageAddress::new("self-unregister");
+    let (own, handle) = oneshot::channel::<Subscription>();
+    let (finished, mut dropped) = oneshot::channel();
+    let (subscription, same_context_waiter) = vx
+        .run_on_context(move |vertx| async move {
+            let execution = ExecutionInfo::current().unwrap();
+            let thread = std::thread::current().id();
+            let local = Rc::new(());
+            let on_drop = std::mem::DropGuard::new(local, move |_| {
+                assert_eq!(ExecutionInfo::current(), Some(execution));
+                assert_eq!(std::thread::current().id(), thread);
+                finished.send(()).unwrap();
+            });
+            let mut pending = Some((handle, on_drop));
+            let subscription = vertx.event_bus().consumer(&SELF)?.handler_local(move |_| {
+                let (handle, on_drop) = pending.take().expect("exactly one callback");
+                async move {
+                    let _on_drop = on_drop;
+                    let subscription = handle.await.unwrap();
+                    assert!(matches!(
+                        subscription.unregister().await,
+                        Err(VertxError::WouldDeadlock)
+                    ));
+                    Ok(())
+                }
+            })?;
+            let waiter = vertx.spawn_local(subscription.closed())?;
+            Ok((subscription, waiter))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(own.send(subscription.clone()).is_ok());
+    let bus = vx.event_bus();
+    bus.send(&SELF, ()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), same_context_waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    subscription.closed().await.unwrap();
+    dropped.try_recv().unwrap();
+    assert!(matches!(
+        bus.try_send(&SELF, ()),
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();

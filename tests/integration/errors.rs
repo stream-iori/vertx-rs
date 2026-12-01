@@ -401,8 +401,11 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
         bus.send(&DROP_PANIC, ()).await.unwrap();
         started.recv().await.unwrap();
     }
-    task.abort();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+    vx.close().await.unwrap();
+    assert!(matches!(
+        task.closed().await,
+        Err(VertxError::TaskCancelled)
+    ));
     for _ in 0..2 {
         assert!(
             matches!(received.try_recv(), Ok(("subscription", VertxError::Panic(message))) if message == "message destructor failed")
@@ -410,9 +413,8 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
     }
     assert!(matches!(
         received.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
+        Err(mpsc::error::TryRecvError::Disconnected)
     ));
-    vx.close().await.unwrap();
 }
 
 #[rstest]

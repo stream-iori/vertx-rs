@@ -1,9 +1,10 @@
 use super::Vertx;
 use crate::context::Context;
 use crate::scope::WorkScope;
+use crate::timer::TimerCompletion;
 use crate::{
     Deployment, EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpIncoming, TcpServer,
-    TcpServerOptions, Timer, VertxError,
+    TcpServerOptions, Timer, TimerHandle, VertxError,
 };
 use std::future::Future;
 use std::mem::DropGuard;
@@ -122,6 +123,54 @@ impl Vertx {
         Periodic::new(initial_delay, period, cancel)
     }
 
+    /// Schedules a managed callback once, measuring the delay from this call.
+    /// Inherits the scope and executor selected by [`Self::run_on_context`].
+    /// A callback error ends the timer and is observable through its handle.
+    pub fn set_timer<F, Fut>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
+    where
+        F: FnOnce(Vertx) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let mut timer = self.timer(delay)?;
+        let cancel = timer.cancel_token();
+        let task = self.run_on_context(move |vertx| async move {
+            let wait = (&mut timer).await;
+            if !timer_can_trigger(&vertx, wait, || timer.cancellation_requested())? {
+                return Ok(TimerCompletion::Cancelled);
+            }
+            callback(vertx).await?;
+            Ok(TimerCompletion::Fired)
+        })?;
+        Ok(TimerHandle::new(cancel, task))
+    }
+
+    /// Schedules serial callbacks starting at the initial deadline. Missed
+    /// ticks use Skip. A callback error ends the timer and is observable
+    /// through its handle. The period must be positive.
+    pub fn set_periodic<F, Fut>(
+        &self,
+        initial_delay: Duration,
+        period: Duration,
+        mut callback: F,
+    ) -> Result<TimerHandle>
+    where
+        F: FnMut(Vertx) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let mut timer = self.periodic(initial_delay, period)?;
+        let cancel = timer.cancel_token();
+        let task = self.run_on_context(move |vertx| async move {
+            loop {
+                let wait = timer.tick().await;
+                if !timer_can_trigger(&vertx, wait, || timer.is_cancelled())? {
+                    return Ok(TimerCompletion::Cancelled);
+                }
+                callback(vertx.clone()).await?;
+            }
+        })?;
+        Ok(TimerHandle::new(cancel, task))
+    }
+
     /// Runs a closure on the Worker pool, FIFO per source execution.
     /// Independent external calls each have their own source.
     /// Already-started work finishes if the waiter is dropped. First polling
@@ -223,6 +272,18 @@ impl Vertx {
 fn timer_cancellation(scope: &WorkScope) -> Result<CancellationToken> {
     scope.ensure_open()?;
     Ok(scope.cancel.clone())
+}
+
+fn timer_can_trigger(
+    vertx: &Vertx,
+    wait: Result<()>,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<bool> {
+    match wait {
+        Ok(()) => Ok(vertx.with_work_scope(|scope| scope.ensure_open()).is_ok() && !cancelled()),
+        Err(VertxError::TimerCancelled) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn serve_tcp<F>(

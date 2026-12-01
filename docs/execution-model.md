@@ -88,7 +88,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 跨线程命令传递 Send factory，!Send Future 在目标线程创建；每个任务只创建一个本地 Tokio 任务。
 - `spawn_local` 和在同一目标 EventLoop 上调用的 `run_on_context`、`Deployment::spawn` 直接创建本地任务。外部线程及裸 Tokio 任务走命令队列。用户 Future 始终延后执行。
 - 跨线程 TaskHandle 只使用一个结果 oneshot，取消状态覆盖入队前、入队后及绑定本地 AbortHandle 时的竞争。
-- 早到的 abort 不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
+- 早到的取消请求不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
 - 命令每处理最多 64 条主动让出执行权。命令队列沿用无界方式，不增加背压 API。
 - 创建实例等待全部 EventLoop 就绪，记录实际 ThreadId 和 runtime Handle；部分启动失败时回收已创建线程。
 - `VertxBuilder::build() -> Result<Vertx>` 检查线程数和启用时的阻塞检查间隔。每个池在启动自己的线程前预留存储，配置无效或预留失败返回 `InvalidOptions`。

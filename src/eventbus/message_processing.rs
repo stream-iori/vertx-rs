@@ -20,7 +20,7 @@ impl<F: Future<Output = Result<()>>> ProcessingFuture<F> {
     pub(super) fn start(
         trace: MessageTrace,
         exception_handler: Option<&ExceptionHandler>,
-        callback: impl FnOnce() -> F,
+        callback: impl FnOnce() -> Option<F>,
     ) -> Result<Option<Self>> {
         let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
         ctx.ensure_accepting_work()?;
@@ -28,7 +28,7 @@ impl<F: Future<Output = Result<()>>> ProcessingFuture<F> {
         let dispatch = trace.dispatch;
         let future = tracing::dispatcher::with_default(&dispatch, || {
             span.in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
-                Ok(future) => Some(future),
+                Ok(future) => future,
                 Err(payload) => {
                     ctx.report_error_with_handler(&panic_error(payload), exception_handler);
                     None

@@ -1,6 +1,6 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{capture, local, vx, worker};
+use super::support::{capture, capture_worker, local, vx, worker};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -350,7 +350,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     assert!(bus.try_send(&FIRST, ()).is_ok());
     second.stop().await.unwrap();
     assert!(matches!(
-        handler.await,
+        handler.closed().await,
         Err(VertxError::DeploymentTerminated(id)) if id == receiver
     ));
     vx.close().await.unwrap();
@@ -459,15 +459,77 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
             Ok(())
         })
         .unwrap();
-    let abort = task.abort_handle();
-    abort.abort();
-    assert!(!abort.is_finished());
+    task.cancel();
+    assert!(!task.is_finished());
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
     release.send(()).unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    assert!(abort.is_finished());
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     blocker.await.unwrap();
     assert!(ExecutionInfo::current().is_none());
+    vx.close().await.unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum Submission {
+    Local,
+    CrossThread,
+    Worker,
+}
+
+#[rstest]
+#[case::local(Submission::Local)]
+#[case::cross_thread(Submission::CrossThread)]
+#[case::worker(Submission::Worker)]
+#[tokio::test]
+async fn cancel_during_poll_preserves_ready_result(
+    #[case] submission: Submission,
+    #[values(Some(Ok(42)), Some(Err(VertxError::Other("task error".into()))), None)] output: Option<
+        Result<u32>,
+    >,
+    vx: Vertx,
+) {
+    use std::future::poll_fn;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    let expected = output.as_ref().map(|result| match result {
+        Ok(value) => Ok(*value),
+        Err(error) => Err(error.to_string()),
+    });
+    let (entered, started) = oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (destroyed, mut dropped) = oneshot::channel();
+    let mut first = Some((entered, wait, output));
+    let probe = std::mem::DropGuard::new(destroyed, |destroyed| destroyed.send(()).unwrap());
+    let task = poll_fn(move |_| {
+        let _ = &probe;
+        let (entered, wait, output) = first.take().expect("cancelled task polled again");
+        entered.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        match output {
+            Some(result) => Poll::Ready(result),
+            None => Poll::Pending,
+        }
+    });
+    let handle = match submission {
+        Submission::Local => vx
+            .run_on_context(move |vertx| async move { vertx.spawn_local(task) })
+            .unwrap()
+            .await
+            .unwrap(),
+        Submission::CrossThread => vx.run_on_context(move |_| task).unwrap(),
+        Submission::Worker => capture_worker(&vx).await.0.spawn(task).unwrap(),
+    };
+    started.await.unwrap();
+    handle.cancel();
+    assert!(!handle.is_finished());
+    release.send(()).unwrap();
+    let result = handle.await;
+    match expected {
+        Some(expected) => assert_eq!(result.map_err(|error| error.to_string()), expected),
+        None => assert!(matches!(result, Err(VertxError::TaskCancelled))),
+    }
+    dropped.try_recv().unwrap();
     vx.close().await.unwrap();
 }

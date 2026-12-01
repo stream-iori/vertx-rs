@@ -68,9 +68,9 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `Vertx::stopping()`                          | 返回可移入任务的等待信号。调用时选定当前部署或实例作用域                                                                |
 
 `TaskHandle<T>` 等待得到 `Result<T>`。丢弃句柄会分离等待者，任务继续由作用域管理。
-调用 `abort()` 或共享 `abort_handle()` 可以请求中止，等待结果发生在用户 Future 析构之后。
+调用 `cancel()` 请求取消。正在执行的 poll 若返回结果，就保留这个结果。若任务尚未开始或该 poll 返回 `Pending`，取消后等待得到 `TaskCancelled`。结果发布晚于用户 Future 析构。
 任务提交时分配一次 `TaskId`，诊断和执行器使用同一个 ID。提交失败释放登记，关闭期间迟到的取消句柄会收到已请求的中止。
-普通任务向部署或实例报告失败，等待句柄也能读到错误。EventBus 在回调边界上报单条处理错误，之后继续接收。
+普通任务向部署或实例报告失败，等待句柄也能读到错误。[EventBus 订阅](eventbus.md#消费循环)和[定时回调](timers-and-config.md)各用自己的句柄停止。
 
 ## 停止部署
 

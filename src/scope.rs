@@ -1,8 +1,8 @@
 use crate::deployment::DeploymentScope;
 use crate::eventbus::SubscriptionRegistration;
-use crate::task::ActiveTasks;
+use crate::task::{ActiveTasks, TaskAbortHandle};
 use crate::tcp::ListenerRegistration;
-use crate::{ContextId, DeploymentId, Result, TaskAbortHandle, TaskId, VertxError};
+use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -27,6 +27,7 @@ impl ScopeOwner {
 }
 
 /// Ownership metadata for a resource that may outlive its execution target.
+#[derive(Clone)]
 pub(crate) struct ResourceOwner {
     pub context_id: ContextId,
     scope_owner: ScopeOwner,

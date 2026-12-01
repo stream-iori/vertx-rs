@@ -1,133 +1,159 @@
-//! 实例任务请求关闭，外部等待共享 Worker 池完成 blocking 清理。
+//! 受管任务发起关闭，外部限时等待，然后放行 Worker 清理并确认关闭。
 //! cargo run --example graceful_shutdown
-//! 调用方限时等待，超时后再观察最终关闭结果。
 mod support;
-use std::sync::Arc;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     CloseStage, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx, VertxError,
 };
 
+const CALLER_WAIT: Duration = Duration::from_millis(250);
+
+struct StopObserver {
+    started: oneshot::Sender<()>,
+    stopped: oneshot::Sender<()>,
+}
+
+struct BlockingCleanup {
+    started: oneshot::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+
+impl BlockingCleanup {
+    fn run(self) -> Result<u32> {
+        let execution = ExecutionInfo::current().expect("managed blocking cleanup");
+        assert_eq!(execution.thread, ExecutorThread::Worker);
+        self.started
+            .send(())
+            .map_err(|_| support::channel_closed("cleanup startup"))?;
+        // 调用方超时或返回错误时，发送端 Drop 也会解除等待。
+        self.resume
+            .recv()
+            .map_err(|_| support::channel_closed("cleanup resume"))?;
+        Ok(42)
+    }
+}
+
 struct Service {
-    task_started: Option<oneshot::Sender<()>>,
-    cancelled: Option<oneshot::Sender<()>>,
-    blocking_started: Option<oneshot::Sender<()>>,
-    release: Option<std::sync::mpsc::Receiver<()>>,
-    cleaned: Option<oneshot::Sender<()>>,
+    observer: Option<StopObserver>,
+    cleanup: Option<BlockingCleanup>,
     stop_count: Arc<AtomicUsize>,
 }
+
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let cancelled = self.cancelled.take().expect("start called once");
-        let task_started = self.task_started.take().expect("start called once");
+        let observer = self.observer.take().expect("start called once");
         let stopping = vertx.stopping();
         vertx.spawn_local(async move {
-            task_started.send(()).map_err(|_| VertxError::ReplyClosed)?;
+            observer
+                .started
+                .send(())
+                .map_err(|_| support::channel_closed("task startup"))?;
             stopping.await;
-            cancelled.send(()).map_err(|_| VertxError::ReplyClosed)?;
-            Ok(())
+            observer
+                .stopped
+                .send(())
+                .map_err(|_| support::channel_closed("task stop"))
         })?;
         Ok(())
     }
+
     async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
-        let release = self.release.take().expect("stop called once");
-        let started = self.blocking_started.take().expect("stop called once");
-        let value = vertx
-            .execute_blocking(move || {
-                assert!(matches!(
-                    ExecutionInfo::current().map(|info| info.thread),
-                    Some(ExecutorThread::Worker)
-                ));
-                started.send(()).map_err(|_| VertxError::ReplyClosed)?;
-                // 若外层业务超时或失败，发送端 Drop 也会解除这个等待。
-                release
-                    .recv()
-                    .map_err(|_| VertxError::Other("cleanup gate closed".into()))?;
-                Ok(42)
-            })
-            .await?;
-        assert_eq!(value, 42);
-        self.cleaned
-            .take()
-            .expect("stop called once")
-            .send(())
-            .map_err(|_| VertxError::ReplyClosed)?;
+        let cleanup = self.cleanup.take().expect("stop called once");
+        let result = vertx.execute_blocking(move || cleanup.run()).await?;
+        assert_eq!(result, 42);
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
-    let (task_started, task_ready) = oneshot::channel();
-    let (cancelled, saw_cancel) = oneshot::channel();
-    let (blocking_started, started) = oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let (cleaned, finished) = oneshot::channel();
-    let count = Arc::new(AtomicUsize::new(0));
-    let stops = count.clone();
-    vx.deploy(move || Service {
-        task_started: Some(task_started),
-        cancelled: Some(cancelled),
-        blocking_started: Some(blocking_started),
-        release: Some(gate),
-        cleaned: Some(cleaned),
-        stop_count: stops,
-    })
-    .await?;
-    task_ready.await.map_err(|_| VertxError::ReplyClosed)?;
-    let instance_stopping = vx.stopping();
-    let (instance_started, instance_ready) = oneshot::channel();
-    let instance_task = vx.run_on_context(move |_| async move {
-        instance_started
+
+async fn run(vertx: &Vertx) -> Result<()> {
+    let (notify_task_start, task_started) = oneshot::channel();
+    let (notify_task_stop, task_stopped) = oneshot::channel();
+    let (notify_cleanup_start, cleanup_started) = oneshot::channel();
+    let (resume_cleanup, wait_for_resume) = mpsc::channel();
+    let stop_count = Arc::new(AtomicUsize::new(0));
+
+    let service = Service {
+        observer: Some(StopObserver {
+            started: notify_task_start,
+            stopped: notify_task_stop,
+        }),
+        cleanup: Some(BlockingCleanup {
+            started: notify_cleanup_start,
+            resume: wait_for_resume,
+        }),
+        stop_count: stop_count.clone(),
+    };
+    vertx.deploy(|| service).await?;
+    task_started
+        .await
+        .map_err(|_| support::channel_closed("task startup"))?;
+
+    let (notify_instance_start, instance_started) = oneshot::channel();
+    let instance_stopping = vertx.stopping();
+    let instance_task = vertx.run_on_context(move |_| async move {
+        notify_instance_start
             .send(())
-            .map_err(|_| VertxError::ReplyClosed)?;
+            .map_err(|_| support::channel_closed("instance task startup"))?;
         instance_stopping.await;
         println!("instance task observed shutdown");
         Ok(())
     })?;
-    instance_ready.await.map_err(|_| VertxError::ReplyClosed)?;
+    instance_started
+        .await
+        .map_err(|_| support::channel_closed("instance task startup"))?;
 
-    vx.run_on_context(|vertx| async move {
-        drop(vertx.close());
-        Ok(())
-    })?
-    .await?;
+    // 在实例任务中只发起关闭。等待关闭由外部调用方负责。
+    vertx
+        .run_on_context(|vertx| async move {
+            drop(vertx.close());
+            Ok(())
+        })?
+        .await?;
     println!("instance task requested shutdown");
-    let first = tokio::time::timeout(Duration::from_millis(250), vx.closed()).await;
-    assert!(first.is_err());
+
     instance_task.await?;
-    saw_cancel.await.map_err(|_| VertxError::ReplyClosed)?;
-    started.await.map_err(|_| VertxError::ReplyClosed)?;
-    assert!(vx.is_admission_closed());
+    task_stopped
+        .await
+        .map_err(|_| support::channel_closed("task stop"))?;
+    cleanup_started
+        .await
+        .map_err(|_| support::channel_closed("cleanup startup"))?;
+    assert!(
+        tokio::time::timeout(CALLER_WAIT, vertx.closed())
+            .await
+            .is_err()
+    );
+    assert!(vertx.is_admission_closed());
     assert!(matches!(
-        vx.run_on_context(|_| async { Ok(()) }),
+        vertx.run_on_context(|_| async { Ok(()) }),
         Err(VertxError::VertxClosed)
     ));
     println!("close timed out; cooperative task exited; blocking cleanup is still running");
-    release.send(()).map_err(|_| VertxError::ReplyClosed)?;
-    finished.await.map_err(|_| VertxError::ReplyClosed)?;
-    vx.closed().await?;
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-    let snapshot = vx.diagnostics();
-    assert_eq!(snapshot.close_stage, CloseStage::Closed);
-    assert_eq!(snapshot.active_tasks, 0);
-    assert_eq!(snapshot.active_deployments, 0);
-    assert_eq!(snapshot.active_consumers, 0);
-    assert_eq!(snapshot.blocking_waiting + snapshot.blocking_running, 0);
+
+    resume_cleanup
+        .send(())
+        .map_err(|_| support::channel_closed("cleanup resume"))?;
+    vertx.closed().await?;
+    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+    assert_eq!(vertx.diagnostics().close_stage, CloseStage::Closed);
     println!("cleanup ran once and closed confirmed all executor threads exited");
     Ok(())
 }
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
             task_drain_grace: Duration::from_millis(125),
         })
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

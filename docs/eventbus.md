@@ -101,7 +101,7 @@ impl Verticle for Service {
 ```
 
 - 两种入口都消耗消费者配置。`handler` 接受 `FnMut`，回调和 Future 要求 `Send + 'static`。需要在 EventLoop 上跨 `.await` 持有 `Rc` 时，用 `handler_local`，回调和 Future 只要求 `'static`。
-- 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。接收终止错误和正常取消结束任务，可从 `TaskHandle` 读取结果。 [异常路由](diagnostics.md#异常路由)
+- 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。消费任务的终止错误可从 `Subscription::closed()` 读取。 [异常路由](diagnostics.md#异常路由)
 - `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
 
 ### 邮箱与并发
@@ -126,8 +126,9 @@ with_concurrency(2) → 同一个订阅最多 2 条正在处理
 | 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch`。应用可先用目标实例的 `run_on_context` 提交注册任务 |
 | Worker 上的 `handler_local` | 返回 `ContextMismatch` |
 
-- 丢弃 `TaskHandle` 会分离等待者，任务继续处理消息。调用 `abort()` 再等待任务句柄，可确认在途 Future 已析构、订阅已注销。
-- 停止部署或关闭实例会注销路由并停止分发缓冲消息。已经开始的回调可在作用域的宽限期内完成，超期由作用域中止。任务因接收终止而退出时，部署级任务返回 `DeploymentTerminated`，实例级任务返回 `VertxClosed`。
+- 丢弃 `Subscription` 后，订阅继续由所属作用域管理。调用 `unregister()` 当场摘路由，清掉排队消息，并等已开始的回调收尾和状态析构。清理成功返回 `Ok(())`。
+- `closed()` 可独立观察最终结果，重复等待得到同一结果。回调可以发起自身注销，但在自身任务里等待返回 `WouldDeadlock`。
+- 作用域停止时，协作退出返回 `DeploymentTerminated` 或 `VertxClosed`。排空超时后的强制中止返回 `TaskCancelled`。已经开始的注销若正常收尾，仍返回 `Ok(())`。
 - 框架在同一次作用域准入中登记地址、订阅 ID 和路由。作用域开始停止后拒绝新订阅。
 - 注销时先在路由锁内标记失活、移除目标并更新计数，随后在锁外取消并释放 sender。最后一个订阅注销时一并移除该地址的轮询状态。
 

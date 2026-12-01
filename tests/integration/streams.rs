@@ -145,7 +145,7 @@ async fn handler_and_sink_observe_scope_termination(vx: Vertx) {
         Err(VertxError::ChannelClosed(_))
     ));
     assert!(
-        matches!(handler.await, Err(VertxError::DeploymentTerminated(i)) if i == deployment.id())
+        matches!(handler.closed().await, Err(VertxError::DeploymentTerminated(i)) if i == deployment.id())
     );
     assert_eq!(vx.diagnostics().reserved_slots, 0);
     vx.close().await.unwrap();
@@ -197,7 +197,10 @@ async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
     .await
     .unwrap();
     vx.close().await.unwrap();
-    assert!(matches!(handler.await, Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        handler.closed().await,
+        Err(VertxError::VertxClosed)
+    ));
     assert!(seen.recv().await.is_none());
 }
 
@@ -473,7 +476,7 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
     // This round trip runs after the sender's first synchronous poll.
     ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
     assert_eq!(vx.diagnostics().waiting_senders, 1);
-    task.abort();
+    task.cancel();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     assert_eq!(vx.diagnostics().waiting_senders, 0);

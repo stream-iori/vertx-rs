@@ -60,16 +60,13 @@ struct Completion<T> {
     control: Arc<LocalTaskControl>,
 }
 impl<T> Completion<T> {
-    fn finish(&mut self, mut output: Result<T>) {
-        let (abort, cancelled) = {
+    fn finish(&mut self, output: Result<T>) {
+        let abort = {
             let mut state = self.control.0.lock().unwrap();
             state.finished = true;
-            (state.abort.take(), state.cancelled)
+            state.abort.take()
         };
         drop(abort);
-        if cancelled && output.is_ok() {
-            output = Err(VertxError::TaskCancelled);
-        }
         if let Some(sender) = self.sender.take() {
             // An abandoned result may itself have a panicking destructor.
             if let Err(error) = catch_unwind(AssertUnwindSafe(|| {

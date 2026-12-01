@@ -160,7 +160,7 @@ mod cancellation {
             })
             .unwrap();
         started.await.unwrap();
-        task.abort();
+        task.cancel();
         assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
         assert!(dropped.load(Ordering::Acquire));
         finish(&pool).await;
@@ -375,7 +375,7 @@ mod panic_recovery {
                     })
                     .unwrap();
                 started.await.unwrap();
-                task.abort();
+                task.cancel();
                 task
             }
         };

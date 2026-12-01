@@ -4,7 +4,7 @@
 
 核心示例可独立运行，无需外部服务，均通过可失败的 `build()` 创建实例，业务阶段最多等待 5 秒，
 最后显式 `close().await`；业务和关闭同时失败时，通过 `LifecycleFailed` 保留两者。
-核心示例共用 `support/mod.rs` 中的日志、超时和关闭处理。
+核心示例的 `main` 配置实例，`run` 展开演示流程，`support/mod.rs` 集中处理日志、超时和关闭。
 成功关闭后，共用代码会检查部署、任务、消费者、队列及 blocking 活跃计数归零。
 
 ## 选择示例
@@ -15,13 +15,13 @@
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `RequestAddress`、`request`、`reply` |
-| [task_lifecycle](../examples/task_lifecycle.rs) | 分离等待者，单独取消一个消费任务 | `handler`、`TaskHandle::abort`、`Deployment::spawn` |
+| [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`Deployment::spawn` |
 
 ### 消息与背压
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `periodic`、`tick`、`publish` |
+| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `set_periodic`、`TimerHandle::cancel`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`run_on_context` |
@@ -109,11 +109,11 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## task_lifecycle：分离和取消任务
 
-用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。向 `Counter` 发两次请求，得到计数 `1` 和 `2`。对 `handler` 返回的任务句柄调用 `abort()` 并等到 `TaskCancelled` 后，再请求 `COUNT` 得到 `NoConsumer`。`group.single_member()` 取得的成员仍可通过 `spawn()` 执行任务，最后用 `group.stop()` 停止整组。
+用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。向 `Counter` 发两次请求，得到计数 `1` 和 `2`。等待 `handler` 返回的订阅完成 `unregister()` 后，再请求 `COUNT` 得到 `NoConsumer`。`group.single_member()` 取得的成员仍可通过 `spawn()` 执行任务，最后用 `group.stop()` 停止整组。
 
 ## timers：定时广播
 
-用 `HEARTBEAT` 注册两个回调。`periodic(period, period)` 等一个周期后到达第一次 tick，此后按同一周期到期。应用用 `for` 等三次 tick，每次 `publish` 入队 2 条。应用取消定时器后，通过两个 oneshot 获取回调各自收集的 `[1, 2, 3]`。 [定时器](timers-and-config.md)
+用 `HEARTBEAT` 注册两个回调。`set_periodic(period, period, callback)` 注册后，应用继续等待两个订阅者各自收集的 `[1, 2, 3]`。回调在前三次 tick 中每次广播一条消息。收齐后调用 `cancel()`，等待周期句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
@@ -176,21 +176,19 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
              └─ Deployment::spawn ─────→ 指定部署及其 EventLoop
 ```
 
-外部线程持有一份 `Vertx` 来提交实例级任务，通过 `Deployment` 定向派发，再把结果句柄交给异步调用方等待。`run_on_context` 把实例句柄传入闭包，在 EventLoop 上执行，部署 ID 为 `None`。
+调用方用 `tokio::task::spawn_blocking` 在 Vert.x 外部的 OS 线程提交任务。这个线程通过 `Vertx` 提交实例任务，通过 `Deployment` 定向派发，再把两个句柄交给异步调用方等待。实例任务在 EventLoop 上执行，部署 ID 为 `None`。
 定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
 示例用通道暂时留住一次 blocking 操作。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
-主线程在 Tokio runtime 外 join 提交线程，并保留业务、关闭及 join 的错误。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 
 ```text
 实例任务 drop(vertx.close()) → 任务收到取消 → stop → Worker 清理等待 gate
-外部 timeout(..., vx.closed()) → 等待超时 → 放行 gate → vx.closed().await
+外部 timeout(..., vertx.closed()) → 等待超时 → 放行清理 → vertx.closed().await
 ```
 
 部署任务和实例级任务就绪后，`run_on_context` 启动的任务调用 `drop(vertx.close())` 发起关闭后退出。
-`stop` 中的 blocking 闭包通过 channel 等待放行，外部用 `tokio::time::timeout` 限制这次等待。
-等到协作任务退出且 blocking 已启动后，确认实例拒绝新业务。
+`stop` 中的 blocking 闭包通过 channel 等待放行。外部等到协作任务退出且 blocking 已启动，再用 `tokio::time::timeout` 限制本次关闭等待，并确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `closed()` 确认全部执行器线程退出。
 
 gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的等待，不留下永久阻塞的清理操作。

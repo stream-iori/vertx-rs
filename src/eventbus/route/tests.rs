@@ -67,7 +67,10 @@ async fn malformed_envelope_terminates_the_handler() {
             reply_to: None,
         })
         .unwrap();
-    assert!(matches!(task.await, Err(VertxError::TypeMismatch(_))));
+    assert!(matches!(
+        task.closed().await,
+        Err(VertxError::TypeMismatch(_))
+    ));
     assert!(bus.router().routes.is_empty());
     vx.close().await.unwrap();
 }
@@ -99,7 +102,7 @@ async fn request_without_reply_channel_terminates_the_handler() {
         })
         .unwrap();
     assert!(matches!(
-        task.await,
+        task.closed().await,
         Err(VertxError::Other(message)) if message == "typed request has no reply channel"
     ));
     assert!(bus.router().routes.is_empty());

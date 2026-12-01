@@ -8,7 +8,9 @@ use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, WorkerVertic
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
-struct Lookup(Arc<AtomicBool>);
+struct Lookup {
+    dropped: Arc<AtomicBool>,
+}
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
@@ -22,7 +24,7 @@ impl WorkerVerticle for Lookup {
 
 impl Drop for Lookup {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        self.dropped.store(true, Ordering::Release);
     }
 }
 
@@ -33,7 +35,7 @@ struct Application {
 impl Verticle for Application {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
-        vertx.deploy_worker(move || Lookup(dropped)).await?;
+        vertx.deploy_worker(|| Lookup { dropped }).await?;
         Ok(())
     }
 
@@ -44,13 +46,13 @@ impl Verticle for Application {
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
-    let app = vx
+async fn run(vertx: &Vertx) -> Result<()> {
+    let app = vertx
         .deploy(|| Application {
             lookup_dropped: Arc::new(AtomicBool::new(false)),
         })
         .await?;
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
     app.stop().await?;
     assert!(
@@ -62,10 +64,9 @@ async fn run(vx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

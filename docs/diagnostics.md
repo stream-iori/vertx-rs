@@ -89,7 +89,7 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 - 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。
 - `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
 - 显式取消、所属部署停止或实例关闭产生的预期取消直接交给任务结果。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
-- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。接收终止错误则通过消费任务句柄返回。
+- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。消费任务的终止错误可从 `Subscription::closed()` 读取，定时回调错误由 `TimerHandle` 返回。
 
 | 错误 | 用途 |
 |---|---|

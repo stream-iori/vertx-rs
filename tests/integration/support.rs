@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Consumer, Deployment, Envelope, ExecutionInfo, ExecutorThread, RequestAddress, Result,
-    ShutdownOptions, TaskHandle, Verticle, Vertx, VertxError, WorkerVerticle,
+    ShutdownOptions, Subscription, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[fixture]
@@ -21,7 +21,7 @@ pub(super) fn vx() -> Vertx {
         .unwrap()
 }
 
-type Observed<T> = (TaskHandle<()>, mpsc::UnboundedReceiver<Envelope<T>>);
+type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Envelope<T>>);
 
 pub(super) fn observe<T: Send + 'static>(
     consumer: Consumer<T>,

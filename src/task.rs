@@ -49,7 +49,7 @@ impl TaskControl for tokio::task::AbortHandle {
 }
 /// Awaiting yields one `Result<T>` after user state destruction.
 /// Dropping the handle detaches the waiter; it does not cancel the task.
-/// Use [`Self::abort`] or stop the owning deployment to request cancellation.
+/// Use [`Self::cancel`] or stop the owning deployment to request cancellation.
 pub struct TaskHandle<T> {
     id: TaskId,
     backend: TaskBackend<T>,
@@ -61,17 +61,17 @@ enum TaskBackend<T> {
 }
 /// Cancellation takes effect on the owning executor after an active poll returns.
 #[derive(Clone)]
-pub struct TaskAbortHandle {
+pub(crate) struct TaskAbortHandle {
     control: Arc<dyn TaskControl>,
 }
 impl TaskAbortHandle {
     /// Requests cancellation on the owning executor without preempting an active poll.
     /// User state destruction precedes the finished state.
-    pub fn abort(&self) {
+    pub(crate) fn abort(&self) {
         self.control.abort();
     }
     /// Returns true after the executor has destroyed the user Future.
-    pub fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.control.is_finished()
     }
 }
@@ -134,12 +134,13 @@ impl<T> TaskHandle<T> {
     pub fn id(&self) -> TaskId {
         self.id
     }
-    /// Requests executor-side cancellation after any active poll returns.
-    pub fn abort(&self) {
+    /// Requests cancellation on the owning executor. An active poll may
+    /// finish the task and return its result before cancellation takes effect.
+    pub fn cancel(&self) {
         self.abort.abort();
     }
     /// Returns a cloneable cancellation handle that does not keep pool threads alive.
-    pub fn abort_handle(&self) -> TaskAbortHandle {
+    pub(crate) fn abort_handle(&self) -> TaskAbortHandle {
         self.abort.clone()
     }
     /// Returns true after user Future destruction, including cancellation.

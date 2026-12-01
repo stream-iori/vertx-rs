@@ -14,7 +14,7 @@ mod sink;
 mod target;
 
 pub use bus::EventBus;
-pub use consumer::Consumer;
+pub use consumer::{Consumer, Subscription};
 pub use delivery::PublishReport;
 pub use envelope::{Envelope, Response};
 pub use message_address::MessageAddress;

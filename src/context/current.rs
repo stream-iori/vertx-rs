@@ -1,6 +1,6 @@
 use super::Context;
 use crate::eventloop::EventLoopId;
-use crate::{ExecutionInfo, ExecutorThread, Result, ThreadingModel, VertxError};
+use crate::{ExecutionInfo, ExecutorThread, Result, TaskId, ThreadingModel, VertxError};
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::mem::DropGuard;
@@ -15,6 +15,7 @@ pub(crate) enum ThreadIdentity {
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
     static THREAD: Cell<Option<ThreadIdentity>> = const { Cell::new(None) };
+    static TASK: Cell<Option<TaskId>> = const { Cell::new(None) };
 }
 pub(crate) fn enter_thread(identity: ThreadIdentity) -> impl Drop {
     let previous = THREAD.replace(Some(identity));
@@ -24,6 +25,17 @@ pub(crate) fn enter_thread(identity: ThreadIdentity) -> impl Drop {
 }
 pub(crate) fn thread_identity() -> Option<ThreadIdentity> {
     THREAD.with(Cell::get)
+}
+
+pub(crate) fn enter_task(id: TaskId) -> impl Drop {
+    let previous = TASK.replace(Some(id));
+    DropGuard::new((previous, PhantomData::<Rc<()>>), |(previous, _)| {
+        TASK.set(previous);
+    })
+}
+
+pub(crate) fn current_task_id() -> Option<TaskId> {
+    TASK.with(Cell::get)
 }
 
 impl Context {

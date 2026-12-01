@@ -1,10 +1,46 @@
-use crate::{Result, VertxError};
+use crate::{Result, TaskHandle, VertxError};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::time::{Instant, Interval};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) enum TimerCompletion {
+    Fired,
+    Cancelled,
+}
+
+/// Handle to a managed timer callback. Awaiting it yields the result after
+/// callback state has been dropped. Dropping the handle leaves the timer active.
+pub struct TimerHandle {
+    cancel: CancellationToken,
+    task: TaskHandle<TimerCompletion>,
+}
+
+impl TimerHandle {
+    pub(crate) fn new(cancel: CancellationToken, task: TaskHandle<TimerCompletion>) -> Self {
+        Self { cancel, task }
+    }
+
+    /// Skips triggers that have yet to start. An active callback can finish.
+    /// Awaiting a skipped trigger returns [`VertxError::TimerCancelled`].
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Future for TimerHandle {
+    type Output = Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(match ready!(Pin::new(&mut self.task).poll(cx)) {
+            Ok(TimerCompletion::Fired) => Ok(()),
+            Ok(TimerCompletion::Cancelled) => Err(VertxError::TimerCancelled),
+            Err(error) => Err(error),
+        })
+    }
+}
 
 enum TimerState {
     Pending,
@@ -50,12 +86,18 @@ impl Timer {
     /// A completed timer does not become cancelled on later close.
     pub fn is_cancelled(&self) -> bool {
         match self.state {
-            TimerState::Pending => {
-                self.timer_cancel.is_cancelled() || self.owner_cancel.is_cancelled()
-            }
+            TimerState::Pending => self.cancellation_requested(),
             TimerState::Completed => false,
             TimerState::Cancelled => true,
         }
+    }
+
+    pub(crate) fn cancellation_requested(&self) -> bool {
+        self.timer_cancel.is_cancelled() || self.owner_cancel.is_cancelled()
+    }
+
+    pub(crate) fn cancel_token(&self) -> CancellationToken {
+        self.timer_cancel.clone()
     }
 }
 impl Future for Timer {
@@ -123,6 +165,10 @@ impl Periodic {
     /// Reports whether this interval or its owner has been cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.timer_cancel.is_cancelled() || self.owner_cancel.is_cancelled()
+    }
+
+    pub(crate) fn cancel_token(&self) -> CancellationToken {
+        self.timer_cancel.clone()
     }
 }
 

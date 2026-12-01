@@ -49,7 +49,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     assert_eq!(snapshot.tasks.len(), 2);
     assert!(snapshot.task_details_truncated);
     for handle in handles {
-        handle.abort();
+        handle.cancel();
         assert!(matches!(handle.await, Err(VertxError::TaskCancelled)));
     }
     let snapshot = vx.diagnostics();
@@ -392,7 +392,7 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vx:
         })
         .unwrap();
     ready.await.unwrap();
-    task.abort();
+    task.cancel();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     let snapshot = vx.diagnostics();
     release.send(()).unwrap();

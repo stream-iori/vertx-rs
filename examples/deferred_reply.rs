@@ -1,21 +1,17 @@
-//! 回调拆出 TypedReplyHandle，计算完成后附带响应 headers 回复。
+//! 从请求取出回复句柄，等 Worker 完成计算后附带关联 header 回复。
 //! cargo run --example deferred_reply
-//! 订阅最多同时处理两条请求。
 mod support;
+
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx,
-    VertxError,
+    ConsumerOptions, DeliveryOptions, EventBus, IncomingRequest, RequestAddress, RequestOptions,
+    Result, Verticle, Vertx,
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
+const CORRELATION_ID: &str = "correlation-id";
 
-fn transform(body: &str) -> String {
-    let hash = body.bytes().cycle().take(100_000).fold(0u64, |hash, byte| {
-        hash.rotate_left(5).wrapping_add(u64::from(byte))
-    });
-    format!("{}:{hash:016x}", body.to_uppercase())
-}
 struct Transformer;
+
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let instance = vertx.clone();
@@ -23,62 +19,66 @@ impl Verticle for Transformer {
             .event_bus()
             .consumer_with(&TRANSFORM, ConsumerOptions::new().with_concurrency(2))?
             .handler(move |request| {
-                let blocking = instance.clone();
-                async move {
-                    let (body, headers, reply) = request.into_parts();
-                    let Some(correlation) = headers.get("correlation-id") else {
-                        return support::ignore_late_reply(
-                            reply.fail(400, "missing correlation-id"),
-                        );
-                    };
-                    let response = blocking
-                        .execute_blocking_with(move || Ok(transform(&body)), false)
-                        .await?;
-                    support::ignore_late_reply(reply.reply_with(
-                        response,
-                        DeliveryOptions::new().header("correlation-id", correlation),
-                    ))
-                }
+                let instance = instance.clone();
+                async move { handle_transform(&instance, request).await }
             })?;
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
-    vx.deploy(|| Transformer).await?;
-    let bus = vx.event_bus();
+
+async fn handle_transform(vertx: &Vertx, request: IncomingRequest<String, String>) -> Result<()> {
+    let (body, headers, reply) = request.into_parts();
+    let Some(correlation) = headers.get(CORRELATION_ID) else {
+        return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
+    };
+
+    // 跳过有序 blocking 队列，让两条在途请求可以并行计算。
+    let response = vertx
+        .execute_blocking_with(move || Ok(transform(&body)), false)
+        .await?;
+    let options = DeliveryOptions::new().header(CORRELATION_ID, correlation);
+    support::ignore_late_reply(reply.reply_with(response, options))
+}
+
+fn transform(body: &str) -> String {
+    let hash = body.bytes().cycle().take(100_000).fold(0u64, |hash, byte| {
+        hash.rotate_left(5).wrapping_add(u64::from(byte))
+    });
+    format!("{}:{hash:016x}", body.to_uppercase())
+}
+
+async fn request_transform(bus: &EventBus, id: usize, word: &str) -> Result<()> {
+    let correlation = format!("job-{id}");
+    let options = RequestOptions::new().header(CORRELATION_ID, correlation.clone());
+    let response = bus
+        .request_message_with(&TRANSFORM, word.to_owned(), options)
+        .await?;
+    assert_eq!(response.body(), &transform(word));
+    assert_eq!(
+        response.headers().get(CORRELATION_ID),
+        Some(correlation.as_str())
+    );
+    println!("{correlation}: {}", response.body());
+    Ok(())
+}
+
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(|| Transformer).await?;
+    let bus = vertx.event_bus();
     let requests = ["alpha", "beta", "gamma"]
         .into_iter()
         .enumerate()
-        .map(|(id, word)| {
-            let bus = &bus;
-            async move {
-                let correlation = format!("job-{id}");
-                let response = bus
-                    .request_message_with(
-                        &TRANSFORM,
-                        word.to_owned(),
-                        RequestOptions::new().header("correlation-id", correlation.clone()),
-                    )
-                    .await?;
-                assert_eq!(response.body(), &transform(word));
-                assert_eq!(
-                    response.headers().get("correlation-id"),
-                    Some(correlation.as_str())
-                );
-                println!("{correlation}: {}", response.body());
-                Ok::<_, VertxError>(())
-            }
-        });
+        .map(|(id, word)| request_transform(&bus, id, word));
     futures::future::try_join_all(requests).await?;
     Ok(())
 }
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

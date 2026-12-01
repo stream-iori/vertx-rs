@@ -1,4 +1,4 @@
-//! Utilities shared by the examples.
+//! 核心示例共用的日志、超时和实例清理。
 use std::future::Future;
 use std::time::Duration;
 use vertx_rs::{Result, Vertx, VertxError};
@@ -14,11 +14,26 @@ pub fn init_tracing() {
     }
 }
 
-pub async fn bounded(future: impl Future<Output = Result<()>>) -> Result<()> {
+pub async fn run_and_close(
+    vertx: &Vertx,
+    scenario: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let limit = Duration::from_secs(5);
-    tokio::time::timeout(limit, future)
+    let outcome = tokio::time::timeout(limit, scenario)
         .await
-        .unwrap_or(Err(VertxError::Timeout(limit)))
+        .unwrap_or(Err(VertxError::Timeout(limit)));
+    let close = vertx.close().await;
+    match (outcome, close) {
+        (Ok(()), Ok(())) => {
+            assert_closed(vertx);
+            Ok(())
+        }
+        (Ok(()), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Err(cause), Err(cleanup)) => Err(VertxError::LifecycleFailed {
+            cause: Box::new(cause),
+            cleanup: vec![cleanup],
+        }),
+    }
 }
 
 #[allow(dead_code, reason = "shared by the request consumer examples")]
@@ -29,26 +44,20 @@ pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
     }
 }
 
-pub async fn finish(vx: &Vertx, outcome: Result<()>) -> Result<()> {
-    let result = match (outcome, vx.close().await) {
-        (Ok(()), close) => close,
-        (Err(cause), Ok(())) => Err(cause),
-        (Err(cause), Err(cleanup)) => Err(VertxError::LifecycleFailed {
-            cause: Box::new(cause),
-            cleanup: vec![cleanup],
-        }),
-    };
-    if result.is_ok() {
-        let snapshot = vx.diagnostics();
-        assert_eq!(snapshot.active_deployments, 0);
-        assert_eq!(snapshot.active_tasks, 0);
-        assert_eq!(snapshot.ready_tasks, 0);
-        assert_eq!(snapshot.active_consumers, 0);
-        assert_eq!(
-            snapshot.queued_messages + snapshot.reserved_slots + snapshot.waiting_senders,
-            0
-        );
-        assert_eq!(snapshot.blocking_running + snapshot.blocking_waiting, 0);
-    }
-    result
+#[allow(dead_code, reason = "used by examples with coordination channels")]
+pub fn channel_closed(name: &str) -> VertxError {
+    VertxError::Other(format!("{name} channel closed"))
+}
+
+fn assert_closed(vertx: &Vertx) {
+    let snapshot = vertx.diagnostics();
+    assert_eq!(snapshot.active_deployments, 0);
+    assert_eq!(snapshot.active_tasks, 0);
+    assert_eq!(snapshot.ready_tasks, 0);
+    assert_eq!(snapshot.active_consumers, 0);
+    assert_eq!(
+        snapshot.queued_messages + snapshot.reserved_slots + snapshot.waiting_senders,
+        0
+    );
+    assert_eq!(snapshot.blocking_running + snapshot.blocking_waiting, 0);
 }

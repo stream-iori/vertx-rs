@@ -29,7 +29,7 @@
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
 | TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) |
-| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | `sleep`、`Timer` Future 和 `Periodic::tick` 由调用方等待，从创建时间计算期限，按句柄或作用域取消 |
+| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | `set_timer`、`set_periodic` 注册受管回调并返回 `TimerHandle`。`sleep`、`Timer` 和 `Periodic::tick` 供调用方直接等待 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
 | 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics()` 快照与 `tracing` 事件，指标导出由应用接入 |

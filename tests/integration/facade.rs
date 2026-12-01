@@ -122,7 +122,7 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
             let _probe = probe;
             panic!("cancelled callback ran");
         })?;
-        cancelled.abort();
+        cancelled.cancel();
         assert!(matches!(cancelled.await, Err(VertxError::TaskCancelled)));
         assert_eq!(drop_notice.try_recv().unwrap(), (Some(execution), thread));
         assert_eq!(ExecutionInfo::current(), Some(execution));
@@ -297,7 +297,10 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    assert!(matches!(consumer.await, Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        consumer.closed().await,
+        Err(VertxError::VertxClosed)
+    ));
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.active_consumers, 0);
@@ -374,7 +377,10 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_last_owner_drop
         .await
         .expect("retained handler handle held the EventLoop alive")
         .unwrap();
-    assert!(matches!(consumer.await, Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        consumer.closed().await,
+        Err(VertxError::VertxClosed)
+    ));
 }
 
 #[rstest]

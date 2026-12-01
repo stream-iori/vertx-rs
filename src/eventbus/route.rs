@@ -1,5 +1,5 @@
 use super::envelope::ErasedEnvelope;
-use super::queue::{QueueSender, QueueState};
+use super::queue::{QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
 use crate::{ContextId, DeploymentId, Result, VertxError};
@@ -10,14 +10,14 @@ use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-struct Subscription {
+struct Subscriber {
     id: ResourceId,
     sender: QueueSender,
 }
 
 struct Route {
     kind: RouteKind,
-    subscribers: Vec<Subscription>,
+    subscribers: Vec<Subscriber>,
     cursor: usize,
 }
 
@@ -77,8 +77,12 @@ impl SubscriptionRegistration {
     }
 
     pub fn unregister(&self) {
+        self.remove(QueueClosure::Closed);
+    }
+
+    pub(super) fn remove(&self, closure: QueueClosure) {
         if let Some(router) = self.router.upgrade() {
-            router.unregister(&self.address, self.id);
+            router.unregister(&self.address, self.id, closure);
         }
     }
 }
@@ -141,7 +145,7 @@ impl Router {
         let (sender, rx) =
             QueueSender::channel(address, capacity, self.closed.clone(), cancel, stats);
         let state = sender.state.clone();
-        route.subscribers.push(Subscription { id, sender });
+        route.subscribers.push(Subscriber { id, sender });
         self.diagnostics.consumer(1);
         Ok(Registration {
             subscription: SubscriptionRegistration {
@@ -154,7 +158,7 @@ impl Router {
         })
     }
 
-    fn unregister(&self, address: &str, id: ResourceId) {
+    fn unregister(&self, address: &str, id: ResourceId, closure: QueueClosure) {
         let sender = {
             let Entry::Occupied(mut entry) = self.routes.entry(address.into()) else {
                 return;
@@ -163,7 +167,7 @@ impl Router {
                 return;
             };
             let removed = entry.get_mut().subscribers.remove(index);
-            self.mark_removed(&removed);
+            self.mark_removed(&removed, closure);
             self.diagnostics.consumer(-1);
             if entry.get().subscribers.is_empty() {
                 entry.remove();
@@ -191,7 +195,7 @@ impl Router {
             self.diagnostics
                 .consumer(-(route.subscribers.len() as isize));
             for sub in route.subscribers.drain(..) {
-                self.mark_removed(&sub);
+                self.mark_removed(&sub, QueueClosure::Closed);
                 removed.push(sub.sender);
             }
             false
@@ -199,8 +203,8 @@ impl Router {
         removed
     }
 
-    fn mark_removed(&self, sub: &Subscription) {
-        sub.sender.mark_inactive();
+    fn mark_removed(&self, sub: &Subscriber, closure: QueueClosure) {
+        sub.sender.mark_inactive(closure);
         self.diagnostics.unregister_queue(sub.id.0);
     }
 

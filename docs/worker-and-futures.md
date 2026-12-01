@@ -34,7 +34,7 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 
 普通 Rust Future 是惰性的，必须被 await/poll 才会推进；组合器不自动创建线程，也不改变当前 Context。
 组合器提前返回并丢弃剩余普通 Future，会停止继续 poll；已提交的外部 IO 不保证被撤销。
-已 spawn 的任务独立运行，丢弃其 TaskHandle 仅分离等待者；需要取消时显式 abort，或撤销所属部署。
+已 spawn 的任务独立运行，丢弃其 TaskHandle 仅分离等待者；需要取消时调用 `cancel()`，或撤销所属部署。
 select_ok 返回的剩余 Future 由调用方决定继续等待或丢弃。空集合及 Unpin 等约束遵循 futures 原始 API。
 
 ## 相关主题

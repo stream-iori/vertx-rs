@@ -11,7 +11,7 @@ use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
 use vertx_rs::{
     DeploymentId, DeploymentOptions, ExecutionInfo, MessageAddress, RequestAddress, Result,
-    TaskHandle, Verticle, Vertx, VertxError, WorkerVerticle,
+    Subscription, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
@@ -49,7 +49,7 @@ impl Drop for ReadyCallback {
 
 struct CallbackFault {
     fault: Fault,
-    handler: Option<TaskHandle<()>>,
+    handler: Option<Subscription>,
     stops: Arc<AtomicUsize>,
 }
 

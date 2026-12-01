@@ -2,13 +2,15 @@
 //! cargo run --example error_handling
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
+
 use tokio::sync::mpsc;
 use vertx_rs::{
-    ExecutionInfo, IncomingRequest, RequestAddress, Result, Verticle, Vertx, VertxError,
+    EventBus, ExecutionInfo, IncomingRequest, RequestAddress, Result, Verticle, Vertx, VertxError,
 };
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
 const FALLBACK: RequestAddress<Command, String> = RequestAddress::new("service.fallback");
+type ExceptionReport = (&'static str, &'static str);
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -18,7 +20,7 @@ enum Command {
     Health,
 }
 
-async fn handle(request: IncomingRequest<Command, String>) -> Result<()> {
+async fn handle_command(request: IncomingRequest<Command, String>) -> Result<()> {
     let reply = match *request.body() {
         Command::Reject => request.fail(409, "business rejected"),
         Command::Error => return Err(VertxError::Other("message processing error".into())),
@@ -29,37 +31,53 @@ async fn handle(request: IncomingRequest<Command, String>) -> Result<()> {
 }
 
 struct Service {
-    reports: mpsc::UnboundedSender<(&'static str, &'static str)>,
+    reports: mpsc::UnboundedSender<ExceptionReport>,
 }
+
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
         let mut consumer = bus.consumer(&SERVICE)?;
         let reports = self.reports.clone();
-        consumer.set_exception_handler(move |error| {
-            assert!(ExecutionInfo::current().is_some());
-            let _ = reports.send(("subscription", error.kind()));
-        });
-        consumer.handler(handle)?;
-        bus.consumer(&FALLBACK)?.handler(handle)?;
+        consumer
+            .set_exception_handler(move |error| report_exception(&reports, "subscription", error));
+        consumer.handler(handle_command)?;
+        bus.consumer(&FALLBACK)?.handler(handle_command)?;
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
+
+fn report_exception(
+    reports: &mpsc::UnboundedSender<ExceptionReport>,
+    layer: &'static str,
+    error: &VertxError,
+) {
+    assert!(ExecutionInfo::current().is_some());
+    let _ = reports.send((layer, error.kind()));
+}
+
+async fn check_exception(
+    bus: &EventBus,
+    address: &RequestAddress<'_, Command, String>,
+    command: Command,
+    reports: &mut mpsc::UnboundedReceiver<ExceptionReport>,
+    expected: ExceptionReport,
+) {
+    let response = bus.request(address, command).await;
+    assert!(matches!(response, Err(VertxError::ReplyClosed)));
+    assert_eq!(reports.recv().await, Some(expected));
+}
+
+async fn run(vertx: &Vertx) -> Result<()> {
     let (events, mut received) = mpsc::unbounded_channel();
     let global = events.clone();
-    vx.set_exception_handler(move |error| {
-        assert!(ExecutionInfo::current().is_some());
-        let _ = global.send(("global", error.kind()));
-    })?;
+    vertx.set_exception_handler(move |error| report_exception(&global, "global", error))?;
     let reports = events.clone();
-    let group = vx.deploy(move || Service { reports }).await?;
+    let group = vertx.deploy(move || Service { reports }).await?;
     let deployment = group.single_member().expect("deploy starts one member");
-    deployment.set_exception_handler(move |error| {
-        assert!(ExecutionInfo::current().is_some());
-        let _ = events.send(("deployment", error.kind()));
-    })?;
-    let bus = vx.event_bus();
+    deployment
+        .set_exception_handler(move |error| report_exception(&events, "deployment", error))?;
+    let bus = vertx.event_bus();
     let rejection = bus.request(&SERVICE, Command::Reject).await;
     assert!(matches!(
         rejection,
@@ -73,18 +91,33 @@ async fn run(vx: &Vertx) -> Result<()> {
     ));
     println!("business rejection: RecipientFailure; no exception hook");
 
-    let error = bus.request(&SERVICE, Command::Error).await;
-    assert!(matches!(error, Err(VertxError::ReplyClosed)));
-    assert_eq!(received.recv().await, Some(("subscription", "other")));
+    check_exception(
+        &bus,
+        &SERVICE,
+        Command::Error,
+        &mut received,
+        ("subscription", "other"),
+    )
+    .await;
     println!("message error reached subscription hook");
-    let error = bus.request(&FALLBACK, Command::Error).await;
-    assert!(matches!(error, Err(VertxError::ReplyClosed)));
-    assert_eq!(received.recv().await, Some(("deployment", "other")));
+    check_exception(
+        &bus,
+        &FALLBACK,
+        Command::Error,
+        &mut received,
+        ("deployment", "other"),
+    )
+    .await;
     println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
-    let panic = bus.request(&FALLBACK, Command::Panic).await;
-    assert!(matches!(panic, Err(VertxError::ReplyClosed)));
-    assert_eq!(received.recv().await, Some(("global", "panic")));
+    check_exception(
+        &bus,
+        &FALLBACK,
+        Command::Panic,
+        &mut received,
+        ("global", "panic"),
+    )
+    .await;
     println!("message panic reached instance hook");
     let healthy = bus.request(&FALLBACK, Command::Health).await?;
     assert_eq!(healthy, "healthy");
@@ -95,13 +128,13 @@ async fn run(vx: &Vertx) -> Result<()> {
     println!("consumer recovered; each exception reported once");
     Ok(())
 }
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

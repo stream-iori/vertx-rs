@@ -34,6 +34,5 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vertx)).await;
-    support::finish(&vertx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

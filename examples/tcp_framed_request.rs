@@ -4,13 +4,13 @@ mod support;
 
 use futures::{SinkExt, TryStreamExt};
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    RequestAddress, Result, TcpConnection, TcpServerOptions, Verticle, Vertx, VertxError,
+    EventBus, RequestAddress, Result, TcpConnection, TcpServerOptions, Verticle, Vertx, VertxError,
 };
 
 const NUMBER_BYTES: usize = size_of::<u32>();
@@ -50,58 +50,66 @@ fn frame_error(error: io::Error) -> VertxError {
     VertxError::Other(format!("TCP frame: {error}"))
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
-    vx.deploy(|| Doubler).await?;
-    let bus = vx.event_bus();
-    let server = vx
-        .serve_tcp(
-            (Ipv4Addr::LOCALHOST, 0).into(),
-            TcpServerOptions::default(),
-            async move |connection: TcpConnection<'_>| {
-                let mut frames = framed(connection);
-                while let Some(frame) = frames.try_next().await.map_err(frame_error)? {
-                    let value = bus.request(&DOUBLE, decode(&frame)?).await?;
-                    let response = value.to_be_bytes();
-                    frames
-                        .send(response.as_slice())
-                        .await
-                        .map_err(frame_error)?;
-                }
-                Ok(())
-            },
-        )
-        .await?;
+async fn serve_connection(bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
+    let mut frames = framed(connection);
+    while let Some(frame) = frames.try_next().await.map_err(frame_error)? {
+        let number = decode(&frame)?;
+        let doubled = bus.request(&DOUBLE, number).await?;
+        frames
+            .send(doubled.to_be_bytes().as_slice())
+            .await
+            .map_err(frame_error)?;
+    }
+    Ok(())
+}
 
-    let mut client = TcpStream::connect(server.local_addr())
-        .await
-        .map_err(frame_error)?;
-    // Split the first length prefix, then send its remainder and the next frame together.
-    client.write_all(&[0, 0]).await.map_err(frame_error)?;
-    client
-        .write_all(&[0, 4, 0, 0, 0, 21, 0, 0, 0, 4, 0, 0, 0, 7])
-        .await
-        .map_err(frame_error)?;
+async fn check_client(addr: SocketAddr) -> Result<()> {
+    let mut client = TcpStream::connect(addr).await.map_err(frame_error)?;
+    let length_prefix = (NUMBER_BYTES as u32).to_be_bytes();
+    let (first_half, second_half) = length_prefix.split_at(2);
+    // 拆开第一帧的长度前缀，把剩余字节和第二帧放在同一次写入里。
+    client.write_all(first_half).await.map_err(frame_error)?;
+    let remaining = [
+        second_half,
+        &21_u32.to_be_bytes(),
+        &length_prefix,
+        &7_u32.to_be_bytes(),
+    ]
+    .concat();
+    client.write_all(&remaining).await.map_err(frame_error)?;
     let mut replies = framed(client);
     for expected in [42, 14] {
         let frame = replies
             .try_next()
             .await
             .map_err(frame_error)?
-            .ok_or(VertxError::ReplyClosed)?;
+            .ok_or_else(|| VertxError::Other("TCP server closed before replying".into()))?;
         assert_eq!(decode(&frame)?, expected);
     }
     println!("decoded two TCP responses: 42 and 14");
-    drop(replies);
+    Ok(())
+}
+
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(|| Doubler).await?;
+    let bus = vertx.event_bus();
+    let server = vertx
+        .serve_tcp(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            TcpServerOptions::default(),
+            async move |connection: TcpConnection<'_>| serve_connection(&bus, connection).await,
+        )
+        .await?;
+    check_client(server.local_addr()).await?;
     server.shutdown(Duration::from_secs(1)).await
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

@@ -3,17 +3,30 @@ use crate::diagnostics::QueueStats;
 use crate::{Result, VertxError};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 /// Shared queue status. A consumer can hold this without keeping a sender alive.
 pub(super) struct QueueState {
     cancel: CancellationToken,
-    active: AtomicBool,
+    admission: Mutex<Admission>,
+    sends_finished: Notify,
     stats: Option<Arc<QueueStats>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueueClosure {
+    Unregistered,
+    Closed,
+}
+
+#[derive(Default)]
+struct Admission {
+    closure: Option<QueueClosure>,
+    sending: usize,
 }
 
 impl QueueState {
@@ -24,6 +37,46 @@ impl QueueState {
     pub(super) fn dequeued(&self) {
         if let Some(stats) = &self.stats {
             stats.queued.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn closure(&self) -> Option<QueueClosure> {
+        self.admission.lock().unwrap().closure
+    }
+
+    pub(super) fn can_start(&self) -> bool {
+        self.closure().is_none() && !self.cancel.is_cancelled()
+    }
+
+    fn begin_send(&self) -> Option<SendGuard<'_>> {
+        let mut admission = self.admission.lock().unwrap();
+        if admission.closure.is_some() || self.cancel.is_cancelled() {
+            return None;
+        }
+        admission.sending += 1;
+        Some(SendGuard(self))
+    }
+
+    // Only the consumer waits, and only sends that passed their final check
+    // can still enqueue. Outstanding reservations do not hold cleanup open.
+    pub(super) async fn wait_for_sends(&self) {
+        while self.admission.lock().unwrap().sending > 0 {
+            self.sends_finished.notified().await;
+        }
+    }
+}
+
+struct SendGuard<'a>(&'a QueueState);
+
+impl Drop for SendGuard<'_> {
+    fn drop(&mut self) {
+        let finished = {
+            let mut admission = self.0.admission.lock().unwrap();
+            admission.sending -= 1;
+            admission.sending == 0 && admission.closure.is_some()
+        };
+        if finished {
+            self.0.sends_finished.notify_one();
         }
     }
 }
@@ -49,7 +102,8 @@ impl QueueSender {
             tx,
             state: Arc::new(QueueState {
                 cancel,
-                active: AtomicBool::new(true),
+                admission: Mutex::default(),
+                sends_finished: Notify::new(),
                 stats,
             }),
             address: address.into(),
@@ -58,8 +112,8 @@ impl QueueSender {
         (sender, rx)
     }
 
-    pub(super) fn mark_inactive(&self) {
-        self.state.active.store(false, Ordering::Release);
+    pub(super) fn mark_inactive(&self, closure: QueueClosure) {
+        self.state.admission.lock().unwrap().closure = Some(closure);
     }
 
     pub(super) fn cancel(self) {
@@ -105,10 +159,7 @@ impl QueueSender {
     fn check_open(&self) -> Result<()> {
         if self.closed.is_cancelled() {
             Err(VertxError::VertxClosed)
-        } else if !self.state.active.load(Ordering::Acquire)
-            || self.state.cancel.is_cancelled()
-            || self.tx.is_closed()
-        {
+        } else if !self.state.can_start() || self.tx.is_closed() {
             Err(self.closed_error())
         } else {
             Ok(())
@@ -217,11 +268,17 @@ impl Reservation {
         let ReservationState::Reserved(permit) = self.release() else {
             return Err(VertxError::Other("sink is not ready".into()));
         };
+        let sending = self
+            .sender
+            .state
+            .begin_send()
+            .ok_or_else(|| self.sender.closed_error())?;
         if let Some(stats) = &self.sender.state.stats {
             // Update counts before waking a receiver which may immediately dequeue.
             stats.queued.fetch_add(1, Ordering::Relaxed);
         }
         permit.send(envelope);
+        drop(sending);
         if let Some(trace) = trace {
             trace.log_enqueued();
         }

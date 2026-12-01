@@ -178,7 +178,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         })
         .unwrap();
     started.await.unwrap();
-    task.abort();
+    task.cancel();
     assert!(matches!(task.await, Err(VertxError::Panic(_))));
     if let super::Target::Worker {
         execution_gate: gate,
@@ -243,7 +243,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         ));
         match result {
             Ok(task) => assert!(matches!(
-                task.await,
+                task.closed().await,
                 Err(VertxError::DeploymentTerminated(_))
             )),
             Err(crate::VertxError::DeploymentTerminated(_)) => {}

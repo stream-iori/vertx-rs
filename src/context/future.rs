@@ -128,6 +128,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
                 },
         } = self.get_mut();
         with_execution(ctx, dispatch, span, || {
+            let _task = super::current::enter_task(record.id);
             record.stage(TaskStage::Polling);
             if ctx.diagnostics().options.enabled {
                 tracing::trace!(
@@ -179,6 +180,7 @@ impl<F> Drop for ContextFuture<F> {
                 },
         } = self;
         let result = with_execution(ctx, dispatch, span, || {
+            let _task = super::current::enter_task(record.id);
             let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
             let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
             if let Err(payload) = &result {

@@ -3,7 +3,7 @@
 use super::support::{local, vx, worker};
 use futures::SinkExt;
 use rstest::rstest;
-use std::future::{Future, pending, poll_fn, ready};
+use std::future::{Future, poll_fn, ready};
 use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -76,8 +76,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
     assert_eq!(vx.diagnostics().active_consumers, 1);
     assert_eq!(vx.diagnostics().queued_messages, 0);
 
-    subscription.abort();
-    assert!(matches!(subscription.await, Err(VertxError::TaskCancelled)));
+    subscription.unregister().await.unwrap();
     assert!(matches!(
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
@@ -99,8 +98,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
-    replacement.abort();
-    assert!(matches!(replacement.await, Err(VertxError::TaskCancelled)));
+    replacement.unregister().await.unwrap();
     vx.run_on_context(|vertx| async move {
         vertx
             .event_bus()
@@ -301,25 +299,28 @@ async fn echo(request: IncomingRequest<u32, u32>) -> Result<()> {
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Vertx) {
+async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Vertx) {
     const CANCEL: RequestAddress<(), ()> = RequestAddress::new("cancel");
     const KEEP: RequestAddress<u32, u32> = RequestAddress::new("keep");
     let (ready_tx, ready_rx) = oneshot::channel();
     let (started, entered) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
     let (destroyed, mut destruction) = oneshot::channel();
     let register = move |vertx: Vertx| {
         let bus = vertx.event_bus();
         drop(bus.consumer(&KEEP)?.handler(echo)?);
-        let mut signals = Some((started, destroyed));
-        let handle = bus.consumer(&CANCEL)?.handler(move |request| {
-            let (started, destroyed) = signals.take().expect("one in-flight request");
-            async move {
-                let _notice = DropNotice(Some(destroyed));
-                let _request = request;
-                started.send(()).unwrap();
-                pending::<Result<()>>().await
-            }
-        })?;
+        let mut signals = Some((started, destroyed, gate));
+        let handle = bus
+            .consumer_with(&CANCEL, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |request| {
+                let (started, destroyed, gate) = signals.take().expect("one in-flight request");
+                async move {
+                    let _notice = DropNotice(Some(destroyed));
+                    started.send(()).unwrap();
+                    gate.await.unwrap();
+                    request.reply(())
+                }
+            })?;
         ready_tx
             .send((handle, vertx.current_deployment().unwrap()))
             .map_err(|_| VertxError::ReplyClosed)
@@ -344,17 +345,30 @@ async fn task_handle_can_cancel_one_subscription(#[case] on_worker: bool, vx: Ve
         .unwrap()
         .unwrap();
     assert!(!client.is_finished());
-    handle.abort();
-    assert!(matches!(handle.await, Err(VertxError::TaskCancelled)));
-    destruction.try_recv().unwrap();
-    assert!(matches!(
-        client.await.unwrap(),
-        Err(VertxError::ReplyClosed)
-    ));
+    let mut buffered = pin!(bus.request(&CANCEL, ()));
+    assert!(futures::poll!(buffered.as_mut()).is_pending());
+    assert_eq!(vx.diagnostics().queued_messages, 1);
+    let mut waiting = pin!(bus.request(&CANCEL, ()));
+    assert!(futures::poll!(waiting.as_mut()).is_pending());
+    assert_eq!(vx.diagnostics().waiting_senders, 1);
+
+    let mut cleanup = pin!(handle.unregister());
     assert!(matches!(
         bus.request(&CANCEL, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
+    assert!(matches!(waiting.await, Err(VertxError::ChannelClosed(_))));
+    assert!(matches!(buffered.await, Err(VertxError::ReplyClosed)));
+    assert!(futures::poll!(cleanup.as_mut()).is_pending());
+    assert!(matches!(
+        destruction.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    release.send(()).unwrap();
+    cleanup.await.unwrap();
+    handle.closed().await.unwrap();
+    destruction.try_recv().unwrap();
+    client.await.unwrap().unwrap();
     ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
     assert_eq!(bus.request(&KEEP, 2).await.unwrap(), 2);
     vx.close().await.unwrap();

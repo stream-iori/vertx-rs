@@ -2,7 +2,7 @@ use super::consumer::ConsumerConfig;
 use super::envelope::{ErasedEnvelope, MessageTrace};
 use super::route::RouteKind;
 use super::{DeliveryOptions, Envelope, Headers};
-use crate::{Result, TaskHandle, VertxError};
+use crate::{Result, Subscription, VertxError};
 use std::future::Future;
 use std::marker::PhantomData;
 use tokio::sync::oneshot;
@@ -120,7 +120,7 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
     pub fn handler<Fut>(
         self,
         callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + Send + 'static,
-    ) -> Result<TaskHandle<()>>
+    ) -> Result<Subscription>
     where
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
@@ -136,7 +136,7 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
     pub fn handler_local<Fut>(
         self,
         callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + 'static,
-    ) -> Result<TaskHandle<()>>
+    ) -> Result<Subscription>
     where
         Fut: Future<Output = Result<()>> + 'static,
     {

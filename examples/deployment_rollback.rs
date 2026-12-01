@@ -2,6 +2,7 @@
 //! cargo run --example deployment_rollback
 //! 记录首个成员清理失败的 ID，并确认两个成员都已注销资源。
 mod support;
+
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,16 +11,18 @@ use vertx_rs::{
 };
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
+const PLANNED_INSTANCES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
-struct Config {
+struct BatchConfig {
     fail_at: usize,
 }
-struct Instance {
+struct BatchMember {
     index: usize,
     fail: bool,
     stopped: Arc<Mutex<Vec<(usize, DeploymentId)>>>,
 }
-impl Verticle for Instance {
+
+impl Verticle for BatchMember {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         vertx
             .event_bus()
@@ -45,37 +48,46 @@ impl Verticle for Instance {
         Ok(())
     }
 }
-async fn run(vx: &Vertx) -> Result<()> {
+
+async fn run(vertx: &Vertx) -> Result<()> {
     let created = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(Mutex::new(Vec::new()));
     let (count, stops) = (created.clone(), stopped.clone());
-    let result = vx
+    let result = vertx
         .deploy_with(
             move |config| {
                 let index = count.fetch_add(1, Ordering::SeqCst);
-                Instance {
+                BatchMember {
                     index,
                     fail: index == config.fail_at,
                     stopped: stops.clone(),
                 }
             },
             DeploymentOptions::new()
-                .instances(NonZeroUsize::new(3).unwrap())
-                .config(Config { fail_at: 1 }),
+                .instances(PLANNED_INSTANCES)
+                .config(BatchConfig { fail_at: 1 }),
         )
         .await;
-    let error = result.expect_err("second instance must fail");
+    assert_eq!(created.load(Ordering::SeqCst), 2);
+    let mut stopped = stopped.lock().unwrap().clone();
+    stopped.sort_unstable_by_key(|(index, _)| *index);
+    let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;
+    assert!(matches!(
+        vertx.event_bus().try_send(&BATCH, ()),
+        Err(VertxError::NoConsumer(_))
+    ));
+    println!("startup failed as expected; cleanup error from {first_id}; both routes removed");
+    Ok(())
+}
+
+fn check_rollback(error: VertxError, stopped: &[(usize, DeploymentId)]) -> Result<DeploymentId> {
     let VertxError::DeploymentFailed { cause, rollback } = &error else {
         return Err(error);
     };
     assert!(
         matches!(cause.as_ref(), VertxError::StartFailed(message) if message.contains("instance 1"))
     );
-    assert!(std::error::Error::source(&error).is_some());
-    assert_eq!(created.load(Ordering::SeqCst), 2);
-    let mut stopped = stopped.lock().unwrap().clone();
-    stopped.sort_unstable_by_key(|(index, _)| *index);
-    let [(0, first_id), (1, _)] = stopped.as_slice() else {
+    let [(0, first_id), (1, _)] = stopped else {
         panic!("expected both members to stop, got {stopped:?}");
     };
     assert!(matches!(
@@ -84,20 +96,15 @@ async fn run(vx: &Vertx) -> Result<()> {
             if deployment_id == first_id
                 && matches!(cause.as_ref(), VertxError::Other(message) if message == "example cleanup failed")
     ));
-    assert!(matches!(
-        vx.event_bus().try_send(&BATCH, ()),
-        Err(VertxError::NoConsumer(_))
-    ));
-    println!("startup failed as expected; cleanup error from {first_id}; both routes removed");
-    Ok(())
+    Ok(*first_id)
 }
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vx = Vertx::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    let outcome = support::bounded(run(&vx)).await;
-    support::finish(&vx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

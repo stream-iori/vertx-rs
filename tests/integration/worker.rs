@@ -298,16 +298,13 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
             Ok(())
         })
         .unwrap();
-    let abort = task.abort_handle();
-    task.abort();
-    assert!(!abort.is_finished());
+    task.cancel();
+    assert!(!task.is_finished());
     release.send(()).unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    assert!(abort.is_finished());
     blocker.await.unwrap().unwrap();
     vx.close().await.unwrap();
-    abort.abort(); // Retaining a cancellation handle must not retain executor threads.
 }
 
 #[tokio::test]
@@ -333,7 +330,7 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
         })
         .unwrap();
     started.await.unwrap();
-    task.abort();
+    task.cancel();
     assert!(matches!(task.await, Err(VertxError::Panic(_))));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     ctx.spawn(async {
@@ -402,7 +399,6 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
             done.send(()).ok();
             Ok(())
         })?;
-        let abort = child.abort_handle();
         started.await.unwrap();
         let result = future::try_join(
             future::ready(Err::<(), _>(VertxError::Other("fail fast".into()))),
@@ -410,7 +406,6 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
         )
         .await;
         assert!(result.is_err());
-        assert!(!abort.is_finished());
         release.send(()).ok();
         finished.await.unwrap();
         assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
@@ -467,7 +462,7 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
         })
         .unwrap();
     running.await.unwrap();
-    task.abort();
+    task.cancel();
     dropping.await.unwrap();
     let same = active.clone();
     let peer = ctx

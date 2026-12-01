@@ -33,14 +33,14 @@ pub use error::{Result, VertxError};
 pub use eventbus::{
     Consumer, ConsumerOptions, ConsumerTarget, DeliveryOptions, Envelope, EventBus, Headers,
     IncomingRequest, MessageAddress, MessageSink, PublishReport, RequestAddress, RequestConsumer,
-    RequestOptions, Response, TypedReplyHandle,
+    RequestOptions, Response, Subscription, TypedReplyHandle,
 };
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};
 pub use streams::{PipeOptions, pipe_to, pipe_to_with};
-pub use task::{TaskAbortHandle, TaskHandle, TaskId};
+pub use task::{TaskHandle, TaskId};
 pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
 pub use threading_model::ThreadingModel;
-pub use timer::{Periodic, Timer};
+pub use timer::{Periodic, Timer, TimerHandle};
 pub use verticle::{Verticle, WorkerVerticle};
 pub use vertx::{ShutdownOptions, Vertx, VertxBuilder};

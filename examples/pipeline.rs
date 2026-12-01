@@ -5,15 +5,22 @@ mod support;
 use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, VertxError,
-    WorkerVerticle, pipe_to,
+    ConsumerOptions, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, WorkerVerticle,
+    pipe_to,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+struct HashResult {
+    seed: u64,
+    checksum: u64,
+}
+
 const HASH: MessageAddress<u64> = MessageAddress::new("hash");
-const RESULTS: MessageAddress<(u64, u64)> = MessageAddress::new("results");
+const RESULTS: MessageAddress<HashResult> = MessageAddress::new("results");
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
 struct Source;
+
 impl Verticle for Source {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
@@ -22,75 +29,93 @@ impl Verticle for Source {
         Ok(())
     }
 }
-// 模拟批量校验工作，避免把微不足道的乘法转交线程池。
+
+struct HashConfig {
+    salt: u64,
+}
+
+struct Hasher {
+    salt: u64,
+}
+
+impl Verticle for Hasher {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let salt = self.salt;
+        let bus = vertx.event_bus();
+        let instance = vertx.clone();
+        bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |message| {
+                let instance = instance.clone();
+                async move { hash_seed(&instance, message.into_body(), salt).await }
+            })?;
+        Ok(())
+    }
+}
+
+async fn hash_seed(vertx: &Vertx, seed: u64, salt: u64) -> Result<()> {
+    let checksum = vertx
+        .execute_blocking(move || Ok(checksum(seed ^ salt)))
+        .await?;
+    // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
+    vertx
+        .event_bus()
+        .send(&RESULTS, HashResult { seed, checksum })
+        .await
+}
+
+// 模拟可感知的同步计算量。
 fn checksum(seed: u64) -> u64 {
     (0..100_000u64).fold(seed, |hash, value| {
         hash.rotate_left(5).wrapping_add(value ^ seed)
     })
 }
-struct HashConfig {
-    salt: u64,
-}
-struct Hasher {
-    salt: u64,
-}
-impl Verticle for Hasher {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let salt = self.salt;
-        let bus = vertx.event_bus();
-        let task_vertx = vertx.clone();
-        bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |env| {
-                let vertx = task_vertx.clone();
-                async move {
-                    let seed = env.into_body();
-                    // 同步计算交给 Worker。结果队列满时等待，暂停读取下一个 seed。
-                    let hash = vertx
-                        .execute_blocking(move || Ok(checksum(seed ^ salt)))
-                        .await?;
-                    vertx.event_bus().send(&RESULTS, (seed, hash)).await
-                }
-            })?;
-        Ok(())
-    }
-}
+
 struct Collector {
-    done: Option<oneshot::Sender<Vec<(u64, u64)>>>,
+    results_ready: Option<oneshot::Sender<Vec<HashResult>>>,
 }
+
 impl WorkerVerticle for Collector {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut done = self.done.take();
-        let mut results = Vec::with_capacity(SEEDS.len());
+        let mut results_ready = self.results_ready.take();
+        let mut batch = Vec::with_capacity(SEEDS.len());
         vertx
             .event_bus()
             .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
             .handler(move |message| {
-                if done.is_some() {
-                    results.push(message.into_body());
-                    if results.len() == SEEDS.len() {
-                        let done = done.take().expect("batch still collecting");
-                        done.send(std::mem::take(&mut results)).ok();
-                    }
+                if results_ready.is_none() {
+                    return std::future::ready(Ok(()));
                 }
-                std::future::ready(Ok(()))
+                batch.push(message.into_body());
+                let result = if batch.len() == SEEDS.len() {
+                    results_ready
+                        .take()
+                        .expect("batch is still collecting")
+                        .send(std::mem::take(&mut batch))
+                        .map_err(|_| support::channel_closed("collector output"))
+                } else {
+                    Ok(())
+                };
+                std::future::ready(result)
             })?;
         Ok(())
     }
 }
+
 async fn run(vertx: &Vertx) -> Result<()> {
-    // 从下游向上游启动，确保发送时接收方已经登记。
-    let (done, collected) = oneshot::channel();
+    // 先启动下游，确保上游开始发送时接收方已经登记。
+    let (results_ready, collected) = oneshot::channel();
     vertx
-        .deploy_worker(|| Collector { done: Some(done) })
+        .deploy_worker(|| Collector {
+            results_ready: Some(results_ready),
+        })
         .await?;
-    let config = HashConfig { salt: 0x5a5a };
-    let salt = config.salt;
+    let salt = 0x5a5a;
     let hashers = vertx
         .deploy_with(
             |config| Hasher { salt: config.salt },
             DeploymentOptions::new()
                 .instances(NonZeroUsize::new(2).unwrap())
-                .config(config),
+                .config(HashConfig { salt }),
         )
         .await?;
     assert_eq!(hashers.members().len(), 2);
@@ -99,15 +124,20 @@ async fn run(vertx: &Vertx) -> Result<()> {
         hashers.members().len()
     );
     vertx.deploy(|| Source).await?;
+
     let mut results = collected
         .await
-        .map_err(|_| VertxError::Other("collector ended before receiving all results".into()))?;
-    results.sort_unstable();
-    assert_eq!(results, SEEDS.map(|seed| (seed, checksum(seed ^ salt))));
+        .map_err(|_| support::channel_closed("collector output"))?;
+    results.sort_unstable_by_key(|result| result.seed);
+    let expected = SEEDS.map(|seed| HashResult {
+        seed,
+        checksum: checksum(seed ^ salt),
+    });
+    assert_eq!(results, expected);
     println!("collected: {results:?}");
-    hashers.stop().await?;
-    Ok(())
+    hashers.stop().await
 }
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
@@ -115,8 +145,7 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    let outcome = support::bounded(run(&vertx)).await;
-    support::finish(&vertx, outcome).await?;
+    support::run_and_close(&vertx, run(&vertx)).await?;
     println!("close={}", vertx.diagnostics().close_stage);
     Ok(())
 }

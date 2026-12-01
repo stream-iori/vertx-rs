@@ -2,66 +2,89 @@
 //! cargo run --example request_timeout
 mod support;
 
-use std::pin::pin;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{RequestAddress, RequestOptions, Result, Vertx, VertxError};
+use vertx_rs::{IncomingRequest, RequestAddress, RequestOptions, Result, Vertx, VertxError};
 
-const LOOKUP: RequestAddress<u32, u32> = RequestAddress::new("lookup");
+const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");
+
+enum Lookup {
+    HoldFirst {
+        started: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    },
+    ReportLateReply(oneshot::Sender<Result<()>>),
+}
+
+async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
+    let (lookup, _, reply) = request.into_parts();
+    match lookup {
+        Lookup::HoldFirst { started, release } => {
+            started
+                .send(())
+                .map_err(|_| support::channel_closed("first request startup"))?;
+            release
+                .await
+                .map_err(|_| support::channel_closed("first request release"))?;
+            reply.reply(0)
+        }
+        Lookup::ReportLateReply(report) => report
+            .send(reply.reply(42))
+            .map_err(|_| support::channel_closed("late reply report")),
+    }
+}
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let bus = vertx.event_bus();
-    let (entered, handling) = oneshot::channel();
-    let (release, gate) = oneshot::channel();
-    let (reported, late_reply) = oneshot::channel();
     vertx
-        .run_on_context(move |vertx| async move {
-            let mut first = Some((entered, gate));
-            let mut reported = Some(reported);
+        .run_on_context(|vertx| async move {
             vertx
                 .event_bus()
                 .consumer(&LOOKUP)?
-                .handler(move |request| {
-                    let pause = first.take();
-                    let report = if pause.is_none() {
-                        reported.take()
-                    } else {
-                        None
-                    };
-                    async move {
-                        if let Some((entered, gate)) = pause {
-                            entered.send(()).map_err(|_| VertxError::ReplyClosed)?;
-                            gate.await.map_err(|_| VertxError::ReplyClosed)?;
-                            return request.reply(0);
-                        }
-                        assert_eq!(*request.body(), 21);
-                        let result = request.reply(42);
-                        report.expect("one late reply").send(result).ok();
-                        Ok(())
-                    }
-                })?;
+                .handler(handle_lookup)?;
             Ok(())
         })?
         .await?;
 
-    // 第一条回调占着串行名额，下一条请求留在邮箱里。
-    let mut first = pin!(bus.request(&LOOKUP, 0));
-    assert!(futures::poll!(first.as_mut()).is_pending());
-    handling.await.map_err(|_| VertxError::ReplyClosed)?;
+    // 先启动第一条请求，等它占住订阅的串行处理名额。
+    let (started, first_started) = oneshot::channel();
+    let (release_first, release) = oneshot::channel();
+    let first_bus = bus.clone();
+    let first_request = tokio::spawn(async move {
+        first_bus
+            .request(&LOOKUP, Lookup::HoldFirst { started, release })
+            .await
+    });
+    first_started
+        .await
+        .map_err(|_| support::channel_closed("first request startup"))?;
 
+    // 第二条请求在邮箱里等待，调用方先等到超时。
+    let (report, late_reply) = oneshot::channel();
     let timeout = Duration::from_millis(30);
     let result = bus
-        .request_with(&LOOKUP, 21, RequestOptions::new().with_timeout(timeout))
+        .request_with(
+            &LOOKUP,
+            Lookup::ReportLateReply(report),
+            RequestOptions::new().with_timeout(timeout),
+        )
         .await;
     assert!(matches!(result, Err(VertxError::Timeout(limit)) if limit == timeout));
+    println!("caller: the queued request timed out");
 
-    release.send(()).map_err(|_| VertxError::ReplyClosed)?;
-    assert_eq!(first.await?, 0);
+    // 放行第一条，再观察第二条的迟到回复。
+    release_first
+        .send(())
+        .map_err(|_| support::channel_closed("first request release"))?;
+    let first_response = first_request.await??;
+    assert_eq!(first_response, 0);
     assert!(matches!(
-        late_reply.await.map_err(|_| VertxError::ReplyClosed)?,
+        late_reply
+            .await
+            .map_err(|_| support::channel_closed("late reply report"))?,
         Err(VertxError::ReplyClosed)
     ));
-    println!("request timed out; queued request survived; late reply was closed");
+    println!("consumer: processed the queued request; reply returned ReplyClosed");
     Ok(())
 }
 
@@ -72,6 +95,5 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    let outcome = support::bounded(run(&vertx)).await;
-    support::finish(&vertx, outcome).await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

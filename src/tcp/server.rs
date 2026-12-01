@@ -1,8 +1,9 @@
 use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::error::retain_failure;
+use crate::task::TaskAbortHandle;
 use crate::task::{ActiveTasks, wait_with_context_check};
-use crate::{ContextId, Result, TaskAbortHandle, TaskId, VertxError};
+use crate::{ContextId, Result, TaskId, VertxError};
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
