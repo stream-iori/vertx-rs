@@ -2,30 +2,23 @@
 //! cargo run --example request_timeout
 mod support;
 
-use std::time::Duration;
-use tokio::sync::oneshot;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{IncomingRequest, RequestAddress, RequestOptions, Result, Vertx, VertxError};
 
 const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");
 
 enum Lookup {
-    HoldFirst {
-        started: oneshot::Sender<()>,
-        release: oneshot::Receiver<()>,
-    },
+    HoldFirst(Arc<Barrier>),
     ReportLateReply(oneshot::Sender<Result<()>>),
 }
 
 async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
     let (lookup, _, reply) = request.into_parts();
     match lookup {
-        Lookup::HoldFirst { started, release } => {
-            started
-                .send(())
-                .map_err(|_| support::channel_closed("first request startup"))?;
-            release
-                .await
-                .map_err(|_| support::channel_closed("first request release"))?;
+        Lookup::HoldFirst(first_request_barrier) => {
+            first_request_barrier.wait().await; // 确认第一条已开始处理。
+            first_request_barrier.wait().await; // 等第二条请求超时。
             reply.reply(0)
         }
         Lookup::ReportLateReply(report) => report
@@ -35,29 +28,40 @@ async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let bus = vertx.event_bus();
-    vertx
-        .run_on_context(|vertx| async move {
-            vertx
-                .event_bus()
-                .consumer(&LOOKUP)?
-                .handler(handle_lookup)?;
-            Ok(())
-        })?
-        .await?;
+    // 原来的链式写法，供对照。
+    // let bus = vertx.event_bus();
+    // vertx
+    //     .run_on_context(|vertx| async move {
+    //         vertx
+    //             .event_bus()
+    //             .consumer(&LOOKUP)?
+    //             .handler(handle_lookup)?;
+    //         Ok(())
+    //     })?
+    //     .await?;
 
-    // 先启动第一条请求，等它占住订阅的串行处理名额。
-    let (started, first_started) = oneshot::channel();
-    let (release_first, release) = oneshot::channel();
-    let first_bus = bus.clone();
-    let first_request = tokio::spawn(async move {
-        first_bus
-            .request(&LOOKUP, Lookup::HoldFirst { started, release })
-            .await
+    // 提交注册任务，让 EventBus 在受管 Context 中注册处理器。
+    let submission = vertx.run_on_context(|vertx| async move {
+        let bus = vertx.event_bus();
+        let consumer = bus.consumer(&LOOKUP)?;
+        let _subscription = consumer.handler(handle_lookup)?;
+        // 注册完成。订阅随实例管理，注册任务只需返回成功。
+        Ok(())
     });
-    first_started
-        .await
-        .map_err(|_| support::channel_closed("first request startup"))?;
+
+    // 先检查任务是否提交成功，再等待任务执行并检查注册结果。
+    let registration_task = submission?;
+    let registration_result = registration_task.await;
+    registration_result?;
+
+    let bus = vertx.event_bus();
+    // 调用方和第一条请求的处理器共用一个 Barrier。每次都等两边到齐。
+    let first_request_barrier = Arc::new(Barrier::new(2));
+    let first_lookup = Lookup::HoldFirst(first_request_barrier.clone());
+    let first_bus = bus.clone();
+    let first_request = tokio::spawn(async move { first_bus.request(&LOOKUP, first_lookup).await });
+    // 第一次碰头后，第一条已占住串行处理名额。
+    first_request_barrier.wait().await;
 
     // 第二条请求在邮箱里等待，调用方先等到超时。
     let (report, late_reply) = oneshot::channel();
@@ -72,10 +76,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
     assert!(matches!(result, Err(VertxError::Timeout(limit)) if limit == timeout));
     println!("caller: the queued request timed out");
 
-    // 放行第一条，再观察第二条的迟到回复。
-    release_first
-        .send(())
-        .map_err(|_| support::channel_closed("first request release"))?;
+    // 第二次碰头让第一条回复，再观察第二条的迟到回复。
+    first_request_barrier.wait().await;
     let first_response = first_request.await??;
     assert_eq!(first_response, 0);
     assert!(matches!(
