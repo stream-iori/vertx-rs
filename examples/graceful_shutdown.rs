@@ -64,10 +64,10 @@ impl Verticle for Service {
     async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let cleanup = self.cleanup.take().expect("stop called once");
-        // let value = vertx.execute_blocking(move || cleanup.run()).await?;
-        let work = vertx.execute_blocking(move || cleanup.run());
-        let cleanup_result = work.await;
-        let value = cleanup_result?;
+        // let work = vertx.execute_blocking(move || cleanup.run());
+        // let cleanup_result = work.await;
+        // let value = cleanup_result?;
+        let value = vertx.execute_blocking(move || cleanup.run()).await?;
         assert_eq!(value, 42);
         Ok(())
     }
@@ -91,14 +91,16 @@ async fn run(vertx: &Vertx) -> Result<()> {
         }),
         stop_count: stop_count.clone(),
     };
-    // vertx.deploy(|| service).await?;
-    let deployment = vertx.deploy(|| service);
-    let deployment_result = deployment.await;
-    deployment_result?;
+    // let deployment = vertx.deploy(|| service);
+    // let deployment_result = deployment.await;
+    // deployment_result?;
+    vertx.deploy(|| service).await?;
 
-    // task_started.await.map_err(|_| support::channel_closed("task startup"))?;
-    let task_start_result = task_started.await;
-    task_start_result.map_err(|_| support::channel_closed("task startup"))?;
+    // let task_start_result = task_started.await;
+    // task_start_result.map_err(|_| support::channel_closed("task startup"))?;
+    task_started
+        .await
+        .map_err(|_| support::channel_closed("task startup"))?;
 
     let instance_stopping = vertx.stopping();
     // 提交一个发起关闭的回调。调用方在外部等待关闭完成。
@@ -108,29 +110,37 @@ async fn run(vertx: &Vertx) -> Result<()> {
     });
 
     instance_stopping.await;
-    // task_stopped.await.map_err(|_| support::channel_closed("task stop"))?;
-    let task_stop_result = task_stopped.await;
-    task_stop_result.map_err(|_| support::channel_closed("task stop"))?;
+    // let task_stop_result = task_stopped.await;
+    // task_stop_result.map_err(|_| support::channel_closed("task stop"))?;
+    task_stopped
+        .await
+        .map_err(|_| support::channel_closed("task stop"))?;
 
-    // cleanup_started.await.map_err(|_| support::channel_closed("cleanup startup"))?;
-    let cleanup_start_result = cleanup_started.await;
-    cleanup_start_result.map_err(|_| support::channel_closed("cleanup startup"))?;
+    // let cleanup_start_result = cleanup_started.await;
+    // cleanup_start_result.map_err(|_| support::channel_closed("cleanup startup"))?;
+    cleanup_started
+        .await
+        .map_err(|_| support::channel_closed("cleanup startup"))?;
 
-    // assert!(tokio::time::timeout(CALLER_WAIT, vertx.closed()).await.is_err());
-    let closing = vertx.closed();
-    let limited_wait = tokio::time::timeout(CALLER_WAIT, closing);
-    let wait_result = limited_wait.await;
-    assert!(wait_result.is_err());
+    // let closing = vertx.closed();
+    // let limited_wait = tokio::time::timeout(CALLER_WAIT, closing);
+    // let wait_result = limited_wait.await;
+    // assert!(wait_result.is_err());
+    assert!(
+        tokio::time::timeout(CALLER_WAIT, vertx.closed())
+            .await
+            .is_err()
+    );
     assert!(vertx.is_admission_closed());
     println!("close timed out; cooperative task exited; blocking cleanup is still running");
 
     resume_cleanup
         .send(())
         .map_err(|_| support::channel_closed("cleanup resume"))?;
-    // vertx.closed().await?;
-    let closing = vertx.closed();
-    let close_result = closing.await;
-    close_result?;
+    // let closing = vertx.closed();
+    // let close_result = closing.await;
+    // close_result?;
+    vertx.closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert_eq!(vertx.diagnostics().close_stage, CloseStage::Closed);
     println!("cleanup ran once and closed confirmed all executor threads exited");
@@ -147,8 +157,8 @@ async fn main() -> Result<()> {
             task_drain_grace: Duration::from_millis(125),
         })
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

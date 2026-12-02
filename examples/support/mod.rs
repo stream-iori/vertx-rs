@@ -19,15 +19,16 @@ pub async fn run_and_close(
     scenario: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
-    // let outcome = tokio::time::timeout(limit, scenario).await
-    //     .unwrap_or(Err(VertxError::Timeout(limit)));
-    let timed_scenario = tokio::time::timeout(limit, scenario);
-    let timeout_result = timed_scenario.await;
-    let outcome = timeout_result.unwrap_or(Err(VertxError::Timeout(limit)));
+    // let timed_scenario = tokio::time::timeout(limit, scenario);
+    // let timeout_result = timed_scenario.await;
+    // let outcome = timeout_result.unwrap_or(Err(VertxError::Timeout(limit)));
+    let outcome = tokio::time::timeout(limit, scenario)
+        .await
+        .unwrap_or(Err(VertxError::Timeout(limit)));
 
-    // let close = vertx.close().await;
-    let closing = vertx.close();
-    let close = closing.await;
+    // let closing = vertx.close();
+    // let close = closing.await;
+    let close = vertx.close().await;
     match (outcome, close) {
         (Ok(()), Ok(())) => {
             assert_closed(vertx);

@@ -48,9 +48,9 @@ impl Verticle for Hasher {
                 let instance = instance.clone();
                 async move {
                     let seed = message.into_body();
-                    // hash_seed(&instance, seed, salt).await
-                    let processing = hash_seed(&instance, seed, salt);
-                    processing.await
+                    // let processing = hash_seed(&instance, seed, salt);
+                    // processing.await
+                    hash_seed(&instance, seed, salt).await
                 }
             })?;
         Ok(())
@@ -58,16 +58,21 @@ impl Verticle for Hasher {
 }
 
 async fn hash_seed(vertx: &Vertx, seed: u64, salt: u64) -> Result<()> {
-    // let checksum = vertx.execute_blocking(move || Ok(checksum(seed ^ salt))).await?;
-    let work = vertx.execute_blocking(move || Ok(checksum(seed ^ salt)));
-    let work_result = work.await;
-    let checksum = work_result?;
+    // let work = vertx.execute_blocking(move || Ok(checksum(seed ^ salt)));
+    // let work_result = work.await;
+    // let checksum = work_result?;
+    let checksum = vertx
+        .execute_blocking(move || Ok(checksum(seed ^ salt)))
+        .await?;
 
     // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
-    // vertx.event_bus().send(&RESULTS, HashResult { seed, checksum }).await
-    let bus = vertx.event_bus();
-    let sending = bus.send(&RESULTS, HashResult { seed, checksum });
-    sending.await
+    // let bus = vertx.event_bus();
+    // let sending = bus.send(&RESULTS, HashResult { seed, checksum });
+    // sending.await
+    vertx
+        .event_bus()
+        .send(&RESULTS, HashResult { seed, checksum })
+        .await
 }
 
 // 模拟可感知的同步计算量。
@@ -113,32 +118,36 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let create_collector = || Collector {
         results_ready: Some(results_ready),
     };
-    // vertx.deploy_worker(create_collector).await?;
-    let collector_deployment = vertx.deploy_worker(create_collector);
-    let collector_result = collector_deployment.await;
-    collector_result?;
+    // let collector_deployment = vertx.deploy_worker(create_collector);
+    // let collector_result = collector_deployment.await;
+    // collector_result?;
+    vertx.deploy_worker(create_collector).await?;
 
     let salt = 0x5a5a;
     let options = DeploymentOptions::new()
         .instances(NonZeroUsize::new(2).unwrap())
         .config(HashConfig { salt });
-    // let hashers = vertx.deploy_with(|config| Hasher { salt: config.salt }, options).await?;
-    let hasher_deployment = vertx.deploy_with(|config| Hasher { salt: config.salt }, options);
-    let hasher_result = hasher_deployment.await;
-    let hashers = hasher_result?;
+    // let hasher_deployment = vertx.deploy_with(|config| Hasher { salt: config.salt }, options);
+    // let hasher_result = hasher_deployment.await;
+    // let hashers = hasher_result?;
+    let hashers = vertx
+        .deploy_with(|config| Hasher { salt: config.salt }, options)
+        .await?;
     assert_eq!(hashers.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
         hashers.members().len()
     );
-    // vertx.deploy(|| Source).await?;
-    let source_deployment = vertx.deploy(|| Source);
-    let source_result = source_deployment.await;
-    source_result?;
+    // let source_deployment = vertx.deploy(|| Source);
+    // let source_result = source_deployment.await;
+    // source_result?;
+    vertx.deploy(|| Source).await?;
 
-    // let mut results = collected.await.map_err(|_| support::channel_closed("collector output"))?;
-    let collected_result = collected.await;
-    let mut results = collected_result.map_err(|_| support::channel_closed("collector output"))?;
+    // let collected_result = collected.await;
+    // let mut results = collected_result.map_err(|_| support::channel_closed("collector output"))?;
+    let mut results = collected
+        .await
+        .map_err(|_| support::channel_closed("collector output"))?;
     results.sort_unstable_by_key(|result| result.seed);
     let expected = SEEDS.map(|seed| HashResult {
         seed,
@@ -146,9 +155,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     });
     assert_eq!(results, expected);
     println!("collected: {results:?}");
-    // hashers.stop().await
-    let stopping = hashers.stop();
-    stopping.await
+    // let stopping = hashers.stop();
+    // stopping.await
+    hashers.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -158,11 +167,11 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await?;
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    let outcome = run_and_close.await;
-    outcome?;
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // let outcome = run_and_close.await;
+    // outcome?;
+    support::run_and_close(&vertx, run(&vertx)).await?;
     println!("close={}", vertx.diagnostics().close_stage);
     Ok(())
 }

@@ -30,13 +30,15 @@ async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
     let (lookup, _, reply) = request.into_parts();
     match lookup {
         Lookup::HoldFirst(first_request_barrier) => {
-            // first_request_barrier.wait().await;
-            let confirm_first_started = first_request_barrier.wait();
-            confirm_first_started.await; // 与 run 第一次碰头，确认第一条已开始处理。
+            // 与 run 第一次碰头，确认第一条已开始处理。
+            // let confirm_first_started = first_request_barrier.wait();
+            // confirm_first_started.await;
+            first_request_barrier.wait().await;
 
-            // first_request_barrier.wait().await;
-            let wait_for_second_timeout = first_request_barrier.wait();
-            wait_for_second_timeout.await; // 与 run 第二次碰头，再回复第一条。
+            // 与 run 第二次碰头，再回复第一条。
+            // let wait_for_second_timeout = first_request_barrier.wait();
+            // wait_for_second_timeout.await;
+            first_request_barrier.wait().await;
             reply.reply(0)
         }
         Lookup::ReportLateReply(report) => report
@@ -59,51 +61,53 @@ async fn run(vertx: &Vertx) -> Result<()> {
     //     .await?;
 
     // deploy 成功时，LookupService::start 已完成注册。
-    // vertx.deploy(|| LookupService).await?;
-    let deployment = vertx.deploy(|| LookupService);
-    let deployment_result = deployment.await;
-    deployment_result?;
+    // let deployment = vertx.deploy(|| LookupService);
+    // let deployment_result = deployment.await;
+    // deployment_result?;
+    vertx.deploy(|| LookupService).await?;
 
     let bus = vertx.event_bus();
     // 调用方和第一条请求的处理器共用一个 Barrier。每次都等两边到齐。
     let first_request_barrier = Arc::new(Barrier::new(2));
     let first_lookup = Lookup::HoldFirst(first_request_barrier.clone());
     let first_bus = bus.clone();
-    // let first_request = tokio::spawn(async move { first_bus.request(&LOOKUP, first_lookup).await });
-    let first_request = tokio::spawn(async move {
-        let request = first_bus.request(&LOOKUP, first_lookup);
-        request.await
-    });
+    // let first_request = tokio::spawn(async move {
+    //     let request = first_bus.request(&LOOKUP, first_lookup);
+    //     request.await
+    // });
+    let first_request = tokio::spawn(async move { first_bus.request(&LOOKUP, first_lookup).await });
     // 第一次碰头后，第一条已占住串行处理名额。
-    // first_request_barrier.wait().await;
-    let wait_for_first_started = first_request_barrier.wait();
-    wait_for_first_started.await;
+    // let wait_for_first_started = first_request_barrier.wait();
+    // wait_for_first_started.await;
+    first_request_barrier.wait().await;
 
     // 第二条请求在邮箱里等待，调用方先等到超时。
     let (report, late_reply) = oneshot::channel();
     let timeout = Duration::from_millis(30);
     let lookup = Lookup::ReportLateReply(report);
     let options = RequestOptions::new().with_timeout(timeout);
-    // let result = bus.request_with(&LOOKUP, lookup, options).await;
-    let request = bus.request_with(&LOOKUP, lookup, options);
-    let result = request.await;
+    // let request = bus.request_with(&LOOKUP, lookup, options);
+    // let result = request.await;
+    let result = bus.request_with(&LOOKUP, lookup, options).await;
     assert!(matches!(result, Err(VertxError::Timeout(limit)) if limit == timeout));
     println!("caller: the queued request timed out");
 
     // 第二次碰头让第一条回复，再观察第二条的迟到回复。
-    // first_request_barrier.wait().await;
-    let release_first_request = first_request_barrier.wait();
-    release_first_request.await;
+    // let release_first_request = first_request_barrier.wait();
+    // release_first_request.await;
+    first_request_barrier.wait().await;
 
-    // let first_response = first_request.await??;
-    let first_task_result = first_request.await;
-    let first_reply_result = first_task_result?; // Tokio 任务本身是否正常结束。
-    let first_response = first_reply_result?; // EventBus 请求是否成功。
+    // let first_task_result = first_request.await;
+    // let first_reply_result = first_task_result?; // Tokio 任务本身是否正常结束。
+    // let first_response = first_reply_result?; // EventBus 请求是否成功。
+    let first_response = first_request.await??;
     assert_eq!(first_response, 0);
-    // let late_reply_result = late_reply.await.map_err(|_| support::channel_closed("late reply report"))?;
-    let report_result = late_reply.await;
-    let late_reply_result =
-        report_result.map_err(|_| support::channel_closed("late reply report"))?;
+    // let report_result = late_reply.await;
+    // let late_reply_result =
+    //     report_result.map_err(|_| support::channel_closed("late reply report"))?;
+    let late_reply_result = late_reply
+        .await
+        .map_err(|_| support::channel_closed("late reply report"))?;
     assert!(matches!(late_reply_result, Err(VertxError::ReplyClosed)));
     println!("consumer: processed the queued request; reply returned ReplyClosed");
     Ok(())
@@ -116,8 +120,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

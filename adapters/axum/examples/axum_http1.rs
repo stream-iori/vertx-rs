@@ -13,9 +13,9 @@ async fn report_event_loop(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> String
     let event_loop = ExecutionInfo::current()
         .and_then(|execution| execution.event_loop_id)
         .expect("HTTP handler runs on an EventLoop");
-    // tokio::task::yield_now().await;
-    let yielding = tokio::task::yield_now();
-    yielding.await;
+    // let yielding = tokio::task::yield_now();
+    // yielding.await;
+    tokio::task::yield_now().await;
     assert_eq!(
         ExecutionInfo::current().and_then(|execution| execution.event_loop_id),
         Some(event_loop),
@@ -26,11 +26,12 @@ async fn report_event_loop(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> String
 async fn check_shared_port(addr: SocketAddr, expected_owner: &str) -> Result<()> {
     let mut owners = HashSet::new();
     for _ in 0..16 {
-        // let owner = support::request(addr).await
+        // let request = support::request(addr);
+        // let response = request.await;
+        // let owner = response
         //     .map_err(|error| VertxError::Other(format!("HTTP request to {addr}: {error}")))?;
-        let request = support::request(addr);
-        let response = request.await;
-        let owner = response
+        let owner = support::request(addr)
+            .await
             .map_err(|error| VertxError::Other(format!("HTTP request to {addr}: {error}")))?;
         if !owners.contains(&owner) {
             println!("{addr} -> {owner}");
@@ -52,26 +53,27 @@ async fn run(vertx: &Vertx) -> Result<[TcpServer; 2]> {
     });
 
     let addr = support::loopback();
-    // let first = vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options).await?;
-    let first_startup =
-        vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options);
-    let first_result = first_startup.await;
-    let first = first_result?;
+    // let first_startup =
+    //     vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options);
+    // let first_result = first_startup.await;
+    // let first = first_result?;
+    let first =
+        vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options).await?;
 
     let addr = first.local_addr();
-    // let (second, execution) = support::deploy(vertx, addr, router, None).await?;
-    let second_startup = support::deploy(vertx, addr, router, None);
-    let second_result = second_startup.await;
-    let (second, execution) = second_result?;
+    // let second_startup = support::deploy(vertx, addr, router, None);
+    // let second_result = second_startup.await;
+    // let (second, execution) = second_result?;
+    let (second, execution) = support::deploy(vertx, addr, router, None).await?;
     let second_loop = execution
         .event_loop_id
         .expect("Verticle runs on an EventLoop");
 
     let expected_owner = format!("{second_loop:?}");
-    // check_shared_port(addr, &expected_owner).await?;
-    let check = check_shared_port(addr, &expected_owner);
-    let check_result = check.await;
-    check_result?;
+    // let check = check_shared_port(addr, &expected_owner);
+    // let check_result = check.await;
+    // check_result?;
+    check_shared_port(addr, &expected_owner).await?;
     Ok([first, second])
 }
 
@@ -81,19 +83,19 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    // let outcome = run(&vertx).await;
-    let scenario = run(&vertx);
-    let outcome = scenario.await;
+    // let scenario = run(&vertx);
+    // let outcome = scenario.await;
+    let outcome = run(&vertx).await;
     match outcome {
         Ok(services) => {
-            // vertx.close_with_drain(&services, DRAIN_GRACE).await
-            let draining = vertx.close_with_drain(&services, DRAIN_GRACE);
-            draining.await
+            // let draining = vertx.close_with_drain(&services, DRAIN_GRACE);
+            // draining.await
+            vertx.close_with_drain(&services, DRAIN_GRACE).await
         }
         Err(cause) => {
-            // let close_result = vertx.close().await;
-            let closing = vertx.close();
-            let close_result = closing.await;
+            // let closing = vertx.close();
+            // let close_result = closing.await;
+            let close_result = vertx.close().await;
             match close_result {
                 Ok(()) => Err(cause),
                 Err(cleanup) => Err(VertxError::LifecycleFailed {

@@ -18,10 +18,10 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        // vertx.event_bus().consumer(&DOUBLE)?.handler(double)?;
-        let bus = vertx.event_bus();
-        let consumer = bus.consumer(&DOUBLE)?;
-        consumer.handler(double)?;
+        // let bus = vertx.event_bus();
+        // let consumer = bus.consumer(&DOUBLE)?;
+        // consumer.handler(double)?;
+        vertx.event_bus().consumer(&DOUBLE)?.handler(double)?;
         Ok(())
     }
 }
@@ -38,20 +38,20 @@ fn double(request: IncomingRequest<Vec<u8>, Vec<u8>>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // vertx.deploy(|| Double).await?;
-    let deployment = vertx.deploy(|| Double);
-    let deployment_result = deployment.await;
-    deployment_result?;
+    // let deployment = vertx.deploy(|| Double);
+    // let deployment_result = deployment.await;
+    // deployment_result?;
+    vertx.deploy(|| Double).await?;
     let bus = vertx.event_bus();
-    // let response = bus.request(&DOUBLE, encode(21)).await?;
-    let request = bus.request(&DOUBLE, encode(21));
-    let reply_result = request.await;
-    let response = reply_result?;
+    // let request = bus.request(&DOUBLE, encode(21));
+    // let reply_result = request.await;
+    // let response = reply_result?;
+    let response = bus.request(&DOUBLE, encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 
-    // let malformed = bus.request(&DOUBLE, vec![1, 2, 3]).await;
-    let malformed_request = bus.request(&DOUBLE, vec![1, 2, 3]);
-    let malformed = malformed_request.await;
+    // let malformed_request = bus.request(&DOUBLE, vec![1, 2, 3]);
+    // let malformed = malformed_request.await;
+    let malformed = bus.request(&DOUBLE, vec![1, 2, 3]).await;
     assert!(matches!(
         malformed,
         Err(VertxError::RecipientFailure { code: 400, .. })
@@ -67,8 +67,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

@@ -61,9 +61,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let options = DeploymentOptions::new()
         .instances(PLANNED_INSTANCES)
         .config(BatchConfig { fail_at: 1 });
-    // let result = vertx.deploy_with(create_member, options).await;
-    let deployment = vertx.deploy_with(create_member, options);
-    let result = deployment.await;
+    // let deployment = vertx.deploy_with(create_member, options);
+    // let result = deployment.await;
+    let result = vertx.deploy_with(create_member, options).await;
     assert_eq!(created.load(Ordering::SeqCst), 2);
     let mut stopped = stopped.lock().unwrap().clone();
     stopped.sort_unstable_by_key(|(index, _)| *index);
@@ -102,8 +102,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

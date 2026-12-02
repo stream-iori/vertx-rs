@@ -50,10 +50,10 @@ impl Verticle for Service {
             let instance = instance.clone();
             async move {
                 let (probe, _, reply) = request.into_parts();
-                // instance.execute_blocking(move || probe.run()).await?;
-                let work = instance.execute_blocking(move || probe.run());
-                let work_result = work.await;
-                work_result?;
+                // let work = instance.execute_blocking(move || probe.run());
+                // let work_result = work.await;
+                // work_result?;
+                instance.execute_blocking(move || probe.run()).await?;
                 support::ignore_late_reply(reply.reply(()))
             }
         })?;
@@ -92,9 +92,11 @@ async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
     };
     let request = bus.request(&RUN_BLOCKING, probe);
     let observation = async move {
-        // let context_id = started.await.map_err(|_| support::channel_closed("blocking startup"))?;
-        let start_result = started.await;
-        let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
+        // let start_result = started.await;
+        // let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
+        let context_id = started
+            .await
+            .map_err(|_| support::channel_closed("blocking startup"))?;
         let snapshot = vertx.diagnostics();
         let worker = snapshot
             .threads
@@ -116,9 +118,9 @@ async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
     };
 
     // 同时等待业务回复和诊断采样。采样完成后才给 Worker 放行。
-    // tokio::try_join!(request, observation)?;
-    let result = tokio::try_join!(request, observation);
-    result?;
+    // let result = tokio::try_join!(request, observation);
+    // result?;
+    tokio::try_join!(request, observation)?;
     Ok(())
 }
 
@@ -127,40 +129,46 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let create_service = || Service {
         started: Some(notify_start),
     };
-    // let group = vertx.deploy(create_service).await?;
-    let startup = vertx.deploy(create_service);
-    let startup_result = startup.await;
-    let group = startup_result?;
+    // let startup = vertx.deploy(create_service);
+    // let startup_result = startup.await;
+    // let group = startup_result?;
+    let group = vertx.deploy(create_service).await?;
     let bus = vertx.event_bus();
 
-    // let (execution, owner_thread) = started.await.map_err(|_| support::channel_closed("service startup"))?;
-    let start_result = started.await;
-    let (execution, owner_thread) =
-        start_result.map_err(|_| support::channel_closed("service startup"))?;
+    // let start_result = started.await;
+    // let (execution, owner_thread) =
+    //     start_result.map_err(|_| support::channel_closed("service startup"))?;
+    let (execution, owner_thread) = started
+        .await
+        .map_err(|_| support::channel_closed("service startup"))?;
 
     // main 使用单线程 Tokio runtime，两次提交都来自这个外部线程。
     assert!(ExecutionInfo::current().is_none());
     let (report, mut callbacks) = mpsc::unbounded_channel();
     submit_callbacks(vertx, report);
 
-    // let (first_context, first_thread) = callbacks.recv().await
-    //     .ok_or_else(|| support::channel_closed("first callback observation"))?;
-    let receive_first = callbacks.recv();
-    let first_observation = receive_first.await;
-    let (first_context, first_thread) =
-        first_observation.ok_or_else(|| support::channel_closed("first callback observation"))?;
+    // let receive_first = callbacks.recv();
+    // let first_observation = receive_first.await;
+    // let (first_context, first_thread) =
+    //     first_observation.ok_or_else(|| support::channel_closed("first callback observation"))?;
+    let (first_context, first_thread) = callbacks
+        .recv()
+        .await
+        .ok_or_else(|| support::channel_closed("first callback observation"))?;
 
-    // let (second_context, second_thread) = callbacks.recv().await
-    //     .ok_or_else(|| support::channel_closed("second callback observation"))?;
-    let receive_second = callbacks.recv();
-    let second_observation = receive_second.await;
-    let (second_context, second_thread) =
-        second_observation.ok_or_else(|| support::channel_closed("second callback observation"))?;
+    // let receive_second = callbacks.recv();
+    // let second_observation = receive_second.await;
+    // let (second_context, second_thread) =
+    //     second_observation.ok_or_else(|| support::channel_closed("second callback observation"))?;
+    let (second_context, second_thread) = callbacks
+        .recv()
+        .await
+        .ok_or_else(|| support::channel_closed("second callback observation"))?;
 
-    // let (request_execution, request_thread) = bus.request(&INSPECT, ()).await?;
-    let request = bus.request(&INSPECT, ());
-    let reply_result = request.await;
-    let (request_execution, request_thread) = reply_result?;
+    // let request = bus.request(&INSPECT, ());
+    // let reply_result = request.await;
+    // let (request_execution, request_thread) = reply_result?;
+    let (request_execution, request_thread) = bus.request(&INSPECT, ()).await?;
     assert_eq!(request_execution, execution);
     assert_eq!(request_thread, owner_thread);
 
@@ -174,18 +182,18 @@ async fn run(vertx: &Vertx) -> Result<()> {
         request_execution.context_id
     );
 
-    // sample_blocking_work(vertx, &bus).await?;
-    let demonstration = sample_blocking_work(vertx, &bus);
-    let demonstration_result = demonstration.await;
-    demonstration_result?;
+    // let demonstration = sample_blocking_work(vertx, &bus);
+    // let demonstration_result = demonstration.await;
+    // demonstration_result?;
+    sample_blocking_work(vertx, &bus).await?;
 
-    // group.stop().await?;
-    let stopping = group.stop();
-    let stop_result = stopping.await;
-    stop_result?;
-    // let reply_after_stop = bus.request(&INSPECT, ()).await;
-    let request = bus.request(&INSPECT, ());
-    let reply_after_stop = request.await;
+    // let stopping = group.stop();
+    // let stop_result = stopping.await;
+    // stop_result?;
+    group.stop().await?;
+    // let request = bus.request(&INSPECT, ());
+    // let reply_after_stop = request.await;
+    let reply_after_stop = bus.request(&INSPECT, ()).await;
     assert!(matches!(
         reply_after_stop,
         Err(VertxError::NoConsumer(address)) if address == INSPECT.address()
@@ -200,8 +208,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }

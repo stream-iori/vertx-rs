@@ -25,9 +25,11 @@ impl FirstMessagePause {
         self.notify_start
             .send(())
             .map_err(|_| support::channel_closed("start"))?;
-        // self.wait_for_resume.await.map_err(|_| support::channel_closed("resume"))
-        let resume_result = self.wait_for_resume.await;
-        resume_result.map_err(|_| support::channel_closed("resume"))
+        // let resume_result = self.wait_for_resume.await;
+        // resume_result.map_err(|_| support::channel_closed("resume"))
+        self.wait_for_resume
+            .await
+            .map_err(|_| support::channel_closed("resume"))
     }
 }
 
@@ -47,9 +49,9 @@ impl Verticle for Mailbox {
             let record = record.clone();
             async move {
                 if let Some(pause) = pause {
-                    // pause.wait().await
-                    let waiting = pause.wait();
-                    waiting.await
+                    // let waiting = pause.wait();
+                    // waiting.await
+                    pause.wait().await
                 } else {
                     record
                         .send(message.into_body())
@@ -73,10 +75,10 @@ async fn start_mailbox(vertx: &Vertx) -> Result<MailboxControls> {
         }),
         record,
     };
-    // vertx.deploy(|| mailbox).await?;
-    let deployment = vertx.deploy(|| mailbox);
-    let deployment_result = deployment.await;
-    deployment_result?;
+    // let deployment = vertx.deploy(|| mailbox);
+    // let deployment_result = deployment.await;
+    // deployment_result?;
+    vertx.deploy(|| mailbox).await?;
 
     Ok(MailboxControls {
         first_started,
@@ -86,10 +88,10 @@ async fn start_mailbox(vertx: &Vertx) -> Result<MailboxControls> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let controls = start_mailbox(vertx).await?;
-    let startup = start_mailbox(vertx);
-    let startup_result = startup.await;
-    let controls = startup_result?;
+    // let startup = start_mailbox(vertx);
+    // let startup_result = startup.await;
+    // let controls = startup_result?;
+    let controls = start_mailbox(vertx).await?;
     let MailboxControls {
         first_started,
         resume,
@@ -98,13 +100,15 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let bus = vertx.event_bus();
 
     // 消息 0 占住串行回调，消息 1 填满唯一的邮箱位置。
-    // bus.send(&MAILBOX, 0).await?;
-    let first_send = bus.send(&MAILBOX, 0);
-    let first_send_result = first_send.await;
-    first_send_result?;
-    // first_started.await.map_err(|_| support::channel_closed("start"))?;
-    let start_result = first_started.await;
-    start_result.map_err(|_| support::channel_closed("start"))?;
+    // let first_send = bus.send(&MAILBOX, 0);
+    // let first_send_result = first_send.await;
+    // first_send_result?;
+    bus.send(&MAILBOX, 0).await?;
+    // let start_result = first_started.await;
+    // start_result.map_err(|_| support::channel_closed("start"))?;
+    first_started
+        .await
+        .map_err(|_| support::channel_closed("start"))?;
     bus.try_send(&MAILBOX, 1)?;
 
     assert!(matches!(
@@ -131,17 +135,17 @@ async fn run(vertx: &Vertx) -> Result<()> {
     resume
         .send(())
         .map_err(|_| support::channel_closed("resume"))?;
-    // send.await?;
-    let send_result = send.await;
-    send_result?;
-    // assert_eq!(received.recv().await, Some(1));
-    let first_receive = received.recv();
-    let first_value = first_receive.await;
-    assert_eq!(first_value, Some(1));
-    // assert_eq!(received.recv().await, Some(3));
-    let second_receive = received.recv();
-    let second_value = second_receive.await;
-    assert_eq!(second_value, Some(3));
+    // let send_result = send.await;
+    // send_result?;
+    send.await?;
+    // let first_receive = received.recv();
+    // let first_value = first_receive.await;
+    // assert_eq!(first_value, Some(1));
+    assert_eq!(received.recv().await, Some(1));
+    // let second_receive = received.recv();
+    // let second_value = second_receive.await;
+    // assert_eq!(second_value, Some(3));
+    assert_eq!(received.recv().await, Some(3));
     assert_eq!(vertx.diagnostics().waiting_senders, 0);
     assert_eq!(vertx.diagnostics().queued_messages, 0);
     println!("received [1, 3]; send completed after capacity was freed");
@@ -155,8 +159,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    // support::run_and_close(&vertx, run(&vertx)).await
-    let scenario = run(&vertx);
-    let run_and_close = support::run_and_close(&vertx, scenario);
-    run_and_close.await
+    // let scenario = run(&vertx);
+    // let run_and_close = support::run_and_close(&vertx, scenario);
+    // run_and_close.await
+    support::run_and_close(&vertx, run(&vertx)).await
 }
