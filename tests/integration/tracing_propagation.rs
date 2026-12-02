@@ -76,20 +76,17 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         local(move |vertx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             let mut send = Some(send);
-            vertx
-                .event_bus()
-                .consumer(&DROP_TRACE)?
-                .processor(move |_| {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                    tracing::info!("message callback probe");
-                    let send = send.take().unwrap();
-                    async move {
-                        let _probe = DropProbe(id);
-                        send.send(()).ok();
-                        futures::future::pending::<()>().await;
-                        Ok(())
-                    }
-                })?;
+            vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("message callback probe");
+                let send = send.take().unwrap();
+                async move {
+                    let _probe = DropProbe(id);
+                    send.send(()).ok();
+                    futures::future::pending::<()>().await;
+                    Ok(())
+                }
+            })?;
             Ok(())
         })
     })

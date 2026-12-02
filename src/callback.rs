@@ -14,7 +14,7 @@ mod sealed {
     }
 }
 
-/// A result returned directly by a timer callback or produced by its Future.
+/// A result returned directly by a managed callback or produced by its Future.
 ///
 /// The compiler infers the conversion mode from the callback's return type.
 pub trait CallbackOutput<T, Mode>: sealed::Convert<T, Mode> {}

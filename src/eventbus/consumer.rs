@@ -6,9 +6,9 @@ use super::{ConsumerOptions, Envelope, EventBus};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
-use crate::{Result, TaskHandle, TaskId, VertxError};
-use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
-use std::future::{Future, ready};
+use crate::{CallbackOutput, Result, TaskHandle, TaskId, VertxError};
+use futures::{FutureExt, future::Shared};
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -79,6 +79,20 @@ impl ConsumerState {
         }
     }
 
+    fn cancellation_result(&self) -> Result<()> {
+        match self.queue.closure() {
+            Some(QueueClosure::Unregistered) => Ok(()),
+            _ => Err(self.owner.terminated()),
+        }
+    }
+
+    async fn finish_receiving(self) {
+        self.registration.unregister();
+        self.queue.wait_for_sends().await;
+        // Discard buffered messages before draining the active handler.
+        drop(self);
+    }
+
     async fn receive(&mut self) -> Option<ErasedEnvelope> {
         let envelope = self.rx.recv().await?;
         self.queue.dequeued();
@@ -132,45 +146,39 @@ impl ConsumerConfig {
         retire_exception_handler(self.exception_handler.take());
     }
 
-    pub(super) fn processor<M, F>(
+    pub(super) fn register<M, Output, Mode>(
         self,
         kind: RouteKind,
         decode: Decode<M>,
-        callback: impl FnMut(M) -> F + Send + 'static,
+        mut callback: impl FnMut(M) -> Output + Send + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
         M: 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
-        let task = context.spawn(run_handler(
-            inbox,
-            self.options.concurrency(),
-            decode,
-            callback,
-        ))?;
+        let callback = move |message| callback(message).into_callback_future();
+        let task = context.spawn(run_handler(inbox, decode, callback))?;
         self.activate(&context, kind, ready, task)
     }
 
-    pub(super) fn processor_local<M, F>(
+    pub(super) fn register_local<M, Output, Mode>(
         self,
         kind: RouteKind,
         decode: Decode<M>,
-        callback: impl FnMut(M) -> F + 'static,
+        mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
         M: 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
-        let task = context.spawn_local(run_handler(
-            inbox,
-            self.options.concurrency(),
-            decode,
-            callback,
-        ))?;
+        let callback = move |message| callback(message).into_callback_future();
+        let task = context.spawn_local(run_handler(inbox, decode, callback))?;
         self.activate(&context, kind, ready, task)
     }
 
@@ -208,58 +216,54 @@ impl Drop for ConsumerConfig {
 
 async fn run_handler<M, F>(
     inbox: oneshot::Receiver<ConsumerState>,
-    concurrency: usize,
     decode: Decode<M>,
     mut callback: impl FnMut(M) -> F,
 ) -> Result<()>
 where
     F: Future<Output = Result<()>>,
 {
-    let mut in_flight = FuturesUnordered::new();
     let Ok(mut inbox) = inbox.await else {
         return Ok(());
     };
     let mut cancellation = inbox.queue.cancellation();
     let outcome = loop {
+        let envelope = tokio::select! {
+            biased;
+            () = &mut cancellation => break inbox.cancellation_result(),
+            envelope = inbox.receive() => envelope,
+        };
+        let Some(envelope) = envelope else {
+            break Ok(());
+        };
+        let (message, trace) = decode(envelope, inbox.registration.address())?;
+        let operation = ProcessingFuture::start(trace, inbox.exception_handler.as_ref(), || {
+            inbox.queue.can_start().then(|| callback(message))
+        });
+        let operation = match operation {
+            Ok(Some(operation)) => operation,
+            Ok(None) => continue,
+            Err(error) => break Err(error),
+        };
+
+        let processing = operation.run();
+        tokio::pin!(processing);
         tokio::select! {
             biased;
-            () = &mut cancellation => break match inbox.queue.closure() {
-                Some(QueueClosure::Unregistered) => Ok(()),
-                _ => Err(inbox.owner.terminated()),
-            },
-            Some(result) = in_flight.next() => result?,
-            envelope = inbox.receive(), if in_flight.len() < concurrency => {
-                let Some(envelope) = envelope else {
-                    break Ok(());
-                };
-                let (message, trace) = decode(envelope, inbox.registration.address())?;
-                match ProcessingFuture::start(trace, inbox.exception_handler.as_ref(), || {
-                    inbox.queue.can_start().then(|| callback(message))
-                }) {
-                    Ok(Some(operation)) => in_flight.push(operation.run()),
-                    Ok(None) => {}
-                    Err(error) => break Err(error),
-                }
+            () = &mut cancellation => {
+                let outcome = inbox.cancellation_result();
+                inbox.finish_receiving().await;
+                return outcome.and(processing.await);
             }
+            result = &mut processing => result?,
         }
     };
-    // Release buffered messages as soon as reception stops. The scope's
-    // existing grace period still applies to the callbacks already started.
-    inbox.registration.unregister();
-    inbox.queue.wait_for_sends().await;
-    drop(inbox);
-    while let Some(result) = in_flight.next().await {
-        if outcome.is_ok() {
-            result?;
-        }
-    }
+    inbox.finish_receiving().await;
     outcome
 }
 
 /// Configuration for a subscription to one-way messages.
 ///
-/// Register the route with [`Self::handler`] or [`Self::processor`], or use
-/// their local variants on the owning EventLoop.
+/// Register the route with [`Self::handler`] or [`Self::handler_local`].
 pub struct Consumer<T> {
     config: ConsumerConfig,
     _marker: PhantomData<fn(T) -> T>,
@@ -273,57 +277,40 @@ impl<T: Send + 'static> Consumer<T> {
         }
     }
 
-    /// Registers a synchronous callback in the current managed Context.
-    /// The callback returns the result of handling one message directly.
-    /// Keep it short on an EventLoop. Use [`Self::processor`] to await work.
-    pub fn handler(
-        self,
-        mut callback: impl FnMut(Envelope<T>) -> Result<()> + Send + 'static,
-    ) -> Result<Subscription> {
-        self.processor(move |message| ready(callback(message)))
-    }
-
-    /// Registers a synchronous callback that may hold non-Send state.
-    /// Call it on the current EventLoop of this instance.
-    pub fn handler_local(
-        self,
-        mut callback: impl FnMut(Envelope<T>) -> Result<()> + 'static,
-    ) -> Result<Subscription> {
-        self.processor_local(move |message| ready(callback(message)))
-    }
-
-    /// Registers a managed callback that returns a Future for each message.
-    /// Call it in the current Context of this instance, such as a Verticle's
-    /// `start` method. Returns
-    /// [`VertxError::ContextMismatch`] without a matching Context.
+    /// Registers a callback that returns `Result<()>` directly or through a
+    /// Future. Call it in this instance's managed Context, such as a
+    /// Verticle's `start` method. The framework finishes each callback before
+    /// receiving the next message in this subscription.
     ///
     /// The framework traces each callback and reports individual errors before
     /// continuing with later messages. Use [`Subscription::unregister`] to
     /// stop receiving messages and wait for cleanup.
-    pub fn processor<F>(
+    pub fn handler<Output, Mode>(
         self,
-        callback: impl FnMut(Envelope<T>) -> F + Send + 'static,
+        callback: impl FnMut(Envelope<T>) -> Output + Send + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
     {
-        self.config.processor(
+        self.config.register(
             RouteKind::message::<T>(),
             ErasedEnvelope::into_message,
             callback,
         )
     }
 
-    /// Registers a processor with a potentially non-Send callback and
-    /// Future on the current EventLoop of this instance.
-    pub fn processor_local<F>(
+    /// Registers a callback on the current EventLoop of this instance. The
+    /// callback and its Future may hold non-Send state. See [`Self::handler`].
+    pub fn handler_local<Output, Mode>(
         self,
-        callback: impl FnMut(Envelope<T>) -> F + 'static,
+        callback: impl FnMut(Envelope<T>) -> Output + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
     {
-        self.config.processor_local(
+        self.config.register_local(
             RouteKind::message::<T>(),
             ErasedEnvelope::into_message,
             callback,

@@ -44,7 +44,7 @@ impl Verticle for Mailbox {
         let record = self.record.clone();
         let bus = vertx.event_bus();
         let inbox = bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?;
-        inbox.processor(move |message| {
+        inbox.handler(move |message| {
             let pause = pause_first.take();
             let record = record.clone();
             async move {

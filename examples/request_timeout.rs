@@ -5,7 +5,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{
-    IncomingRequest, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError,
+    RequestAddress, RequestMessage, RequestOptions, Result, Verticle, Vertx, VertxError,
 };
 
 const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");
@@ -21,12 +21,12 @@ impl Verticle for LookupService {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
         let consumer = bus.consumer(&LOOKUP)?;
-        consumer.processor(handle_lookup)?;
+        consumer.handler(handle_lookup)?;
         Ok(())
     }
 }
 
-async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
+async fn handle_lookup(request: RequestMessage<Lookup, u32>) -> Result<()> {
     let (lookup, _, reply) = request.into_parts();
     match lookup {
         Lookup::HoldFirst(first_request_barrier) => {

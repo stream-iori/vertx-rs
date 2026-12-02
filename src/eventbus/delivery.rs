@@ -2,7 +2,8 @@ use super::envelope::{self, ErasedEnvelope, MessageTrace};
 use super::queue::QueueSender;
 use super::route::RouteKind;
 use super::{
-    DeliveryOptions, EventBus, Headers, MessageAddress, RequestAddress, RequestOptions, Response,
+    DeliveryOptions, EventBus, Headers, MessageAddress, RequestAddress, RequestOptions,
+    ResponseMessage,
 };
 use crate::{Result, VertxError};
 use tokio::sync::oneshot;
@@ -164,7 +165,7 @@ impl EventBus {
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,
-    ) -> Result<Response<Resp>> {
+    ) -> Result<ResponseMessage<Resp>> {
         self.request_message_with(address, body, RequestOptions::new())
             .await
     }
@@ -176,7 +177,7 @@ impl EventBus {
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,
         options: RequestOptions,
-    ) -> Result<Response<Resp>> {
+    ) -> Result<ResponseMessage<Resp>> {
         let address = address.address();
         let request_id = envelope::next_message_id();
         let timeout = options.timeout();
@@ -204,7 +205,7 @@ impl EventBus {
         address: &str,
         body: Req,
         headers: Headers,
-    ) -> Result<Response<Resp>> {
+    ) -> Result<ResponseMessage<Resp>> {
         let (reply_to, reply) = oneshot::channel();
         let (sender, envelope) = self.prepare(
             address,

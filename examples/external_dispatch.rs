@@ -46,7 +46,7 @@ impl Verticle for Service {
 
         let instance = vertx.clone();
         let blocking = bus.consumer(&RUN_BLOCKING)?;
-        blocking.processor(move |request| {
+        blocking.handler(move |request| {
             let instance = instance.clone();
             async move {
                 let (probe, _, reply) = request.into_parts();

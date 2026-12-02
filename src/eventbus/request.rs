@@ -2,8 +2,7 @@ use super::consumer::ConsumerConfig;
 use super::envelope::{ErasedEnvelope, MessageTrace};
 use super::route::RouteKind;
 use super::{DeliveryOptions, Envelope, Headers};
-use crate::{Result, Subscription, VertxError};
-use std::future::{Future, ready};
+use crate::{CallbackOutput, Result, Subscription, VertxError};
 use std::marker::PhantomData;
 use tokio::sync::oneshot;
 
@@ -121,53 +120,38 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
         }
     }
 
-    /// Registers a synchronous request handler in the current managed Context.
-    /// Use [`Self::processor`] to await work before replying.
-    pub fn handler(
+    /// Registers a request callback that returns `Result<()>` directly or through
+    /// a Future. The callback can use the request to reply or fail. See
+    /// [`super::Consumer::handler`] for tracing, errors and task ownership.
+    pub fn handler<Output, Mode>(
         self,
-        mut callback: impl FnMut(IncomingRequest<Req, Resp>) -> Result<()> + Send + 'static,
-    ) -> Result<Subscription> {
-        self.processor(move |request| ready(callback(request)))
-    }
-
-    /// Registers a synchronous request handler that may hold non-Send state.
-    /// Call it on the current EventLoop of this instance.
-    pub fn handler_local(
-        self,
-        mut callback: impl FnMut(IncomingRequest<Req, Resp>) -> Result<()> + 'static,
-    ) -> Result<Subscription> {
-        self.processor_local(move |request| ready(callback(request)))
-    }
-
-    /// Registers a managed request callback that returns a Future.
-    /// The callback can reply or fail using the received request. See
-    /// [`super::Consumer::processor`] for tracing, errors and task ownership.
-    pub fn processor<Fut>(
-        self,
-        callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + Send + 'static,
+        callback: impl FnMut(RequestMessage<Req, Resp>) -> Output + Send + 'static,
     ) -> Result<Subscription>
     where
-        Fut: Future<Output = Result<()>> + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
     {
-        self.config.processor(
+        self.config.register(
             RouteKind::request::<Req, Resp>(),
-            IncomingRequest::from_erased,
+            RequestMessage::from_erased,
             callback,
         )
     }
 
-    /// Registers a potentially non-Send processor on the current EventLoop.
-    /// See [`super::Consumer::processor_local`].
-    pub fn processor_local<Fut>(
+    /// Registers a request callback on the current EventLoop of this instance.
+    /// The callback and its Future may hold non-Send state.
+    /// See [`super::Consumer::handler_local`].
+    pub fn handler_local<Output, Mode>(
         self,
-        callback: impl FnMut(IncomingRequest<Req, Resp>) -> Fut + 'static,
+        callback: impl FnMut(RequestMessage<Req, Resp>) -> Output + 'static,
     ) -> Result<Subscription>
     where
-        Fut: Future<Output = Result<()>> + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
     {
-        self.config.processor_local(
+        self.config.register_local(
             RouteKind::request::<Req, Resp>(),
-            IncomingRequest::from_erased,
+            RequestMessage::from_erased,
             callback,
         )
     }
@@ -191,18 +175,18 @@ impl<Req: Send + 'static, Resp: Send + 'static> RequestConsumer<Req, Resp> {
 /// An incoming typed request with a one-shot reply of type `Resp`.
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::IncomingRequest;
+/// use vertx_rs::RequestMessage;
 ///
-/// fn wrong_reply(request: IncomingRequest<String, usize>) {
+/// fn wrong_reply(request: RequestMessage<String, usize>) {
 ///     let _ = request.reply(String::from("wrong type"));
 /// }
 /// ```
-pub struct IncomingRequest<Req, Resp> {
+pub struct RequestMessage<Req, Resp> {
     message: Envelope<Req>,
     reply: TypedReplyHandle<Resp>,
 }
 
-impl<Req, Resp: Send + 'static> IncomingRequest<Req, Resp> {
+impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
     fn from_erased(mut envelope: ErasedEnvelope, address: &str) -> Result<(Self, MessageTrace)>
     where
         Req: Send + 'static,

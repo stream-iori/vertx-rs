@@ -177,7 +177,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     .unwrap();
     let start = move |vertx: Vertx| {
         let context = ExecutionInfo::current().unwrap().context_id;
-        vertx.event_bus().consumer(&PANIC)?.processor(move |env| {
+        vertx.event_bus().consumer(&PANIC)?.handler(move |env| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
             let should_fail = *env.body();
             if should_fail && panic && !worker_context {
@@ -263,7 +263,7 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
                 reports.send(("subscription", error.clone())).unwrap();
                 panic!("the exception hook itself failed");
             });
-            let handle = move |request: vertx_rs::IncomingRequest<u32, u32>| {
+            let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
                 let command = *request.body();
                 if command == 3 {
                     deployment.clear_exception_handler()?;
@@ -326,12 +326,7 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
 async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: Vertx) {
     const DROP_PANIC: MessageAddress<()> = MessageAddress::new("drop-panic");
     let bus = vx.event_bus();
-    let mut consumer = bus
-        .consumer_with(
-            &DROP_PANIC,
-            vertx_rs::ConsumerOptions::new().with_concurrency(2),
-        )
-        .unwrap();
+    let mut consumer = bus.consumer(&DROP_PANIC).unwrap();
     let (reports, mut received) = mpsc::unbounded_channel();
     let instance_reports = reports.clone();
     vx.set_exception_handler(move |error| {
@@ -344,7 +339,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(&vx, move |_| {
-        consumer.processor(move |_| {
+        consumer.handler(move |_| {
             let entered = entered.clone();
             async move {
                 let _probe = OnDrop(Some(|| panic!("message destructor failed")));
@@ -355,22 +350,24 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
     })
     .await
     .unwrap();
-    for _ in 0..2 {
-        bus.send(&DROP_PANIC, ()).await.unwrap();
-        started.recv().await.unwrap();
-    }
+    bus.send(&DROP_PANIC, ()).await.unwrap();
+    started.recv().await.unwrap();
+    bus.send(&DROP_PANIC, ()).await.unwrap();
+    assert_eq!(vx.diagnostics().queued_messages, 1);
     vx.close().await.unwrap();
     assert!(matches!(
         task.closed().await,
         Err(VertxError::TaskCancelled)
     ));
-    for _ in 0..2 {
-        assert!(
-            matches!(received.try_recv(), Ok(("subscription", VertxError::Panic(message))) if message == "message destructor failed")
-        );
-    }
+    assert!(
+        matches!(received.try_recv(), Ok(("subscription", VertxError::Panic(message))) if message == "message destructor failed")
+    );
     assert!(matches!(
         received.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(
+        started.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)
     ));
 }

@@ -270,7 +270,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     vx.deploy(|| {
         local(|vertx| async move {
             let bus = vertx.event_bus();
-            bus.consumer(&CALLER)?.processor(move |env| {
+            bus.consumer(&CALLER)?.handler(move |env| {
                 let bus = bus.clone();
                 async move {
                     let response = bus.request(&UPSTREAM, env.body().clone()).await?;
@@ -434,21 +434,18 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = vertx
-            .event_bus()
-            .consumer(&SELF)?
-            .processor_local(move |_| {
-                let (handle, on_drop) = pending.take().expect("exactly one callback");
-                async move {
-                    let _on_drop = on_drop;
-                    let subscription = handle.await.unwrap();
-                    assert!(matches!(
-                        subscription.unregister().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    Ok(())
-                }
-            })?;
+        let subscription = vertx.event_bus().consumer(&SELF)?.handler_local(move |_| {
+            let (handle, on_drop) = pending.take().expect("exactly one callback");
+            async move {
+                let _on_drop = on_drop;
+                let subscription = handle.await.unwrap();
+                assert!(matches!(
+                    subscription.unregister().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                Ok(())
+            }
+        })?;
         let waiter = vertx.spawn_local(subscription.closed())?;
         Ok((subscription, waiter))
     })
@@ -482,7 +479,7 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
                 let n = *env.body() * 2;
                 env.reply(n)
             })?;
-            bus.consumer(&FORWARD)?.processor(move |env| {
+            bus.consumer(&FORWARD)?.handler(move |env| {
                 let bus = bus.clone();
                 async move {
                     let n = bus.request(&DOUBLE, *env.body()).await?;
@@ -533,30 +530,20 @@ async fn closing_unblocks_senders_waiting_for_capacity(vx: Vertx) {
 }
 
 #[rstest]
-#[case::default_serial(1, None)]
-#[case::two_in_flight(2, Some(2))]
 #[tokio::test]
-async fn handler_respects_the_limit_before_dequeueing(
-    vx: Vertx,
-    #[case] limit: u8,
-    #[case] configured: Option<usize>,
-) {
-    const WORK: RequestAddress<u8, u8> = RequestAddress::new("in-flight-limit");
+async fn handler_finishes_one_message_before_dequeueing_the_next(vx: Vertx) {
+    const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
     vx.deploy(move || {
         local(move |vertx| async move {
-            let mut options = ConsumerOptions::new().with_capacity(1);
-            if let Some(concurrency) = configured {
-                options = options.with_concurrency(concurrency);
-            }
             let bus = vertx.event_bus();
-            let consumer = bus.consumer_with(&WORK, options)?;
+            let consumer = bus.consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
-            consumer.processor(move |request| {
+            consumer.handler(move |request| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                 assert_eq!(std::thread::current().id(), thread);
                 let value = *request.body();
@@ -580,15 +567,10 @@ async fn handler_respects_the_limit_before_dequeueing(
     .await
     .unwrap();
     let bus = vx.event_bus();
-    let mut pending = Vec::new();
-    for value in 1..=limit {
-        let request_bus = bus.clone();
-        pending.push(tokio::spawn(async move {
-            request_bus.request(&WORK, value).await
-        }));
-        assert_eq!(started.recv().await.unwrap(), value);
-    }
-    let next = bus.request(&WORK, limit + 1);
+    let first_bus = bus.clone();
+    let first = tokio::spawn(async move { first_bus.request(&WORK, 1).await });
+    assert_eq!(started.recv().await.unwrap(), 1);
+    let next = bus.request(&WORK, 2);
     tokio::pin!(next);
     assert!(futures::poll!(&mut next).is_pending());
     bus.request(&CHECK, ()).await.unwrap();
@@ -598,12 +580,10 @@ async fn handler_respects_the_limit_before_dequeueing(
         Err(mpsc::error::TryRecvError::Empty)
     ));
     gate.add_permits(1);
-    assert_eq!(started.recv().await.unwrap(), limit + 1);
-    gate.add_permits(usize::from(limit));
-    for (index, request) in pending.into_iter().enumerate() {
-        assert_eq!(request.await.unwrap().unwrap(), index as u8 + 1);
-    }
-    assert_eq!(next.await.unwrap(), limit + 1);
+    assert_eq!(first.await.unwrap().unwrap(), 1);
+    assert_eq!(started.recv().await.unwrap(), 2);
+    gate.add_permits(1);
+    assert_eq!(next.await.unwrap(), 2);
     assert_eq!(vx.diagnostics().queued_messages, 0);
     vx.close().await.unwrap();
 }
@@ -611,7 +591,6 @@ async fn handler_respects_the_limit_before_dequeueing(
 #[rstest]
 #[case::zero_capacity(ConsumerOptions::new().with_capacity(0))]
 #[case::above_semaphore_limit(ConsumerOptions::new().with_capacity(usize::MAX))]
-#[case::zero_concurrency(ConsumerOptions::new().with_concurrency(0))]
 #[tokio::test]
 async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions, vx: Vertx) {
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");

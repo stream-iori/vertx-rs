@@ -25,7 +25,7 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        bus.consumer(&GREET)?.processor(move |request| {
+        bus.consumer(&GREET)?.handler(move |request| {
             let bus = bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。

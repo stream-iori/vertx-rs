@@ -4,7 +4,9 @@ use super::{Registration, RouteKind, Router, SubscriptionOwner};
 use crate::diagnostics::Diagnostics;
 use crate::eventbus::envelope::{ErasedEnvelope, MessageTrace};
 use crate::scope::WorkScope;
-use crate::{ContextId, EventBus, Headers, MessageAddress, RequestAddress, Vertx, VertxError};
+use crate::{
+    ContextId, EventBus, Headers, MessageAddress, RequestAddress, Result, Vertx, VertxError,
+};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -50,7 +52,9 @@ async fn malformed_envelope_terminates_the_handler() {
             vertx
                 .event_bus()
                 .consumer(&TYPED)?
-                .handler(|_| panic!("malformed messages must never reach the handler"))
+                .handler(|_| -> Result<()> {
+                    panic!("malformed messages must never reach the handler")
+                })
         })
         .unwrap()
         .await
@@ -82,9 +86,12 @@ async fn request_without_reply_channel_terminates_the_handler() {
     let bus = vx.event_bus();
     let task = vx
         .spawn_managed(|vertx| async move {
-            vertx.event_bus().consumer(&LOOKUP)?.handler(|_| {
-                panic!("requests without a reply channel must never reach the handler")
-            })
+            vertx
+                .event_bus()
+                .consumer(&LOOKUP)?
+                .handler(|_| -> Result<()> {
+                    panic!("requests without a reply channel must never reach the handler")
+                })
         })
         .unwrap()
         .await

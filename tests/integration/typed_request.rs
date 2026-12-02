@@ -9,7 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, IncomingRequest, MessageAddress, RequestAddress,
+    ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress, RequestMessage,
     RequestOptions, Result, Vertx, VertxError,
 };
 
@@ -208,7 +208,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
         vertx
             .event_bus()
             .consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))?
-            .processor(move |request| {
+            .handler(move |request| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -285,7 +285,7 @@ impl Drop for DropNotice {
     }
 }
 
-fn echo(request: IncomingRequest<u32, u32>) -> Result<()> {
+fn echo(request: RequestMessage<u32, u32>) -> Result<()> {
     let value = *request.body();
     request.reply(value)
 }
@@ -307,7 +307,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
         let mut signals = Some((started, destroyed, gate));
         let handle = bus
             .consumer_with(&CANCEL, ConsumerOptions::new().with_capacity(1))?
-            .processor(move |request| {
+            .handler(move |request| {
                 let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                 async move {
                     let _notice = DropNotice(Some(destroyed));

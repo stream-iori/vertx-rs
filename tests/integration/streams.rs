@@ -159,7 +159,7 @@ async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
         vertx
             .event_bus()
             .consumer(&PINNED)?
-            .processor(move |envelope| {
+            .handler(move |envelope| {
                 sent.send(envelope.body().value).unwrap();
                 let stopping = stopping.take();
                 async move {

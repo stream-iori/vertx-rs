@@ -2,7 +2,7 @@
 //! cargo run --example eventbus_codec
 mod support;
 
-use vertx_rs::{IncomingRequest, RequestAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("codec.double");
 
@@ -26,7 +26,7 @@ impl Verticle for Double {
     }
 }
 
-fn double(request: IncomingRequest<Vec<u8>, Vec<u8>>) -> Result<()> {
+fn double(request: RequestMessage<Vec<u8>, Vec<u8>>) -> Result<()> {
     let Some(value) = decode(request.body()) else {
         return support::ignore_late_reply(request.fail(400, "expected exactly four bytes"));
     };

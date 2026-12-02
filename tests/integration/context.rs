@@ -39,7 +39,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
             vertx
                 .event_bus()
                 .consumer(&AFFINITY)?
-                .processor_local(move |env| {
+                .handler_local(move |env| {
                     let (samples, count, instance) =
                         (samples.clone(), count.clone(), instance.clone());
                     async move {
@@ -168,7 +168,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                     vertx
                         .event_bus()
                         .consumer(address)?
-                        .processor(move |request| async move {
+                        .handler(move |request| async move {
                             assert_eq!(ExecutionInfo::current(), Some(startup));
                             tokio::task::yield_now().await;
                             assert_eq!(ExecutionInfo::current(), Some(startup));

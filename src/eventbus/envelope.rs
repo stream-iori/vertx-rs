@@ -112,8 +112,11 @@ impl ErasedEnvelope {
         ))
     }
 
-    pub(super) fn into_response<T: Send + 'static>(self, address: &str) -> Result<Response<T>> {
-        Ok(Response {
+    pub(super) fn into_response<T: Send + 'static>(
+        self,
+        address: &str,
+    ) -> Result<ResponseMessage<T>> {
+        Ok(ResponseMessage {
             body: decode_body(self.body, address)?,
             headers: self.headers,
         })
@@ -167,19 +170,19 @@ impl<T> Envelope<T> {
 /// The body and headers of a completed EventBus request.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::Response;
+/// use vertx_rs::ResponseMessage;
 ///
-/// fn reply_again(response: Response<u32>) {
+/// fn reply_again(response: ResponseMessage<u32>) {
 ///     let _ = response.reply(42);
 /// }
 /// ```
 #[derive(Debug)]
-pub struct Response<T> {
+pub struct ResponseMessage<T> {
     body: T,
     headers: Headers,
 }
 
-impl<T> Response<T> {
+impl<T> ResponseMessage<T> {
     /// Borrows the response body.
     pub fn body(&self) -> &T {
         &self.body

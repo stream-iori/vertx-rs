@@ -99,7 +99,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
             vertx
                 .event_bus()
                 .consumer(&TIMED)?
-                .processor(move |request| {
+                .handler(move |request| {
                     let stopping = vertx.stopping();
                     async move {
                         stopping.await;

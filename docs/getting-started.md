@@ -30,7 +30,7 @@ main 构建 Vertx
 cargo run --example verticle_to_verticle
 ```
 
-预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用 `processor` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
+预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用异步 `handler` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
 
 这里用 `RequestAddress<String, String>` 声明固定的请求和回复类型。试着把 `Uppercase` 处理器里的回复改成 `request.reply(42)`，看编译器在哪里报错，再恢复。 [固定请求地址](eventbus.md#固定请求地址)
 

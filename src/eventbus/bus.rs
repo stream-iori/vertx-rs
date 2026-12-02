@@ -34,8 +34,8 @@ impl EventBus {
     /// Configures a consumer with a mailbox capacity of 256 and serial processing.
     /// A [`super::RequestAddress`] selects a [`super::RequestConsumer`] with
     /// a fixed reply type. A [`super::MessageAddress`] selects a [`super::Consumer`].
-    /// Calling [`super::Consumer::handler`], [`super::Consumer::processor`] or the
-    /// corresponding request or local methods registers the route in the
+    /// Calling [`super::Consumer::handler`], [`super::Consumer::handler_local`] or the
+    /// corresponding request methods registers the route in the
     /// current managed Context and checks it for type or protocol conflicts.
     ///
     /// ```compile_fail,E0277
@@ -48,8 +48,8 @@ impl EventBus {
     pub fn consumer<C>(&self, address: impl ConsumerTarget<C>) -> Result<C> {
         self.consumer_with(address, ConsumerOptions::default())
     }
-    /// Configures mailbox capacity and callback concurrency. A capacity outside
-    /// `1..=Semaphore::MAX_PERMITS` or zero concurrency returns `InvalidOptions`.
+    /// Configures mailbox capacity. A capacity outside
+    /// `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
     pub fn consumer_with<C>(
         &self,
         address: impl ConsumerTarget<C>,

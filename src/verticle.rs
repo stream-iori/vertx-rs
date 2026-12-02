@@ -3,7 +3,7 @@ use std::future::{Future, ready};
 
 /// A deployment whose construction, lifecycle, tasks and destruction stay on
 /// one OS thread. EventBus callbacks that hold non-Send state use
-/// `handler_local` or `processor_local`.
+/// `handler_local`.
 ///
 /// ```
 /// use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
@@ -12,7 +12,7 @@ use std::future::{Future, ready};
 /// impl Verticle for Service {
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         vertx.event_bus().consumer(&GREET)?.processor_local(move |message| {
+///         vertx.event_bus().consumer(&GREET)?.handler_local(move |message| {
 ///             let prefix = prefix.clone();
 ///             async move {
 ///                 tokio::task::yield_now().await;

@@ -44,7 +44,7 @@ impl Verticle for Hasher {
         let bus = vertx.event_bus();
         let instance = vertx.clone();
         bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
-            .processor(move |message| {
+            .handler(move |message| {
                 let instance = instance.clone();
                 async move {
                     let seed = message.into_body();
