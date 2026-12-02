@@ -29,7 +29,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = vx
-        .run_on_context(move |vertx| {
+        .spawn(move |vertx| async move {
             let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
             let bus = vertx.event_bus();
             assert!(matches!(
@@ -82,7 +82,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let replacement = vx
-        .run_on_context(|vertx| {
+        .spawn(|vertx| async move {
             let bus = vertx.event_bus();
             let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
             assert!(matches!(
@@ -99,7 +99,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     replacement.unregister().await.unwrap();
-    vx.run_on_context(|vertx| {
+    vx.spawn(|vertx| async move {
         vertx
             .event_bus()
             .consumer(&WRONG_REPLY)?
@@ -124,7 +124,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     let name = String::from("lookup.runtime");
     assert_eq!(consumer.address(), name);
     let lookup = RequestAddress::<u32, String>::new(&name);
-    vx.run_on_context(move |_| {
+    vx.spawn(move |_| async move {
         consumer.handler(|request| {
             let answer = request.body().to_string();
             request.reply(answer)
@@ -144,7 +144,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
 async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
-    vx.run_on_context(|vertx| {
+    vx.spawn(|vertx| async move {
         let bus = vertx.event_bus();
         bus.consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
@@ -209,7 +209,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();
-    vx.run_on_context(move |vertx| {
+    vx.spawn(move |vertx| async move {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
         vertx
@@ -245,7 +245,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     .unwrap();
     // Use the EventLoop clock for the warmup, independently of paused sender time.
     let warmup = vx
-        .run_on_context(|vertx| async move { vertx.event_bus().request(&FULL, 0).await })
+        .spawn(|vertx| async move { vertx.event_bus().request(&FULL, 0).await })
         .unwrap();
     started.await.unwrap();
     let reply_timeout = Duration::from_secs(1);

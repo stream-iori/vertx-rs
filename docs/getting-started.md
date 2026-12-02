@@ -49,13 +49,14 @@ cargo run --example task_lifecycle
 
 `Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。示例通过 `group.single_member()` 验证部署仍可以接收其他任务。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
-部署内用 `run_on_context` 启动任务时，任务随当前部署停止。应用从框架外调用同一个方法，任务随实例停止。从外部线程定向派发到一个部署时，用 `Deployment::spawn`。 [外部派发示例](examples.md#external_dispatch-外部派发)
+用 `vertx.run_on_context(...)` 派发一次回调，`?` 检查提交结果。用 `vertx.spawn(...)` 提交 Future，拿到的任务句柄可以用 `.await?` 等执行结果。
+两个入口在部署内调用时继承当前部署，从框架外调用时归实例管理。向指定部署派发用 `Deployment::spawn`。 [外部派发示例](examples.md#external_dispatch-外部派发)
 
 ## 4. 按需要继续
 
 | 想学什么 | 从哪里开始 | 观察什么 |
 |---|---|---|
-| 定时广播 | `cargo run --example timers` | 应用等三次 `tick` 并逐次广播。两个订阅者分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
+| 定时广播 | `cargo run --example timers` | 注册任务返回两个接收端，周期回调广播三次。两个接收端分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
 | 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，请求仍在队列，处理器的迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
 | 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |

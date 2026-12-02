@@ -132,8 +132,10 @@ with_concurrency(2) → 同一个订阅最多 2 条正在处理
 |---|---|
 | 同实例的部署任务 | 当前部署 |
 | 同实例的实例级任务 | 实例 |
-| 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch`。应用可先用目标实例的 `run_on_context` 提交注册任务 |
+| 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch`。应用可用目标实例的 `Vertx::spawn` 提交注册任务 |
 | Worker 上的 `handler_local` 或 `processor_local` | 返回 `ContextMismatch` |
+
+等待注册任务的句柄，用 `.await?` 确认消费者已注册，再发送第一条消息。 [请求超时示例](examples.md#request_timeout超时和迟到回复)
 
 - 丢弃 `Subscription` 后，订阅继续由所属作用域管理。调用 `unregister()` 当场摘路由，清掉排队消息，并等已开始的回调收尾和状态析构。清理成功返回 `Ok(())`。
 - `closed()` 可独立观察最终结果，重复等待得到同一结果。回调可以发起自身注销，但在自身任务里等待返回 `WouldDeadlock`。

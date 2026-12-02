@@ -141,7 +141,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) =
             observe_on_instance(&vx, bus.consumer(&STAGES).unwrap(), Some(gate.clone())).await;
-        vx.run_on_context(|vertx| {
+        vx.spawn(|vertx| async move {
             vertx
                 .event_bus()
                 .consumer(&TIMED)?

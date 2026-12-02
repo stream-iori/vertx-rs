@@ -46,7 +46,7 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     consumer: Consumer<T>,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
-    vx.run_on_context(move |_| observe(consumer, gate))
+    vx.spawn(move |_| async move { observe(consumer, gate) })
         .unwrap()
         .await
         .unwrap()

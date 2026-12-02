@@ -61,11 +61,14 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 | 入口                                         | 约束                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `Vertx::run_on_context`                      | 闭包接收 `Vertx`，直接返回结果或返回 Future。继承当前 Context 和作用域，框架外调用则创建实例级 EventLoop Context |
+| `Vertx::run_on_context`                      | 派发接收 `Vertx`、返回 `()` 的回调。`Result<()>` 报告提交结果                                                             |
+| `Vertx::spawn`                               | 在目标 Context 内调用闭包创建 Future。闭包、Future 和结果要求 `Send + 'static`。提交成功返回 `TaskHandle<T>`            |
 | `Vertx::spawn_local`                         | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc`                                                                     |
 | `Deployment::spawn`                          | 从任意线程向指定部署提交 Send Future，任务随目标部署停止                                                                |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行                       |
 | `Vertx::stopping()`                          | 返回可移入任务的等待信号。调用时选定当前部署或实例作用域                                                                |
+
+`run_on_context` 和 `spawn` 继承本实例当前的 Context 和作用域，框架外调用则派发到实例级 EventLoop。一次性回调也受作用域管理，panic 走部署或实例的异常路径。 [执行模型](execution-model.md#业务入口和资源归属)
 
 `TaskHandle<T>` 等待得到 `Result<T>`。丢弃句柄会分离等待者，任务继续由作用域管理。
 调用 `cancel()` 请求取消。正在执行的 poll 若返回结果，就保留这个结果。若任务尚未开始或该 poll 返回 `Pending`，取消后等待得到 `TaskCancelled`。结果发布晚于用户 Future 析构。
@@ -121,7 +124,7 @@ InstanceOwner::drop -> request_close -> background cleanup and thread join
                                          closed().await returns the result
 ```
 
-`build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享 `Arc<InstanceOwner>`。生命周期和 `run_on_context` 传入的句柄及其克隆可以继续访问实例状态，并从外部等关闭。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
+`build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享 `Arc<InstanceOwner>`。生命周期方法、`run_on_context` 和 `spawn` 收到的句柄及其克隆可以继续访问实例状态，并从外部等关闭。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
 
 框架隔离关闭阶段日志订阅器的 panic，继续执行后台清理。
 

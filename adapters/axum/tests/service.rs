@@ -139,7 +139,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
     });
     let request_state = state.clone();
     let server = vx
-        .run_on_context(move |vertx| async move {
+        .spawn(move |vertx| async move {
             let instance = vertx.clone();
             let router = Router::new()
                 .route(

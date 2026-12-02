@@ -39,7 +39,7 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
     .await;
     bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
-    vx.run_on_context(|vertx| {
+    vx.spawn(|vertx| async move {
         let bus = vertx.event_bus();
         assert!(
             matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
@@ -228,7 +228,7 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         PublishReport::default()
     );
     let (enqueued, dropped, mut observed) = vx
-        .run_on_context(|vertx| {
+        .spawn(|vertx| async move {
             let bus = vertx.event_bus();
             let (_task, observed) = observe(
                 bus.consumer_with(&BROADCAST, ConsumerOptions::new().with_capacity(1))?,
@@ -431,7 +431,7 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
     let (subscription, same_context_waiter) = vx
-        .run_on_context(move |vertx| {
+        .spawn(move |vertx| async move {
             let execution = ExecutionInfo::current().unwrap();
             let thread = std::thread::current().id();
             let local = Rc::new(());

@@ -367,7 +367,7 @@ mod tests {
             })
             .build()
             .unwrap();
-        vx.run_on_context(|vertx| {
+        vx.spawn(|vertx| async move {
             vertx.event_bus().consumer(&ADDRESS)?.handler(|_| Ok(()))?;
             Ok(())
         })

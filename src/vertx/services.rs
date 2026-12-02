@@ -51,22 +51,64 @@ impl Vertx {
         self.with_current_context(|current| current.and_then(Context::deployment))
     }
 
-    /// Queues work on this instance and supplies its handle to the callback.
+    /// Queues a synchronous callback that takes the instance handle and returns `()`.
+    /// The result reports whether the callback was submitted. The callback runs
+    /// on the first poll of the managed task and follows the scope and executor
+    /// rules of [`Self::spawn`]. Scope cancellation can skip a queued callback.
+    /// Panics are reported as [`VertxError::Panic`] through the selected scope.
+    ///
+    /// ```
+    /// use vertx_rs::{Result, Vertx};
+    ///
+    /// fn request_shutdown(vertx: &Vertx) -> Result<()> {
+    ///     vertx.run_on_context(|vertx| {
+    ///         drop(vertx.close());
+    ///     })
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use vertx_rs::Vertx;
+    ///
+    /// fn dispatch(vertx: &Vertx) {
+    ///     let _ = vertx.run_on_context(|_| Ok(()));
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use vertx_rs::Vertx;
+    ///
+    /// fn dispatch(vertx: &Vertx) {
+    ///     let _ = vertx.run_on_context(|_| async {});
+    /// }
+    /// ```
+    pub fn run_on_context(&self, callback: impl FnOnce(Vertx) + Send + 'static) -> Result<()> {
+        let task = self.spawn(move |vertx| async move {
+            callback(vertx);
+            Ok(())
+        })?;
+        drop(task);
+        Ok(())
+    }
+
+    /// Queues a managed Future and returns a handle to await its result or cancel it.
     /// The task inherits the scope and executor of this instance's current
     /// execution when present. Other callers submit instance-level work to an
-    /// EventLoop. The callback runs on the first poll of the admitted task.
-    /// It can return a `Result<T>` directly or a Future that yields one.
-    /// Dropping the result handle detaches the waiter.
+    /// EventLoop. The callback receives this instance's handle and creates the
+    /// Future on the first poll of the admitted task. Dropping the task handle
+    /// detaches the waiter.
     ///
     /// ```
     /// use vertx_rs::{Result, Vertx};
     ///
     /// async fn dispatch(vertx: &Vertx) -> Result<()> {
-    ///     let value = vertx.run_on_context(|_| Ok(42))?.await?;
+    ///     let task = vertx.spawn(|vertx| async move {
+    ///         vertx.sleep(std::time::Duration::ZERO).await?;
+    ///         Ok(42)
+    ///     })?;
+    ///     let value = task.await?;
     ///     assert_eq!(value, 42);
-    ///     vertx.run_on_context(|vertx| async move {
-    ///         vertx.sleep(std::time::Duration::ZERO).await
-    ///     })?.await
+    ///     Ok(())
     /// }
     /// ```
     ///
@@ -76,19 +118,18 @@ impl Vertx {
     ///
     /// fn dispatch(vertx: &Vertx) {
     ///     let local = Rc::new(42);
-    ///     let _ = vertx.run_on_context(move |_| async move { Ok(*local) });
+    ///     let _ = vertx.spawn(move |_| async move { Ok(*local) });
     /// }
     /// ```
-    pub fn run_on_context<F, Output, Mode, T>(&self, callback: F) -> Result<TaskHandle<T>>
+    pub fn spawn<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
     where
-        F: FnOnce(Vertx) -> Output + Send + 'static,
-        Output: CallbackOutput<T, Mode>,
-        Output::Future: Send + 'static,
+        F: FnOnce(Vertx) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
         let ctx = self.execution_context();
         let vertx = Self::for_execution(self.inner.clone());
-        ctx.spawn(async move { callback(vertx).into_callback_future().await })
+        ctx.spawn(async move { callback(vertx).await })
     }
 
     /// Queues a local future on the current scope's EventLoop. Both the future
@@ -127,7 +168,7 @@ impl Vertx {
     }
 
     /// Schedules a managed callback once, measuring the delay from this call.
-    /// Inherits the scope and executor selected by [`Self::run_on_context`].
+    /// Inherits the scope and executor selected by [`Self::spawn`].
     /// The callback returns `Result<()>` directly or through a Future.
     /// A callback error ends the timer and is observable through its handle.
     pub fn set_timer<F, Output, Mode>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
@@ -138,7 +179,7 @@ impl Vertx {
     {
         let mut timer = self.timer(delay)?;
         let cancel = timer.cancel_token();
-        let task = self.run_on_context(move |vertx| async move {
+        let task = self.spawn(move |vertx| async move {
             let wait = (&mut timer).await;
             if !timer_can_trigger(&vertx, wait, || timer.cancellation_requested())? {
                 return Ok(TimerCompletion::Cancelled);
@@ -166,7 +207,7 @@ impl Vertx {
     {
         let mut timer = self.periodic(initial_delay, period)?;
         let cancel = timer.cancel_token();
-        let task = self.run_on_context(move |vertx| async move {
+        let task = self.spawn(move |vertx| async move {
             loop {
                 let wait = timer.tick().await;
                 if !timer_can_trigger(&vertx, wait, || timer.is_cancelled())? {
@@ -332,7 +373,7 @@ mod tests {
             .build()
             .unwrap();
         let (ticket, server) = vertx
-            .run_on_context(|vertx| async move {
+            .spawn(|vertx| async move {
                 let server = vertx
                     .serve_tcp_local(
                         "127.0.0.1:0".parse().unwrap(),

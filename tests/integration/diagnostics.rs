@@ -208,7 +208,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
                 .spawn(async move {
                     let handle = match submission {
                         TaskSubmission::Local => vertx.spawn_local(task),
-                        _ => vertx.run_on_context(move |_| task),
+                        _ => vertx.spawn(move |_| task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
                     Ok(())
@@ -453,7 +453,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         .build()
         .unwrap();
     let snapshot = vx
-        .run_on_context(|vertx| {
+        .spawn(|vertx| async move {
             let bus = vertx.event_bus();
             bus.consumer(&A)?.handler(|_| Ok(()))?;
             bus.consumer(&B)?.handler(|_| Ok(()))?;

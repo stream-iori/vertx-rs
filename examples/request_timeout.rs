@@ -28,7 +28,7 @@ async fn handle_lookup(request: IncomingRequest<Lookup, u32>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // 原来的链式写法，供对照。旧的异步 handler 现在叫 processor。
+    // 旧 API 的链式写法，供对照。现在用 spawn 提交任务，用 processor 注册异步处理器。
     // let bus = vertx.event_bus();
     // vertx
     //     .run_on_context(|vertx| async move {
@@ -41,7 +41,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     //     .await?;
 
     // 提交注册任务，让 EventBus 在受管 Context 中注册处理器。
-    let submission = vertx.run_on_context(|vertx| {
+    let submission = vertx.spawn(|vertx| async move {
         let bus = vertx.event_bus();
         let consumer = bus.consumer(&LOOKUP)?;
         let _subscription = consumer.processor(handle_lookup)?;

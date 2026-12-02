@@ -38,12 +38,13 @@ fn start_broadcast(vertx: &Vertx) -> Result<TimerHandle> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (mut monitor, mut audit) = vertx
-        .run_on_context(|vertx| {
-            let bus = vertx.event_bus();
-            Ok((subscribe(&bus)?, subscribe(&bus)?))
-        })?
-        .await?;
+    let registration_task = vertx.spawn(|vertx| async move {
+        let bus = vertx.event_bus();
+        let monitor = subscribe(&bus)?;
+        let audit = subscribe(&bus)?;
+        Ok((monitor, audit))
+    })?;
+    let (mut monitor, mut audit) = registration_task.await?;
 
     let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");

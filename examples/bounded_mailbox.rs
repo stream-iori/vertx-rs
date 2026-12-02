@@ -19,7 +19,7 @@ async fn start_mailbox(vertx: &Vertx) -> Result<MailboxControls> {
     let (record, received) = mpsc::unbounded_channel();
 
     vertx
-        .run_on_context(move |vertx| {
+        .spawn(move |vertx| async move {
             let bus = vertx.event_bus();
             let mut pause_first = Some((notify_start, wait_for_resume));
             bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?

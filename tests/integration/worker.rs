@@ -59,7 +59,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
             let mut handles = Vec::new();
             for _ in 0..32 {
                 let (a, m) = (a.clone(), m.clone());
-                handles.push(vertx.run_on_context(move |_| async move {
+                handles.push(vertx.spawn(move |_| async move {
                     for _ in 0..5 {
                         let n = a.fetch_add(1, Ordering::SeqCst) + 1;
                         m.fetch_max(n, Ordering::SeqCst);
@@ -71,7 +71,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
                     Ok(())
                 })?);
             }
-            vertx.run_on_context(move |_| async move {
+            vertx.spawn(move |_| async move {
                 for handle in handles {
                     handle.await?;
                 }

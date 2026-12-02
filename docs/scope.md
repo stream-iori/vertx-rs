@@ -10,7 +10,7 @@
 |---|---|---|
 | EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
 | 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供服务，框架按执行位置选择内部 Context。局部状态可放在 Verticle 或任务上 |
-| 外部派发 | `Vertx.runOnContext` 派发回调，持有 `Context` 时可以向其派发 | 外部调用 `run_on_context` 创建实例级任务，`Deployment::spawn` 向指定部署派发 |
+| 外部派发 | `Vertx.runOnContext` 派发回调，持有 `Context` 时可以向其派发 | `run_on_context` 派发一次回调并返回提交状态。`Vertx::spawn` 提交实例级 Future，`Deployment::spawn` 向指定部署派发 |
 | Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
 | blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `execute_blocking` 默认有序，`execute_blocking_with(f, false)` 可并行。闭包返回 `Result`，与 Worker Future 共用固定线程池 |
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |

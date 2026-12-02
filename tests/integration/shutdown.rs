@@ -25,7 +25,7 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
     let (started, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let task = vx
-        .run_on_context(move |vertx| async move {
+        .spawn(move |vertx| async move {
             started.send(()).unwrap();
             vertx.stopping().await;
             wait.await.unwrap();
@@ -283,7 +283,7 @@ async fn close_stage_log_panics_leave_owner_drop_cleanup_running(vx: Vertx) {
     }
 
     let (report, mut exited) = oneshot::channel();
-    vx.run_on_context(move |_| {
+    vx.spawn(move |_| async move {
         report_on_thread_exit(report);
         Ok(())
     })

@@ -95,7 +95,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
     let (notify_instance_start, instance_started) = oneshot::channel();
     let instance_stopping = vertx.stopping();
-    let instance_task = vertx.run_on_context(move |_| async move {
+    let instance_task = vertx.spawn(move |_| async move {
         notify_instance_start
             .send(())
             .map_err(|_| support::channel_closed("instance task startup"))?;
@@ -107,14 +107,11 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .await
         .map_err(|_| support::channel_closed("instance task startup"))?;
 
-    // 在实例任务中只发起关闭。等待关闭由外部调用方负责。
-    vertx
-        .run_on_context(|vertx| {
-            drop(vertx.close());
-            Ok(())
-        })?
-        .await?;
-    println!("instance task requested shutdown");
+    // 提交一个发起关闭的回调。调用方在外部等待关闭完成。
+    vertx.run_on_context(|vertx| {
+        drop(vertx.close());
+        println!("instance callback requested shutdown");
+    })?;
 
     instance_task.await?;
     task_stopped
@@ -130,7 +127,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     );
     assert!(vertx.is_admission_closed());
     assert!(matches!(
-        vertx.run_on_context(|_| Ok(())),
+        vertx.run_on_context(|_| {}),
         Err(VertxError::VertxClosed)
     ));
     println!("close timed out; cooperative task exited; blocking cleanup is still running");

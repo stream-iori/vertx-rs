@@ -36,7 +36,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
                 })?
                 .await?;
             vertx
-                .run_on_context(move |vertx| {
+                .spawn(move |vertx| async move {
                     assert!(vertx.current_deployment().is_none());
                     let execution = ExecutionInfo::current().unwrap();
                     assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
@@ -515,11 +515,11 @@ async fn cancel_during_poll_preserves_ready_result(
     });
     let handle = match submission {
         Submission::Local => vx
-            .run_on_context(move |vertx| vertx.spawn_local(task))
+            .spawn(move |vertx| async move { vertx.spawn_local(task) })
             .unwrap()
             .await
             .unwrap(),
-        Submission::CrossThread => vx.run_on_context(move |_| task).unwrap(),
+        Submission::CrossThread => vx.spawn(move |_| task).unwrap(),
         Submission::Worker => capture_worker(&vx).await.0.spawn(task).unwrap(),
     };
     started.await.unwrap();

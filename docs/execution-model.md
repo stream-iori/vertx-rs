@@ -30,17 +30,17 @@ Vertx
 
 ## 业务入口和资源归属
 
-应用通过 `Vertx` 构建、部署、调用服务和等待关闭。框架把所属实例的 `&Vertx` 传给 Verticle 的 `start` 和 `stop`，把 `Vertx` 传给 `run_on_context` 的闭包。
+应用通过 `Vertx` 构建、部署、调用服务和等待关闭。框架把所属实例的 `&Vertx` 传给 Verticle 的 `start` 和 `stop`，把 `Vertx` 传给 `run_on_context` 和 `spawn` 的闭包。
 
 | 调用位置 | 执行目标 | 资源随谁停止 |
 |---|---|---|
 | 部署内调用本实例的 `Vertx` | 当前部署的 EventLoop 或 Worker | 当前部署 |
 | 实例级任务调用本实例的 `Vertx` | 当前任务的执行环境 | 实例 |
-| 框架外、裸 Tokio 任务或从其他实例调用 `Vertx` | `run_on_context` 和 `serve_tcp` 选择目标实例的 EventLoop。blocking 交给目标实例的 Worker | 调用目标实例 |
+| 框架外、裸 Tokio 任务或从其他实例调用 `Vertx` | `run_on_context`、`spawn` 和 `serve_tcp` 选择目标实例的 EventLoop。blocking 交给目标实例的 Worker | 调用目标实例 |
 | `Deployment::spawn` | 指定部署的 EventLoop 或 Worker | 指定部署 |
 
-`run_on_context` 在调用时选定执行环境并提交任务，闭包在任务首次 poll 时执行。闭包可以直接返回 `Result<T>`，也可以返回产出该结果的 Future。闭包、Future 和结果值均要求 `Send + 'static`。调用得到 `Result<TaskHandle<T>>`，通过句柄等待任务结果或请求取消。
-跨部署停启的协调任务可由应用层通过 `run_on_context` 启动，挂在实例作用域。部署通过 EventBus 向协调任务发请求。
+`run_on_context` 和 `spawn` 在调用时选定执行环境并提交任务，闭包在任务首次 poll 时执行。当前 Context 正在执行普通 poll 时，新任务等它让出执行权后再运行。跨线程提交时，目标执行器可以和提交方并行推进。
+跨部署停启的协调任务可由应用层通过 `Vertx::spawn` 启动，挂在实例作用域。部署通过 EventBus 向协调任务发请求。 [受管任务](lifecycle.md#受管任务)
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
 普通任务、EventBus 回调与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)
 同实例的部署进入停止阶段后，普通操作返回 `DeploymentTerminated`。实例关闭准入后返回 `VertxClosed`。
@@ -86,7 +86,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 ```
 
 - 跨线程命令传递 Send factory，!Send Future 在目标线程创建；每个任务只创建一个本地 Tokio 任务。
-- `spawn_local` 和在同一目标 EventLoop 上调用的 `run_on_context`、`Deployment::spawn` 直接创建本地任务。外部线程及裸 Tokio 任务走命令队列。用户 Future 始终延后执行。
+- `spawn_local` 和在同一目标 EventLoop 上调用的 `run_on_context`、`Vertx::spawn`、`Deployment::spawn` 直接创建本地任务。外部线程及裸 Tokio 任务走命令队列。调度器在任务首次 poll 时执行用户代码。
 - 跨线程 TaskHandle 只使用一个结果 oneshot，取消状态覆盖入队前、入队后及绑定本地 AbortHandle 时的竞争。
 - 早到的取消请求不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
 - 命令每处理最多 64 条主动让出执行权。命令队列沿用无界方式，不增加背压 API。

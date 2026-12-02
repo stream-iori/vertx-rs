@@ -631,7 +631,7 @@ mod tests {
             reported.send(("service", error.clone())).unwrap();
         });
         let server = vx
-            .run_on_context(move |_| async move {
+            .spawn(move |_| async move {
                 let ctx = Context::current().unwrap();
                 let server = ctx
                     .serve_tcp((Ipv4Addr::LOCALHOST, 0).into(), options, async |_| Ok(()))

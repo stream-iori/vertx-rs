@@ -72,7 +72,7 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
 #[tokio::test(start_paused = true)]
 async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
     let sleep = vx
-        .run_on_context(|vertx| Ok(vertx.sleep(Duration::from_secs(60))))
+        .spawn(|vertx| async move { Ok(vertx.sleep(Duration::from_secs(60))) })
         .unwrap()
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let occupy_loop = vx
-        .run_on_context(move |_| {
+        .spawn(move |_| async move {
             entered.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
             Ok(())

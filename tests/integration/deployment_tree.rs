@@ -438,7 +438,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();
     let group = vx
-        .run_on_context(move |vertx| async move {
+        .spawn(move |vertx| async move {
             vertx
                 .deploy_with(
                     move |_| Member {

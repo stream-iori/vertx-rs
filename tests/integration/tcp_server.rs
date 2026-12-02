@@ -118,7 +118,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
 
     let services = [first.clone(), first.clone()];
     let drained = vx
-        .run_on_context(move |vertx| Ok(vertx.close_with_drain(&services, GRACE)))
+        .spawn(move |vertx| async move { Ok(vertx.close_with_drain(&services, GRACE)) })
         .unwrap()
         .await
         .unwrap();
@@ -144,7 +144,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
         Err(VertxError::VertxDraining)
     ));
-    vx.run_on_context(move |vertx| async move {
+    vx.spawn(move |vertx| async move {
         assert!(matches!(
             vertx.listen_tcp(ephemeral()).await,
             Err(VertxError::VertxDraining)
@@ -817,11 +817,7 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
         .unwrap()
         .await
         .unwrap();
-    let server = poller
-        .run_on_context(move |_| startup)
-        .unwrap()
-        .await
-        .unwrap();
+    let server = poller.spawn(move |_| startup).unwrap().await.unwrap();
     let addr = server.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(

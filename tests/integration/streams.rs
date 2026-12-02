@@ -163,7 +163,7 @@ async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
     let bus = vx.event_bus();
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let handler = vx
-        .run_on_context(move |vertx| {
+        .spawn(move |vertx| async move {
             let mut stopping = Some(vertx.stopping());
             vertx
                 .event_bus()
@@ -574,7 +574,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .is_pending()
     );
     let observer = vx.clone();
-    vx.run_on_context(move |vertx| {
+    vx.spawn(move |vertx| async move {
         drop(vertx.close());
         // The close task can sweep routes after this poll returns.
         assert_eq!(observer.diagnostics().active_consumers, 1);

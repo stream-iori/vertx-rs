@@ -33,7 +33,7 @@ fn submit_tasks(
 ) -> Result<(TaskHandle<ContextId>, TaskHandle<ContextId>)> {
     assert!(ExecutionInfo::current().is_none());
 
-    let instance_task = vertx.run_on_context(|vertx| {
+    let instance_task = vertx.spawn(|vertx| async move {
         assert!(vertx.current_deployment().is_none());
         Ok(ExecutionInfo::current().expect("managed task").context_id)
     })?;
@@ -49,7 +49,7 @@ fn submit_tasks(
 async fn sample_blocking_work(vertx: &Vertx) -> Result<()> {
     let (notify_start, started) = oneshot::channel();
     let (resume, wait_for_resume) = mpsc::channel();
-    let task = vertx.run_on_context(move |vertx| async move {
+    let task = vertx.spawn(move |vertx| async move {
         vertx
             .execute_blocking(move || {
                 let execution = ExecutionInfo::current().expect("managed blocking work");
