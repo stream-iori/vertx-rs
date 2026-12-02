@@ -1,7 +1,7 @@
 use crate::context::{Context, ContextData};
 use crate::scope::WorkScope;
 use crate::task::wait_with_context_check;
-use crate::{Result, TaskHandle, VertxError};
+use crate::{Result, VertxError};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -22,8 +22,8 @@ impl std::fmt::Display for DeploymentId {
     }
 }
 
-/// A handle to one deployment. It can dispatch work, request stopping and
-/// observe the final result without keeping the deployment or instance alive.
+/// A handle to one deployment. It can configure exception handling, request
+/// stopping and observe cleanup without keeping the deployment or instance alive.
 #[derive(Clone, Debug)]
 pub struct Deployment {
     id: DeploymentId,
@@ -43,16 +43,6 @@ impl Deployment {
     /// Returns the stable ID used in diagnostics and error reports.
     pub fn id(&self) -> DeploymentId {
         self.id
-    }
-
-    /// Queues a Send future on this deployment from any thread.
-    /// Returns `DeploymentTerminated` when its execution target is gone.
-    pub fn spawn<F, T>(&self, future: F) -> Result<TaskHandle<T>>
-    where
-        F: Future<Output = Result<T>> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.context()?.spawn(future)
     }
 
     /// Sets the exception hook for this deployment.
@@ -182,3 +172,6 @@ async fn wait_for_stop(mut done: watch::Receiver<Option<Result<()>>>) -> Result<
             .map_err(|_| VertxError::Other("deployment completion closed".into()))?;
     }
 }
+
+#[cfg(test)]
+mod tests;

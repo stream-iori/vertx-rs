@@ -47,9 +47,9 @@ cargo run --example task_lifecycle
 | `group.stop().await` | 停止部署组 |
 | `vertx.close().await` | 清理实例并等待所有执行器线程退出 |
 
-`Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。示例通过 `group.single_member()` 验证部署仍可以接收其他任务。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
+`Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。注销计数订阅后，应用用另一个地址验证部署仍能应答。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
-用 `vertx.run_on_context(...)` 派发一次同步回调。部署内调用时继承当前 Context，框架外调用时按调用线程选定一个实例级 EventLoop。用 `Deployment::spawn` 向指定部署提交 Future，任务句柄可以用 `.await?` 等执行结果。 [外部派发示例](examples.md#external_dispatch-外部派发)
+用 `vertx.run_on_context(...)` 派发一次同步回调。部署内调用时继承当前 Context，框架外调用时按调用线程选定一个实例级 EventLoop。调用 Verticle 的业务时，用 `event_bus().request(&ADDRESS, payload).await` 等待回复。目标 Verticle 在 `start` 注册地址，在自己的 Context 处理请求。 [外部派发示例](examples.md#external_dispatch-外部派发)
 
 ## 4. 按需要继续
 

@@ -39,7 +39,7 @@ Vertx
 | 本实例的 EventLoop 线程上从裸 Tokio 等无 Context 环境调用 `run_on_context` | 在当前 EventLoop 创建新的实例级 Context | 目标实例 |
 | 从其他线程或其他实例调用 `run_on_context` | 按调用方的 OS `ThreadId` 固定选择目标 EventLoop，每次提交创建新的实例级 Context | 目标实例 |
 | 框架外调用 `serve_tcp` 或 `execute_blocking` | TCP 选择实例级 EventLoop，blocking 交给目标实例的 Worker | 目标实例 |
-| `Deployment::spawn` | 指定部署的 EventLoop 或 Worker | 指定部署 |
+| 向 Verticle 注册的 EventBus 地址发消息 | 接收方注册订阅时所在的 EventLoop 或 Worker | 接收方部署 |
 
 `run_on_context` 在调用时选定执行环境，回调在受管任务首次 poll 时执行。当前 Context 正在执行普通 poll 时，新回调等它让出执行权后再运行。跨线程提交时，目标执行器可以和提交方并行推进。同一个外部线程连续向同一实例提交的回调使用同一个 EventLoop，各有自己的 Context。 [受管任务](lifecycle.md#受管任务)
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
@@ -87,7 +87,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 ```
 
 - 跨线程命令传递 Send factory，!Send Future 在目标线程创建；每个任务只创建一个本地 Tokio 任务。
-- `spawn_local` 和从同一目标 EventLoop 的受管 Context 调用的 `run_on_context`、`Deployment::spawn` 直接创建本地任务。外部线程及裸 Tokio 任务走命令队列。调度器在任务首次 poll 时执行用户代码。
+- `spawn_local` 和 EventLoop 受管 Context 内的 `run_on_context` 直接创建本地任务。外部线程及裸 Tokio 任务调用 `run_on_context` 时走命令队列。调度器在任务首次 poll 时执行用户代码。
 - 跨线程 TaskHandle 只使用一个结果 oneshot，取消状态覆盖入队前、入队后及绑定本地 AbortHandle 时的竞争。
 - 早到的取消请求不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
 - 命令每处理最多 64 条主动让出执行权。命令队列沿用无界方式，不增加背压 API。

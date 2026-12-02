@@ -316,9 +316,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
                     request.reply(())
                 }
             })?;
-        ready_tx
-            .send((handle, vertx.current_deployment().unwrap()))
-            .map_err(|_| VertxError::ReplyClosed)
+        ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
     };
     if on_worker {
         vx.deploy_worker(move || worker(move |vertx| ready(register(vertx))))
@@ -329,7 +327,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
             .await
             .unwrap();
     }
-    let (handle, ctx) = ready_rx.await.unwrap();
+    let handle = ready_rx.await.unwrap();
     let bus = vx.event_bus();
     assert_eq!(bus.request(&KEEP, 1).await.unwrap(), 1);
 
@@ -364,7 +362,6 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
     handle.closed().await.unwrap();
     destruction.try_recv().unwrap();
     client.await.unwrap().unwrap();
-    ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
     assert_eq!(bus.request(&KEEP, 2).await.unwrap(), 2);
     vx.close().await.unwrap();
 }

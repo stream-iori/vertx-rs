@@ -3,9 +3,10 @@
 mod support;
 
 use tokio::sync::oneshot;
-use vertx_rs::{Deployment, RequestAddress, Result, Subscription, Verticle, Vertx, VertxError};
+use vertx_rs::{RequestAddress, Result, Subscription, Verticle, Vertx, VertxError};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
+const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
 
 struct Counter {
     subscription_ready: Option<oneshot::Sender<Subscription>>,
@@ -13,14 +14,21 @@ struct Counter {
 
 impl Verticle for Counter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        // demonstrate_detached_task(vertx).await?;
+        let demonstration = demonstrate_detached_task(vertx);
+        let demonstration_result = demonstration.await;
+        demonstration_result?;
+
+        let bus = vertx.event_bus();
+        let health = bus.consumer(&HEALTH)?;
+        health.handler(|request| support::ignore_late_reply(request.reply("ready")))?;
+
         let mut count = 0;
-        let subscription = vertx
-            .event_bus()
-            .consumer(&COUNT)?
-            .handler(move |request| {
-                count += 1;
-                support::ignore_late_reply(request.reply(count))
-            })?;
+        let counter = bus.consumer(&COUNT)?;
+        let subscription = counter.handler(move |request| {
+            count += 1;
+            support::ignore_late_reply(request.reply(count))
+        })?;
         self.subscription_ready
             .take()
             .expect("start is called once")
@@ -29,10 +37,10 @@ impl Verticle for Counter {
     }
 }
 
-async fn demonstrate_detached_task(deployment: &Deployment) -> Result<()> {
+async fn demonstrate_detached_task(vertx: &Vertx) -> Result<()> {
     let (release, wait_for_release) = oneshot::channel();
     let (notify_completion, finished) = oneshot::channel();
-    let task = deployment.spawn(async move {
+    let task = vertx.spawn_local(async move {
         // wait_for_release.await.map_err(|_| support::channel_closed("task release"))?;
         let release_result = wait_for_release.await;
         release_result.map_err(|_| support::channel_closed("task release"))?;
@@ -40,6 +48,7 @@ async fn demonstrate_detached_task(deployment: &Deployment) -> Result<()> {
             .send(())
             .map_err(|_| support::channel_closed("task completion"))
     })?;
+    // 先丢掉句柄，再放行任务，用 finished 确认任务仍能跑完。
     drop(task);
     release
         .send(())
@@ -60,17 +69,11 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let startup = vertx.deploy(create_counter);
     let startup_result = startup.await;
     let group = startup_result?;
-    let deployment = group.single_member().expect("deploy starts one member");
 
     // let subscription = started.await.map_err(|_| support::channel_closed("subscription startup"))?;
     let subscription_result = started.await;
     let subscription =
         subscription_result.map_err(|_| support::channel_closed("subscription startup"))?;
-
-    // demonstrate_detached_task(deployment).await?;
-    let demonstration = demonstrate_detached_task(deployment);
-    let demonstration_result = demonstration.await;
-    demonstration_result?;
 
     let bus = vertx.event_bus();
     // assert_eq!(bus.request(&COUNT, ()).await?, 1);
@@ -98,13 +101,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
         Err(VertxError::NoConsumer(_))
     ));
 
-    // 消费循环已析构并注销订阅。部署仍接收任务。
-    // deployment.spawn(async { Ok(()) })?.await?;
-    let submission_result = deployment.spawn(async { Ok(()) });
-    let task = submission_result?;
-    let task_result = task.await;
-    task_result?;
-    println!("subscription removed; deployment still accepts work");
+    // let status = bus.request(&HEALTH, ()).await?;
+    let health_request = bus.request(&HEALTH, ());
+    let health_result = health_request.await;
+    let status = health_result?;
+    assert_eq!(status, "ready");
+    println!("count subscription removed; health endpoint still replies");
 
     // group.stop().await
     let stopping = group.stop();

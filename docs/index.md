@@ -6,7 +6,7 @@
 ```text
 Verticle::start / stop → 框架传入所属 Vertx
 Vertx::run_on_context  → 在选定 Context 派发一次回调
-Deployment::spawn     → 指定部署的执行环境
+EventBus::request     → 按地址调用 Verticle 并等待回复
 ```
 
 ## 主题导航

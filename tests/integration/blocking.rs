@@ -1,6 +1,6 @@
 //! Shared fixed pool, ordered admission and non-preemptible work.
 
-use super::support::{WorkerDropProbe, capture, in_test_subprocess, local, vx};
+use super::support::{in_test_subprocess, local, vx};
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -115,15 +115,10 @@ async fn execute_blocking_from_event_loop_verticle(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn execute_blocking_after_undeploy_returns_terminated(vx: Vertx) {
-    let (deployment, _) = capture(&vx).await;
-    let vertx = vx.clone();
-    let blocking = deployment
-        .spawn(async move {
-            Ok(vertx.execute_blocking(|| -> Result<()> { panic!("stopped work ran") }))
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let (deployment, blocking) = super::support::start_local(&vx, |vertx| async move {
+        Ok(vertx.execute_blocking(|| -> Result<()> { panic!("stopped work ran") }))
+    })
+    .await;
     deployment.stop().await.unwrap();
     assert!(matches!(
         blocking.await,
@@ -246,71 +241,5 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
             .is_err()
     );
     release_tx.send(()).unwrap();
-    vx.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
-    let vx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let (deployment, _) = capture(&vx).await;
-    let (entered, started) = oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    let vertx = vx.clone();
-    let first = deployment
-        .spawn(async move {
-            vertx
-                .execute_blocking_with(
-                    move || {
-                        entered.send(()).ok();
-                        wait.recv().unwrap();
-                        Ok(42)
-                    },
-                    false,
-                )
-                .await
-        })
-        .unwrap();
-    started.await.unwrap();
-    let executed = Arc::new(AtomicUsize::new(0));
-    let count = executed.clone();
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let probe = WorkerDropProbe {
-        id: deployment.id(),
-        dropped: dropped.clone(),
-        panic: false,
-    };
-    let (submitted, ready) = oneshot::channel();
-    let vertx = vx.clone();
-    let queued = deployment
-        .spawn(async move {
-            let job = vertx.execute_blocking_with(
-                move || {
-                    let _probe = probe;
-                    count.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-                false,
-            );
-            tokio::pin!(job);
-            assert!(futures::poll!(&mut job).is_pending());
-            submitted.send(()).unwrap();
-            job.await
-        })
-        .unwrap();
-    ready.await.unwrap();
-    drop(deployment.stop());
-    release.send(()).unwrap();
-    assert_eq!(first.await.unwrap(), 42);
-    assert!(matches!(
-        queued.await,
-        Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
-    ));
-    deployment.stopped().await.unwrap();
-    assert_eq!(executed.load(Ordering::SeqCst), 0);
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
     vx.close().await.unwrap();
 }

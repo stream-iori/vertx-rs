@@ -229,8 +229,6 @@ async fn deploy_runs_factory_then_start_then_undeploy_stops(vx: Vertx) {
 async fn stopped_deployment_retains_its_completion(vx: Vertx) {
     let (deployment, _) = capture(&vx).await;
     let stopped = deployment.stop();
-    assert!(matches!(deployment.spawn(async { Ok(()) }),
-        Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()));
     drop(stopped);
     deployment.stop().await.unwrap();
     deployment.stopped().await.unwrap();
@@ -440,7 +438,7 @@ async fn cancellation_of_pending_deploy_cleans_startup(vx: Vertx) {
     deploy.abort();
     assert!(deploy.await.unwrap_err().is_cancelled());
     vx.close().await.unwrap();
-    assert!(ctx.spawn(async { Ok(()) }).is_err());
+    ctx.stopped().await.unwrap();
 }
 
 #[rstest]

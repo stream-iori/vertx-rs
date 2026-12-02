@@ -1,18 +1,11 @@
 //! Readiness reservations, backpressure and pipe ending policies.
 
-use super::support::{
-    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, observe_on_instance, vx,
-};
+use super::support::{PipeProbe, ProbeSink, call_on_context, observe_on_instance, vx};
 use rstest::rstest;
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
-use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, ExecutionInfo, MessageAddress, Vertx, VertxError,
-};
+use vertx_rs::{ConsumerOptions, DeliveryOptions, MessageAddress, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
@@ -130,14 +123,11 @@ async fn message_sink_waits_on_its_selected_consumer_and_drop_releases_wait(vx: 
 async fn handler_and_sink_observe_scope_termination(vx: Vertx) {
     use futures::Sink;
     const RETAINED: MessageAddress<u32> = MessageAddress::new("retained");
-    let (deployment, _) = capture(&vx).await;
-    let bus = vx.event_bus();
-    let mut sink = bus.sink(&RETAINED).unwrap();
-    let handler = deployment
-        .spawn(async move { bus.consumer(&RETAINED)?.handler(|_| Ok(())) })
-        .unwrap()
-        .await
-        .unwrap();
+    let mut sink = vx.event_bus().sink(&RETAINED).unwrap();
+    let (deployment, handler) = super::support::start_local(&vx, |vertx| async move {
+        vertx.event_bus().consumer(&RETAINED)?.handler(|_| Ok(()))
+    })
+    .await;
     futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
         .await
         .unwrap();
@@ -344,204 +334,6 @@ async fn pipe_yields_for_always_ready_streams_and_sinks() {
     assert_eq!(probe.values.lock().unwrap().len(), 64);
     pipe.await.unwrap();
     assert_eq!(probe.values.lock().unwrap().len(), 130);
-}
-
-#[tokio::test]
-async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
-    use futures::{SinkExt, StreamExt};
-    use tracing::Instrument;
-    use tracing::instrument::WithSubscriber;
-    let output = TraceOutput::default();
-    let dispatch = output.dispatch();
-    let vx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let a = capture(&vx).with_subscriber(dispatch.clone()).await;
-    let b = capture(&vx).with_subscriber(dispatch.clone()).await;
-    let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let mut tasks = Vec::new();
-    for (ctx, execution) in [a, b] {
-        let id = execution.context_id;
-        let span = tracing::dispatcher::with_default(
-            &dispatch,
-            || tracing::info_span!("local_pipe", owner = %id),
-        );
-        let gate = barrier.clone();
-        let vertx = vx.clone();
-        tasks.push(
-            async {
-                ctx.spawn(async move {
-                    let child = {
-                        let thread = std::thread::current().id();
-                        let local = Rc::new(Cell::new(0));
-                        let source_state = local.clone();
-                        let source = futures::stream::iter([1u32, 2]).then(move |value| {
-                            let (gate, state) = (gate.clone(), source_state.clone());
-                            async move {
-                                gate.wait().await;
-                                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                                assert_eq!(std::thread::current().id(), thread);
-                                state.set(state.get() + 1);
-                                tracing::info!(probe_context = %id, "local pipe probe");
-                                Ok(value)
-                            }
-                        });
-                        let probe = Arc::new(PipeProbe::default());
-                        probe.ready.store(true, Ordering::SeqCst);
-                        let sink_state = local.clone();
-                        let sink = ProbeSink::new(probe.clone()).with(move |value| {
-                            let state = sink_state.clone();
-                            async move {
-                                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                                state.set(state.get() + 1);
-                                Ok(value)
-                            }
-                        });
-                        vertx.spawn_local(async move {
-                            vertx_rs::pipe_to(source, sink).await?;
-                            assert_eq!(local.get(), 4);
-                            assert_eq!(*probe.values.lock().unwrap(), vec![1, 2]);
-                            Ok(())
-                        })?
-                    };
-                    child.await
-                })
-            }
-            .instrument(span)
-            .with_subscriber(dispatch.clone())
-            .await
-            .unwrap(),
-        );
-    }
-    for task in tasks {
-        task.await.unwrap();
-    }
-    vx.close().await.unwrap();
-    let text = output.text();
-    let lines: Vec<_> = text
-        .lines()
-        .filter(|line| line.contains("local pipe probe"))
-        .collect();
-    assert_eq!(lines.len(), 4, "{text}");
-    for line in lines {
-        let id = line.split("probe_context=").nth(1).unwrap();
-        assert!(line.contains(&format!("context_id={id}")), "{line}");
-    }
-}
-
-#[rstest]
-#[tokio::test]
-async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Vertx) {
-    use futures::StreamExt;
-    const BLOCKED_PIPE: MessageAddress<u32> = MessageAddress::new("blocked-pipe");
-    struct DropContext {
-        expected: vertx_rs::ContextId,
-        dropped: Arc<AtomicUsize>,
-    }
-    impl Drop for DropContext {
-        fn drop(&mut self) {
-            assert_eq!(ExecutionInfo::current().unwrap().context_id, self.expected);
-            self.dropped.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    let (ctx, execution) = capture(&vx).await;
-    let bus = vx.event_bus();
-    let gate = Arc::new(Semaphore::new(0));
-    let (_handler, mut observed) = observe_on_instance(
-        &vx,
-        bus.consumer_with(&BLOCKED_PIPE, ConsumerOptions::new().with_capacity(1))
-            .unwrap(),
-        Some(gate.clone()),
-    )
-    .await;
-    bus.send(&BLOCKED_PIPE, 99).await.unwrap();
-    assert_eq!(observed.recv().await.unwrap().into_body(), 99);
-    bus.try_send(&BLOCKED_PIPE, 0).unwrap();
-    let (send, receive) = oneshot::channel();
-    let mut send = Some(send);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let probe = DropContext {
-        expected: execution.context_id,
-        dropped: dropped.clone(),
-    };
-    let source = futures::stream::iter([Ok(1u32)]).inspect(move |_| {
-        let _ = &probe;
-        send.take().unwrap().send(()).ok();
-    });
-    let sink = bus.sink(&BLOCKED_PIPE).unwrap();
-    let task = ctx.spawn(vertx_rs::pipe_to(source, sink)).unwrap();
-    receive.await.unwrap();
-    // This round trip runs after the sender's first synchronous poll.
-    ctx.spawn(async { Ok(()) }).unwrap().await.unwrap();
-    assert_eq!(vx.diagnostics().waiting_senders, 1);
-    task.cancel();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    assert_eq!(vx.diagnostics().waiting_senders, 0);
-    let result = tokio::time::timeout(
-        Duration::from_millis(5),
-        vertx_rs::pipe_to(
-            futures::stream::iter([Ok(2u32)]),
-            bus.sink(&BLOCKED_PIPE).unwrap(),
-        ),
-    )
-    .await;
-    assert!(result.is_err());
-    assert_eq!(vx.diagnostics().waiting_senders, 0);
-    gate.add_permits(1);
-    assert_eq!(observed.recv().await.unwrap().into_body(), 0);
-    vx.close().await.unwrap();
-}
-
-#[rstest]
-#[case::own_scope_cancelled(true)]
-#[case::foreign_source_failed(false)]
-#[tokio::test]
-async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
-    #[case] same_scope: bool,
-    vx: Vertx,
-) {
-    let (owner, _) = capture(&vx).await;
-    let source = if same_scope {
-        owner.clone()
-    } else {
-        capture(&vx).await.0
-    };
-    let instance = vx.clone();
-    let stopping = source
-        .spawn(async move { Ok(instance.stopping()) })
-        .unwrap()
-        .await
-        .unwrap();
-    let source_id = source.id();
-    let stream = futures::stream::once(async move {
-        stopping.await;
-        Err(VertxError::DeploymentTerminated(source_id))
-    });
-    let probe = Arc::new(PipeProbe::default());
-    probe.ready.store(true, Ordering::SeqCst);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let hook = calls.clone();
-    owner
-        .set_exception_handler(move |_| {
-            hook.fetch_add(1, Ordering::SeqCst);
-        })
-        .unwrap();
-    let before = vx.diagnostics();
-    let task = owner
-        .spawn(vertx_rs::pipe_to(stream, ProbeSink::new(probe.clone())))
-        .unwrap();
-    owner.spawn(async { Ok(()) }).unwrap().await.unwrap();
-    source.stop().await.unwrap();
-    assert!(matches!(task.await, Err(VertxError::DeploymentTerminated(id)) if id == source.id()));
-    assert_eq!(calls.load(Ordering::SeqCst), usize::from(!same_scope));
-    assert_eq!(*probe.calls.lock().unwrap(), vec!["close"]);
-    let after = vx.diagnostics();
-    assert_eq!(after.failed - before.failed, u64::from(!same_scope));
-    assert_eq!(after.cancelled - before.cancelled, u64::from(same_scope));
-    vx.close().await.unwrap();
 }
 
 #[tokio::test]

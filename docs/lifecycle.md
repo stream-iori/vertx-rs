@@ -50,7 +50,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `deploy_with` / `deploy_worker_with` | 每个成员调用一次的 `Fn(Arc<C>) -> V` | `DeploymentOptions` 默认 1，可指定更多 |
 
 四个入口都返回 `DeploymentGroup`。成员按顺序启动，共用调用时确定的父部署。用 `group.stop().await` 停止整组。
-需要查看 ID、设置异常回调或用 `spawn()` 定向派发时，从 `group.members()` 选择一个 `Deployment`。要求恰好一个成员时用 `group.single_member()`。部署内部用 `vertx.current_deployment()` 获取当前成员。
+用 `group.members()` 选择成员，查看 ID、设置异常回调或管理单个部署的停止。要求恰好一个成员时用 `group.single_member()`。部署内部用 `vertx.current_deployment()` 获取当前成员。
 
 - `stop()` 在调用时通知所有成员，返回的 Future 等待整组清理。`stopped()` 可独立观察结果。组内成员或成员的直接子部署等待整组时返回 `WouldDeadlock`。
 - 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`DeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
@@ -63,7 +63,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `Vertx::run_on_context`                      | 将一次返回 `()` 的回调排进目标 Context，方法返回 `()`。所有权归目标作用域                                                |
 | `Vertx::spawn_local`                         | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc`                                                                     |
-| `Deployment::spawn`                          | 从任意线程向指定部署提交 Send Future，任务随目标部署停止                                                                |
+| EventBus `handler` / `processor`            | 处理发往 Verticle 地址的业务消息，使用注册订阅时的 Context |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行                       |
 | `Vertx::stopping()`                          | 返回可移入任务的等待信号。调用时选定当前部署或实例作用域                                                                |
 

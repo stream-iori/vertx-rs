@@ -15,6 +15,7 @@
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
+- 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
 - 用两个 EventLoop 校验 `run_on_context` 从同一外部线程提交时的线程绑定和 Context 隔离。覆盖同一实例 EventLoop/Worker Context 的继承、在所属 EventLoop 上的裸 Tokio 调用和跨实例派发。本地任务和 TCP 入口在错误的执行环境返回 `ContextMismatch`。
 - 应用从框架外提交的实例级任务在部署停止后仍可运行。用作用域关闭前已入队及关闭后才提交的回调验证跳过与析构。需要任务结果的入口仍通过 `Result` 报告 `DeploymentTerminated` 或 `VertxClosed`。
 - 验证 `run_on_context` 的回调 panic 上报后仍可继续派发。用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
@@ -68,6 +69,8 @@ tests/
 src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
  └─ EventLoop / Worker 内再按调度、取消、关闭及 panic 恢复分组
 ```
+
+需要直接提交私有 Context 任务的用例放在 `src/deployment/tests/`，通过 `cargo test --lib deployment::tests` 运行。
 
 职责文件通过入口的 `#[path = "integration/…"] mod …;` 加载，不放在 tests 根目录作为独立 target。
 各模块显式导入所需类型和 support 帮助，不依赖入口的通配导入；测试名称仍是 `streams::…` 等原路径，

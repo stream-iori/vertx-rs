@@ -1,20 +1,63 @@
-//! 从同一外部线程派发回调，并向指定部署提交任务。
+//! 从同一外部线程派发回调，并用 EventBus 请求调用 Verticle。
 //! cargo run --example external_dispatch
 mod support;
 
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::thread::{ThreadId, current};
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    ContextId, Deployment, ExecutionInfo, Result, ThreadOperation, Verticle, Vertx, VertxError,
+    ContextId, EventBus, ExecutionInfo, RequestAddress, Result, ThreadOperation, Verticle, Vertx,
+    VertxError,
 };
+
+const INSPECT: RequestAddress<(), (ExecutionInfo, ThreadId)> =
+    RequestAddress::new("service.inspect");
+const RUN_BLOCKING: RequestAddress<BlockingProbe, ()> = RequestAddress::new("service.blocking");
+
+struct BlockingProbe {
+    notify_start: oneshot::Sender<ContextId>,
+    resume: Receiver<()>,
+}
+
+impl BlockingProbe {
+    fn run(self) -> Result<()> {
+        let execution = ExecutionInfo::current().expect("managed blocking work");
+        self.notify_start
+            .send(execution.context_id)
+            .map_err(|_| support::channel_closed("blocking startup"))?;
+        self.resume
+            .recv()
+            .map_err(|_| support::channel_closed("blocking resume"))
+    }
+}
 
 struct Service {
     started: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
 }
 
 impl Verticle for Service {
-    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let bus = vertx.event_bus();
+        let inspect = bus.consumer(&INSPECT)?;
+        inspect.handler(|request| {
+            let execution = ExecutionInfo::current().expect("managed request");
+            support::ignore_late_reply(request.reply((execution, current().id())))
+        })?;
+
+        let instance = vertx.clone();
+        let blocking = bus.consumer(&RUN_BLOCKING)?;
+        blocking.processor(move |request| {
+            let instance = instance.clone();
+            async move {
+                let (probe, _, reply) = request.into_parts();
+                // instance.execute_blocking(move || probe.run()).await?;
+                let work = instance.execute_blocking(move || probe.run());
+                let work_result = work.await;
+                work_result?;
+                support::ignore_late_reply(reply.reply(()))
+            }
+        })?;
+
         let execution = ExecutionInfo::current().expect("managed start");
         self.started
             .take()
@@ -40,46 +83,43 @@ fn submit_callbacks(vertx: &Vertx, report: mpsc::UnboundedSender<(ContextId, Thr
     }
 }
 
-async fn sample_blocking_work(vertx: &Vertx, deployment: &Deployment) -> Result<()> {
+async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
     let (notify_start, started) = oneshot::channel();
     let (resume, wait_for_resume) = channel();
-    let instance = vertx.clone();
-    let task = deployment.spawn(async move {
-        let blocking_work = move || {
-            let execution = ExecutionInfo::current().expect("managed blocking work");
-            notify_start
-                .send(execution.context_id)
-                .map_err(|_| support::channel_closed("blocking startup"))?;
-            wait_for_resume
-                .recv()
-                .map_err(|_| support::channel_closed("blocking resume"))
-        };
-        // instance.execute_blocking(blocking_work).await
-        let work = instance.execute_blocking(blocking_work);
-        work.await
-    })?;
+    let probe = BlockingProbe {
+        notify_start,
+        resume: wait_for_resume,
+    };
+    let request = bus.request(&RUN_BLOCKING, probe);
+    let observation = async move {
+        // let context_id = started.await.map_err(|_| support::channel_closed("blocking startup"))?;
+        let start_result = started.await;
+        let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
+        let snapshot = vertx.diagnostics();
+        let worker = snapshot
+            .threads
+            .iter()
+            .find(|thread| {
+                thread.context_id == context_id && thread.operation == ThreadOperation::Blocking
+            })
+            .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
+        println!(
+            "task {} on {:?} currently blocking for {:?}",
+            worker.task_id,
+            worker.thread_id,
+            worker.started_at.elapsed()
+        );
+        resume
+            .send(())
+            .map_err(|_| support::channel_closed("blocking resume"))?;
+        Ok(())
+    };
 
-    // let context_id = started.await.map_err(|_| support::channel_closed("blocking startup"))?;
-    let start_result = started.await;
-    let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
-    let snapshot = vertx.diagnostics();
-    let worker = snapshot
-        .threads
-        .iter()
-        .find(|thread| {
-            thread.context_id == context_id && thread.operation == ThreadOperation::Blocking
-        })
-        .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
-    println!(
-        "task {} on {:?} currently blocking for {:?}",
-        worker.task_id,
-        worker.thread_id,
-        worker.started_at.elapsed()
-    );
-    resume
-        .send(())
-        .map_err(|_| support::channel_closed("blocking resume"))?;
-    task.await
+    // 同时等待业务回复和诊断采样。采样完成后才给 Worker 放行。
+    // tokio::try_join!(request, observation)?;
+    let result = tokio::try_join!(request, observation);
+    result?;
+    Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
@@ -91,30 +131,17 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let startup = vertx.deploy(create_service);
     let startup_result = startup.await;
     let group = startup_result?;
-    let deployment = group.single_member().expect("deploy starts one member");
+    let bus = vertx.event_bus();
 
     // let (execution, owner_thread) = started.await.map_err(|_| support::channel_closed("service startup"))?;
     let start_result = started.await;
     let (execution, owner_thread) =
         start_result.map_err(|_| support::channel_closed("service startup"))?;
 
-    // 调用方的 Tokio blocking 线程在 Vert.x 之外，只负责提交。
-    let instance = vertx.clone();
-    let target = deployment.clone();
+    // main 使用单线程 Tokio runtime，两次提交都来自这个外部线程。
+    assert!(ExecutionInfo::current().is_none());
     let (report, mut callbacks) = mpsc::unbounded_channel();
-    let submission = tokio::task::spawn_blocking(move || {
-        assert!(ExecutionInfo::current().is_none());
-        submit_callbacks(&instance, report);
-        target.spawn(async move {
-            assert_eq!(ExecutionInfo::current(), Some(execution));
-            assert_eq!(current().id(), owner_thread);
-            Ok(execution.context_id)
-        })
-    });
-    // let deployment_task = submission.await??;
-    let join_result = submission.await;
-    let submission_result = join_result?;
-    let deployment_task = submission_result?;
+    submit_callbacks(vertx, report);
 
     // let (first_context, first_thread) = callbacks.recv().await
     //     .ok_or_else(|| support::channel_closed("first callback observation"))?;
@@ -130,17 +157,25 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let (second_context, second_thread) =
         second_observation.ok_or_else(|| support::channel_closed("second callback observation"))?;
 
-    // let deployment_context = deployment_task.await?;
-    let task_result = deployment_task.await;
-    let deployment_context = task_result?;
+    // let (request_execution, request_thread) = bus.request(&INSPECT, ()).await?;
+    let request = bus.request(&INSPECT, ());
+    let reply_result = request.await;
+    let (request_execution, request_thread) = reply_result?;
+    assert_eq!(request_execution, execution);
+    assert_eq!(request_thread, owner_thread);
+
     assert_eq!(first_thread, second_thread);
     assert_ne!(first_context, second_context);
-    assert_ne!(first_context, deployment_context);
+    assert_ne!(first_context, request_execution.context_id);
+    assert_ne!(second_context, request_execution.context_id);
     println!("instance contexts {first_context} and {second_context} ran on {first_thread:?}");
-    println!("targeted task ran in deployment context {deployment_context}");
+    println!(
+        "request ran in deployment context {}",
+        request_execution.context_id
+    );
 
-    // sample_blocking_work(vertx, deployment).await?;
-    let demonstration = sample_blocking_work(vertx, deployment);
+    // sample_blocking_work(vertx, &bus).await?;
+    let demonstration = sample_blocking_work(vertx, &bus);
     let demonstration_result = demonstration.await;
     demonstration_result?;
 
@@ -148,9 +183,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let stopping = group.stop();
     let stop_result = stopping.await;
     stop_result?;
+    // let reply_after_stop = bus.request(&INSPECT, ()).await;
+    let request = bus.request(&INSPECT, ());
+    let reply_after_stop = request.await;
     assert!(matches!(
-        deployment.spawn(async { Ok(()) }),
-        Err(VertxError::DeploymentTerminated(_))
+        reply_after_stop,
+        Err(VertxError::NoConsumer(address)) if address == INSPECT.address()
     ));
     Ok(())
 }

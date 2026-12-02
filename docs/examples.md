@@ -15,7 +15,7 @@
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
 | [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `processor`、`request`、`reply` |
-| [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`Deployment::spawn` |
+| [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`spawn_local` |
 
 ### 消息与背压
 
@@ -34,7 +34,7 @@
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
-| [external_dispatch](../examples/external_dispatch.rs) | 外部线程派发两次回调及一个定向任务，采样在途 Worker 操作 | `run_on_context`、`Deployment::spawn`、`diagnostics` |
+| [external_dispatch](../examples/external_dispatch.rs) | 外部线程派发两次回调，通过 EventBus 请求 Verticle 并采样在途 Worker 操作 | `run_on_context`、`EventBus::request`、`diagnostics` |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | `run_on_context`、`close`、`closed`、`execute_blocking` |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | `fail`、`handler`、`set_exception_handler` |
 
@@ -107,9 +107,9 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 的处理器等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
 
-## task_lifecycle：分离和取消任务
+## task_lifecycle：分离任务与注销订阅
 
-用 channel 在丢弃 `TaskHandle` 之后才放行任务，确认它仍运行到结束。向 `Counter` 发两次请求，得到计数 `1` 和 `2`。等待 `handler` 返回的订阅完成 `unregister()` 后，再请求 `COUNT` 得到 `NoConsumer`。`group.single_member()` 取得的成员仍可通过 `spawn()` 执行任务，最后用 `group.stop()` 停止整组。
+`Counter::start` 用 `spawn_local` 提交任务。用通道在丢弃 `TaskHandle` 后才放行任务，确认它仍运行到结束。向 `Counter` 发两次请求，得到计数 `1` 和 `2`。等待 `handler` 返回的订阅完成 `unregister()` 后，再请求 `COUNT` 得到 `NoConsumer`。向 `HEALTH` 请求仍可得到 `ready`，最后用 `group.stop()` 停止整组。
 
 ## timers：定时广播
 
@@ -173,12 +173,12 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ```text
 外部 OS 线程 ── run_on_context × 2 → 同一 EventLoop 上的两个实例级 Context
-             └─ Deployment::spawn ─→ 指定部署及其 EventLoop
+             └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-调用方用一次 `tokio::task::spawn_blocking` 在同一个外部 OS 线程派发两次回调。回调通过同一个 channel 报告执行信息，调用方核对实际线程相同、Context ID 不同。
-定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
-目标部署停止之前，发送一次 blocking 操作并用通道等待放行。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
+调用方在单线程 Tokio runtime 上从同一个外部 OS 线程派发两次回调。回调通过同一个 channel 报告执行信息，调用方核对实际线程相同、Context ID 不同。
+`service.inspect` 的回复包含 Context、部署与实际 OS 线程信息，调用方核对与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
+目标部署停止之前，向 `service.blocking` 发请求，由处理器启动 blocking 操作并用通道等待放行。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 

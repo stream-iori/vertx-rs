@@ -1,19 +1,70 @@
-//! Measures managed task admission, diagnostic snapshots, and task cleanup.
+//! Measures managed task admission (including EventBus commands), snapshots, and cleanup.
 
 use std::hint::black_box;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
-use vertx_rs::{DiagnosticsOptions, Result, ShutdownOptions, Verticle, Vertx};
+use vertx_rs::{
+    DiagnosticsOptions, RequestAddress, Result, ShutdownOptions, TaskHandle, Verticle, Vertx,
+};
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;
 const SNAPSHOTS: u32 = 128;
 
-struct Idle;
+type ControlAddress<'a> = RequestAddress<'a, Command, Vec<TaskHandle<()>>>;
 
-impl Verticle for Idle {
-    async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+enum Command {
+    StartTasks(usize),
+    StartSampling,
+}
+
+struct Runner {
+    address: String,
+    ready: Arc<Semaphore>,
+    wait: watch::Receiver<bool>,
+    sampling: Arc<Semaphore>,
+    churn: Arc<AtomicBool>,
+}
+
+impl Verticle for Runner {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let address = ControlAddress::new(&self.address);
+        let instance = vertx.clone();
+        let (ready, wait) = (self.ready.clone(), self.wait.clone());
+        let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
+        vertx
+            .event_bus()
+            .consumer(&address)?
+            .handler(move |request| {
+                let handles = match *request.body() {
+                    Command::StartTasks(count) => (0..count)
+                        .map(|_| {
+                            let mut wait = wait.clone();
+                            let ready = ready.clone();
+                            instance.spawn_local(async move {
+                                ready.add_permits(1);
+                                wait.wait_for(|released| *released).await.unwrap();
+                                Ok(())
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                    Command::StartSampling => {
+                        let sampling = sampling.clone();
+                        let churn = churn.clone();
+                        let task = instance.spawn_local(async move {
+                            sampling.add_permits(1);
+                            while churn.load(Ordering::Relaxed) {
+                                tokio::task::yield_now().await;
+                            }
+                            Ok(())
+                        })?;
+                        vec![task]
+                    }
+                };
+                request.reply(handles)
+            })?;
         Ok(())
     }
 }
@@ -31,29 +82,36 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         })
         .build()
         .unwrap();
-    let mut deployments = Vec::with_capacity(loops);
-    for _ in 0..loops {
-        let group = vertx.deploy(|| Idle).await.unwrap();
-        deployments.push(group.single_member().unwrap().clone());
-    }
-
     let ready = Arc::new(Semaphore::new(0));
     let (release, wait) = watch::channel(false);
-    let mut handles = Vec::with_capacity(tasks);
-    let started = Instant::now();
-    for index in 0..tasks {
-        let mut wait = wait.clone();
-        let ready = ready.clone();
-        handles.push(
-            deployments[index % loops]
-                .spawn(async move {
-                    ready.add_permits(1);
-                    wait.wait_for(|released| *released).await.unwrap();
-                    Ok(())
-                })
-                .unwrap(),
-        );
+    let sampling = Arc::new(Semaphore::new(0));
+    let churn = Arc::new(AtomicBool::new(true));
+    let routes: Vec<_> = (0..loops)
+        .map(|index| format!("bench.loop.{index}"))
+        .collect();
+    let mut deployments = Vec::with_capacity(loops);
+    for address in &routes {
+        let runner = Runner {
+            address: address.clone(),
+            ready: ready.clone(),
+            wait: wait.clone(),
+            sampling: sampling.clone(),
+            churn: churn.clone(),
+        };
+        deployments.push(vertx.deploy(|| runner).await.unwrap());
     }
+
+    let bus = vertx.event_bus();
+    let addresses: Vec<_> = routes
+        .iter()
+        .map(|route| ControlAddress::new(route))
+        .collect();
+    let started = Instant::now();
+    let commands = addresses.iter().enumerate().map(|(index, address)| {
+        let count = tasks / loops + usize::from(index < tasks % loops);
+        bus.request(address, Command::StartTasks(count))
+    });
+    let handles = futures::future::try_join_all(commands).await.unwrap();
     ready
         .acquire_many(tasks.try_into().unwrap())
         .await
@@ -61,24 +119,11 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         .forget();
     let submit = started.elapsed();
 
-    let active = Arc::new(Semaphore::new(0));
-    let churn = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let mut sampling_tasks = Vec::new();
-    for ctx in &deployments {
-        let active = active.clone();
-        let churn = churn.clone();
-        sampling_tasks.push(
-            ctx.spawn(async move {
-                active.add_permits(1);
-                while churn.load(std::sync::atomic::Ordering::Relaxed) {
-                    tokio::task::yield_now().await;
-                }
-                Ok(())
-            })
-            .unwrap(),
-        );
-    }
-    active
+    let commands = addresses
+        .iter()
+        .map(|address| bus.request(address, Command::StartSampling));
+    let sampling_tasks = futures::future::try_join_all(commands).await.unwrap();
+    sampling
         .acquire_many(loops.try_into().unwrap())
         .await
         .unwrap()
@@ -88,20 +133,20 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         black_box(vertx.diagnostics());
     }
     let snapshot = started.elapsed() / SNAPSHOTS;
-    churn.store(false, std::sync::atomic::Ordering::Relaxed);
-    for task in sampling_tasks {
+    churn.store(false, Ordering::Relaxed);
+    for task in sampling_tasks.into_iter().flatten() {
         task.await.unwrap();
     }
 
     let started = Instant::now();
     release.send_replace(true);
-    for task in handles {
+    for task in handles.into_iter().flatten() {
         task.await.unwrap();
     }
     let cleanup = started.elapsed();
 
-    for id in deployments {
-        id.stop().await.unwrap();
+    for group in deployments {
+        group.stop().await.unwrap();
     }
     vertx.close().await.unwrap();
     [submit, snapshot, cleanup]

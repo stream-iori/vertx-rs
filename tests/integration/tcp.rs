@@ -502,30 +502,29 @@ async fn cancelling_deploy_rolls_back_its_registration() {
 #[tokio::test]
 async fn registration_racing_with_close_leaves_no_bound_port() {
     let vx = instance(2);
-    let (ctx, _) = super::support::capture(&vx).await;
     let barrier = std::sync::Arc::new(Barrier::new(2));
     let (reported, observed) = oneshot::channel();
-    let task = ctx
-        .spawn({
-            let barrier = barrier.clone();
-            let vertx = vx.clone();
-            async move {
-                barrier.wait().await;
-                match vertx.listen_tcp(EPHEMERAL).await {
-                    Ok(incoming) => {
-                        let addr = incoming.local_addr();
-                        retain(incoming);
-                        reported.send(Some(addr)).unwrap();
-                    }
-                    Err(VertxError::VertxClosed | VertxError::DeploymentTerminated(_)) => {
-                        reported.send(None).unwrap();
-                    }
-                    Err(error) => return Err(error),
+    let gate = barrier.clone();
+    let (_deployment, task) = super::support::start_local(&vx, move |vertx| async move {
+        let instance = vertx.clone();
+        let task = vertx.spawn_local(async move {
+            gate.wait().await;
+            match instance.listen_tcp(EPHEMERAL).await {
+                Ok(incoming) => {
+                    let addr = incoming.local_addr();
+                    retain(incoming);
+                    reported.send(Some(addr)).unwrap();
                 }
-                Ok(())
+                Err(VertxError::VertxClosed | VertxError::DeploymentTerminated(_)) => {
+                    reported.send(None).unwrap();
+                }
+                Err(error) => return Err(error),
             }
-        })
-        .unwrap();
+            Ok(())
+        })?;
+        Ok(task)
+    })
+    .await;
     barrier.wait().await;
     vx.close().await.unwrap();
     task.await.unwrap();

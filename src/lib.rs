@@ -2,6 +2,9 @@
 //!
 //! See `docs/index.md` in the repository for the design rationale.
 
+#[cfg(test)]
+extern crate self as vertx_rs;
+
 mod callback;
 mod context;
 mod deployment;

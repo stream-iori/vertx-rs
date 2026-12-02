@@ -1,12 +1,12 @@
 use rstest::fixture;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Consumer, Deployment, Envelope, ExecutionInfo, ExecutorThread, RequestAddress, Result,
-    ShutdownOptions, Subscription, Verticle, Vertx, VertxError, WorkerVerticle,
+    Consumer, Deployment, Envelope, ExecutionInfo, RequestAddress, Result, ShutdownOptions,
+    Subscription, Verticle, Vertx, VertxError, WorkerVerticle,
 };
 
 #[fixture]
@@ -151,6 +151,28 @@ where
     }
 }
 
+pub(super) async fn start_local<T, F, Fut>(vx: &Vertx, setup: F) -> (Deployment, T)
+where
+    T: Send + 'static,
+    F: FnOnce(Vertx) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+{
+    let (report, output) = oneshot::channel();
+    let group = vx
+        .deploy(move || {
+            local(move |vertx| async move {
+                let value = setup(vertx).await?;
+                report.send(value).map_err(|_| VertxError::ReplyClosed)
+            })
+        })
+        .await
+        .unwrap();
+    (
+        group.single_member().unwrap().clone(),
+        output.await.unwrap(),
+    )
+}
+
 pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let group = vx
@@ -198,27 +220,6 @@ pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
         .await
         .unwrap();
     (group.members()[0].clone(), rx.await.unwrap())
-}
-
-pub(super) struct WorkerDropProbe {
-    pub(super) id: vertx_rs::DeploymentId,
-    pub(super) dropped: Arc<AtomicUsize>,
-    pub(super) panic: bool,
-}
-
-impl Drop for WorkerDropProbe {
-    fn drop(&mut self) {
-        assert!(matches!(
-            ExecutionInfo::current().map(|info| info.thread),
-            Some(ExecutorThread::Worker)
-        ));
-        assert_eq!(
-            ExecutionInfo::current().unwrap().deployment_id,
-            Some(self.id)
-        );
-        self.dropped.fetch_add(1, Ordering::SeqCst);
-        assert!(!self.panic, "worker destructor panic");
-    }
 }
 
 #[derive(Clone, Default)]
