@@ -20,7 +20,11 @@ impl Verticle for Transformer {
             .consumer_with(&TRANSFORM, ConsumerOptions::new().with_concurrency(2))?
             .processor(move |request| {
                 let instance = instance.clone();
-                async move { handle_transform(&instance, request).await }
+                async move {
+                    // handle_transform(&instance, request).await
+                    let processing = handle_transform(&instance, request);
+                    processing.await
+                }
             })?;
         Ok(())
     }
@@ -33,9 +37,10 @@ async fn handle_transform(vertx: &Vertx, request: IncomingRequest<String, String
     };
 
     // 跳过有序 blocking 队列，让两条在途请求可以并行计算。
-    let response = vertx
-        .execute_blocking_with(move || Ok(transform(&body)), false)
-        .await?;
+    // let response = vertx.execute_blocking_with(move || Ok(transform(&body)), false).await?;
+    let work = vertx.execute_blocking_with(move || Ok(transform(&body)), false);
+    let work_result = work.await;
+    let response = work_result?;
     let options = DeliveryOptions::new().header(CORRELATION_ID, correlation);
     support::ignore_late_reply(reply.reply_with(response, options))
 }
@@ -50,9 +55,10 @@ fn transform(body: &str) -> String {
 async fn request_transform(bus: &EventBus, id: usize, word: &str) -> Result<()> {
     let correlation = format!("job-{id}");
     let options = RequestOptions::new().header(CORRELATION_ID, correlation.clone());
-    let response = bus
-        .request_message_with(&TRANSFORM, word.to_owned(), options)
-        .await?;
+    // let response = bus.request_message_with(&TRANSFORM, word.to_owned(), options).await?;
+    let request = bus.request_message_with(&TRANSFORM, word.to_owned(), options);
+    let reply_result = request.await;
+    let response = reply_result?;
     assert_eq!(response.body(), &transform(word));
     assert_eq!(
         response.headers().get(CORRELATION_ID),
@@ -63,13 +69,19 @@ async fn request_transform(bus: &EventBus, id: usize, word: &str) -> Result<()> 
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(|| Transformer).await?;
+    // vertx.deploy(|| Transformer).await?;
+    let deployment = vertx.deploy(|| Transformer);
+    let deployment_result = deployment.await;
+    deployment_result?;
     let bus = vertx.event_bus();
     let requests = ["alpha", "beta", "gamma"]
         .into_iter()
         .enumerate()
         .map(|(id, word)| request_transform(&bus, id, word));
-    futures::future::try_join_all(requests).await?;
+    // futures::future::try_join_all(requests).await?;
+    let all_requests = futures::future::try_join_all(requests);
+    let requests_result = all_requests.await;
+    requests_result?;
     Ok(())
 }
 
@@ -80,5 +92,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

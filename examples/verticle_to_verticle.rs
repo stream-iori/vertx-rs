@@ -30,7 +30,10 @@ impl Verticle for Greeter {
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
                 let (name, _, reply) = request.into_parts();
-                let uppercase = bus.request(&UPPERCASE, name).await?;
+                // let uppercase = bus.request(&UPPERCASE, name).await?;
+                let request = bus.request(&UPPERCASE, name);
+                let reply_result = request.await;
+                let uppercase = reply_result?;
                 support::ignore_late_reply(reply.reply(format!("Hello, {uppercase}!")))
             }
         })?;
@@ -39,10 +42,20 @@ impl Verticle for Greeter {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(|| Uppercase).await?;
-    vertx.deploy(|| Greeter).await?;
+    // vertx.deploy(|| Uppercase).await?;
+    let uppercase_deployment = vertx.deploy(|| Uppercase);
+    let uppercase_result = uppercase_deployment.await;
+    uppercase_result?;
+
+    // vertx.deploy(|| Greeter).await?;
+    let greeter_deployment = vertx.deploy(|| Greeter);
+    let greeter_result = greeter_deployment.await;
+    greeter_result?;
     let bus = vertx.event_bus();
-    let greeting = bus.request(&GREET, "vertx".to_owned()).await?;
+    // let greeting = bus.request(&GREET, "vertx".to_owned()).await?;
+    let request = bus.request(&GREET, "vertx".to_owned());
+    let reply_result = request.await;
+    let greeting = reply_result?;
     assert_eq!(greeting, "Hello, VERTX!");
     println!("{greeting}");
     Ok(())
@@ -55,5 +68,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

@@ -45,22 +45,23 @@ async fn sample_blocking_work(vertx: &Vertx, deployment: &Deployment) -> Result<
     let (resume, wait_for_resume) = channel();
     let instance = vertx.clone();
     let task = deployment.spawn(async move {
-        instance
-            .execute_blocking(move || {
-                let execution = ExecutionInfo::current().expect("managed blocking work");
-                notify_start
-                    .send(execution.context_id)
-                    .map_err(|_| support::channel_closed("blocking startup"))?;
-                wait_for_resume
-                    .recv()
-                    .map_err(|_| support::channel_closed("blocking resume"))
-            })
-            .await
+        let blocking_work = move || {
+            let execution = ExecutionInfo::current().expect("managed blocking work");
+            notify_start
+                .send(execution.context_id)
+                .map_err(|_| support::channel_closed("blocking startup"))?;
+            wait_for_resume
+                .recv()
+                .map_err(|_| support::channel_closed("blocking resume"))
+        };
+        // instance.execute_blocking(blocking_work).await
+        let work = instance.execute_blocking(blocking_work);
+        work.await
     })?;
 
-    let context_id = started
-        .await
-        .map_err(|_| support::channel_closed("blocking startup"))?;
+    // let context_id = started.await.map_err(|_| support::channel_closed("blocking startup"))?;
+    let start_result = started.await;
+    let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
     let snapshot = vertx.diagnostics();
     let worker = snapshot
         .threads
@@ -83,15 +84,19 @@ async fn sample_blocking_work(vertx: &Vertx, deployment: &Deployment) -> Result<
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (notify_start, started) = oneshot::channel();
-    let group = vertx
-        .deploy(|| Service {
-            started: Some(notify_start),
-        })
-        .await?;
+    let create_service = || Service {
+        started: Some(notify_start),
+    };
+    // let group = vertx.deploy(create_service).await?;
+    let startup = vertx.deploy(create_service);
+    let startup_result = startup.await;
+    let group = startup_result?;
     let deployment = group.single_member().expect("deploy starts one member");
-    let (execution, owner_thread) = started
-        .await
-        .map_err(|_| support::channel_closed("service startup"))?;
+
+    // let (execution, owner_thread) = started.await.map_err(|_| support::channel_closed("service startup"))?;
+    let start_result = started.await;
+    let (execution, owner_thread) =
+        start_result.map_err(|_| support::channel_closed("service startup"))?;
 
     // 调用方的 Tokio blocking 线程在 Vert.x 之外，只负责提交。
     let instance = vertx.clone();
@@ -106,24 +111,43 @@ async fn run(vertx: &Vertx) -> Result<()> {
             Ok(execution.context_id)
         })
     });
-    let deployment_task = submission.await??;
-    let (first_context, first_thread) = callbacks
-        .recv()
-        .await
-        .ok_or_else(|| support::channel_closed("first callback observation"))?;
-    let (second_context, second_thread) = callbacks
-        .recv()
-        .await
-        .ok_or_else(|| support::channel_closed("second callback observation"))?;
-    let deployment_context = deployment_task.await?;
+    // let deployment_task = submission.await??;
+    let join_result = submission.await;
+    let submission_result = join_result?;
+    let deployment_task = submission_result?;
+
+    // let (first_context, first_thread) = callbacks.recv().await
+    //     .ok_or_else(|| support::channel_closed("first callback observation"))?;
+    let receive_first = callbacks.recv();
+    let first_observation = receive_first.await;
+    let (first_context, first_thread) =
+        first_observation.ok_or_else(|| support::channel_closed("first callback observation"))?;
+
+    // let (second_context, second_thread) = callbacks.recv().await
+    //     .ok_or_else(|| support::channel_closed("second callback observation"))?;
+    let receive_second = callbacks.recv();
+    let second_observation = receive_second.await;
+    let (second_context, second_thread) =
+        second_observation.ok_or_else(|| support::channel_closed("second callback observation"))?;
+
+    // let deployment_context = deployment_task.await?;
+    let task_result = deployment_task.await;
+    let deployment_context = task_result?;
     assert_eq!(first_thread, second_thread);
     assert_ne!(first_context, second_context);
     assert_ne!(first_context, deployment_context);
     println!("instance contexts {first_context} and {second_context} ran on {first_thread:?}");
     println!("targeted task ran in deployment context {deployment_context}");
 
-    sample_blocking_work(vertx, deployment).await?;
-    group.stop().await?;
+    // sample_blocking_work(vertx, deployment).await?;
+    let demonstration = sample_blocking_work(vertx, deployment);
+    let demonstration_result = demonstration.await;
+    demonstration_result?;
+
+    // group.stop().await?;
+    let stopping = group.stop();
+    let stop_result = stopping.await;
+    stop_result?;
     assert!(matches!(
         deployment.spawn(async { Ok(()) }),
         Err(VertxError::DeploymentTerminated(_))
@@ -138,5 +162,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

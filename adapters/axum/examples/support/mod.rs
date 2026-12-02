@@ -29,10 +29,19 @@ impl Verticle for Http {
             options,
             ready,
         } = self.startup.take().expect("start called once");
-        let server = match options {
-            Some(options) => serve_axum_with_options(vertx, addr, router, options).await?,
-            None => serve_axum(vertx, addr, router).await?,
+        let startup_result = match options {
+            Some(options) => {
+                // serve_axum_with_options(vertx, addr, router, options).await
+                let startup = serve_axum_with_options(vertx, addr, router, options);
+                startup.await
+            }
+            None => {
+                // serve_axum(vertx, addr, router).await
+                let startup = serve_axum(vertx, addr, router);
+                startup.await
+            }
         };
+        let server = startup_result?;
         let execution = ExecutionInfo::current().expect("managed start");
         ready
             .send((server, execution))
@@ -61,22 +70,37 @@ pub async fn deploy(
         options,
         ready,
     };
-    vertx
-        .deploy(|| Http {
-            startup: Some(startup),
-        })
-        .await?;
-    started.await.map_err(|_| startup_channel_closed())
+    let create_http = || Http {
+        startup: Some(startup),
+    };
+    // vertx.deploy(create_http).await?;
+    let deployment = vertx.deploy(create_http);
+    let deployment_result = deployment.await;
+    deployment_result?;
+
+    // started.await.map_err(|_| startup_channel_closed())
+    let start_result = started.await;
+    start_result.map_err(|_| startup_channel_closed())
 }
 
 pub async fn request(addr: SocketAddr) -> io::Result<String> {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut stream = TcpStream::connect(addr).await?;
+    let exchange = async {
+        // let mut stream = TcpStream::connect(addr).await?;
+        let connecting = TcpStream::connect(addr);
+        let connect_result = connecting.await;
+        let mut stream = connect_result?;
+
         let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-        stream.write_all(request).await?;
+        // stream.write_all(request).await?;
+        let writing = stream.write_all(request);
+        let write_result = writing.await;
+        write_result?;
 
         let mut raw = String::new();
-        stream.read_to_string(&mut raw).await?;
+        // stream.read_to_string(&mut raw).await?;
+        let reading = stream.read_to_string(&mut raw);
+        let read_result = reading.await;
+        read_result?;
         let (headers, body) = raw
             .split_once("\r\n\r\n")
             .ok_or_else(|| io::Error::other("missing HTTP header terminator"))?;
@@ -84,7 +108,11 @@ pub async fn request(addr: SocketAddr) -> io::Result<String> {
             return Err(io::Error::other("expected HTTP 200"));
         }
         Ok(body.to_owned())
-    })
-    .await
-    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    };
+    let limit = Duration::from_secs(5);
+    // tokio::time::timeout(limit, exchange).await
+    //     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    let timed_exchange = tokio::time::timeout(limit, exchange);
+    let timeout_result = timed_exchange.await;
+    timeout_result.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }

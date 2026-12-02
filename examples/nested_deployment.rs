@@ -35,7 +35,10 @@ struct Application {
 impl Verticle for Application {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
-        vertx.deploy_worker(|| Lookup { dropped }).await?;
+        // vertx.deploy_worker(|| Lookup { dropped }).await?;
+        let deployment = vertx.deploy_worker(|| Lookup { dropped });
+        let deployment_result = deployment.await;
+        deployment_result?;
         Ok(())
     }
 
@@ -47,16 +50,31 @@ impl Verticle for Application {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let app = vertx
-        .deploy(|| Application {
-            lookup_dropped: Arc::new(AtomicBool::new(false)),
-        })
-        .await?;
+    let create_application = || Application {
+        lookup_dropped: Arc::new(AtomicBool::new(false)),
+    };
+    // let app = vertx.deploy(create_application).await?;
+    let deployment = vertx.deploy(create_application);
+    let deployment_result = deployment.await;
+    let app = deployment_result?;
     let bus = vertx.event_bus();
-    assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
-    app.stop().await?;
+
+    // assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
+    let request = bus.request(&LOOKUP, ());
+    let reply_result = request.await;
+    let reply = reply_result?;
+    assert_eq!(reply, 42);
+
+    // app.stop().await?;
+    let stopping = app.stop();
+    let stop_result = stopping.await;
+    stop_result?;
+
+    // let reply_after_stop = bus.request(&LOOKUP, ()).await;
+    let request = bus.request(&LOOKUP, ());
+    let reply_after_stop = request.await;
     assert!(
-        matches!(bus.request(&LOOKUP, ()).await, Err(VertxError::NoConsumer(address)) if address == LOOKUP.address())
+        matches!(reply_after_stop, Err(VertxError::NoConsumer(address)) if address == LOOKUP.address())
     );
     Ok(())
 }
@@ -68,5 +86,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

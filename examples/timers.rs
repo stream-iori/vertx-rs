@@ -26,11 +26,18 @@ impl Verticle for HeartbeatSubscribers {
 }
 
 fn subscribe(bus: &EventBus, record: mpsc::UnboundedSender<u32>) -> Result<()> {
-    bus.consumer(&HEARTBEAT)?.handler(move |message| {
+    // bus.consumer(&HEARTBEAT)?.handler(move |message| {
+    //     record.send(message.into_body())
+    //         .map_err(|_| support::channel_closed("heartbeat observation"))
+    // })?;
+    let consumer_result = bus.consumer(&HEARTBEAT);
+    let consumer = consumer_result?;
+    let subscription_result = consumer.handler(move |message| {
         record
             .send(message.into_body())
             .map_err(|_| support::channel_closed("heartbeat observation"))
-    })?;
+    });
+    subscription_result?;
     Ok(())
 }
 
@@ -58,17 +65,29 @@ async fn run(vertx: &Vertx) -> Result<()> {
         monitor: record_monitor,
         audit: record_audit,
     };
-    vertx.deploy(|| subscribers).await?;
+    // vertx.deploy(|| subscribers).await?;
+    let deployment = vertx.deploy(|| subscribers);
+    let deployment_result = deployment.await;
+    deployment_result?;
 
     let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");
     for sequence in SEQUENCES {
-        assert_eq!(monitor.recv().await, Some(sequence));
-        assert_eq!(audit.recv().await, Some(sequence));
+        // assert_eq!(monitor.recv().await, Some(sequence));
+        let monitor_receive = monitor.recv();
+        let monitored = monitor_receive.await;
+        assert_eq!(monitored, Some(sequence));
+
+        // assert_eq!(audit.recv().await, Some(sequence));
+        let audit_receive = audit.recv();
+        let audited = audit_receive.await;
+        assert_eq!(audited, Some(sequence));
     }
 
     heartbeat.cancel();
-    assert!(matches!(heartbeat.await, Err(VertxError::TimerCancelled)));
+    // assert!(matches!(heartbeat.await, Err(VertxError::TimerCancelled)));
+    let timer_result = heartbeat.await;
+    assert!(matches!(timer_result, Err(VertxError::TimerCancelled)));
     println!("monitor and audit received [1, 2, 3]; periodic timer cancelled");
     Ok(())
 }
@@ -80,5 +99,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

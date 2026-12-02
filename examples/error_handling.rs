@@ -63,9 +63,15 @@ async fn check_exception(
     reports: &mut mpsc::UnboundedReceiver<ExceptionReport>,
     expected: ExceptionReport,
 ) {
-    let response = bus.request(address, command).await;
+    // let response = bus.request(address, command).await;
+    let request = bus.request(address, command);
+    let response = request.await;
     assert!(matches!(response, Err(VertxError::ReplyClosed)));
-    assert_eq!(reports.recv().await, Some(expected));
+
+    // assert_eq!(reports.recv().await, Some(expected));
+    let receive_report = reports.recv();
+    let report = receive_report.await;
+    assert_eq!(report, Some(expected));
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
@@ -73,17 +79,25 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let global = events.clone();
     vertx.set_exception_handler(move |error| report_exception(&global, "global", error))?;
     let reports = events.clone();
-    let group = vertx.deploy(move || Service { reports }).await?;
+    // let group = vertx.deploy(move || Service { reports }).await?;
+    let startup = vertx.deploy(move || Service { reports });
+    let startup_result = startup.await;
+    let group = startup_result?;
     let deployment = group.single_member().expect("deploy starts one member");
     deployment
         .set_exception_handler(move |error| report_exception(&events, "deployment", error))?;
     let bus = vertx.event_bus();
-    let rejection = bus.request(&SERVICE, Command::Reject).await;
+    // let rejection = bus.request(&SERVICE, Command::Reject).await;
+    let request = bus.request(&SERVICE, Command::Reject);
+    let rejection = request.await;
     assert!(matches!(
         rejection,
         Err(VertxError::RecipientFailure { code: 409, .. })
     ));
-    let healthy = bus.request(&SERVICE, Command::Health).await?;
+    // let healthy = bus.request(&SERVICE, Command::Health).await?;
+    let request = bus.request(&SERVICE, Command::Health);
+    let health_result = request.await;
+    let healthy = health_result?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(
         received.try_recv(),
@@ -91,35 +105,29 @@ async fn run(vertx: &Vertx) -> Result<()> {
     ));
     println!("business rejection: RecipientFailure; no exception hook");
 
-    check_exception(
-        &bus,
-        &SERVICE,
-        Command::Error,
-        &mut received,
-        ("subscription", "other"),
-    )
-    .await;
+    let expected = ("subscription", "other");
+    // check_exception(&bus, &SERVICE, Command::Error, &mut received, expected).await;
+    let check = check_exception(&bus, &SERVICE, Command::Error, &mut received, expected);
+    check.await;
     println!("message error reached subscription hook");
-    check_exception(
-        &bus,
-        &FALLBACK,
-        Command::Error,
-        &mut received,
-        ("deployment", "other"),
-    )
-    .await;
+
+    let expected = ("deployment", "other");
+    // check_exception(&bus, &FALLBACK, Command::Error, &mut received, expected).await;
+    let check = check_exception(&bus, &FALLBACK, Command::Error, &mut received, expected);
+    check.await;
     println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
-    check_exception(
-        &bus,
-        &FALLBACK,
-        Command::Panic,
-        &mut received,
-        ("global", "panic"),
-    )
-    .await;
+
+    let expected = ("global", "panic");
+    // check_exception(&bus, &FALLBACK, Command::Panic, &mut received, expected).await;
+    let check = check_exception(&bus, &FALLBACK, Command::Panic, &mut received, expected);
+    check.await;
     println!("message panic reached instance hook");
-    let healthy = bus.request(&FALLBACK, Command::Health).await?;
+
+    // let healthy = bus.request(&FALLBACK, Command::Health).await?;
+    let request = bus.request(&FALLBACK, Command::Health);
+    let health_result = request.await;
+    let healthy = health_result?;
     assert_eq!(healthy, "healthy");
     assert!(matches!(
         received.try_recv(),
@@ -136,5 +144,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

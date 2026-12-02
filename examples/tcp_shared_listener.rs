@@ -23,7 +23,10 @@ struct Echo {
 
 impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let incoming = vertx.listen_tcp(self.addr).await?;
+        // let incoming = vertx.listen_tcp(self.addr).await?;
+        let listening = vertx.listen_tcp(self.addr);
+        let listen_result = listening.await;
+        let incoming = listen_result?;
         let addr = incoming.local_addr();
         let exchange = vertx.spawn_local(echo_once(incoming))?;
         self.ready
@@ -36,10 +39,21 @@ impl Verticle for Echo {
 
 async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
     let addr = incoming.local_addr();
-    let (mut socket, peer) = incoming.accept().await?;
+    // let (mut socket, peer) = incoming.accept().await?;
+    let accepting = incoming.accept();
+    let accept_result = accepting.await;
+    let (mut socket, peer) = accept_result?;
+
     let mut byte = [0];
-    socket.read_exact(&mut byte).await.map_err(io_error)?;
-    socket.write_all(&byte).await.map_err(io_error)?;
+    // socket.read_exact(&mut byte).await.map_err(io_error)?;
+    let reading = socket.read_exact(&mut byte);
+    let read_result = reading.await;
+    read_result.map_err(io_error)?;
+
+    // socket.write_all(&byte).await.map_err(io_error)?;
+    let writing = socket.write_all(&byte);
+    let write_result = writing.await;
+    write_result.map_err(io_error)?;
     let event_loop = ExecutionInfo::current()
         .and_then(|execution| execution.event_loop_id)
         .expect("local task runs on an EventLoop");
@@ -49,23 +63,38 @@ async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
 
 async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
     let (ready, bound) = oneshot::channel();
-    vertx
-        .deploy(move || Echo {
-            addr,
-            ready: Some(ready),
-        })
-        .await?;
-    bound
-        .await
-        .map_err(|_| support::channel_closed("listener startup"))
+    let create_echo = move || Echo {
+        addr,
+        ready: Some(ready),
+    };
+    // vertx.deploy(create_echo).await?;
+    let deployment = vertx.deploy(create_echo);
+    let deployment_result = deployment.await;
+    deployment_result?;
+
+    // bound.await.map_err(|_| support::channel_closed("listener startup"))
+    let bound_result = bound.await;
+    bound_result.map_err(|_| support::channel_closed("listener startup"))
 }
 
 async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
-    let mut socket = TcpStream::connect(addr).await.map_err(io_error)?;
-    socket.write_all(&[byte]).await.map_err(io_error)?;
+    // let mut socket = TcpStream::connect(addr).await.map_err(io_error)?;
+    let connecting = TcpStream::connect(addr);
+    let connect_result = connecting.await;
+    let mut socket = connect_result.map_err(io_error)?;
+
+    let bytes = [byte];
+    // socket.write_all(&bytes).await.map_err(io_error)?;
+    let writing = socket.write_all(&bytes);
+    let write_result = writing.await;
+    write_result.map_err(io_error)?;
+
     let mut echoed = [0];
-    socket.read_exact(&mut echoed).await.map_err(io_error)?;
-    assert_eq!(echoed, [byte]);
+    // socket.read_exact(&mut echoed).await.map_err(io_error)?;
+    let reading = socket.read_exact(&mut echoed);
+    let read_result = reading.await;
+    read_result.map_err(io_error)?;
+    assert_eq!(echoed, bytes);
     Ok(())
 }
 
@@ -75,13 +104,30 @@ fn io_error(error: io::Error) -> VertxError {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     // 第一个监听器让系统分配端口，第二个使用同一个实际地址。
-    let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
-    let second = start_echo(vertx, first.addr).await?;
+    // let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
+    let first_startup = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into());
+    let first_result = first_startup.await;
+    let first = first_result?;
+
+    // let second = start_echo(vertx, first.addr).await?;
+    let second_startup = start_echo(vertx, first.addr);
+    let second_result = second_startup.await;
+    let second = second_result?;
     assert_eq!(first.addr, second.addr);
 
-    check_echo(first.addr, 41).await?;
-    check_echo(first.addr, 42).await?;
-    let (first_loop, second_loop) = tokio::try_join!(first.exchange, second.exchange)?;
+    // check_echo(first.addr, 41).await?;
+    let first_check = check_echo(first.addr, 41);
+    let first_check_result = first_check.await;
+    first_check_result?;
+
+    // check_echo(first.addr, 42).await?;
+    let second_check = check_echo(first.addr, 42);
+    let second_check_result = second_check.await;
+    second_check_result?;
+
+    // let (first_loop, second_loop) = tokio::try_join!(first.exchange, second.exchange)?;
+    let exchange_result = tokio::try_join!(first.exchange, second.exchange);
+    let (first_loop, second_loop) = exchange_result?;
     assert_ne!(first_loop, second_loop);
     Ok(())
 }
@@ -93,5 +139,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }

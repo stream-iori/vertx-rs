@@ -33,9 +33,9 @@ async fn demonstrate_detached_task(deployment: &Deployment) -> Result<()> {
     let (release, wait_for_release) = oneshot::channel();
     let (notify_completion, finished) = oneshot::channel();
     let task = deployment.spawn(async move {
-        wait_for_release
-            .await
-            .map_err(|_| support::channel_closed("task release"))?;
+        // wait_for_release.await.map_err(|_| support::channel_closed("task release"))?;
+        let release_result = wait_for_release.await;
+        release_result.map_err(|_| support::channel_closed("task release"))?;
         notify_completion
             .send(())
             .map_err(|_| support::channel_closed("task completion"))
@@ -44,38 +44,71 @@ async fn demonstrate_detached_task(deployment: &Deployment) -> Result<()> {
     release
         .send(())
         .map_err(|_| support::channel_closed("task release"))?;
-    finished
-        .await
-        .map_err(|_| support::channel_closed("task completion"))?;
+    // finished.await.map_err(|_| support::channel_closed("task completion"))?;
+    let completion_result = finished.await;
+    completion_result.map_err(|_| support::channel_closed("task completion"))?;
     println!("detached task still completed");
     Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (subscription_ready, started) = oneshot::channel();
-    let group = vertx
-        .deploy(|| Counter {
-            subscription_ready: Some(subscription_ready),
-        })
-        .await?;
+    let create_counter = || Counter {
+        subscription_ready: Some(subscription_ready),
+    };
+    // let group = vertx.deploy(create_counter).await?;
+    let startup = vertx.deploy(create_counter);
+    let startup_result = startup.await;
+    let group = startup_result?;
     let deployment = group.single_member().expect("deploy starts one member");
-    let subscription = started
-        .await
-        .map_err(|_| support::channel_closed("subscription startup"))?;
-    demonstrate_detached_task(deployment).await?;
+
+    // let subscription = started.await.map_err(|_| support::channel_closed("subscription startup"))?;
+    let subscription_result = started.await;
+    let subscription =
+        subscription_result.map_err(|_| support::channel_closed("subscription startup"))?;
+
+    // demonstrate_detached_task(deployment).await?;
+    let demonstration = demonstrate_detached_task(deployment);
+    let demonstration_result = demonstration.await;
+    demonstration_result?;
 
     let bus = vertx.event_bus();
-    assert_eq!(bus.request(&COUNT, ()).await?, 1);
-    assert_eq!(bus.request(&COUNT, ()).await?, 2);
-    subscription.unregister().await?;
+    // assert_eq!(bus.request(&COUNT, ()).await?, 1);
+    let first_request = bus.request(&COUNT, ());
+    let first_reply_result = first_request.await;
+    let first_count = first_reply_result?;
+    assert_eq!(first_count, 1);
+
+    // assert_eq!(bus.request(&COUNT, ()).await?, 2);
+    let second_request = bus.request(&COUNT, ());
+    let second_reply_result = second_request.await;
+    let second_count = second_reply_result?;
+    assert_eq!(second_count, 2);
+
+    // subscription.unregister().await?;
+    let unregistering = subscription.unregister();
+    let unregister_result = unregistering.await;
+    unregister_result?;
+
+    // let reply_after_unregister = bus.request(&COUNT, ()).await;
+    let request = bus.request(&COUNT, ());
+    let reply_after_unregister = request.await;
     assert!(matches!(
-        bus.request(&COUNT, ()).await,
+        reply_after_unregister,
         Err(VertxError::NoConsumer(_))
     ));
+
     // 消费循环已析构并注销订阅。部署仍接收任务。
-    deployment.spawn(async { Ok(()) })?.await?;
+    // deployment.spawn(async { Ok(()) })?.await?;
+    let submission_result = deployment.spawn(async { Ok(()) });
+    let task = submission_result?;
+    let task_result = task.await;
+    task_result?;
     println!("subscription removed; deployment still accepts work");
-    group.stop().await
+
+    // group.stop().await
+    let stopping = group.stop();
+    stopping.await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -85,5 +118,8 @@ async fn main() -> Result<()> {
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    // support::run_and_close(&vertx, run(&vertx)).await
+    let scenario = run(&vertx);
+    let run_and_close = support::run_and_close(&vertx, scenario);
+    run_and_close.await
 }
