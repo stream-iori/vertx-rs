@@ -6,7 +6,6 @@
 ```text
 Verticle::start / stop → 框架传入所属 Vertx
 Vertx::run_on_context  → 在选定 Context 派发一次回调
-Vertx::spawn           → 在选定 Context 启动受管 Future
 Deployment::spawn     → 指定部署的执行环境
 ```
 

@@ -1,6 +1,6 @@
 //! Typed routing, delivery, request/reply and bounded queue admission.
 
-use super::support::{capture, echo, local, observe, observe_on_instance, vx};
+use super::support::{call_on_context, capture, echo, local, observe, observe_on_instance, vx};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
     .await;
     bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
-    vx.spawn(|vertx| async move {
+    call_on_context(&vx, |vertx| {
         let bus = vertx.event_bus();
         assert!(
             matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
@@ -48,7 +48,7 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
             matches!(bus.consumer(&REQUEST)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         Ok(())
-    }).unwrap().await.unwrap();
+    }).await.unwrap();
     assert!(matches!(
         bus.try_send(&OTHER_TYPE, 0),
         Err(VertxError::TypeMismatch(_))
@@ -227,23 +227,21 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         bus.publish(&BROADCAST, 1).unwrap(),
         PublishReport::default()
     );
-    let (enqueued, dropped, mut observed) = vx
-        .spawn(|vertx| async move {
-            let bus = vertx.event_bus();
-            let (_task, observed) = observe(
-                bus.consumer_with(&BROADCAST, ConsumerOptions::new().with_capacity(1))?,
-                None,
-            )?;
-            // Synchronous sends in the registration poll happen before the handler runs.
-            Ok((
-                bus.publish(&BROADCAST, 1)?,
-                bus.publish(&BROADCAST, 2)?,
-                observed,
-            ))
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let (enqueued, dropped, mut observed) = call_on_context(&vx, |vertx| {
+        let bus = vertx.event_bus();
+        let (_task, observed) = observe(
+            bus.consumer_with(&BROADCAST, ConsumerOptions::new().with_capacity(1))?,
+            None,
+        )?;
+        // Synchronous sends in the registration poll happen before the handler runs.
+        Ok((
+            bus.publish(&BROADCAST, 1)?,
+            bus.publish(&BROADCAST, 2)?,
+            observed,
+        ))
+    })
+    .await
+    .unwrap();
     assert_eq!(
         enqueued,
         PublishReport {
@@ -430,38 +428,36 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
     const SELF: MessageAddress<()> = MessageAddress::new("self-unregister");
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
-    let (subscription, same_context_waiter) = vx
-        .spawn(move |vertx| async move {
-            let execution = ExecutionInfo::current().unwrap();
-            let thread = std::thread::current().id();
-            let local = Rc::new(());
-            let on_drop = std::mem::DropGuard::new(local, move |_| {
-                assert_eq!(ExecutionInfo::current(), Some(execution));
-                assert_eq!(std::thread::current().id(), thread);
-                finished.send(()).unwrap();
-            });
-            let mut pending = Some((handle, on_drop));
-            let subscription = vertx
-                .event_bus()
-                .consumer(&SELF)?
-                .processor_local(move |_| {
-                    let (handle, on_drop) = pending.take().expect("exactly one callback");
-                    async move {
-                        let _on_drop = on_drop;
-                        let subscription = handle.await.unwrap();
-                        assert!(matches!(
-                            subscription.unregister().await,
-                            Err(VertxError::WouldDeadlock)
-                        ));
-                        Ok(())
-                    }
-                })?;
-            let waiter = vertx.spawn_local(subscription.closed())?;
-            Ok((subscription, waiter))
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let (subscription, same_context_waiter) = call_on_context(&vx, move |vertx| {
+        let execution = ExecutionInfo::current().unwrap();
+        let thread = std::thread::current().id();
+        let local = Rc::new(());
+        let on_drop = std::mem::DropGuard::new(local, move |_| {
+            assert_eq!(ExecutionInfo::current(), Some(execution));
+            assert_eq!(std::thread::current().id(), thread);
+            finished.send(()).unwrap();
+        });
+        let mut pending = Some((handle, on_drop));
+        let subscription = vertx
+            .event_bus()
+            .consumer(&SELF)?
+            .processor_local(move |_| {
+                let (handle, on_drop) = pending.take().expect("exactly one callback");
+                async move {
+                    let _on_drop = on_drop;
+                    let subscription = handle.await.unwrap();
+                    assert!(matches!(
+                        subscription.unregister().await,
+                        Err(VertxError::WouldDeadlock)
+                    ));
+                    Ok(())
+                }
+            })?;
+        let waiter = vertx.spawn_local(subscription.closed())?;
+        Ok((subscription, waiter))
+    })
+    .await
+    .unwrap();
     assert!(own.send(subscription.clone()).is_ok());
     let bus = vx.event_bus();
     bus.send(&SELF, ()).await.unwrap();

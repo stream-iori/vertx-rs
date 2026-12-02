@@ -1,6 +1,6 @@
 //! Absolute deadlines, paused time, cancellation and periodic Skip.
 
-use super::support::{capture, capture_worker, vx};
+use super::support::{call_on_context, capture, capture_worker, vx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -71,9 +71,7 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
 #[rstest]
 #[tokio::test(start_paused = true)]
 async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
-    let sleep = vx
-        .spawn(|vertx| async move { Ok(vertx.sleep(Duration::from_secs(60))) })
-        .unwrap()
+    let sleep = call_on_context(&vx, |vertx| Ok(vertx.sleep(Duration::from_secs(60))))
         .await
         .unwrap();
     tokio::time::advance(Duration::from_secs(61)).await;
@@ -180,13 +178,15 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
         .unwrap();
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let occupy_loop = vx
-        .spawn(move |_| async move {
+    let occupy_loop = call_on_context(&vx, move |vertx| {
+        vertx.spawn_local(async move {
             entered.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
             Ok(())
         })
-        .unwrap();
+    })
+    .await
+    .unwrap();
     started.await.unwrap();
     let cancelled = vx
         .set_timer(Duration::ZERO, |_| -> Result<()> {

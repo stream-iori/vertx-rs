@@ -3,7 +3,9 @@
 mod support;
 
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ConsumerOptions, MessageAddress, PublishReport, Result, Vertx, VertxError};
+use vertx_rs::{
+    ConsumerOptions, MessageAddress, PublishReport, Result, Verticle, Vertx, VertxError,
+};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
@@ -13,38 +15,63 @@ struct MailboxControls {
     received: mpsc::UnboundedReceiver<u32>,
 }
 
+struct FirstMessagePause {
+    notify_start: oneshot::Sender<()>,
+    wait_for_resume: oneshot::Receiver<()>,
+}
+
+impl FirstMessagePause {
+    async fn wait(self) -> Result<()> {
+        self.notify_start
+            .send(())
+            .map_err(|_| support::channel_closed("start"))?;
+        self.wait_for_resume
+            .await
+            .map_err(|_| support::channel_closed("resume"))
+    }
+}
+
+struct Mailbox {
+    pause_first: Option<FirstMessagePause>,
+    record: mpsc::UnboundedSender<u32>,
+}
+
+impl Verticle for Mailbox {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let mut pause_first = self.pause_first.take();
+        let record = self.record.clone();
+        let bus = vertx.event_bus();
+        let inbox = bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?;
+        inbox.processor(move |message| {
+            let pause = pause_first.take();
+            let record = record.clone();
+            async move {
+                if let Some(pause) = pause {
+                    pause.wait().await
+                } else {
+                    record
+                        .send(message.into_body())
+                        .map_err(|_| support::channel_closed("received values"))
+                }
+            }
+        })?;
+        Ok(())
+    }
+}
+
 async fn start_mailbox(vertx: &Vertx) -> Result<MailboxControls> {
     let (notify_start, first_started) = oneshot::channel();
     let (resume, wait_for_resume) = oneshot::channel();
     let (record, received) = mpsc::unbounded_channel();
 
-    vertx
-        .spawn(move |vertx| async move {
-            let bus = vertx.event_bus();
-            let mut pause_first = Some((notify_start, wait_for_resume));
-            bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?
-                .processor(move |message| {
-                    let pause = pause_first.take();
-                    let record = record.clone();
-                    async move {
-                        if let Some((notify_start, wait_for_resume)) = pause {
-                            notify_start
-                                .send(())
-                                .map_err(|_| support::channel_closed("start"))?;
-                            wait_for_resume
-                                .await
-                                .map_err(|_| support::channel_closed("resume"))?;
-                        } else {
-                            record
-                                .send(message.into_body())
-                                .map_err(|_| support::channel_closed("received values"))?;
-                        }
-                        Ok(())
-                    }
-                })?;
-            Ok(())
-        })?
-        .await?;
+    let mailbox = Mailbox {
+        pause_first: Some(FirstMessagePause {
+            notify_start,
+            wait_for_resume,
+        }),
+        record,
+    };
+    vertx.deploy(|| mailbox).await?;
 
     Ok(MailboxControls {
         first_started,

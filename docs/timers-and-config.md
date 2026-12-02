@@ -19,7 +19,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 `sleep` 在调用时确定期限和作用域，创建错误和取消结果都由 `.await` 返回。
 等待 Timer/tick 需要 Tokio 时间驱动；Timer 对象不会把调用方 Future 派发到其他 Context。
 
-回调注册后调用方可以继续执行。定时回调接收 `Vertx`，通过 `CallbackOutput` 支持直接返回 `Result<()>` 或返回产出这个结果的 Future。闭包与 Future 都要求 `Send + 'static`，Context 和作用域的选择遵循 `Vertx::spawn` 的规则。需要捕获 `Rc` 时，可用 `spawn_local` 等待 Timer 或 tick。
+回调注册后调用方可以继续执行。定时回调接收 `Vertx`，通过 `CallbackOutput` 支持直接返回 `Result<()>` 或返回产出这个结果的 Future。闭包与 Future 都要求 `Send + 'static`。调用时继承本实例当前的 Context，框架外调用则轮选一个实例级 EventLoop。需要捕获 `Rc` 时，可用 `spawn_local` 等待 Timer 或 tick。
 
 丢弃 `TimerHandle` 后，定时器继续受所属作用域管理。调用 `cancel()` 跳过尚未开始的触发。已开始的回调可以完成，一次性回调保留自身结果，周期回调完成后跳过下一轮。等待句柄时，跳过触发返回 `TimerCancelled`。作用域在任务首次 poll 前停止或超出排空期限时，沿用受管任务的取消结果。回调报错则结束定时器，走异常上报，等待句柄可读到原错误。
 
@@ -52,7 +52,7 @@ blocking 闭包使用独立的有序准入。作用域关闭后，等待有序�
 
 ## 工具链与依赖
 
-项目使用 Rust 1.100.0、Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
+项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
 VertxBuilder、DeploymentOptions、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44；示例/测试使用 tracing-subscriber 0.3.23 的 env-filter/json。

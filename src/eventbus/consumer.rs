@@ -293,8 +293,8 @@ impl<T: Send + 'static> Consumer<T> {
     }
 
     /// Registers a managed callback that returns a Future for each message.
-    /// Call it in the current Context of this instance, such as in `start`
-    /// or a task started with [`crate::Vertx::spawn`]. Returns
+    /// Call it in the current Context of this instance, such as a Verticle's
+    /// `start` method. Returns
     /// [`VertxError::ContextMismatch`] without a matching Context.
     ///
     /// The framework traces each callback and reports individual errors before

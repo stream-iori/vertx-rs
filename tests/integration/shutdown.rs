@@ -1,6 +1,8 @@
 //! Stop/close ordering, deadlines, joins and deadlock rejection.
 
-use super::support::{capture, capture_worker, echo, local, report_on_thread_exit, vx};
+use super::support::{
+    call_on_context, capture, capture_worker, echo, local, report_on_thread_exit, vx,
+};
 use rstest::rstest;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,14 +26,17 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
         .unwrap();
     let (started, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
-    let task = vx
-        .spawn(move |vertx| async move {
+    let task = call_on_context(&vx, move |vertx| {
+        let stopping = vertx.stopping();
+        vertx.spawn_local(async move {
             started.send(()).unwrap();
-            vertx.stopping().await;
+            stopping.await;
             wait.await.unwrap();
             Ok(())
         })
-        .unwrap();
+    })
+    .await
+    .unwrap();
     ready.await.unwrap();
 
     assert!(
@@ -283,11 +288,10 @@ async fn close_stage_log_panics_leave_owner_drop_cleanup_running(vx: Vertx) {
     }
 
     let (report, mut exited) = oneshot::channel();
-    vx.spawn(move |_| async move {
+    call_on_context(&vx, move |_| {
         report_on_thread_exit(report);
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
 

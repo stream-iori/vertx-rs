@@ -1,13 +1,12 @@
-//! 从 Vert.x 外部的 OS 线程提交实例任务和定向部署任务。
+//! 从同一外部线程派发回调，并向指定部署提交任务。
 //! cargo run --example external_dispatch
 mod support;
 
-use std::sync::mpsc;
+use std::sync::mpsc::channel;
 use std::thread::{ThreadId, current};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    ContextId, Deployment, ExecutionInfo, Result, TaskHandle, ThreadOperation, Verticle, Vertx,
-    VertxError,
+    ContextId, Deployment, ExecutionInfo, Result, ThreadOperation, Verticle, Vertx, VertxError,
 };
 
 struct Service {
@@ -25,32 +24,28 @@ impl Verticle for Service {
     }
 }
 
-fn submit_tasks(
-    vertx: Vertx,
-    deployment: Deployment,
-    execution: ExecutionInfo,
-    owner_thread: ThreadId,
-) -> Result<(TaskHandle<ContextId>, TaskHandle<ContextId>)> {
-    assert!(ExecutionInfo::current().is_none());
-
-    let instance_task = vertx.spawn(|vertx| async move {
-        assert!(vertx.current_deployment().is_none());
-        Ok(ExecutionInfo::current().expect("managed task").context_id)
-    })?;
-    let deployment_task = deployment.spawn(async move {
-        assert_eq!(ExecutionInfo::current(), Some(execution));
-        assert_eq!(current().id(), owner_thread);
-        Ok(execution.context_id)
-    })?;
-
-    Ok((instance_task, deployment_task))
+fn submit_callbacks(vertx: &Vertx, report: mpsc::UnboundedSender<(ContextId, ThreadId)>) {
+    let caller = current().id();
+    for _ in 0..2 {
+        let report = report.clone();
+        vertx.run_on_context(move |vertx| {
+            assert!(vertx.current_deployment().is_none());
+            let context_id = ExecutionInfo::current()
+                .expect("managed callback")
+                .context_id;
+            let thread = current().id();
+            assert_ne!(thread, caller);
+            report.send((context_id, thread)).ok();
+        });
+    }
 }
 
-async fn sample_blocking_work(vertx: &Vertx) -> Result<()> {
+async fn sample_blocking_work(vertx: &Vertx, deployment: &Deployment) -> Result<()> {
     let (notify_start, started) = oneshot::channel();
-    let (resume, wait_for_resume) = mpsc::channel();
-    let task = vertx.spawn(move |vertx| async move {
-        vertx
+    let (resume, wait_for_resume) = channel();
+    let instance = vertx.clone();
+    let task = deployment.spawn(async move {
+        instance
             .execute_blocking(move || {
                 let execution = ExecutionInfo::current().expect("managed blocking work");
                 notify_start
@@ -101,27 +96,46 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // 调用方的 Tokio blocking 线程在 Vert.x 之外，只负责提交。
     let instance = vertx.clone();
     let target = deployment.clone();
+    let (report, mut callbacks) = mpsc::unbounded_channel();
     let submission = tokio::task::spawn_blocking(move || {
-        submit_tasks(instance, target, execution, owner_thread)
+        assert!(ExecutionInfo::current().is_none());
+        submit_callbacks(&instance, report);
+        target.spawn(async move {
+            assert_eq!(ExecutionInfo::current(), Some(execution));
+            assert_eq!(current().id(), owner_thread);
+            Ok(execution.context_id)
+        })
     });
-    let (instance_task, deployment_task) = submission.await??;
-    let (instance_id, deployment_id) = tokio::try_join!(instance_task, deployment_task)?;
-    assert_ne!(instance_id, deployment_id);
-    println!("instance context {instance_id}, deployment context {deployment_id}");
+    let deployment_task = submission.await??;
+    let (first_context, first_thread) = callbacks
+        .recv()
+        .await
+        .ok_or_else(|| support::channel_closed("first callback observation"))?;
+    let (second_context, second_thread) = callbacks
+        .recv()
+        .await
+        .ok_or_else(|| support::channel_closed("second callback observation"))?;
+    let deployment_context = deployment_task.await?;
+    assert_eq!(first_thread, second_thread);
+    assert_ne!(first_context, second_context);
+    assert_ne!(first_context, deployment_context);
+    println!("instance contexts {first_context} and {second_context} ran on {first_thread:?}");
+    println!("targeted task ran in deployment context {deployment_context}");
 
+    sample_blocking_work(vertx, deployment).await?;
     group.stop().await?;
     assert!(matches!(
         deployment.spawn(async { Ok(()) }),
         Err(VertxError::DeploymentTerminated(_))
     ));
-    sample_blocking_work(vertx).await
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
     let vertx = Vertx::builder()
-        .event_loop_threads(1)
+        .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
     support::run_and_close(&vertx, run(&vertx)).await

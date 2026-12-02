@@ -4,20 +4,34 @@ mod support;
 
 use std::time::Duration;
 use tokio::sync::mpsc;
-use vertx_rs::{EventBus, MessageAddress, PublishReport, Result, TimerHandle, Vertx, VertxError};
+use vertx_rs::{
+    EventBus, MessageAddress, PublishReport, Result, TimerHandle, Verticle, Vertx, VertxError,
+};
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 const SEQUENCES: [u32; 3] = [1, 2, 3];
 const PERIOD: Duration = Duration::from_millis(10);
 
-fn subscribe(bus: &EventBus) -> Result<mpsc::UnboundedReceiver<u32>> {
-    let (record, received) = mpsc::unbounded_channel();
+struct HeartbeatSubscribers {
+    monitor: mpsc::UnboundedSender<u32>,
+    audit: mpsc::UnboundedSender<u32>,
+}
+
+impl Verticle for HeartbeatSubscribers {
+    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        let bus = vertx.event_bus();
+        subscribe(&bus, self.monitor.clone())?;
+        subscribe(&bus, self.audit.clone())
+    }
+}
+
+fn subscribe(bus: &EventBus, record: mpsc::UnboundedSender<u32>) -> Result<()> {
     bus.consumer(&HEARTBEAT)?.handler(move |message| {
         record
             .send(message.into_body())
             .map_err(|_| support::channel_closed("heartbeat observation"))
     })?;
-    Ok(received)
+    Ok(())
 }
 
 fn start_broadcast(vertx: &Vertx) -> Result<TimerHandle> {
@@ -38,13 +52,13 @@ fn start_broadcast(vertx: &Vertx) -> Result<TimerHandle> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let registration_task = vertx.spawn(|vertx| async move {
-        let bus = vertx.event_bus();
-        let monitor = subscribe(&bus)?;
-        let audit = subscribe(&bus)?;
-        Ok((monitor, audit))
-    })?;
-    let (mut monitor, mut audit) = registration_task.await?;
+    let (record_monitor, mut monitor) = mpsc::unbounded_channel();
+    let (record_audit, mut audit) = mpsc::unbounded_channel();
+    let subscribers = HeartbeatSubscribers {
+        monitor: record_monitor,
+        audit: record_audit,
+    };
+    vertx.deploy(|| subscribers).await?;
 
     let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");

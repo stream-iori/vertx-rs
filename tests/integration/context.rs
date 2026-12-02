@@ -1,6 +1,6 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{capture, capture_worker, local, vx, worker};
+use super::support::{call_on_context, capture, capture_worker, local, vx, worker};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,15 +35,15 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
                     Ok(())
                 })?
                 .await?;
-            vertx
-                .spawn(move |vertx| async move {
-                    assert!(vertx.current_deployment().is_none());
-                    let execution = ExecutionInfo::current().unwrap();
-                    assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
-                    assert_ne!(execution.context_id, id);
-                    Ok(())
-                })?
-                .await?;
+            call_on_context(&vertx, move |vertx| {
+                assert!(vertx.current_deployment().is_none());
+                let execution = ExecutionInfo::current().unwrap();
+                assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
+                assert_ne!(execution.context_id, id);
+                assert_eq!(std::thread::current().id(), thread);
+                Ok(())
+            })
+            .await?;
             assert!(ExecutionInfo::current().is_none());
             Ok(())
         })
@@ -514,12 +514,10 @@ async fn cancel_during_poll_preserves_ready_result(
         }
     });
     let handle = match submission {
-        Submission::Local => vx
-            .spawn(move |vertx| async move { vertx.spawn_local(task) })
-            .unwrap()
+        Submission::Local => call_on_context(&vx, move |vertx| vertx.spawn_local(task))
             .await
             .unwrap(),
-        Submission::CrossThread => vx.spawn(move |_| task).unwrap(),
+        Submission::CrossThread => capture(&vx).await.0.spawn(task).unwrap(),
         Submission::Worker => capture_worker(&vx).await.0.spawn(task).unwrap(),
     };
     started.await.unwrap();

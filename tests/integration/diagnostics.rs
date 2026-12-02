@@ -1,6 +1,6 @@
 //! Read-only snapshots, bounded details and lifecycle accounting.
 
-use super::support::{TraceOutput, capture, capture_worker, vx};
+use super::support::{TraceOutput, call_on_context, capture, capture_worker, vx};
 use rstest::rstest;
 use std::future::Future;
 use std::sync::Arc;
@@ -204,11 +204,12 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
         TaskSubmission::Local | TaskSubmission::SameEventLoop => {
             let (send, recv) = oneshot::channel();
             let vertx = vx.clone();
+            let target = deployment.clone();
             deployment
                 .spawn(async move {
                     let handle = match submission {
                         TaskSubmission::Local => vertx.spawn_local(task),
-                        _ => vertx.spawn(move |_| task),
+                        _ => target.spawn(task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
                     Ok(())
@@ -452,17 +453,15 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         })
         .build()
         .unwrap();
-    let snapshot = vx
-        .spawn(|vertx| async move {
-            let bus = vertx.event_bus();
-            bus.consumer(&A)?.handler(|_| Ok(()))?;
-            bus.consumer(&B)?.handler(|_| Ok(()))?;
-            bus.try_send(&A, ())?;
-            Ok(vertx.diagnostics())
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let snapshot = call_on_context(&vx, |vertx| {
+        let bus = vertx.event_bus();
+        bus.consumer(&A)?.handler(|_| Ok(()))?;
+        bus.consumer(&B)?.handler(|_| Ok(()))?;
+        bus.try_send(&A, ())?;
+        Ok(vertx.diagnostics())
+    })
+    .await
+    .unwrap();
     assert_eq!(snapshot.enabled, enabled);
     assert_eq!(snapshot.active_consumers, 2 * usize::from(enabled));
     assert_eq!(snapshot.queues.len(), usize::from(enabled));

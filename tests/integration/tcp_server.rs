@@ -1,4 +1,4 @@
-use super::support::{capture, local};
+use super::support::{call_on_context, capture, local};
 use std::future::pending;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -117,11 +117,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     .unwrap();
 
     let services = [first.clone(), first.clone()];
-    let drained = vx
-        .spawn(move |vertx| async move { Ok(vertx.close_with_drain(&services, GRACE)) })
-        .unwrap()
-        .await
-        .unwrap();
+    let drained = vx.close_with_drain(&services, GRACE);
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     assert!(!vx.is_admission_closed());
     drop(vx.close());
@@ -144,16 +140,16 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
         Err(VertxError::VertxDraining)
     ));
-    vx.spawn(move |vertx| async move {
-        assert!(matches!(
-            vertx.listen_tcp(ephemeral()).await,
-            Err(VertxError::VertxDraining)
-        ));
-        Ok(())
+    let local_startup = call_on_context(&vx, |vertx| {
+        let listen = vertx.listen_tcp(ephemeral());
+        vertx.spawn_local(async move {
+            assert!(matches!(listen.await, Err(VertxError::VertxDraining)));
+            Ok(())
+        })
     })
-    .unwrap()
     .await
     .unwrap();
+    local_startup.await.unwrap();
 
     let mut new = TcpStream::connect(addr).await.unwrap();
     assert_eq!(
@@ -817,7 +813,10 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
         .unwrap()
         .await
         .unwrap();
-    let server = poller.spawn(move |_| startup).unwrap().await.unwrap();
+    let startup_task = call_on_context(&poller, move |vertx| vertx.spawn_local(startup))
+        .await
+        .unwrap();
+    let server = startup_task.await.unwrap();
     let addr = server.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(

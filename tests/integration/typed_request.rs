@@ -1,6 +1,6 @@
 //! Type-safe request routing, backpressure and subscription lifecycle.
 
-use super::support::{local, vx, worker};
+use super::support::{call_on_context, local, vx, worker};
 use futures::SinkExt;
 use rstest::rstest;
 use std::future::{Future, poll_fn, ready};
@@ -28,27 +28,25 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let subscription = vx
-        .spawn(move |vertx| async move {
-            let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
-            let bus = vertx.event_bus();
-            assert!(matches!(
-                bus.consumer(&WRONG_BODY)?.handler(|_| Ok(())),
-                Err(VertxError::TypeMismatch(_))
-            ));
-            assert!(matches!(
-                bus.consumer(&WRONG_REPLY)?.handler(|_| Ok(())),
-                Err(VertxError::TypeMismatch(_))
-            ));
-            assert!(matches!(
-                bus.consumer(&MESSAGE)?.handler(|_| Ok(())),
-                Err(VertxError::TypeMismatch(_))
-            ));
-            Ok(task)
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let subscription = call_on_context(&vx, move |vertx| {
+        let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
+        let bus = vertx.event_bus();
+        assert!(matches!(
+            bus.consumer(&WRONG_BODY)?.handler(|_| Ok(())),
+            Err(VertxError::TypeMismatch(_))
+        ));
+        assert!(matches!(
+            bus.consumer(&WRONG_REPLY)?.handler(|_| Ok(())),
+            Err(VertxError::TypeMismatch(_))
+        ));
+        assert!(matches!(
+            bus.consumer(&MESSAGE)?.handler(|_| Ok(())),
+            Err(VertxError::TypeMismatch(_))
+        ));
+        Ok(task)
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         bus.request(&WRONG_BODY, 1).await,
         Err(VertxError::TypeMismatch(_))
@@ -81,32 +79,29 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let replacement = vx
-        .spawn(|vertx| async move {
-            let bus = vertx.event_bus();
-            let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
-            assert!(matches!(
-                bus.consumer(&LOOKUP)?.handler(|_| Ok(())),
-                Err(VertxError::TypeMismatch(_))
-            ));
-            Ok(task)
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let replacement = call_on_context(&vx, |vertx| {
+        let bus = vertx.event_bus();
+        let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
+        assert!(matches!(
+            bus.consumer(&LOOKUP)?.handler(|_| Ok(())),
+            Err(VertxError::TypeMismatch(_))
+        ));
+        Ok(task)
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     replacement.unregister().await.unwrap();
-    vx.spawn(|vertx| async move {
+    call_on_context(&vx, |vertx| {
         vertx
             .event_bus()
             .consumer(&WRONG_REPLY)?
             .handler(|request| request.reply(true))?;
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -124,14 +119,13 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     let name = String::from("lookup.runtime");
     assert_eq!(consumer.address(), name);
     let lookup = RequestAddress::<u32, String>::new(&name);
-    vx.spawn(move |_| async move {
+    call_on_context(&vx, move |_| {
         consumer.handler(|request| {
             let answer = request.body().to_string();
             request.reply(answer)
         })?;
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
     let reply = bus.request(&lookup, 42).await.unwrap();
@@ -144,7 +138,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
 async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
-    vx.spawn(|vertx| async move {
+    call_on_context(&vx, |vertx| {
         let bus = vertx.event_bus();
         bus.consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
@@ -170,7 +164,6 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
         })?;
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
 
@@ -209,7 +202,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();
-    vx.spawn(move |vertx| async move {
+    call_on_context(&vx, move |vertx| {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
         vertx
@@ -240,13 +233,15 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
             })?;
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
     // Use the EventLoop clock for the warmup, independently of paused sender time.
-    let warmup = vx
-        .spawn(|vertx| async move { vertx.event_bus().request(&FULL, 0).await })
-        .unwrap();
+    let warmup = call_on_context(&vx, |vertx| {
+        let bus = vertx.event_bus();
+        vertx.spawn_local(async move { bus.request(&FULL, 0).await })
+    })
+    .await
+    .unwrap();
     started.await.unwrap();
     let reply_timeout = Duration::from_secs(1);
     let admission_timeout = Duration::from_millis(5);

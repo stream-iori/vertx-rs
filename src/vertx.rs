@@ -63,7 +63,7 @@ impl Drop for InstanceOwner {
 /// The last clone of a handle created by the builder requests shutdown when
 /// dropped. This shutdown ownership belongs to builder handles and their clones.
 /// The framework passes service handles to Verticles and to closures submitted
-/// through [`Self::run_on_context`] or [`Self::spawn`]. Use [`Self::close`]
+/// through [`Self::run_on_context`]. Use [`Self::close`]
 /// or [`Self::closed`] to observe cleanup and thread joins.
 #[derive(Clone)]
 pub struct Vertx {

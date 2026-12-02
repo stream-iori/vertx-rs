@@ -23,6 +23,19 @@ pub(super) fn vx() -> Vertx {
 
 type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Envelope<T>>);
 
+pub(super) async fn call_on_context<T: Send + 'static>(
+    vx: &Vertx,
+    callback: impl FnOnce(Vertx) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (report, result) = oneshot::channel();
+    vx.run_on_context(move |vertx| {
+        report.send(callback(vertx)).ok();
+    });
+    result
+        .await
+        .expect("context callback should report a result")
+}
+
 pub(super) fn observe<T: Send + 'static>(
     consumer: Consumer<T>,
     gate: Option<Arc<Semaphore>>,
@@ -46,8 +59,7 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     consumer: Consumer<T>,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
-    vx.spawn(move |_| async move { observe(consumer, gate) })
-        .unwrap()
+    call_on_context(vx, move |_| observe(consumer, gate))
         .await
         .unwrap()
 }

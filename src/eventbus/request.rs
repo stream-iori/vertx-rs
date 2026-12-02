@@ -15,21 +15,27 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// Independent declarations are checked at runtime.
 ///
 /// ```
-/// use vertx_rs::{RequestAddress, Result, Vertx};
+/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
+///
+/// struct LengthService;
+///
+/// impl Verticle for LengthService {
+///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+///         let bus = vertx.event_bus();
+///         bus.consumer(&LENGTH)?.handler(|request| {
+///             let length = request.body().len();
+///             request.reply(length)
+///         })?;
+///         Ok(())
+///     }
+/// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// let registration = vertx.spawn(|vertx| async move {
-///     vertx.event_bus().consumer(&LENGTH)?.handler(|request| {
-///         let length = request.body().len();
-///         request.reply(length)
-///     })?;
-///     Ok(())
-/// })?;
-/// registration.await?;
+/// vertx.deploy(|| LengthService).await?;
 /// assert_eq!(vertx.event_bus().request(&LENGTH, String::from("rust")).await?, 4);
 /// vertx.close().await
 /// # }

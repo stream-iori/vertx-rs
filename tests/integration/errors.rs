@@ -1,6 +1,8 @@
 //! Business errors, panic recovery, hooks and retained cleanup failures.
 
-use super::support::{capture, capture_worker, in_test_subprocess, local, vx, worker};
+use super::support::{
+    call_on_context, capture, capture_worker, in_test_subprocess, local, vx, worker,
+};
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -386,20 +388,18 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
     });
 
     let (entered, mut started) = mpsc::unbounded_channel();
-    let task = vx
-        .spawn(move |_| async move {
-            consumer.processor(move |_| {
-                let entered = entered.clone();
-                async move {
-                    let _probe = OnDrop(Some(|| panic!("message destructor failed")));
-                    entered.send(()).unwrap();
-                    std::future::pending::<Result<()>>().await
-                }
-            })
+    let task = call_on_context(&vx, move |_| {
+        consumer.processor(move |_| {
+            let entered = entered.clone();
+            async move {
+                let _probe = OnDrop(Some(|| panic!("message destructor failed")));
+                entered.send(()).unwrap();
+                std::future::pending::<Result<()>>().await
+            }
         })
-        .unwrap()
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     for _ in 0..2 {
         bus.send(&DROP_PANIC, ()).await.unwrap();
         started.recv().await.unwrap();

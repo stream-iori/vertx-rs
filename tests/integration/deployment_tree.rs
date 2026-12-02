@@ -438,18 +438,13 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();
     let group = vx
-        .spawn(move |vertx| async move {
-            vertx
-                .deploy_with(
-                    move |_| Member {
-                        entering: entering.clone(),
-                        exit: gate.clone(),
-                    },
-                    DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap()),
-                )
-                .await
-        })
-        .unwrap()
+        .deploy_with(
+            move |_| Member {
+                entering: entering.clone(),
+                exit: gate.clone(),
+            },
+            DeploymentOptions::new().instances(NonZeroUsize::new(2).unwrap()),
+        )
         .await
         .unwrap();
     assert!(group.single_member().is_none());

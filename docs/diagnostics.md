@@ -76,6 +76,8 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 | 在错误的执行环境启动订阅处理器、本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
 | `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
 | `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
+| `run_on_context` 提交被拒绝 | 目标已关闭准入时跳过并记 debug，目标仍开放时记 error | 提交侧日志 |
+| `run_on_context` 回调 panic | 在目标 Context 上报 `VertxError::Panic` | 部署 → 实例 |
 | EventBus `handler`、`processor` 及其本地版本 | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
 | 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |

@@ -1,5 +1,6 @@
 use super::Vertx;
 use crate::context::Context;
+use crate::eventloop::{EventLoopId, EventLoopPool};
 use crate::scope::WorkScope;
 use crate::timer::TimerCompletion;
 use crate::{
@@ -13,10 +14,10 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 impl Vertx {
-    fn execution_context(&self) -> Context {
+    fn execution_context(&self, pick_loop: impl FnOnce(&EventLoopPool) -> EventLoopId) -> Context {
         self.with_current_context(|current| current.cloned())
             .unwrap_or_else(|| {
-                let id = self.inner.executors.event_loops.pick();
+                let id = pick_loop(&self.inner.executors.event_loops);
                 Context::new_event_loop(id, &self.inner, None)
             })
     }
@@ -51,16 +52,19 @@ impl Vertx {
         self.with_current_context(|current| current.and_then(Context::deployment))
     }
 
-    /// Queues a synchronous callback that takes the instance handle and returns `()`.
-    /// The result reports whether the callback was submitted. The callback runs
-    /// on the first poll of the managed task and follows the scope and executor
-    /// rules of [`Self::spawn`]. Scope cancellation can skip a queued callback.
-    /// Panics are reported as [`VertxError::Panic`] through the selected scope.
+    /// Queues a synchronous callback on this instance's current Context when present.
+    /// Other calls create a new instance-level Context. A call from this instance's
+    /// EventLoop thread uses that EventLoop. Calls from the same external OS thread
+    /// use the same EventLoop for this instance.
+    ///
+    /// A scope with closed admission skips the callback and logs at debug level.
+    /// Other submission failures are logged at error level. Callback panics are
+    /// reported as [`VertxError::Panic`] through the selected scope.
     ///
     /// ```
-    /// use vertx_rs::{Result, Vertx};
+    /// use vertx_rs::Vertx;
     ///
-    /// fn request_shutdown(vertx: &Vertx) -> Result<()> {
+    /// fn request_shutdown(vertx: &Vertx) {
     ///     vertx.run_on_context(|vertx| {
     ///         drop(vertx.close());
     ///     })
@@ -71,7 +75,7 @@ impl Vertx {
     /// use vertx_rs::Vertx;
     ///
     /// fn dispatch(vertx: &Vertx) {
-    ///     let _ = vertx.run_on_context(|_| Ok(()));
+    ///     vertx.run_on_context(|_| Ok(()));
     /// }
     /// ```
     ///
@@ -79,55 +83,41 @@ impl Vertx {
     /// use vertx_rs::Vertx;
     ///
     /// fn dispatch(vertx: &Vertx) {
-    ///     let _ = vertx.run_on_context(|_| async {});
+    ///     vertx.run_on_context(|_| async {});
     /// }
     /// ```
-    pub fn run_on_context(&self, callback: impl FnOnce(Vertx) + Send + 'static) -> Result<()> {
-        let task = self.spawn(move |vertx| async move {
+    pub fn run_on_context(&self, callback: impl FnOnce(Vertx) + Send + 'static) {
+        let ctx = self.execution_context(EventLoopPool::pick_for_callback);
+        let vertx = Self::for_execution(self.inner.clone());
+        let submission = ctx.spawn(async move {
             callback(vertx);
             Ok(())
-        })?;
-        drop(task);
-        Ok(())
+        });
+        let Err(error) = submission else {
+            return;
+        };
+        let instance_id = self.inner.services.diagnostics.instance;
+        let deployment_id = ctx.deployment_id();
+        let deployment_id = deployment_id.as_ref().map(tracing::field::display);
+        let context_id = ctx.id();
+        if matches!(
+            error,
+            VertxError::VertxClosed | VertxError::DeploymentTerminated(_)
+        ) && ctx.ensure_accepting_work().is_err()
+        {
+            tracing::debug!(instance_id, deployment_id, %context_id, %error, "context callback skipped");
+        } else {
+            tracing::error!(instance_id, deployment_id, %context_id, %error, "context callback submission failed");
+        }
     }
 
-    /// Queues a managed Future and returns a handle to await its result or cancel it.
-    /// The task inherits the scope and executor of this instance's current
-    /// execution when present. Other callers submit instance-level work to an
-    /// EventLoop. The callback receives this instance's handle and creates the
-    /// Future on the first poll of the admitted task. Dropping the task handle
-    /// detaches the waiter.
-    ///
-    /// ```
-    /// use vertx_rs::{Result, Vertx};
-    ///
-    /// async fn dispatch(vertx: &Vertx) -> Result<()> {
-    ///     let task = vertx.spawn(|vertx| async move {
-    ///         vertx.sleep(std::time::Duration::ZERO).await?;
-    ///         Ok(42)
-    ///     })?;
-    ///     let value = task.await?;
-    ///     assert_eq!(value, 42);
-    ///     Ok(())
-    /// }
-    /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// use std::rc::Rc;
-    /// use vertx_rs::Vertx;
-    ///
-    /// fn dispatch(vertx: &Vertx) {
-    ///     let local = Rc::new(42);
-    ///     let _ = vertx.spawn(move |_| async move { Ok(*local) });
-    /// }
-    /// ```
-    pub fn spawn<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn_managed<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
     where
         F: FnOnce(Vertx) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let ctx = self.execution_context();
+        let ctx = self.execution_context(EventLoopPool::pick);
         let vertx = Self::for_execution(self.inner.clone());
         ctx.spawn(async move { callback(vertx).await })
     }
@@ -168,7 +158,7 @@ impl Vertx {
     }
 
     /// Schedules a managed callback once, measuring the delay from this call.
-    /// Inherits the scope and executor selected by [`Self::spawn`].
+    /// Inherits this instance's current Context or uses an instance-level EventLoop.
     /// The callback returns `Result<()>` directly or through a Future.
     /// A callback error ends the timer and is observable through its handle.
     pub fn set_timer<F, Output, Mode>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
@@ -179,7 +169,7 @@ impl Vertx {
     {
         let mut timer = self.timer(delay)?;
         let cancel = timer.cancel_token();
-        let task = self.spawn(move |vertx| async move {
+        let task = self.spawn_managed(move |vertx| async move {
             let wait = (&mut timer).await;
             if !timer_can_trigger(&vertx, wait, || timer.cancellation_requested())? {
                 return Ok(TimerCompletion::Cancelled);
@@ -207,7 +197,7 @@ impl Vertx {
     {
         let mut timer = self.periodic(initial_delay, period)?;
         let cancel = timer.cancel_token();
-        let task = self.spawn(move |vertx| async move {
+        let task = self.spawn_managed(move |vertx| async move {
             loop {
                 let wait = timer.tick().await;
                 if !timer_can_trigger(&vertx, wait, || timer.is_cancelled())? {
@@ -249,7 +239,7 @@ impl Vertx {
         F: FnOnce() -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let ctx = self.execution_context();
+        let ctx = self.execution_context(EventLoopPool::pick);
         async move { ctx.execute_blocking(operation, ordered).await }
     }
 
@@ -286,7 +276,8 @@ impl Vertx {
     where
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
     {
-        serve_tcp(self.execution_context(), addr, options, handler)
+        let ctx = self.execution_context(EventLoopPool::pick);
+        serve_tcp(ctx, addr, options, handler)
     }
 
     /// Starts a TCP service with a handler that may hold non-Send state.
@@ -373,7 +364,7 @@ mod tests {
             .build()
             .unwrap();
         let (ticket, server) = vertx
-            .spawn(|vertx| async move {
+            .spawn_managed(|vertx| async move {
                 let server = vertx
                     .serve_tcp_local(
                         "127.0.0.1:0".parse().unwrap(),

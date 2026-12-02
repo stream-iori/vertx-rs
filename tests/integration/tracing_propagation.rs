@@ -1,7 +1,8 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
 use super::support::{
-    PipeProbe, ProbeSink, TraceOutput, capture, local, observe_on_instance, vx, worker,
+    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance, vx,
+    worker,
 };
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -141,7 +142,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) =
             observe_on_instance(&vx, bus.consumer(&STAGES).unwrap(), Some(gate.clone())).await;
-        vx.spawn(|vertx| async move {
+        call_on_context(&vx, |vertx| {
             vertx
                 .event_bus()
                 .consumer(&TIMED)?
@@ -155,7 +156,6 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
                 })?;
             Ok(())
         })
-        .unwrap()
         .await
         .unwrap();
         bus.try_send(&STAGES, ()).unwrap();

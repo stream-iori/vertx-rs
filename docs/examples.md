@@ -34,7 +34,7 @@
 |---|---|---|
 | [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
-| [external_dispatch](../examples/external_dispatch.rs) | 外部线程提交实例级任务或派发到指定部署，采样在途 Worker 操作 | `Vertx::spawn`、`Deployment::spawn`、`diagnostics` |
+| [external_dispatch](../examples/external_dispatch.rs) | 外部线程派发两次回调及一个定向任务，采样在途 Worker 操作 | `run_on_context`、`Deployment::spawn`、`diagnostics` |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | `run_on_context`、`close`、`closed`、`execute_blocking` |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | `fail`、`handler`、`set_exception_handler` |
 
@@ -113,11 +113,11 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## timers：定时广播
 
-用 `Vertx::spawn` 注册 `HEARTBEAT` 的两个订阅，等任务返回两个接收端，再用 `set_periodic(period, period, callback)` 注册周期回调。回调在前三次触发时每次广播一条消息。两个接收端各自读到 `[1, 2, 3]` 后，应用调用 `cancel()`，等待周期句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
+应用创建两个 channel，把发送端交给 Verticle，在 `start` 中注册 `HEARTBEAT` 的两个订阅。部署完成后调用 `set_periodic(period, period, callback)`，前三次触发各广播一条消息。两个接收端各自读到 `[1, 2, 3]` 后，应用调用 `cancel()`，等待周期句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
-用 `spawn` 提交注册任务，等 `registration_task.await` 返回成功后再发请求。第一条请求进入串行回调后等待放行。用 `bus.request_with` 发起第二条带超时的请求。调用方得到 `Timeout` 后放行第一条，框架随后把第二条交给回调，其 `reply` 返回 `ReplyClosed`。
+用 `deploy(...).await` 等待 `LookupService::start` 注册好消费者，再发请求。第一条请求进入串行回调后等待放行。用 `bus.request_with` 发起第二条带超时的请求。调用方得到 `Timeout` 后放行第一条，框架随后把第二条交给回调，其 `reply` 返回 `ReplyClosed`。
 
 ## pipeline：配置、多实例与背压
 
@@ -148,7 +148,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 最终接收 [1, 3]
 ```
 
-用 oneshot 暂停第一条回调，再向邮箱放入消息 1。poll 一次 `send(3)` 后检查 `waiting_senders=1`。
+`Mailbox::start` 注册容量为 1 的消费者。部署就绪后，用 oneshot 暂停第一条回调，再向邮箱放入消息 1。poll 一次 `send(3)` 后检查 `waiting_senders=1`。
 满队列时从 `publish` 返回的报告读到 `enqueued=0`、`dropped=1`。
 放行回调后，框架取出消息 1，空位让 `send(3)` 完成。
 
@@ -172,13 +172,13 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ## external_dispatch 外部派发
 
 ```text
-外部 OS 线程 ── Vertx::spawn ──────→ 实例级 EventLoop 任务
+外部 OS 线程 ── run_on_context × 2 → 同一 EventLoop 上的两个实例级 Context
              └─ Deployment::spawn ─→ 指定部署及其 EventLoop
 ```
 
-调用方用 `tokio::task::spawn_blocking` 在 Vert.x 外部的 OS 线程提交任务。这个线程分别调用 `Vertx::spawn` 和 `Deployment::spawn`，再把两个句柄交给异步调用方等待。实例任务在 EventLoop 上执行，部署 ID 为 `None`。
+调用方用一次 `tokio::task::spawn_blocking` 在同一个外部 OS 线程派发两次回调。回调通过同一个 channel 报告执行信息，调用方核对实际线程相同、Context ID 不同。
 定向任务检查 Context ID、部署 ID 和实际 OS 线程，确认与启动时一致。停止部署后再向它派发会得到 `DeploymentTerminated`。
-示例用通道暂时留住一次 blocking 操作。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
+目标部署停止之前，发送一次 blocking 操作并用通道等待放行。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 
@@ -187,7 +187,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 外部 timeout(..., vertx.closed()) → 等待超时 → 放行清理 → vertx.closed().await
 ```
 
-部署任务和实例级任务就绪后，调用方用 `run_on_context(...)?` 提交发起关闭的回调。`?` 检查提交结果，关闭完成由外部调用方用 `closed().await` 确认。
+部署任务就绪后，调用方用 `run_on_context` 提交发起关闭的回调，用 `stopping().await` 观察实例收到停止信号，并最终用 `closed().await` 确认关闭完成。
 `stop` 中的 blocking 闭包通过 channel 等待放行。外部等到协作任务退出且 blocking 已启动，再用 `tokio::time::timeout` 限制本次关闭等待，并确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `closed()` 确认全部执行器线程退出。
 

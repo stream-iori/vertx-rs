@@ -1,6 +1,8 @@
 //! Readiness reservations, backpressure and pipe ending policies.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vx};
+use super::support::{
+    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, observe_on_instance, vx,
+};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -162,26 +164,24 @@ async fn handler_supports_non_unpin_messages_and_cancellation_wins(vx: Vertx) {
     const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
     let bus = vx.event_bus();
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let handler = vx
-        .spawn(move |vertx| async move {
-            let mut stopping = Some(vertx.stopping());
-            vertx
-                .event_bus()
-                .consumer(&PINNED)?
-                .processor(move |envelope| {
-                    sent.send(envelope.body().value).unwrap();
-                    let stopping = stopping.take();
-                    async move {
-                        if let Some(stopping) = stopping {
-                            stopping.await;
-                        }
-                        Ok(())
+    let handler = call_on_context(&vx, move |vertx| {
+        let mut stopping = Some(vertx.stopping());
+        vertx
+            .event_bus()
+            .consumer(&PINNED)?
+            .processor(move |envelope| {
+                sent.send(envelope.body().value).unwrap();
+                let stopping = stopping.take();
+                async move {
+                    if let Some(stopping) = stopping {
+                        stopping.await;
                     }
-                })
-        })
-        .unwrap()
-        .await
-        .unwrap();
+                    Ok(())
+                }
+            })
+    })
+    .await
+    .unwrap();
     let mut sink = bus.sink(&PINNED).unwrap();
     sink.send(PinnedMessage {
         value: 42,
@@ -574,7 +574,7 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         .is_pending()
     );
     let observer = vx.clone();
-    vx.spawn(move |vertx| async move {
+    call_on_context(&vx, move |vertx| {
         drop(vertx.close());
         // The close task can sweep routes after this poll returns.
         assert_eq!(observer.diagnostics().active_consumers, 1);
@@ -584,7 +584,6 @@ async fn message_sink_global_close_releases_cached_and_pending_reservations() {
         ));
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
     assert!(matches!(

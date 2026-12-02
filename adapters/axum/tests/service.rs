@@ -138,37 +138,34 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         finish: Semaphore::new(0),
     });
     let request_state = state.clone();
-    let server = vx
-        .spawn(move |vertx| async move {
-            let instance = vertx.clone();
-            let router = Router::new()
-                .route(
-                    "/",
-                    get(move |State(state): State<Arc<RequestState>>| {
-                        let vertx = instance.clone();
-                        async move {
-                            let origin = ExecutionInfo::current().unwrap();
-                            state.entered.add_permits(1);
-                            state.finish.acquire().await.unwrap().forget();
-                            let text = vertx.event_bus().request(&WORK, ()).await.unwrap();
-                            let response = vertx
-                                .execute_blocking(move || {
-                                    let execution = ExecutionInfo::current().unwrap();
-                                    assert_eq!(execution.context_id, origin.context_id);
-                                    assert_eq!(execution.thread, ExecutorThread::Worker);
-                                    Ok(text.to_uppercase())
-                                })
-                                .await
-                                .unwrap();
-                            assert_eq!(ExecutionInfo::current(), Some(origin));
-                            response
-                        }
-                    }),
-                )
-                .with_state(request_state);
-            vertx_rs_axum::serve_axum(&vertx, support::loopback(), router).await
-        })
-        .unwrap()
+    let instance = vx.clone();
+    let router = Router::new()
+        .route(
+            "/",
+            get(move |State(state): State<Arc<RequestState>>| {
+                let vertx = instance.clone();
+                async move {
+                    let origin = ExecutionInfo::current().unwrap();
+                    assert!(origin.deployment_id.is_none());
+                    state.entered.add_permits(1);
+                    state.finish.acquire().await.unwrap().forget();
+                    let text = vertx.event_bus().request(&WORK, ()).await.unwrap();
+                    let response = vertx
+                        .execute_blocking(move || {
+                            let execution = ExecutionInfo::current().unwrap();
+                            assert_eq!(execution.context_id, origin.context_id);
+                            assert_eq!(execution.thread, ExecutorThread::Worker);
+                            Ok(text.to_uppercase())
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(ExecutionInfo::current(), Some(origin));
+                    response
+                }
+            }),
+        )
+        .with_state(request_state);
+    let server = vertx_rs_axum::serve_axum(&vx, support::loopback(), router)
         .await
         .unwrap();
     let addr = server.local_addr();

@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    CloseStage, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx, VertxError,
+    CloseStage, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx,
 };
 
 const CALLER_WAIT: Duration = Duration::from_millis(250);
@@ -93,27 +93,14 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .await
         .map_err(|_| support::channel_closed("task startup"))?;
 
-    let (notify_instance_start, instance_started) = oneshot::channel();
     let instance_stopping = vertx.stopping();
-    let instance_task = vertx.spawn(move |_| async move {
-        notify_instance_start
-            .send(())
-            .map_err(|_| support::channel_closed("instance task startup"))?;
-        instance_stopping.await;
-        println!("instance task observed shutdown");
-        Ok(())
-    })?;
-    instance_started
-        .await
-        .map_err(|_| support::channel_closed("instance task startup"))?;
-
     // 提交一个发起关闭的回调。调用方在外部等待关闭完成。
     vertx.run_on_context(|vertx| {
         drop(vertx.close());
         println!("instance callback requested shutdown");
-    })?;
+    });
 
-    instance_task.await?;
+    instance_stopping.await;
     task_stopped
         .await
         .map_err(|_| support::channel_closed("task stop"))?;
@@ -126,10 +113,6 @@ async fn run(vertx: &Vertx) -> Result<()> {
             .is_err()
     );
     assert!(vertx.is_admission_closed());
-    assert!(matches!(
-        vertx.run_on_context(|_| {}),
-        Err(VertxError::VertxClosed)
-    ));
     println!("close timed out; cooperative task exited; blocking cleanup is still running");
 
     resume_cleanup

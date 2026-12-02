@@ -7,6 +7,7 @@ use crate::diagnostics::BlockedThreadChecker;
 use crate::error::{panic_error, retain_failure};
 use crate::{Result, TaskHandle, TaskId, VertxError};
 use std::future::Future;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -109,16 +110,25 @@ impl EventLoopPool {
     pub fn pick(&self) -> EventLoopId {
         EventLoopId(self.rr.fetch_add(1, Ordering::Relaxed) % self.size())
     }
+    pub fn pick_for_callback(&self) -> EventLoopId {
+        if let Some(id) = self.current_thread_loop() {
+            return id;
+        }
+        let mut hasher = DefaultHasher::new();
+        std::thread::current().id().hash(&mut hasher);
+        EventLoopId((hasher.finish() % self.size() as u64) as usize)
+    }
     pub fn check_thread(&self, id: EventLoopId) -> bool {
         thread_identity() == Some(ThreadIdentity::EventLoop(self.instance, id))
             && self.loops[id.0].thread == std::thread::current().id()
     }
     pub fn owns_current_thread(&self) -> bool {
+        self.current_thread_loop().is_some()
+    }
+    fn current_thread_loop(&self) -> Option<EventLoopId> {
         match thread_identity() {
-            Some(ThreadIdentity::EventLoop(instance, id)) if instance == self.instance => {
-                self.check_thread(id)
-            }
-            _ => false,
+            Some(ThreadIdentity::EventLoop(_, id)) if self.check_thread(id) => Some(id),
+            _ => None,
         }
     }
     pub fn spawn_pinned<F, Fut, T>(
