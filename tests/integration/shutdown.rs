@@ -205,11 +205,6 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
         bus.consumer(&EXTERNAL),
         Err(VertxError::VertxClosed)
     ));
-    assert!(matches!(bus.sink(&EXTERNAL), Err(VertxError::VertxClosed)));
-    assert!(matches!(
-        vx.event_bus().try_send(&EXTERNAL, ()),
-        Err(VertxError::VertxClosed)
-    ));
     assert!(matches!(
         vx.deploy(|| local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxClosed)
@@ -393,7 +388,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
     ));
     assert!(vx.is_admission_closed());
     assert!(matches!(
-        bus.try_send(&BAD_STOP, ()),
+        bus.send(&BAD_STOP, ()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(

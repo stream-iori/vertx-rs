@@ -57,6 +57,11 @@ impl Vertx {
     /// EventLoop thread uses that EventLoop. Calls from the same external OS thread
     /// use the same EventLoop for this instance.
     ///
+    /// Use this for occasional short callbacks. External submissions use an
+    /// unbounded queue, and this method returns no admission or completion result.
+    /// Use [`EventBus::send`] for ongoing traffic with backpressure or
+    /// [`EventBus::request`] to wait for a reply.
+    ///
     /// A scope with closed admission skips the callback and logs at debug level.
     /// Other submission failures are logged at error level. Callback panics are
     /// reported as [`VertxError::Panic`] through the selected scope.

@@ -23,9 +23,9 @@
 |---|---|---|
 | [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `set_periodic`、`TimerHandle::cancel`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
-| [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列下三种发送策略 | `try_send`、`send`、`publish`、`PublishReport` |
-| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `pipe_to`、`deploy_with`、`execute_blocking`、`handler` |
-| [deferred_reply](../examples/deferred_reply.rs) | 等待 Worker 计算后带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`execute_blocking` |
+| [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列时单发等待，广播跳过 | `send`、`publish`、`PublishReport` |
+| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_with`、`execute_blocking`、`handler` |
+| [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`Vertx::sleep` |
 | [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
 
 ### 生命周期与外部接入
@@ -122,15 +122,15 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ## pipeline：配置、多实例与背压
 
 ```text
-有限源 1..=5 ── pipe_to ──→ Hasher × 2 ── send ──→ Worker Collector
-                            共享 HashConfig        handler 收集 5 条
-                                   │
-                            execute_blocking
+有限源 1..=5 ── send().await ──→ Hasher × 2 ── send().await ──→ Worker Collector
+                                  共享 HashConfig               handler 收集 5 条
+                                         │
+                                  execute_blocking
 ```
 
 - 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
-- 每个消息队列容量为 1。Collector 接收慢时，Hasher 等待 `send`，上游 `pipe_to` 也会等待空位。
+- 每个消息队列容量为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
 - Hasher 用异步 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
 - Collector 收到第五条时通过 oneshot 通知应用。应用按 seed 排序并复算校验。
 
@@ -142,15 +142,13 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ```text
 回调暂停处理消息 0，容量为 1 的邮箱中已有消息 1
- ├─ try_send(2) → QueueFull
- ├─ send(3) → Pending → 取出 1 → 完成入队
- └─ publish(99) → 满队列丢弃
-最终接收 [1, 3]
+ ├─ publish(99) → 满队列丢弃
+ └─ bus.send(&MAILBOX, 2) → Pending → 放行回调并取出 1 → 完成入队
+最终接收 [1, 2]
 ```
 
-`Mailbox::start` 注册容量为 1 的消费者。部署就绪后，用 oneshot 暂停第一条回调，再向邮箱放入消息 1。poll 一次 `send(3)` 后检查 `waiting_senders=1`。
-满队列时从 `publish` 返回的报告读到 `enqueued=0`、`dropped=1`。
-放行回调后，框架取出消息 1，空位让 `send(3)` 完成。
+`Mailbox::start` 注册容量为 1 的消费者。回调先报告收到的值，消息 0 的回调随后通过 `Notify` 等待放行。调用方读到 0 后发送消息 1，填满邮箱。此时广播报告 `enqueued=0`、`dropped=1`。
+`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，然后用 `notify_one()` 放行消息 0 的回调。消费者取出消息 1 后，消息 2 入队。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -176,7 +174,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-调用方在单线程 Tokio runtime 上从同一个外部 OS 线程派发两次回调。回调通过同一个 channel 报告执行信息，调用方核对实际线程相同、Context ID 不同。
+调用方在单线程 Tokio runtime 上从同一个外部 OS 线程派发两次短回调。`run_on_context` 返回 `()`，示例通过 channel 读取回调中的执行信息，核对实际线程相同、Context ID 不同。
 `service.inspect` 的回复包含 Context、部署与实际 OS 线程信息，调用方核对与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
 目标部署停止之前，向 `service.blocking` 发请求，由处理器启动 blocking 操作并用通道等待放行。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
 
@@ -194,14 +192,14 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的等待，不留下永久阻塞的清理操作。
 这只是示例控制的可释放操作；框架不能强制中断任意 blocking 闭包。
 
-## deferred_reply：显式移动响应能力
+## deferred_reply：定时延迟回复
 
 ```text
-一条请求 → handler 拆出回复句柄 → 等 Worker 计算 → reply_with()
+一条请求 → handler 拆出回复句柄 → 异步等待 100 ms → reply_with()
 ```
 
-回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，用 `execute_blocking` 把计算交给 Worker。回调持有回复句柄，等计算完成后带 header 回复。
-调用方用 `bus.request_message_with` 得到 `ResponseMessage`，检查回复正文和关联 header。预期看到 `job-0` 的结果。
+回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，保留回复句柄并用 `vertx.sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
+调用方用 `bus.request_message_with` 得到 `ResponseMessage`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_codec 字节编解码
 

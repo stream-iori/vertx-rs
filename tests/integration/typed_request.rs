@@ -1,7 +1,6 @@
 //! Type-safe request routing, backpressure and subscription lifecycle.
 
 use super::support::{call_on_context, local, vx, worker};
-use futures::SinkExt;
 use rstest::rstest;
 use std::future::{Future, poll_fn, ready};
 use std::pin::pin;
@@ -60,15 +59,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     assert!(matches!(
-        bus.try_send(&MESSAGE, 1),
-        Err(VertxError::TypeMismatch(_))
-    ));
-    assert!(matches!(
         bus.publish(&MESSAGE, 1),
-        Err(VertxError::TypeMismatch(_))
-    ));
-    assert!(matches!(
-        bus.sink(&MESSAGE).unwrap().send(1).await,
         Err(VertxError::TypeMismatch(_))
     ));
     assert_eq!(vx.diagnostics().active_consumers, 1);

@@ -1,11 +1,12 @@
 use super::envelope::ErasedEnvelope;
 use crate::diagnostics::QueueStats;
-use crate::{Result, VertxError};
+use crate::{Result, TaskId, VertxError};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
@@ -85,6 +86,7 @@ impl Drop for SendGuard<'_> {
 pub(super) struct QueueSender {
     tx: mpsc::Sender<ErasedEnvelope>,
     pub(super) state: Arc<QueueState>,
+    pub(super) consumer_task_id: TaskId,
     address: String,
     closed: CancellationToken,
 }
@@ -93,6 +95,7 @@ impl QueueSender {
     pub(super) fn channel(
         address: &str,
         capacity: usize,
+        consumer_task_id: TaskId,
         closed: CancellationToken,
         cancel: CancellationToken,
         stats: Option<Arc<QueueStats>>,
@@ -106,6 +109,7 @@ impl QueueSender {
                 sends_finished: Notify::new(),
                 stats,
             }),
+            consumer_task_id,
             address: address.into(),
             closed,
         };
@@ -126,7 +130,7 @@ impl QueueSender {
         reservation.send(envelope)
     }
 
-    pub(super) fn reserve(self) -> Reservation {
+    fn reserve(self) -> Reservation {
         let future = Box::pin(self.tx.clone().reserve_owned());
         Reservation::new(
             self,
@@ -137,23 +141,27 @@ impl QueueSender {
         )
     }
 
-    pub(super) fn try_reserve(self) -> Result<Reservation> {
+    pub(super) fn try_reserve(self) -> Result<Option<Reservation>> {
         self.check_open()?;
-        let permit = self
-            .tx
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    if let Some(stats) = &self.state.stats {
-                        stats.full();
-                    }
-                    VertxError::QueueFull(self.address.clone())
+        let permit = match self.tx.clone().try_reserve_owned() {
+            Ok(permit) => permit,
+            Err(TrySendError::Full(_)) => {
+                self.check_open()?;
+                if let Some(stats) = &self.state.stats {
+                    stats.full();
                 }
-                mpsc::error::TrySendError::Closed(_) => self.closed_error(),
-            })?;
+                return Ok(None);
+            }
+            Err(TrySendError::Closed(_)) => {
+                return Err(if self.closed.is_cancelled() {
+                    VertxError::VertxClosed
+                } else {
+                    self.closed_error()
+                });
+            }
+        };
         let state = ReservationState::reserved(permit, self.state.stats.as_deref());
-        Ok(Reservation::new(self, state))
+        Ok(Some(Reservation::new(self, state)))
     }
 
     fn check_open(&self) -> Result<()> {
@@ -208,7 +216,7 @@ impl Reservation {
         }
     }
 
-    pub(super) fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         if let Err(error) = self.sender.check_open() {
             return Poll::Ready(Err(error));
         }
@@ -266,7 +274,7 @@ impl Reservation {
         let trace = envelope.trace.mark_enqueued();
         self.sender.check_open()?;
         let ReservationState::Reserved(permit) = self.release() else {
-            return Err(VertxError::Other("sink is not ready".into()));
+            return Err(VertxError::Other("queue reservation is not ready".into()));
         };
         let sending = self
             .sender

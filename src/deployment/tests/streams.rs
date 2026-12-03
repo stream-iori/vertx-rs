@@ -1,4 +1,4 @@
-//! Readiness reservations, backpressure and pipe ending policies.
+//! Backpressure cancellation, context isolation and pipe ending policies.
 
 use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vx};
 use rstest::rstest;
@@ -97,9 +97,8 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
 
 #[rstest]
 #[tokio::test]
-async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Vertx) {
-    use futures::StreamExt;
-    const BLOCKED_PIPE: MessageAddress<u32> = MessageAddress::new("blocked-pipe");
+async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
+    const BLOCKED_SEND: MessageAddress<u32> = MessageAddress::new("blocked-send");
     struct DropContext {
         expected: vertx_rs::ContextId,
         dropped: Arc<AtomicUsize>,
@@ -115,56 +114,55 @@ async fn pipe_abort_and_timeout_release_queue_waiters_and_drop_on_context(vx: Ve
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
         &vx,
-        bus.consumer_with(&BLOCKED_PIPE, ConsumerOptions::new().with_capacity(1))
+        bus.consumer_with(&BLOCKED_SEND, ConsumerOptions::new().with_capacity(1))
             .unwrap(),
         Some(gate.clone()),
     )
     .await;
-    bus.send(&BLOCKED_PIPE, 99).await.unwrap();
-    assert_eq!(observed.recv().await.unwrap().into_body(), 99);
-    bus.try_send(&BLOCKED_PIPE, 0).unwrap();
-    let (send, receive) = oneshot::channel();
-    let mut send = Some(send);
+    bus.send(&BLOCKED_SEND, 0).await.unwrap();
+    assert_eq!(observed.recv().await.unwrap().into_body(), 0);
+    bus.send(&BLOCKED_SEND, 1).await.unwrap();
+    let (notify_waiting, waiting) = oneshot::channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = DropContext {
         expected: execution.context_id,
         dropped: dropped.clone(),
     };
-    let source = futures::stream::iter([Ok(1u32)]).inspect(move |_| {
-        let _ = &probe;
-        send.take().unwrap().send(()).ok();
-    });
-    let sink = bus.sink(&BLOCKED_PIPE).unwrap();
+    let sender_bus = bus.clone();
     let task = ctx
         .context()
         .unwrap()
-        .spawn(vertx_rs::pipe_to(source, sink))
+        .spawn(async move {
+            let _drop_context = probe;
+            let mut sending = std::pin::pin!(sender_bus.send(&BLOCKED_SEND, 2));
+            assert!(futures::poll!(sending.as_mut()).is_pending());
+            notify_waiting.send(()).unwrap();
+            sending.await
+        })
         .unwrap();
-    receive.await.unwrap();
-    // This round trip runs after the sender's first synchronous poll.
-    ctx.context()
-        .unwrap()
-        .spawn(async { Ok(()) })
-        .unwrap()
-        .await
-        .unwrap();
+    waiting.await.unwrap();
     assert_eq!(vx.diagnostics().waiting_senders, 1);
     task.cancel();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     assert_eq!(vx.diagnostics().waiting_senders, 0);
-    let result = tokio::time::timeout(
-        Duration::from_millis(5),
-        vertx_rs::pipe_to(
-            futures::stream::iter([Ok(2u32)]),
-            bus.sink(&BLOCKED_PIPE).unwrap(),
-        ),
-    )
-    .await;
-    assert!(result.is_err());
-    assert_eq!(vx.diagnostics().waiting_senders, 0);
+    tokio::time::pause();
+    {
+        let mut sending = std::pin::pin!(tokio::time::timeout(
+            Duration::from_millis(5),
+            bus.send(&BLOCKED_SEND, 3),
+        ));
+        assert!(futures::poll!(sending.as_mut()).is_pending());
+        assert_eq!(vx.diagnostics().waiting_senders, 1);
+        assert!(sending.await.is_err());
+    }
+    tokio::time::resume();
+    let snapshot = vx.diagnostics();
+    assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
     gate.add_permits(1);
-    assert_eq!(observed.recv().await.unwrap().into_body(), 0);
+    assert_eq!(observed.recv().await.unwrap().into_body(), 1);
+    assert_eq!(vx.diagnostics().queued_messages, 0);
+    gate.add_permits(1);
     vx.close().await.unwrap();
 }
 

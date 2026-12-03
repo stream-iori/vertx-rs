@@ -6,7 +6,6 @@ use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, WorkerVerticle,
-    pipe_to,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,8 +23,15 @@ struct Source;
 impl Verticle for Source {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let source = futures::stream::iter(SEEDS.into_iter().map(Ok));
-        vertx.spawn_local(pipe_to(source, bus.sink(&HASH)?))?;
+        vertx.spawn_local(async move {
+            for seed in SEEDS {
+                // let sending = bus.send(&HASH, seed);
+                // let send_result = sending.await;
+                // send_result?;
+                bus.send(&HASH, seed).await?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }
@@ -66,13 +72,11 @@ async fn hash_seed(vertx: &Vertx, seed: u64, salt: u64) -> Result<()> {
         .await?;
 
     // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
-    // let bus = vertx.event_bus();
-    // let sending = bus.send(&RESULTS, HashResult { seed, checksum });
+    let bus = vertx.event_bus();
+    let result = HashResult { seed, checksum };
+    // let sending = bus.send(&RESULTS, result);
     // sending.await
-    vertx
-        .event_bus()
-        .send(&RESULTS, HashResult { seed, checksum })
-        .await
+    bus.send(&RESULTS, result).await
 }
 
 // 模拟可感知的同步计算量。

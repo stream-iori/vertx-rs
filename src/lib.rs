@@ -37,8 +37,8 @@ pub use diagnostics::{
 pub use error::{Result, VertxError};
 pub use eventbus::{
     Consumer, ConsumerOptions, ConsumerTarget, DeliveryOptions, Envelope, EventBus, Headers,
-    MessageAddress, MessageSink, PublishReport, RequestAddress, RequestConsumer, RequestMessage,
-    RequestOptions, ResponseMessage, Subscription, TypedReplyHandle,
+    MessageAddress, PublishReport, RequestAddress, RequestConsumer, RequestMessage, RequestOptions,
+    ResponseMessage, Subscription, TypedReplyHandle,
 };
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};

@@ -1,7 +1,8 @@
-//! 从请求取出回复句柄，等 Worker 完成计算后附带关联 header 回复。
+//! 在 Verticle 的 EventLoop 上等定时器触发，再附带关联 header 回复。
 //! cargo run --example deferred_reply
 mod support;
 
+use std::time::Duration;
 use vertx_rs::{
     DeliveryOptions, EventBus, RequestAddress, RequestMessage, RequestOptions, ResponseMessage,
     Result, Verticle, Vertx,
@@ -9,6 +10,7 @@ use vertx_rs::{
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
 const CORRELATION_ID: &str = "correlation-id";
+const REPLY_DELAY: Duration = Duration::from_millis(100);
 
 struct Transformer;
 
@@ -36,20 +38,17 @@ async fn handle_transform(vertx: &Vertx, request: RequestMessage<String, String>
         return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
     };
 
-    // 把同步计算交给 Worker，处理器持有回复句柄并异步等待结果。
-    // let work = vertx.execute_blocking(move || Ok(transform(&body)));
-    // let work_result = work.await;
-    // let response = work_result?;
-    let response = vertx.execute_blocking(move || Ok(transform(&body))).await?;
+    let event_loop_thread = std::thread::current().id();
+    // 处理器保留 reply，等待期间 EventLoop 可以运行其他任务。
+    // let delay = vertx.sleep(REPLY_DELAY);
+    // let delay_result = delay.await;
+    // delay_result?;
+    vertx.sleep(REPLY_DELAY).await?;
+    assert_eq!(std::thread::current().id(), event_loop_thread);
+
+    let response = body.to_uppercase();
     let options = DeliveryOptions::new().header(CORRELATION_ID, correlation);
     support::ignore_late_reply(reply.reply_with(response, options))
-}
-
-fn transform(body: &str) -> String {
-    let hash = body.bytes().cycle().take(100_000).fold(0u64, |hash, byte| {
-        hash.rotate_left(5).wrapping_add(u64::from(byte))
-    });
-    format!("{}:{hash:016x}", body.to_uppercase())
 }
 
 async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
@@ -61,7 +60,7 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     let response: ResponseMessage<String> = bus
         .request_message_with(&TRANSFORM, word.to_owned(), options)
         .await?;
-    assert_eq!(response.body(), &transform(word));
+    assert_eq!(response.body(), &word.to_uppercase());
     assert_eq!(response.headers().get(CORRELATION_ID), Some(correlation));
     println!("{correlation}: {}", response.body());
     Ok(())

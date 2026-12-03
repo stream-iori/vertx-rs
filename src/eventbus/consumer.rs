@@ -191,14 +191,19 @@ impl ConsumerConfig {
     ) -> Result<Subscription> {
         // Publish only after task admission. On a registration error, closing
         // the handoff lets the task exit without a subscription or a second error.
-        let mut inbox =
-            self.bus
-                .register_consumer(context, &self.address, kind, self.options.capacity())?;
+        let task_id = task.id();
+        let mut inbox = self.bus.register_consumer(
+            context,
+            task_id,
+            &self.address,
+            kind,
+            self.options.capacity(),
+        )?;
         inbox.exception_handler = self.exception_handler.take();
         let subscription = Subscription {
             registration: inbox.registration.clone(),
             owner: inbox.owner.clone(),
-            task_id: task.id(),
+            task_id,
             done: task.shared(),
         };
         ready

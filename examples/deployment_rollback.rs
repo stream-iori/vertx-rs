@@ -68,8 +68,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let mut stopped = stopped.lock().unwrap().clone();
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;
+    let bus = vertx.event_bus();
+    // let sending = bus.send(&BATCH, ());
+    // let send_result = sending.await;
+    // assert!(matches!(send_result, Err(VertxError::NoConsumer(_))));
     assert!(matches!(
-        vertx.event_bus().try_send(&BATCH, ()),
+        bus.send(&BATCH, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     println!("startup failed as expected; cleanup error from {first_id}; both routes removed");

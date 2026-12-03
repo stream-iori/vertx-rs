@@ -33,7 +33,7 @@
 
 | 耗时字段 | 起止 |
 |---|---|
-| `admission_wait` | 消息准备到获得 mpsc permit；send 的背压等待 |
+| `admission_wait` | 从准备消息到标记入队的耗时。单发和请求可能在这段时间内等待邮箱空位 |
 | `queue_residence` | 成功获得 permit 后记录入队时间，到消费者实际取出 |
 | `ready_queue_wait` | 任务提交/从等待变为就绪，到进入下一次 poll；不包含 Future Pending 等待 |
 | `ordered_wait` | blocking 等待同 Context 有序锁 |

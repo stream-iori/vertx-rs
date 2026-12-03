@@ -69,6 +69,7 @@ impl Verticle for Service {
 
 fn submit_callbacks(vertx: &Vertx, report: mpsc::UnboundedSender<(ContextId, ThreadId)>) {
     let caller = current().id();
+    // 两次短回调用来观察派发位置。业务请求走下面的 EventBus。
     for _ in 0..2 {
         let report = report.clone();
         vertx.run_on_context(move |vertx| {

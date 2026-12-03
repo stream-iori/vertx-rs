@@ -5,23 +5,21 @@
 `EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
 
 ```text
-send / try_send / publish → 订阅队列 → 回调(Envelope<T>)
-request                  → 订阅队列 → 回调(RequestMessage<Req, Resp>)
-   ↑                                                 │
-   └────────────────── reply(Resp) ──────────────────┘
+send / publish → 订阅队列 → 回调(Envelope<T>)
+request        → 订阅队列 → 回调(RequestMessage<Req, Resp>)
+   ↑                                 │
+   └─────────── reply(Resp) ─────────┘
 ```
 
 | `EventBus` 方法 | 地址参数 | 职责 |
 |---|---|---|
 | `consumer` | `&MessageAddress<T>` 或 `&RequestAddress<Req, Resp>` | 配置消费者，分别返回 `Consumer<T>` 或 `RequestConsumer<Req, Resp>` |
-| `send` | `&MessageAddress<T>` | 轮询选择一个消费者，等待队列空位。成功表示入队 |
-| `try_send` | `&MessageAddress<T>` | 立即尝试入队，可返回 `QueueFull`、`ChannelClosed` 或 `NoConsumer` |
+| `send` | `&MessageAddress<T>` | 轮询选择一个消费者，异步等待入队 |
 | `publish` | `&MessageAddress<T>` | 向所有订阅者尝试投递，返回 `PublishReport { enqueued, dropped }` |
-| `sink` | `&MessageAddress<T>` | 创建绑定地址的 `MessageSink<T>`，实现 `futures::Sink` |
 | `request` | `&RequestAddress<Req, Resp>` | 轮询选择一个消费者并等待回复体 |
 | `request_message` | `&RequestAddress<Req, Resp>` | 等待包括回复体和 headers 的 `ResponseMessage<Resp>` |
 
-以上方法的 `_with` 版本显式传入配置。`ConsumerOptions` 设置邮箱容量。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播、Sink 和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
+以上方法的 `_with` 版本显式传入配置。`ConsumerOptions` 设置邮箱容量。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
@@ -33,8 +31,14 @@ use vertx_rs::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-发布者调用 `bus.publish(&HEARTBEAT, tick)`，订阅者用 `bus.consumer(&HEARTBEAT)?.handler(...)`。`send` 等队列空位，`try_send` 立即返回，`sink` 为流提供发送端。
-处理器收到 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
+用 `bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `bus.consumer(&HEARTBEAT)?.handler(...)` 注册，处理器收到 `Envelope<u32>`，可用 `into_parts()` 取出消息体和 headers。
+
+`send` 的 Future 在首次轮询时选定订阅者。邮箱满时，发送任务让出执行权，等待这个邮箱腾出空位。成功返回的 `Ok(())` 表示消息已入队。没有订阅者时返回 `NoConsumer`，地址协议不匹配时返回 `TypeMismatch`，选中的订阅在入队前失效时返回 `ChannelClosed`，实例关闭时返回 `VertxClosed`。
+
+如果 `send` 或 `send_with` 选中的是正在调用它的订阅，能立即拿到空位就入队，拿不到就返回 `WouldDeadlock`。该订阅要等当前处理结束才能取下一条。即使同一地址还有其他订阅，本次发送也只针对已选中的邮箱。
+
+调用方可用 `tokio::time::timeout(duration, bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
+
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
 ## 固定请求地址
@@ -54,7 +58,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 ## 运行时地址名与类型检查
 
-地址名可以来自配置。用同一个构造方法借用 `&str`，并声明消息协议。消费者配置和 `MessageSink` 各自持有地址名。
+地址名可以来自配置。用同一个构造方法借用 `&str`，并声明消息协议。消费者配置持有自己的地址名。
 
 ```rust
 use vertx_rs::{EventBus, RequestAddress, Result};
@@ -107,7 +111,7 @@ impl Verticle for Service {
 }
 ```
 
-- 两个入口都消耗消费者配置，接受 `FnMut`。普通入口要求回调及其 Future 满足 `Send + 'static`，本地入口只要求 `'static`。EventLoop 上的同步回调应尽快返回。异步回调可直接传入返回 `Result<()>` 的 `async fn`，也可在闭包内返回 `async move` 块。 [延迟回复示例](examples.md#deferred_reply显式移动响应能力)
+- 两个入口都消耗消费者配置，接受 `FnMut`。普通入口要求回调及其 Future 满足 `Send + 'static`，本地入口只要求 `'static`。EventLoop 上的同步回调应尽快返回。异步回调可直接传入返回 `Result<()>` 的 `async fn`，也可在闭包内返回 `async move` 块。 [延迟回复示例](examples.md#deferred_reply定时延迟回复)
 - 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。消费任务的终止错误可从 `Subscription::closed()` 读取。 [异常路由](diagnostics.md#异常路由)
 - `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
 
@@ -120,7 +124,7 @@ with_capacity(16) → 邮箱最多 16 条等待或预留
 取出一条 → 处理完成 → 取下一条
 ```
 
-邮箱满时，`send` 等空位，`try_send` 返回 `QueueFull`，`publish` 计入丢弃。回调可以把同步计算交给 Worker 池。若同一个 Context 提交多份 blocking 工作，`execute_blocking` 使它们排队，`execute_blocking_with(f, false)` 允许它们在可用的 Worker 上并行。 [满队列示例](examples.md#bounded_mailbox确定性观察满队列) · [Worker 调度](worker-and-futures.md)
+回调可以把同步计算交给 Worker 池。若同一个 Context 提交多份 blocking 工作，`execute_blocking` 使它们排队，`execute_blocking_with(f, false)` 允许它们在可用的 Worker 上并行。 [满队列示例](examples.md#bounded_mailbox确定性观察满队列) · [Worker 调度](worker-and-futures.md)
 
 ## 归属与竞态
 

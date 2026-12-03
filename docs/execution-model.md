@@ -52,7 +52,7 @@ Vertx
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
 Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
-同 Context 的其他任务可在该 Future 等待时执行。EventBus 默认等当条处理完再取下一条，也可为订阅开启有界并发。
+同 Context 的其他任务可在该 Future 等待时执行。EventBus 的每个订阅等当前消息处理完再取下一条。同一 EventLoop 上的其他订阅也可以在等待期间执行。
 
 ```text
 poll(A): CURRENT=A → poll user A → restore
@@ -90,7 +90,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - `spawn_local` 和 EventLoop 受管 Context 内的 `run_on_context` 直接创建本地任务。外部线程及裸 Tokio 任务调用 `run_on_context` 时走命令队列。调度器在任务首次 poll 时执行用户代码。
 - 跨线程 TaskHandle 只使用一个结果 oneshot，取消状态覆盖入队前、入队后及绑定本地 AbortHandle 时的竞争。
 - 早到的取消请求不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
-- 命令每处理最多 64 条主动让出执行权。命令队列沿用无界方式，不增加背压 API。
+- 命令每处理最多 64 条主动让出执行权。外部 `run_on_context` 走无界命令队列，适合偶发的短回调。持续发送业务消息时用有界 EventBus 邮箱。
 - 创建实例等待全部 EventLoop 就绪，记录实际 ThreadId 和 runtime Handle；部分启动失败时回收已创建线程。
 - `VertxBuilder::build() -> Result<Vertx>` 检查线程数和启用时的阻塞检查间隔。每个池在启动自己的线程前预留存储，配置无效或预留失败返回 `InvalidOptions`。
   线程或 runtime 创建失败时，`Other` 保留失败阶段和底层错误。回收也失败时，`LifecycleFailed` 保留原始错误和清理错误。

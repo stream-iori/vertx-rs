@@ -319,7 +319,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
 
     deployment.stop().await.unwrap();
     assert!(futures::poll!(&mut task).is_pending());
-    vx.event_bus().try_send(&INSTANCE, 42).unwrap();
+    vx.event_bus().send(&INSTANCE, 42).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 42);
     vx.close().await.unwrap();
     assert_callback_skipped(&vx);

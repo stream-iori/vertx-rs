@@ -236,7 +236,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         stop.join().unwrap();
         // Check the route before awaiting the handler or dropping its handle.
         assert!(matches!(
-            vx.event_bus().try_send(&RACE, ()),
+            vx.event_bus().send(&RACE, ()).await,
             Err(crate::VertxError::NoConsumer(_))
         ));
         match result {

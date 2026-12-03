@@ -149,7 +149,7 @@ async fn lifecycle_contains_panics_outside_future_poll(
     assert_eq!(stops.load(Ordering::SeqCst), expected_stops);
     assert_eq!(vx.diagnostics().active_deployments, 0);
     assert!(matches!(
-        vx.event_bus().try_send(&CALLBACK_FAULT, ()),
+        vx.event_bus().send(&CALLBACK_FAULT, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -335,7 +335,7 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
         .await;
     assert!(matches!(result, Err(VertxError::StartFailed(_))));
     assert!(matches!(
-        vx.event_bus().try_send(&FAILED, ()),
+        vx.event_bus().send(&FAILED, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     let bus = vx.event_bus();
@@ -347,7 +347,7 @@ async fn start_failure_and_factory_panic_clean_resources(vx: Vertx) {
         .await;
     assert!(matches!(result, Err(VertxError::Panic(_))));
     assert!(matches!(
-        vx.event_bus().try_send(&PANIC, ()),
+        vx.event_bus().send(&PANIC, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -504,7 +504,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
     ));
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert!(matches!(
-        vx.event_bus().try_send(&GROUP, ()),
+        vx.event_bus().send(&GROUP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -566,7 +566,7 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vx: Vertx) {
         .await;
     assert!(matches!(result, Err(VertxError::StartFailed(_))));
     assert!(matches!(
-        vx.event_bus().try_send(&WORKER_START, ()),
+        vx.event_bus().send(&WORKER_START, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -634,7 +634,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vx: Vertx) 
     stopped.sort_unstable();
     assert_eq!(stopped, [0, 1]);
     assert!(matches!(
-        vx.event_bus().try_send(&CANCEL_GROUP, ()),
+        vx.event_bus().send(&CANCEL_GROUP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();

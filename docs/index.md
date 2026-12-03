@@ -17,7 +17,7 @@ EventBus::request     → 按地址调用 Verticle 并等待回复
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
 | [生命周期与关闭](lifecycle.md) | 父子部署、部署组、受管任务、排空与关闭 |
 | [EventBus](eventbus.md) | 受管消息处理、类型化地址、消费者归属及路由竞态 |
-| [Stream、Sink 与背压传输](streams.md) | 通用 Stream、MessageSink、pipe 与背压 |
+| [Stream、Sink 与背压传输](streams.md) | 通用 pipe 和向 EventBus 逐条发送 |
 | [Timer 与配置](timers-and-config.md) | Timer、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |
 | [示例与共享状态](examples.md) | 示例介绍及共享状态建议 |

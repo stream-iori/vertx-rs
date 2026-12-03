@@ -49,16 +49,63 @@ cargo run --example task_lifecycle
 
 `Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。注销计数订阅后，应用用另一个地址验证部署仍能应答。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 
-用 `vertx.run_on_context(...)` 派发一次同步回调。部署内调用时继承当前 Context，框架外调用时按调用线程选定一个实例级 EventLoop。调用 Verticle 的业务时，用 `event_bus().request(&ADDRESS, payload).await` 等待回复。目标 Verticle 在 `start` 注册地址，在自己的 Context 处理请求。 [外部派发示例](examples.md#external_dispatch-外部派发)
+## 4. 选派发方式和回调写法
 
-## 4. 按需要继续
+| 想做什么 | 用哪个入口 | 调用方得到什么 |
+|---|---|---|
+| 偶尔派发一个短回调 | `vertx.run_on_context(...)` | `()`，调用方没有入队或执行确认 |
+| 向一个订阅持续发消息 | `bus.send(...).await` | 确认入队，邮箱满时通常异步等空位 |
+| 调用 Verticle 并等回复 | `bus.request(...).await` | 业务回复或错误 |
+| 向同一地址的所有订阅广播 | `bus.publish(...)` | 入队和丢弃的数量 |
+
+`run_on_context` 从框架外调用时按调用线程选定 EventLoop，走无界队列。持续业务流量走有界 EventBus 邮箱。目标 Verticle 在 `start` 注册地址，在自己的 Context 处理消息。 [外部派发示例](examples.md#external_dispatch-外部派发) · [EventBus](eventbus.md)
+
+```rust
+use std::time::Duration;
+use vertx_rs::{RequestAddress, Result, Vertx};
+
+const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
+const DELAYED_PING: RequestAddress<(), &'static str> = RequestAddress::new("delayed-ping");
+
+fn install_handlers(vertx: &Vertx) -> Result<()> {
+    vertx.run_on_context(|_| println!("callback ran"));
+
+    let bus = vertx.event_bus();
+    bus.consumer(&PING)?.handler(|request| request.reply("pong"))?;
+
+    let instance = vertx.clone();
+    bus.consumer(&DELAYED_PING)?.handler(move |request| {
+        let instance = instance.clone();
+        async move {
+            instance.sleep(Duration::from_millis(100)).await?;
+            request.reply("pong")
+        }
+    })?;
+    Ok(())
+}
+```
+
+在 Verticle 的 `start` 中调用 `install_handlers`。`run_on_context` 的回调返回 `()`。第一个 `handler` 直接返回 `Result<()>`，第二个 `handler` 提供 Future，因为它需要 `.await`。框架负责驱动 Future，等待时 EventLoop 可以推进其他任务。同步阻塞操作和长计算用 `execute_blocking` 交给 Worker。 [消费循环](eventbus.md#消费循环) · [执行模型](execution-model.md)
+
+## 5. 看操作何时开始
+
+| 入口 | 何时生效 |
+|---|---|
+| `run_on_context` | 调用时提交，受管任务首次 poll 时执行回调 |
+| `close` / `close_with_drain`、`stop` | 调用时发起，返回的 Future 等待清理结果。`closed` / `stopped` 可单独等待 |
+| `deploy`、`execute_blocking`、TCP 启动 | 调用时确定归属，首次 poll 时尝试准入 |
+| `send`、`request` | 首次 poll 时开始路由，并等待入队或回复 |
+| `sleep` | 调用时确定期限，通过 `.await` 获取结果 |
+
+## 6. 按需要继续
 
 | 想学什么 | 从哪里开始 | 观察什么 |
 |---|---|---|
 | 定时广播 | `cargo run --example timers` | 消费者在 `start` 中注册，周期回调广播三次。两个接收端分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
+| 延迟回复 | `cargo run --example deferred_reply` | `sleep().await` 让出线程，等到期后在同一个 EventLoop 回复。 [定时器](timers-and-config.md) |
 | 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，请求仍在队列，处理器的迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |
-| 队列满了怎么办 | `cargo run --example bounded_mailbox` | `try_send` 立即报错，`send` 等空位，`publish` 跳过满队列并返回本次的计数。 [背压](streams.md) |
+| 队列满了怎么办 | `cargo run --example bounded_mailbox` | `send(...).await` 等空位，`publish` 跳过满邮箱并返回入队和丢弃数。 [背压](streams.md) |
 | Worker 与同步计算 | `cargo run --example pipeline` | 从下游向上游启动。Hasher 用 `execute_blocking` 计算，Worker 用 `handler` 收集五个结果。 [执行模型](execution-model.md) |
 | 业务错误和异常 | `cargo run --example error_handling` | `fail` 回复业务拒绝，`handler` 上报单条错误并继续接收。 [诊断](diagnostics.md) |
 | 父子部署和关闭 | `cargo run --example nested_deployment`，再运行 `cargo run --example graceful_shutdown` | 根部署等待直接子部署清理，外部关闭等待超时后仍可继续等待。 [生命周期](lifecycle.md#父子部署) |

@@ -4,7 +4,7 @@ use super::{ConsumerOptions, ConsumerTarget};
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
 use crate::scope::{ResourceOwner, ResourceRegistration, WorkScope};
-use crate::{Result, VertxError};
+use crate::{Result, TaskId, VertxError};
 use std::sync::Arc;
 
 /// Local typed address router. Handlers inherit the managed scope in which
@@ -68,6 +68,7 @@ impl EventBus {
     pub(super) fn register_consumer(
         &self,
         context: &Context,
+        task_id: TaskId,
         address: &str,
         kind: RouteKind,
         capacity: usize,
@@ -76,6 +77,7 @@ impl EventBus {
         let metadata = SubscriptionOwner {
             context_id: context.id(),
             deployment_id: context.deployment_id(),
+            task_id,
         };
         let registration = scope.with_admission(|mut admission| {
             let registration = self.router.register(

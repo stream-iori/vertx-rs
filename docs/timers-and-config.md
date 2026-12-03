@@ -2,13 +2,15 @@
 
 [返回文档索引](index.md)
 
+在当前任务里等一次用 `sleep().await`。定时后单独运行一次回调用 `set_timer`，重复运行回调用 `set_periodic`。需要自己取消一次等待或逐次读取 tick 时，使用 `timer` 或 `periodic`。
+
 | 入口 | 用途 |
 |---|---|
 | `vertx.sleep(delay).await?` | 在调用方等待一次延迟 |
-| `vertx.timer(delay)?` | 创建可单独取消的一次性 Future |
-| `vertx.periodic(initial_delay, period)?` | 用 `tick().await?` 逐次等待，调用方决定等待几次 |
 | `vertx.set_timer(delay, callback)?` | 注册一次性受管回调，返回 `TimerHandle` |
 | `vertx.set_periodic(initial_delay, period, callback)?` | 注册串行的周期回调，返回 `TimerHandle` |
+| `vertx.timer(delay)?` | 创建可单独取消的一次性 Future |
+| `vertx.periodic(initial_delay, period)?` | 用 `tick().await?` 逐次等待，调用方决定等待几次 |
 
 Timer 创建时记录绝对 deadline，首次 poll 再晚也不会重新计算延迟。
 Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval；错过 tick 使用 Skip 策略。
@@ -23,7 +25,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 
 丢弃 `TimerHandle` 后，定时器继续受所属作用域管理。调用 `cancel()` 跳过尚未开始的触发。已开始的回调可以完成，一次性回调保留自身结果，周期回调完成后跳过下一轮。等待句柄时，跳过触发返回 `TimerCancelled`。作用域在任务首次 poll 前停止或超出排空期限时，沿用受管任务的取消结果。回调报错则结束定时器，走异常上报，等待句柄可读到原错误。
 
-[定时广播示例](examples.md#timers定时广播)
+[定时延迟回复示例](examples.md#deferred_reply定时延迟回复) · [定时广播示例](examples.md#timers定时广播)
 
 | 配置 | 默认 |
 |---|---|

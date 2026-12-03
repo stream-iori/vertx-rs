@@ -71,7 +71,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         let bus = vertx.event_bus();
         bus.consumer(&A)?.handler(|_| Ok(()))?;
         bus.consumer(&B)?.handler(|_| Ok(()))?;
-        bus.try_send(&A, ())?;
+        bus.publish(&A, ())?;
         Ok(vertx.diagnostics())
     })
     .await

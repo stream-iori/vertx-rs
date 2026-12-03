@@ -2,7 +2,7 @@ use super::envelope::ErasedEnvelope;
 use super::queue::{QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
-use crate::{ContextId, DeploymentId, Result, VertxError};
+use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use std::any::TypeId;
@@ -90,6 +90,7 @@ impl SubscriptionRegistration {
 pub(super) struct SubscriptionOwner {
     pub context_id: ContextId,
     pub deployment_id: Option<DeploymentId>,
+    pub task_id: TaskId,
 }
 
 pub(super) struct Router {
@@ -142,8 +143,14 @@ impl Router {
             Some(owner.context_id),
             owner.deployment_id,
         );
-        let (sender, rx) =
-            QueueSender::channel(address, capacity, self.closed.clone(), cancel, stats);
+        let (sender, rx) = QueueSender::channel(
+            address,
+            capacity,
+            owner.task_id,
+            self.closed.clone(),
+            cancel,
+            stats,
+        );
         let state = sender.state.clone();
         route.subscribers.push(Subscriber { id, sender });
         self.diagnostics.consumer(1);

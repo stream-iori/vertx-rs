@@ -5,7 +5,7 @@ use crate::diagnostics::Diagnostics;
 use crate::eventbus::envelope::{ErasedEnvelope, MessageTrace};
 use crate::scope::WorkScope;
 use crate::{
-    ContextId, EventBus, Headers, MessageAddress, RequestAddress, Result, Vertx, VertxError,
+    ContextId, EventBus, Headers, MessageAddress, RequestAddress, Result, TaskId, Vertx, VertxError,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,6 +27,7 @@ fn register(bus: &EventBus, address: &str, kind: RouteKind) -> Registration {
             SubscriptionOwner {
                 context_id: ContextId(0),
                 deployment_id: None,
+                task_id: TaskId::next(),
             },
             router.closed.child_token(),
             1,
@@ -63,6 +64,7 @@ async fn malformed_envelope_terminates_the_handler() {
         .select(TYPED.address(), RouteKind::message::<u32>())
         .unwrap()
         .try_reserve()
+        .unwrap()
         .unwrap()
         .send(ErasedEnvelope {
             trace: MessageTrace::new(&bus.router().diagnostics, TYPED.address(), None),
@@ -101,6 +103,7 @@ async fn request_without_reply_channel_terminates_the_handler() {
         .unwrap()
         .try_reserve()
         .unwrap()
+        .unwrap()
         .send(ErasedEnvelope {
             trace: MessageTrace::new(&bus.router().diagnostics, LOOKUP.address(), None),
             body: Box::new(1u32),
@@ -136,7 +139,7 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
         });
         dropper.join().unwrap();
         let mut new = creator.join().unwrap();
-        bus.try_send(&RACE, 42u32).unwrap();
+        bus.send(&RACE, 42u32).await.unwrap();
         let message = new.rx.recv().await.unwrap();
         assert_eq!(*message.body.downcast::<u32>().unwrap(), 42);
         new.subscription.unregister();
@@ -145,8 +148,8 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
 }
 
 #[rstest::rstest]
-#[test]
-fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
+#[tokio::test]
+async fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
     const WAKE: MessageAddress<u32> = MessageAddress::new("wake");
 
     struct Reenter {
@@ -163,23 +166,19 @@ fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
         }
     }
     let consumer = register(&bus, WAKE.address(), RouteKind::message::<u32>());
-    bus.try_send(&WAKE, 1u32).unwrap();
-    let mut reservation = bus
-        .router()
-        .select(WAKE.address(), RouteKind::message::<u32>())
-        .unwrap()
-        .reserve();
+    bus.send(&WAKE, 1).await.unwrap();
+    let mut sending = std::pin::pin!(bus.send(&WAKE, 2));
     let reenter = Arc::new(Reenter {
         router: bus.router().clone(),
         wakes: std::sync::atomic::AtomicUsize::new(0),
     });
     let waker = std::task::Waker::from(reenter.clone());
     let mut cx = std::task::Context::from_waker(&waker);
-    assert!(reservation.poll_ready(&mut cx).is_pending());
+    assert!(sending.as_mut().poll(&mut cx).is_pending());
     consumer.subscription.unregister();
     assert!(reenter.wakes.load(Ordering::SeqCst) > 0);
     assert!(matches!(
-        reservation.poll_ready(&mut cx),
+        sending.as_mut().poll(&mut cx),
         std::task::Poll::Ready(Err(VertxError::ChannelClosed(_)))
     ));
 }

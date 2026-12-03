@@ -23,10 +23,7 @@ pub enum VertxError {
         /// Failure explanation supplied by the recipient.
         message: String,
     },
-    /// The selected consumer had no free slot for immediate admission.
-    #[error("queue full: {0}")]
-    QueueFull(String),
-    /// The selected consumer queue or local send adapter has closed.
+    /// The selected consumer queue or a channel used for transfer has closed.
     #[error("channel closed: {0}")]
     ChannelClosed(String),
     /// The owning deployment is stopping or has already finished.
@@ -169,7 +166,6 @@ impl VertxError {
             Self::Timeout(_) => "timeout",
             Self::ReplyClosed => "reply_closed",
             Self::RecipientFailure { .. } => "recipient_failure",
-            Self::QueueFull(_) => "queue_full",
             Self::ChannelClosed(_) => "channel_closed",
             Self::DeploymentTerminated(_) => "deployment_terminated",
             Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",

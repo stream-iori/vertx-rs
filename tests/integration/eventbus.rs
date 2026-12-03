@@ -1,20 +1,19 @@
 //! Typed routing, delivery, request/reply and bounded queue admission.
 
-use super::support::{call_on_context, echo, local, observe, observe_on_instance, vx};
+use super::support::{call_on_context, echo, local, observe, observe_on_instance, start_local, vx};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use std::time::Duration;
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
     PublishReport, RequestAddress, Subscription, Vertx, VertxError,
 };
 
 #[tokio::test]
-async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths() {
-    use futures::SinkExt;
-
+async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     struct Reading(u32);
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-reading");
     const OTHER_TYPE: MessageAddress<u32> = MessageAddress::new("typed-reading");
@@ -50,55 +49,48 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
         Ok(())
     }).await.unwrap();
     assert!(matches!(
-        bus.try_send(&OTHER_TYPE, 0),
+        bus.send(&OTHER_TYPE, 0).await,
         Err(VertxError::TypeMismatch(_))
     ));
-    bus.try_send_with(
-        &ADDRESS,
-        Reading(1),
-        DeliveryOptions::new().header("path", "try_send"),
-    )
-    .unwrap();
-    let mut cancelled = Box::pin(bus.send(&ADDRESS, Reading(2)));
-    assert!(futures::poll!(cancelled.as_mut()).is_pending());
-    assert!(futures::poll!(cancelled.as_mut()).is_pending());
+    bus.send(&ADDRESS, Reading(1)).await.unwrap();
+
+    {
+        let mut cancelled = std::pin::pin!(bus.send(&ADDRESS, Reading(2)));
+        assert!(futures::poll!(cancelled.as_mut()).is_pending());
+        assert!(futures::poll!(cancelled.as_mut()).is_pending());
+        let snapshot = vx.diagnostics();
+        assert_eq!(
+            (
+                snapshot.queued_messages,
+                snapshot.reserved_slots,
+                snapshot.waiting_senders,
+                snapshot.queue_full_events,
+            ),
+            (1, 0, 1, 1),
+        );
+        assert_eq!(snapshot.queues[0].capacity, 1);
+    }
     let snapshot = vx.diagnostics();
-    assert_eq!(
-        (
-            snapshot.queued_messages,
-            snapshot.reserved_slots,
-            snapshot.waiting_senders,
-            snapshot.queue_full_events,
-        ),
-        (1, 0, 1, 1),
+    assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
+
+    let pending = bus.send_with(
+        &ADDRESS,
+        Reading(3),
+        DeliveryOptions::new().header("path", "send_with"),
     );
-    assert_eq!(snapshot.queues[0].capacity, 1);
-    drop(cancelled);
-    assert_eq!(vx.diagnostics().waiting_senders, 0);
-    assert!(matches!(
-        bus.try_send(&ADDRESS, Reading(2)),
-        Err(VertxError::QueueFull(_))
-    ));
-    let pending = bus.send(&ADDRESS, Reading(2));
     tokio::pin!(pending);
     assert!(futures::poll!(&mut pending).is_pending());
     gate.add_permits(1);
-    let first = observed.recv().await.unwrap();
-    assert_eq!(first.body().0, 1);
-    assert_eq!(first.headers().get("path"), Some("try_send"));
+    assert_eq!(observed.recv().await.unwrap().into_body().0, 1);
     pending.await.unwrap();
+    let snapshot = vx.diagnostics();
+    assert_eq!((snapshot.waiting_senders, snapshot.queued_messages), (0, 1));
     gate.add_permits(1);
-    assert_eq!(observed.recv().await.unwrap().into_body().0, 2);
+    let delivered = observed.recv().await.unwrap();
+    assert_eq!(delivered.body().0, 3);
+    assert_eq!(delivered.headers().get("path"), Some("send_with"));
     assert_eq!(vx.diagnostics().queued_messages, 0);
 
-    let mut sink = bus
-        .sink_with(&ADDRESS, DeliveryOptions::new().header("path", "sink"))
-        .unwrap();
-    sink.send(Reading(3)).await.unwrap();
-    gate.add_permits(1);
-    let third = observed.recv().await.unwrap();
-    assert_eq!(third.body().0, 3);
-    assert_eq!(third.headers().get("path"), Some("sink"));
     gate.add_permits(1);
     task.unregister().await.unwrap();
     assert!(vx.diagnostics().queues.is_empty());
@@ -108,14 +100,148 @@ async fn typed_notification_uses_the_same_route_and_capacity_for_all_send_paths(
 
 #[rstest]
 #[tokio::test]
-async fn message_consumer_and_sink_own_their_runtime_address(vx: Vertx) {
-    use futures::SinkExt;
+async fn send_to_the_current_subscription_requires_an_available_slot(vx: Vertx) {
+    const ADDRESS: MessageAddress<u32> = MessageAddress::new("self-send");
+    const CHECK_FULL: u32 = 0;
+    const CHECK_AVAILABLE: u32 = 1;
+    const REJECTED: u32 = 2;
+    const FOLLOW_UP: u32 = 3;
 
     let bus = vx.event_bus();
-    let (consumer, mut sink) = {
+    let started = Arc::new(Notify::new());
+    let check_full = Arc::new(Notify::new());
+    let (report_full, mut full_result) = mpsc::channel(1);
+    let (report_message, mut messages) = mpsc::unbounded_channel();
+    let _subscription = call_on_context(&vx, {
+        let started = started.clone();
+        let check_full = check_full.clone();
+        move |vertx| {
+            let bus = vertx.event_bus();
+            bus.consumer_with(&ADDRESS, ConsumerOptions::new().with_capacity(1))?
+                .handler(move |message| {
+                    let (vertx, bus) = (vertx.clone(), bus.clone());
+                    let (started, check_full) = (started.clone(), check_full.clone());
+                    let (report_full, report_message) =
+                        (report_full.clone(), report_message.clone());
+                    async move {
+                        if *message.body() == CHECK_FULL {
+                            started.notify_one();
+                            check_full.notified().await;
+                            let result = bus.send(&ADDRESS, REJECTED).await;
+                            report_full.try_send((result, vertx.diagnostics())).unwrap();
+                            return Ok(());
+                        }
+                        if *message.body() == CHECK_AVAILABLE {
+                            let options = DeliveryOptions::new().header("path", "self-send");
+                            bus.send_with(&ADDRESS, FOLLOW_UP, options).await?;
+                        }
+                        report_message.send(message).unwrap();
+                        Ok(())
+                    }
+                })
+        }
+    })
+    .await
+    .unwrap();
+
+    bus.send(&ADDRESS, CHECK_FULL).await.unwrap();
+    let deadline = Duration::from_secs(2);
+    tokio::time::timeout(deadline, started.notified())
+        .await
+        .unwrap();
+    bus.send(&ADDRESS, CHECK_AVAILABLE).await.unwrap();
+    check_full.notify_one();
+
+    let (result, snapshot) = tokio::time::timeout(deadline, full_result.recv())
+        .await
+        .expect("sending to the current full subscription should return immediately")
+        .unwrap();
+    assert!(matches!(result, Err(VertxError::WouldDeadlock)));
+    assert_eq!(snapshot.waiting_senders, 0);
+    assert_eq!(snapshot.reserved_slots, 0);
+    assert_eq!(snapshot.queue_full_events, 1);
+    assert_eq!(snapshot.queued_messages, 1);
+
+    let next = tokio::time::timeout(deadline, messages.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*next.body(), CHECK_AVAILABLE);
+    let follow_up = tokio::time::timeout(deadline, messages.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*follow_up.body(), FOLLOW_UP);
+    assert_eq!(follow_up.headers().get("path"), Some("self-send"));
+    vx.close().await.unwrap();
+    assert!(messages.recv().await.is_none());
+}
+
+#[rstest]
+#[tokio::test]
+async fn send_can_wait_for_another_subscription_in_the_same_context(vx: Vertx) {
+    const TARGET: MessageAddress<u32> = MessageAddress::new("target");
+    const FORWARD: MessageAddress<u32> = MessageAddress::new("forward");
+
+    let gate = Arc::new(Semaphore::new(0));
+    let waiting = Arc::new(Notify::new());
+    let (report, mut forwarded) = mpsc::channel(1);
+    let ((_target, mut received), _forwarder) = call_on_context(&vx, {
+        let gate = gate.clone();
+        let waiting = waiting.clone();
+        move |vertx| {
+            // Both subscriptions inherit this call's Context and run in separate tasks.
+            let bus = vertx.event_bus();
+            let consumer = bus.consumer_with(&TARGET, ConsumerOptions::new().with_capacity(1))?;
+            let target = observe(consumer, Some(gate))?;
+            let forwarder = bus.consumer(&FORWARD)?.handler(move |message| {
+                let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
+                async move {
+                    let mut send = std::pin::pin!(bus.send(&TARGET, message.into_body()));
+                    assert!(futures::poll!(send.as_mut()).is_pending());
+                    waiting.notify_one();
+                    report.try_send(send.await).unwrap();
+                    Ok(())
+                }
+            })?;
+            Ok((target, forwarder))
+        }
+    })
+    .await
+    .unwrap();
+
+    let bus = vx.event_bus();
+    bus.send(&TARGET, 0).await.unwrap();
+    assert_eq!(received.recv().await.unwrap().into_body(), 0);
+    bus.send(&TARGET, 1).await.unwrap();
+    bus.send(&FORWARD, 2).await.unwrap();
+    let deadline = Duration::from_secs(2);
+    tokio::time::timeout(deadline, waiting.notified())
+        .await
+        .unwrap();
+    assert_eq!(vx.diagnostics().waiting_senders, 1);
+
+    gate.add_permits(1);
+    assert_eq!(received.recv().await.unwrap().into_body(), 1);
+    tokio::time::timeout(deadline, forwarded.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(vx.diagnostics().waiting_senders, 0);
+    gate.add_permits(2);
+    assert_eq!(received.recv().await.unwrap().into_body(), 2);
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn message_consumer_owns_its_runtime_address(vx: Vertx) {
+    let bus = vx.event_bus();
+    let consumer = {
         let name = String::from("reading.runtime");
         let address = MessageAddress::<u32>::new(&name);
-        (bus.consumer(&address).unwrap(), bus.sink(&address).unwrap())
+        bus.consumer(&address).unwrap()
     };
     let name = String::from("reading.runtime");
     assert_eq!(consumer.address(), name);
@@ -125,7 +251,7 @@ async fn message_consumer_and_sink_own_their_runtime_address(vx: Vertx) {
     assert_eq!(report.enqueued, 1);
     assert_eq!(report.dropped, 0);
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
-    sink.send(2).await.unwrap();
+    bus.send(&address, 2).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 2);
     vx.close().await.unwrap();
 }
@@ -198,15 +324,22 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vx: Vertx) {
     let (body, headers) = ready.recv().await.unwrap().into_parts();
     assert_eq!(body.value, 2);
     assert_eq!(headers.get("path"), Some("publish"));
-    gate.add_permits(1);
-    assert_eq!(full.recv().await.unwrap().body().value, 1);
     assert_eq!(clones.load(Ordering::SeqCst), 3);
     assert_eq!(vx.diagnostics().broadcast_dropped, 1);
-    bus.send(&ADDRESS, reading(3)).await.unwrap();
-    gate.add_permits(1);
-    assert_eq!(full.recv().await.unwrap().body().value, 3);
+
+    // Repeated polls keep waiting on the first consumer's full mailbox.
+    let mut sending = std::pin::pin!(bus.send(&ADDRESS, reading(3)));
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+    assert_eq!(vx.diagnostics().waiting_senders, 1);
     bus.send(&ADDRESS, reading(4)).await.unwrap();
     assert_eq!(ready.recv().await.unwrap().body().value, 4);
+
+    gate.add_permits(1);
+    assert_eq!(full.recv().await.unwrap().body().value, 1);
+    sending.await.unwrap();
+    gate.add_permits(1);
+    assert_eq!(full.recv().await.unwrap().body().value, 3);
     vx.close().await.unwrap();
 }
 
@@ -373,16 +506,16 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
         .await
         .unwrap();
     assert!(matches!(
-        other.event_bus().try_send(&FOREIGN, 42),
+        other.event_bus().send(&FOREIGN, 42).await,
         Err(VertxError::NoConsumer(_))
     ));
     let (_handler, mut observed) = observe_on_instance(&other, candidate, None).await;
     id.stop().await.unwrap();
     assert!(matches!(
-        vx.event_bus().try_send(&OWNED, 42),
+        vx.event_bus().send(&OWNED, 42).await,
         Err(VertxError::NoConsumer(_))
     ));
-    other.event_bus().try_send(&FOREIGN, 42).unwrap();
+    other.event_bus().send(&FOREIGN, 42).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 42);
 
     other.close().await.unwrap();
@@ -397,7 +530,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
     let consumer = bus.consumer(&DROP).unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
     assert!(matches!(
-        bus.try_send(&DROP, ()),
+        bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     assert_eq!(bus.publish(&DROP, ()).unwrap(), PublishReport::default());
@@ -407,7 +540,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
     ));
     assert_eq!(vx.diagnostics().active_consumers, 0);
     let (task, mut observed) = observe_on_instance(&vx, consumer, None).await;
-    bus.try_send(&DROP, ()).unwrap();
+    bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
     task.unregister().await.unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
@@ -461,7 +594,7 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
     subscription.closed().await.unwrap();
     dropped.try_recv().unwrap();
     assert!(matches!(
-        bus.try_send(&SELF, ()),
+        bus.send(&SELF, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     vx.close().await.unwrap();
@@ -497,36 +630,130 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn closing_unblocks_senders_waiting_for_capacity(vx: Vertx) {
+async fn deployment_stop_releases_a_send_waiting_for_capacity(vx: Vertx) {
+    const FULL: MessageAddress<u32> = MessageAddress::new("deployment-full");
+    let bus = vx.event_bus();
+    let gate = Arc::new(Semaphore::new(0));
+    let handler_gate = gate.clone();
+    let (deployment, (handler, mut observed)) = start_local(&vx, move |vertx| async move {
+        let consumer = vertx
+            .event_bus()
+            .consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))?;
+        observe(consumer, Some(handler_gate))
+    })
+    .await;
+    bus.send(&FULL, 0).await.unwrap();
+    assert_eq!(observed.recv().await.unwrap().into_body(), 0);
+    bus.send(&FULL, 1).await.unwrap();
+
+    let mut sending = std::pin::pin!(bus.send(&FULL, 2));
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+    let stopped = deployment.stop();
+    gate.add_permits(1);
+    stopped.await.unwrap();
+
+    assert!(
+        matches!(sending.await, Err(VertxError::ChannelClosed(address)) if address == FULL.address())
+    );
+    assert!(
+        matches!(handler.closed().await, Err(VertxError::DeploymentTerminated(id)) if id == deployment.id())
+    );
+    assert!(matches!(
+        bus.send(&FULL, 3).await,
+        Err(VertxError::NoConsumer(_))
+    ));
+    let snapshot = vx.diagnostics();
+    assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
+    assert!(observed.recv().await.is_none());
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn closing_unblocks_a_send_waiting_for_capacity(vx: Vertx) {
     const FULL: MessageAddress<()> = MessageAddress::new("full");
     let bus = vx.event_bus();
     let (_task, mut observed) = observe_on_instance(
         &vx,
-        bus.consumer(&FULL).unwrap(),
+        bus.consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))
+            .unwrap(),
         Some(Arc::new(Semaphore::new(0))),
     )
     .await;
     bus.send(&FULL, ()).await.unwrap();
     observed.recv().await.unwrap();
-    for _ in 0..256 {
-        bus.try_send(&FULL, ()).unwrap();
-    }
-    assert!(matches!(
-        bus.try_send(&FULL, ()),
-        Err(VertxError::QueueFull(_))
-    ));
-    let b = bus.clone();
+    bus.send(&FULL, ()).await.unwrap();
+
     let (waiting, started) = oneshot::channel();
-    let send = tokio::spawn(async move {
-        let send = b.send(&FULL, ());
-        tokio::pin!(send);
-        assert!(futures::poll!(&mut send).is_pending());
+    let sender = tokio::spawn(async move {
+        let mut sending = std::pin::pin!(bus.send(&FULL, ()));
+        assert!(futures::poll!(sending.as_mut()).is_pending());
         waiting.send(()).unwrap();
-        send.await
+        sending.await
     });
     started.await.unwrap();
     vx.close().await.unwrap();
-    assert!(matches!(send.await.unwrap(), Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        sender.await.unwrap(),
+        Err(VertxError::VertxClosed)
+    ));
+    let snapshot = vx.diagnostics();
+    assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
+}
+
+#[rstest]
+#[tokio::test]
+async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx: Vertx) {
+    struct PinnedMessage {
+        value: u32,
+        _pin: std::marker::PhantomPinned,
+    }
+    const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
+    let bus = vx.event_bus();
+    let (sent, mut seen) = mpsc::unbounded_channel();
+    let handler = call_on_context(&vx, move |vertx| {
+        let mut stopping = Some(vertx.stopping());
+        vertx
+            .event_bus()
+            .consumer(&PINNED)?
+            .handler(move |envelope| {
+                sent.send(envelope.body().value).unwrap();
+                let stopping = stopping.take();
+                async move {
+                    if let Some(stopping) = stopping {
+                        stopping.await;
+                    }
+                    Ok(())
+                }
+            })
+    })
+    .await
+    .unwrap();
+    bus.send(
+        &PINNED,
+        PinnedMessage {
+            value: 42,
+            _pin: std::marker::PhantomPinned,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(seen.recv().await.unwrap(), 42);
+    bus.send(
+        &PINNED,
+        PinnedMessage {
+            value: 43,
+            _pin: std::marker::PhantomPinned,
+        },
+    )
+    .await
+    .unwrap();
+    vx.close().await.unwrap();
+    assert!(matches!(
+        handler.closed().await,
+        Err(VertxError::VertxClosed)
+    ));
+    assert!(seen.recv().await.is_none());
 }
 
 #[rstest]

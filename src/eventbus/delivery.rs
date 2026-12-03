@@ -5,6 +5,7 @@ use super::{
     DeliveryOptions, EventBus, Headers, MessageAddress, RequestAddress, RequestOptions,
     ResponseMessage,
 };
+use crate::context::current_task_id;
 use crate::{Result, VertxError};
 use tokio::sync::oneshot;
 
@@ -42,7 +43,7 @@ impl EventBus {
         let diagnostics = &self.router().diagnostics;
         let mut report = PublishReport::default();
         for sender in senders {
-            let Ok(reservation) = sender.try_reserve() else {
+            let Ok(Some(reservation)) = sender.try_reserve() else {
                 report.dropped += 1;
                 continue;
             };
@@ -71,9 +72,12 @@ impl EventBus {
         Ok(report)
     }
 
-    /// Selects one consumer round-robin and awaits queue capacity.
-    /// Success means enqueued, not processed. Cancelling does not retract queued
-    /// messages; close/consumer removal unblocks capacity waits.
+    /// Selects one consumer round-robin and waits for space in that mailbox.
+    /// Success confirms admission to the mailbox. Use [`Self::request`] for a reply.
+    /// Sending to the current subscription requires an immediately available slot.
+    /// A full mailbox in that case returns [`VertxError::WouldDeadlock`].
+    /// Dropping a pending send releases its place among waiting senders.
+    /// Use `tokio::time::timeout` to limit how long to wait for admission.
     pub async fn send<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
@@ -81,7 +85,7 @@ impl EventBus {
     ) -> Result<()> {
         self.send_with(address, body, DeliveryOptions::new()).await
     }
-    /// Sends with headers using [`Self::send`] semantics.
+    /// Waits for admission with headers using [`Self::send`] semantics.
     pub async fn send_with<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
@@ -96,34 +100,12 @@ impl EventBus {
             None,
             None,
         )?;
+        if current_task_id() == Some(sender.consumer_task_id) {
+            // Only this task can drain its mailbox, after the handler returns.
+            let reservation = sender.try_reserve()?.ok_or(VertxError::WouldDeadlock)?;
+            return reservation.send(envelope);
+        }
         sender.send(envelope).await
-    }
-
-    /// Attempts immediate admission to one consumer.
-    /// Distinguishes `QueueFull`, `ChannelClosed`, `NoConsumer` and `TypeMismatch`.
-    pub fn try_send<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        body: T,
-    ) -> Result<()> {
-        self.try_send_with(address, body, DeliveryOptions::new())
-    }
-    /// Attempts immediate admission with headers; see [`Self::try_send`].
-    pub fn try_send_with<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        body: T,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        let (sender, envelope) = self.prepare(
-            address.address(),
-            RouteKind::message::<T>(),
-            body,
-            options.into_headers(),
-            None,
-            None,
-        )?;
-        sender.try_reserve()?.send(envelope)
     }
 
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.

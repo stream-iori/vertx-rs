@@ -272,7 +272,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     ready.await.unwrap();
     first.stop().await.unwrap();
     assert_ne!(owner, receiver);
-    assert!(bus.try_send(&FIRST, ()).is_ok());
+    assert!(bus.send(&FIRST, ()).await.is_ok());
     second.stop().await.unwrap();
     assert!(matches!(
         handler.closed().await,

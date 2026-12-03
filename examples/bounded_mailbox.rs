@@ -1,154 +1,99 @@
-//! 用容量为 1 的邮箱观察满队列时 try_send、send 和 publish 的行为。
+//! 用容量为 1 的邮箱观察 send 等空位和 publish 跳过满邮箱。
 //! cargo run --example bounded_mailbox
 mod support;
 
-use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{
-    ConsumerOptions, MessageAddress, PublishReport, Result, Verticle, Vertx, VertxError,
-};
+use std::sync::Arc;
+use tokio::sync::{Notify, mpsc};
+use vertx_rs::{ConsumerOptions, MessageAddress, Result, Verticle, Vertx};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
-struct MailboxControls {
-    first_started: oneshot::Receiver<()>,
-    resume: oneshot::Sender<()>,
-    received: mpsc::UnboundedReceiver<u32>,
-}
-
-struct FirstMessagePause {
-    notify_start: oneshot::Sender<()>,
-    wait_for_resume: oneshot::Receiver<()>,
-}
-
-impl FirstMessagePause {
-    async fn wait(self) -> Result<()> {
-        self.notify_start
-            .send(())
-            .map_err(|_| support::channel_closed("start"))?;
-        // let resume_result = self.wait_for_resume.await;
-        // resume_result.map_err(|_| support::channel_closed("resume"))
-        self.wait_for_resume
-            .await
-            .map_err(|_| support::channel_closed("resume"))
-    }
-}
-
 struct Mailbox {
-    pause_first: Option<FirstMessagePause>,
-    record: mpsc::UnboundedSender<u32>,
+    resume_message_0: Arc<Notify>,
+    message_started_sender: mpsc::UnboundedSender<u32>,
 }
 
 impl Verticle for Mailbox {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut pause_first = self.pause_first.take();
-        let record = self.record.clone();
+        let resume_message_0 = self.resume_message_0.clone();
+        let message_started_sender = self.message_started_sender.clone();
         let bus = vertx.event_bus();
         let inbox = bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?;
         inbox.handler(move |message| {
-            let pause = pause_first.take();
-            let record = record.clone();
-            async move {
-                if let Some(pause) = pause {
-                    // let waiting = pause.wait();
-                    // waiting.await
-                    pause.wait().await
-                } else {
-                    record
-                        .send(message.into_body())
-                        .map_err(|_| support::channel_closed("received values"))
-                }
-            }
+            handle_message(
+                message.into_body(),
+                resume_message_0.clone(),
+                message_started_sender.clone(),
+            )
         })?;
         Ok(())
     }
 }
 
-async fn start_mailbox(vertx: &Vertx) -> Result<MailboxControls> {
-    let (notify_start, first_started) = oneshot::channel();
-    let (resume, wait_for_resume) = oneshot::channel();
-    let (record, received) = mpsc::unbounded_channel();
+async fn handle_message(
+    value: u32,
+    resume_message_0: Arc<Notify>,
+    message_started_sender: mpsc::UnboundedSender<u32>,
+) -> Result<()> {
+    message_started_sender
+        .send(value)
+        .map_err(|_| support::channel_closed("started messages"))?;
+    // 只暂停消息 0 的回调，让下一条消息留在邮箱里。
+    if value == 0 {
+        // let waiting_to_resume = resume_message_0.notified();
+        // waiting_to_resume.await;
+        resume_message_0.notified().await;
+    }
+    Ok(())
+}
+
+async fn run(vertx: &Vertx) -> Result<()> {
+    let resume_message_0 = Arc::new(Notify::new());
+    let (message_started_sender, mut message_started_receiver) = mpsc::unbounded_channel();
 
     let mailbox = Mailbox {
-        pause_first: Some(FirstMessagePause {
-            notify_start,
-            wait_for_resume,
-        }),
-        record,
+        resume_message_0: resume_message_0.clone(),
+        message_started_sender,
     };
     // let deployment = vertx.deploy(|| mailbox);
     // let deployment_result = deployment.await;
     // deployment_result?;
     vertx.deploy(|| mailbox).await?;
 
-    Ok(MailboxControls {
-        first_started,
-        resume,
-        received,
-    })
-}
-
-async fn run(vertx: &Vertx) -> Result<()> {
-    // let startup = start_mailbox(vertx);
-    // let startup_result = startup.await;
-    // let controls = startup_result?;
-    let controls = start_mailbox(vertx).await?;
-    let MailboxControls {
-        first_started,
-        resume,
-        mut received,
-    } = controls;
     let bus = vertx.event_bus();
 
     // 消息 0 占住串行回调，消息 1 填满唯一的邮箱位置。
-    // let first_send = bus.send(&MAILBOX, 0);
-    // let first_send_result = first_send.await;
+    // let sending_first = bus.send(&MAILBOX, 0);
+    // let first_send_result = sending_first.await;
     // first_send_result?;
     bus.send(&MAILBOX, 0).await?;
-    // let start_result = first_started.await;
-    // start_result.map_err(|_| support::channel_closed("start"))?;
-    first_started
-        .await
-        .map_err(|_| support::channel_closed("start"))?;
-    bus.try_send(&MAILBOX, 1)?;
-
-    assert!(matches!(
-        bus.try_send(&MAILBOX, 2),
-        Err(VertxError::QueueFull(_))
-    ));
-    println!("try_send: QueueFull");
-
-    let mut send = std::pin::pin!(bus.send(&MAILBOX, 3));
-    assert!(futures::poll!(send.as_mut()).is_pending());
-    assert_eq!(vertx.diagnostics().waiting_senders, 1);
-    println!("send: Pending; waiting_senders=1");
+    // let receiving = message_started_receiver.recv();
+    // let started_message = receiving.await;
+    // assert_eq!(started_message, Some(0));
+    assert_eq!(message_started_receiver.recv().await, Some(0));
+    bus.send(&MAILBOX, 1).await?;
 
     let report = bus.publish(&MAILBOX, 99)?;
-    assert_eq!(
-        report,
-        PublishReport {
-            enqueued: 0,
-            dropped: 1
-        }
-    );
+    assert_eq!(report.enqueued, 0);
+    assert_eq!(report.dropped, 1);
     println!("publish: dropped one full-queue delivery");
 
-    resume
-        .send(())
-        .map_err(|_| support::channel_closed("resume"))?;
-    // let send_result = send.await;
-    // send_result?;
-    send.await?;
-    // let first_receive = received.recv();
-    // let first_value = first_receive.await;
-    // assert_eq!(first_value, Some(1));
-    assert_eq!(received.recv().await, Some(1));
-    // let second_receive = received.recv();
-    // let second_value = second_receive.await;
-    // assert_eq!(second_value, Some(3));
-    assert_eq!(received.recv().await, Some(3));
-    assert_eq!(vertx.diagnostics().waiting_senders, 0);
-    assert_eq!(vertx.diagnostics().queued_messages, 0);
-    println!("received [1, 3]; send completed after capacity was freed");
+    let send_message_2 = bus.send(&MAILBOX, 2);
+    let check_waiting_and_resume = async {
+        let waiting_senders = vertx.diagnostics().waiting_senders;
+        assert_eq!(waiting_senders, 1);
+        println!("send: waiting_senders={waiting_senders}");
+        resume_message_0.notify_one();
+        Ok(())
+    };
+    // biased 先推进消息 2 的发送，再检查它是否在等空位并放行消息 0。
+    // let joined = tokio::try_join!(biased; send_message_2, check_waiting_and_resume);
+    // joined?;
+    tokio::try_join!(biased; send_message_2, check_waiting_and_resume)?;
+
+    assert_eq!(message_started_receiver.recv().await, Some(1));
+    assert_eq!(message_started_receiver.recv().await, Some(2));
+    println!("after resume, received [1, 2]");
     Ok(())
 }
 

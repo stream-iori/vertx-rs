@@ -111,10 +111,10 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         })
         .await
         .unwrap();
-        bus.try_send(&STAGES, ()).unwrap();
+        bus.send(&STAGES, ()).await.unwrap();
         observed.recv().await.unwrap();
         for _ in 0..256 {
-            bus.try_send(&STAGES, ()).unwrap();
+            bus.send(&STAGES, ()).await.unwrap();
         }
         bus.publish(&STAGES, ()).unwrap();
         let reply = bus
