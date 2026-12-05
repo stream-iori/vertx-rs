@@ -9,7 +9,6 @@ mod callback;
 mod context;
 mod deployment;
 mod deployment_group;
-mod deployment_options;
 mod diagnostics;
 mod error;
 mod eventbus;
@@ -29,7 +28,6 @@ pub use callback::CallbackOutput;
 pub use context::ContextId;
 pub use deployment::{Deployment, DeploymentId};
 pub use deployment_group::DeploymentGroup;
-pub use deployment_options::DeploymentOptions;
 pub use diagnostics::{
     CloseStage, DeploymentSnapshot, DeploymentStage, DiagnosticsOptions, DiagnosticsSnapshot,
     QueueSnapshot, TaskSnapshot, TaskStage, ThreadOperation, ThreadSnapshot,

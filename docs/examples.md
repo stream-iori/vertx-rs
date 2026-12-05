@@ -24,7 +24,7 @@
 | [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `set_periodic`、`TimerHandle::cancel`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列时单发等待，广播跳过 | `send`、`publish`、`PublishReport` |
-| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_with`、`execute_blocking`、`handler` |
+| [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_many`、`execute_blocking`、`handler` |
 | [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`Vertx::sleep` |
 | [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
 
@@ -32,7 +32,7 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_with`、`DeploymentFailed`、`DeploymentCleanupFailed` |
+| [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_many`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部线程派发两次回调，通过 EventBus 请求 Verticle 并采样在途 Worker 操作 | `run_on_context`、`EventBus::request`、`diagnostics` |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | `run_on_context`、`close`、`closed`、`execute_blocking` |
@@ -123,12 +123,12 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ```text
 有限源 1..=5 ── send().await ──→ Hasher × 2 ── send().await ──→ Worker Collector
-                                  共享 HashConfig               handler 收集 5 条
+                                  使用同一个 salt               handler 收集 5 条
                                          │
                                   execute_blocking
 ```
 
-- 使用 `DeploymentOptions::config` 共享强类型 salt 配置，一次部署两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
+- `deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
 - Hasher 用异步 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
@@ -159,7 +159,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
   2：不再创建
 ```
 
-第二个实例故意返回 `StartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `DeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
+`deploy_many` 把从 0 开始的序号传给构造闭包。第二个实例故意返回 `StartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `DeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
 示例确认只创建了两个实例、两者 `stop` 各执行一次、地址路由已注销。预期看到错误日志和回滚成员的 ID，最后退出码为 0。
 
 ## nested_deployment 父子部署

@@ -310,11 +310,11 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
         ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
     };
     if on_worker {
-        vx.deploy_worker(move || worker(move |vertx| ready(register(vertx))))
+        vx.deploy_worker(worker(move |vertx| ready(register(vertx))))
             .await
             .unwrap();
     } else {
-        vx.deploy(move || local(move |vertx| ready(register(vertx))))
+        vx.deploy(local(move |vertx| ready(register(vertx))))
             .await
             .unwrap();
     }

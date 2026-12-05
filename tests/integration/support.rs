@@ -159,12 +159,10 @@ where
 {
     let (report, output) = oneshot::channel();
     let group = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let value = setup(vertx).await?;
-                report.send(value).map_err(|_| VertxError::ReplyClosed)
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let value = setup(vertx).await?;
+            report.send(value).map_err(|_| VertxError::ReplyClosed)
+        }))
         .await
         .unwrap();
     (
@@ -176,13 +174,11 @@ where
 pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let group = vx
-        .deploy(move || {
-            local(move |_| async move {
-                tx.send(ExecutionInfo::current().expect("managed start"))
-                    .ok();
-                Ok(())
-            })
-        })
+        .deploy(local(move |_| async move {
+            tx.send(ExecutionInfo::current().expect("managed start"))
+                .ok();
+            Ok(())
+        }))
         .await
         .unwrap();
     (group.members()[0].clone(), rx.await.unwrap())
@@ -193,15 +189,13 @@ pub(super) async fn echo(
     address: &'static RequestAddress<'static, String, String>,
 ) -> Deployment {
     let group = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                vertx.event_bus().consumer(address)?.handler(|env| {
-                    let body = env.body().clone();
-                    env.reply(body)
-                })?;
-                Ok(())
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            vertx.event_bus().consumer(address)?.handler(|env| {
+                let body = env.body().clone();
+                env.reply(body)
+            })?;
+            Ok(())
+        }))
         .await
         .unwrap();
     group.members()[0].clone()
@@ -210,13 +204,11 @@ pub(super) async fn echo(
 pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let group = vx
-        .deploy_worker(move || {
-            worker(move |_| async move {
-                tx.send(ExecutionInfo::current().expect("managed start"))
-                    .ok();
-                Ok(())
-            })
-        })
+        .deploy_worker(worker(move |_| async move {
+            tx.send(ExecutionInfo::current().expect("managed start"))
+                .ok();
+            Ok(())
+        }))
         .await
         .unwrap();
     (group.members()[0].clone(), rx.await.unwrap())

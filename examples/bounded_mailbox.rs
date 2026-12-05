@@ -55,10 +55,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         resume_message_0: resume_message_0.clone(),
         message_started_sender,
     };
-    // let deployment = vertx.deploy(|| mailbox);
+    // let deployment = vertx.deploy(mailbox);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| mailbox).await?;
+    vertx.deploy(mailbox).await?;
 
     let bus = vertx.event_bus();
 

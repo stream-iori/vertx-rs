@@ -63,14 +63,14 @@ async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
 
 async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
     let (ready, bound) = oneshot::channel();
-    let create_echo = move || Echo {
+    let echo = Echo {
         addr,
         ready: Some(ready),
     };
-    // let deployment = vertx.deploy(create_echo);
+    // let deployment = vertx.deploy(echo);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(create_echo).await?;
+    vertx.deploy(echo).await?;
 
     // let bound_result = bound.await;
     // bound_result.map_err(|_| support::channel_closed("listener startup"))

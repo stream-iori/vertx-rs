@@ -3,31 +3,22 @@
 //! 记录首个成员清理失败的 ID，并确认两个成员都已注销资源。
 mod support;
 
-use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use vertx_rs::{
-    DeploymentId, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, VertxError,
-};
+use vertx_rs::{DeploymentId, MessageAddress, Result, Verticle, Vertx, VertxError};
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
-const PLANNED_INSTANCES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
-struct BatchConfig {
-    fail_at: usize,
-}
 struct BatchMember {
     index: usize,
-    fail: bool,
     stopped: Arc<Mutex<Vec<(usize, DeploymentId)>>>,
 }
 
 impl Verticle for BatchMember {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         vertx.event_bus().consumer(&BATCH)?.handler(|_| Ok(()))?;
-        if self.fail {
+        if self.index == 1 {
             return Err(VertxError::StartFailed(format!(
-                "instance {} rejected configuration",
+                "instance {} failed to start",
                 self.index
             )));
         }
@@ -47,24 +38,17 @@ impl Verticle for BatchMember {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let created = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(Mutex::new(Vec::new()));
-    let (count, stops) = (created.clone(), stopped.clone());
-    let create_member = move |config: Arc<BatchConfig>| {
-        let index = count.fetch_add(1, Ordering::SeqCst);
-        BatchMember {
-            index,
-            fail: index == config.fail_at,
-            stopped: stops.clone(),
-        }
-    };
-    let options = DeploymentOptions::new()
-        .instances(PLANNED_INSTANCES)
-        .config(BatchConfig { fail_at: 1 });
-    // let deployment = vertx.deploy_with(create_member, options);
-    // let result = deployment.await;
-    let result = vertx.deploy_with(create_member, options).await;
-    assert_eq!(created.load(Ordering::SeqCst), 2);
+    let stops = stopped.clone();
+    let result = vertx
+        .deploy_many(3, move |index| {
+            assert!(index < 2, "third instance must not be created");
+            BatchMember {
+                index,
+                stopped: stops.clone(),
+            }
+        })
+        .await;
     let mut stopped = stopped.lock().unwrap().clone();
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;

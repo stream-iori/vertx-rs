@@ -16,9 +16,9 @@
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |
 | 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 提供实例级固定 Worker 池 |
 | 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
-| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy*` 接受 Rust 工厂，成功返回 `DeploymentGroup`。普通 Verticle 在目标 EventLoop 上构造 |
+| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deploy_local` 在目标 EventLoop 构造。成功返回 `DeploymentGroup` |
 | 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |
-| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `DeploymentOptions<C>` 向各工厂传递 `Arc<C>`。成员按顺序启动，本批失败时回滚 |
+| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deploy_many` / `deploy_worker_many` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | `stop`、`close`、`close_with_drain` 和 TCP `shutdown` 同样在调用时发起。`stopped` / `closed` 可只观察结果，实例关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |

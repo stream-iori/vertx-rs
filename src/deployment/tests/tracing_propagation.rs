@@ -178,12 +178,10 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vx: Vertx)
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
     let ctx = vx
-        .deploy_worker(move || {
-            worker(move |_| async move {
-                send.send(ExecutionInfo::current().unwrap()).ok();
-                Ok(())
-            })
-        })
+        .deploy_worker(worker(move |_| async move {
+            send.send(ExecutionInfo::current().unwrap()).ok();
+            Ok(())
+        }))
         .await
         .unwrap();
     let execution = receive.await.unwrap();
@@ -279,21 +277,19 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let id = ExecutionInfo::current().unwrap().context_id;
-            send.send(id).ok();
-            vertx
-                .event_bus()
-                .consumer(&TRACE_HOP)?
-                .handler(move |env| {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                    tracing::info!("receiver execution probe");
-                    env.reply(())
-                })?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let id = ExecutionInfo::current().unwrap().context_id;
+        send.send(id).ok();
+        vertx
+            .event_bus()
+            .consumer(&TRACE_HOP)?
+            .handler(move |env| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("receiver execution probe");
+                env.reply(())
+            })?;
+        Ok(())
+    }))
     .with_subscriber(dispatch.clone())
     .await
     .unwrap();

@@ -88,7 +88,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     assert!(futures::poll!(&mut closing).is_pending());
 
     assert!(matches!(
-        vx.deploy(|| local(|_| async { Ok(()) })).await,
+        vx.deploy(local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxDraining)
     ));
     let opts = TcpServerOptions::default();

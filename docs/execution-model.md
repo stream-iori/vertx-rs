@@ -4,7 +4,7 @@
 
 | 执行对象 | 线程保证 | 状态约束 |
 |---|---|---|
-| 普通 Verticle 的 factory/start/stop/析构 | 始终在部署时分配的同一个 OS 线程 | 不要求 Send，可持有 Rc/Cell/RefCell |
+| 普通 Verticle 部署后的 start、stop、析构及框架调用的构造闭包 | 部署分配的同一个 OS 线程 | 可持有 Rc/Cell/RefCell，直接传入的对象要求 Send |
 | EventLoop Context 的受管任务 | await 后仍在同一 EventLoop 的 OS 线程 | 支持 !Send Future |
 | Worker Context 的普通执行 | 可以换线程；同 Context 的 poll 和任务析构串行 | Send |
 | execute_blocking | 与 Worker Future 共用固定线程池；保留来源逻辑 Context | 闭包和结果要求 Send |

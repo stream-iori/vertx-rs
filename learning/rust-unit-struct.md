@@ -33,6 +33,6 @@ fn main() {
 }
 ```
 
-`|| Transformer` 是一个无参数闭包。闭包体中的 `Transformer` 出现在表达式位置，所以每次调用都会返回一个 `Transformer` 值。把闭包传给 `vertx.deploy(|| Transformer)` 后，框架会在部署时调用它，再执行这个实例的 `start`。
+`|| Transformer` 是一个无参数闭包。闭包体中的 `Transformer` 出现在表达式位置，所以每次调用都会返回一个 `Transformer` 值。`vertx.deploy(Transformer)` 直接传入这个值。需要在目标 EventLoop 构造时，可以用 `vertx.deploy_local(|| Transformer)`，框架会先调用闭包，再执行实例的 `start`。
 
 用 Java 对照，工厂闭包对应 `() -> new Transformer()`。

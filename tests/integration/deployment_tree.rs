@@ -73,13 +73,11 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         async fn start(&mut self, vertx: &Vertx) -> Result<()> {
             let events = self.0.clone();
             let root = vertx.current_deployment().unwrap();
-            vertx
-                .deploy_worker(move || WorkerChild { root, events })
-                .await?;
+            vertx.deploy_worker(WorkerChild { root, events }).await?;
             let events = self.0.clone();
             let thread = std::thread::current().id();
             vertx
-                .deploy(move || Child {
+                .deploy_local(move || Child {
                     state: Rc::new(Cell::new(0)),
                     thread,
                     events,
@@ -100,7 +98,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         .build()
         .unwrap();
     let (events, mut observed) = mpsc::unbounded_channel();
-    let root = tokio::time::timeout(Duration::from_secs(2), vx.deploy(move || Parent(events)))
+    let root = tokio::time::timeout(Duration::from_secs(2), vx.deploy(Parent(events)))
         .await
         .unwrap()
         .unwrap();
@@ -137,16 +135,14 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
 #[tokio::test]
 async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
     let (ready, child) = oneshot::channel();
-    let deployment = vx.deploy(move || {
-        local(move |vertx| async move {
-            let child = vertx.deploy(|| local(|_| async { Ok(()) })).await?;
-            ready.send(child).unwrap();
-            if cancel {
-                std::future::pending::<()>().await;
-            }
-            Err(VertxError::StartFailed("parent start failed".into()))
-        })
-    });
+    let deployment = vx.deploy(local(move |vertx| async move {
+        let child = vertx.deploy(local(|_| async { Ok(()) })).await?;
+        ready.send(child).unwrap();
+        if cancel {
+            std::future::pending::<()>().await;
+        }
+        Err(VertxError::StartFailed("parent start failed".into()))
+    }));
     let parent = tokio::spawn(deployment);
     let child = child.await.unwrap();
     if cancel {
@@ -186,12 +182,10 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
     vx.set_exception_handler(move |error| report.send(error.to_string()).unwrap())
         .unwrap();
     let root = vx
-        .deploy(|| {
-            local(|vertx| async move {
-                vertx.deploy(|| BadChild).await?;
-                Ok(())
-            })
-        })
+        .deploy(local(|vertx| async move {
+            vertx.deploy(BadChild).await?;
+            Ok(())
+        }))
         .await
         .unwrap();
     assert!(

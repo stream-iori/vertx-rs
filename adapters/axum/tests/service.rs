@@ -41,7 +41,7 @@ async fn graceful() {
         .worker_threads(1)
         .build()
         .unwrap();
-    vx.deploy(|| Echo).await.unwrap();
+    vx.deploy(Echo).await.unwrap();
     let options =
         TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(8).unwrap());
     let request_state = Arc::new(RequestState {
@@ -132,7 +132,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .worker_threads(1)
         .build()
         .unwrap();
-    vx.deploy(|| Echo).await.unwrap();
+    vx.deploy(Echo).await.unwrap();
     let state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),

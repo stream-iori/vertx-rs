@@ -7,7 +7,7 @@
 以下是整体行为要求，每次修改按涉及的风险选择回归场景；必跑检查见 [AGENTS.md](../AGENTS.md)。
 
 - 同一个 EventLoop 上多 Context 交替 await 不串线；跨 OS 线程 poll 后 TLS 不残留。
-- 普通 Verticle 的 factory、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
+- 普通 Verticle 的框架内构造闭包、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
 - Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 的逻辑 Context 和物理 Worker 身份正确；有序 FIFO、无序并发由共用线程数限制。
 - blocking 同池重入验证单 Worker 的两种入口和同 Context FIFO。Worker 普通 Future 可以异步等待 blocking，闭包内构造的 Future 也可在闭包返回后等待。

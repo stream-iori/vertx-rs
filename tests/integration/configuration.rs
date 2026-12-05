@@ -2,8 +2,10 @@
 
 use super::support::{local, vx, worker};
 use rstest::rstest;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use vertx_rs::{CloseStage, DeploymentOptions, ShutdownOptions, Vertx};
+use vertx_rs::{CloseStage, ShutdownOptions, Vertx, VertxError};
 
 #[rstest]
 #[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
@@ -23,16 +25,15 @@ async fn fallible_builder_creates_a_closable_instance(
 
 #[rstest]
 #[tokio::test]
-async fn each_deploy_entry_defaults_to_one_member(vx: Vertx) {
+async fn each_deploy_entry_can_start_one_member(vx: Vertx) {
     let local_factory = || local(|_| async { Ok(()) });
     let worker_factory = || worker(|_| async { Ok(()) });
     let groups = [
-        vx.deploy(local_factory).await,
-        vx.deploy_worker(worker_factory).await,
-        vx.deploy_with(move |_| local_factory(), DeploymentOptions::default())
-            .await,
-        vx.deploy_worker_with(move |_| worker_factory(), DeploymentOptions::default())
-            .await,
+        vx.deploy(local_factory()).await,
+        vx.deploy_local(local_factory).await,
+        vx.deploy_worker(worker_factory()).await,
+        vx.deploy_many(1, move |_| local_factory()).await,
+        vx.deploy_worker_many(1, move |_| worker_factory()).await,
     ];
     for group in groups {
         let group = group.unwrap();
@@ -40,6 +41,32 @@ async fn each_deploy_entry_defaults_to_one_member(vx: Vertx) {
         assert_eq!(group.single_member().unwrap().id(), group.members()[0].id());
         group.stop().await.unwrap();
     }
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn empty_batches_are_rejected_before_constructing_members(vx: Vertx) {
+    let invoked = Arc::new(AtomicBool::new(false));
+    let local_invoked = invoked.clone();
+    let local_result = vx
+        .deploy_many(0, move |_| {
+            local_invoked.store(true, Ordering::Relaxed);
+            local(|_| async { Ok(()) })
+        })
+        .await;
+    let worker_invoked = invoked.clone();
+    let worker_result = vx
+        .deploy_worker_many(0, move |_| {
+            worker_invoked.store(true, Ordering::Relaxed);
+            worker(|_| async { Ok(()) })
+        })
+        .await;
+    for result in [local_result, worker_result] {
+        assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
+    }
+    assert!(!invoked.load(Ordering::Relaxed));
+    assert_eq!(vx.diagnostics().active_deployments, 0);
     vx.close().await.unwrap();
 }
 

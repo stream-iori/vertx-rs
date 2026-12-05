@@ -116,10 +116,10 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(|| Doubler);
+    // let deployment = vertx.deploy(Doubler);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| Doubler).await?;
+    vertx.deploy(Doubler).await?;
 
     let bus = vertx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();

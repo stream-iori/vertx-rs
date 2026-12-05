@@ -38,10 +38,10 @@ fn double(request: RequestMessage<Vec<u8>, Vec<u8>>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(|| Double);
+    // let deployment = vertx.deploy(Double);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| Double).await?;
+    vertx.deploy(Double).await?;
     let bus = vertx.event_bus();
     // let request = bus.request(&DOUBLE, encode(21));
     // let reply_result = request.await;

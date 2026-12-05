@@ -48,9 +48,11 @@ async fn span_creation_can_reenter_deployment_admission() {
         vertx: vx.clone(),
     }))
     .unwrap();
-    vx.deploy(|| local(|vertx| async move { vertx.spawn_local(async { Ok(()) })?.await }))
-        .await
-        .unwrap();
+    vx.deploy(local(|vertx| async move {
+        vertx.spawn_local(async { Ok(()) })?.await
+    }))
+    .await
+    .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
     vx.close().await.unwrap();
 }
@@ -72,24 +74,22 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     let receiver = TraceOutput::default();
     let sender = TraceOutput::default();
     let (send, ready) = oneshot::channel();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let id = ExecutionInfo::current().unwrap().context_id;
-            let mut send = Some(send);
-            vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                tracing::info!("message callback probe");
-                let send = send.take().unwrap();
-                async move {
-                    let _probe = DropProbe(id);
-                    send.send(()).ok();
-                    futures::future::pending::<()>().await;
-                    Ok(())
-                }
-            })?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let id = ExecutionInfo::current().unwrap().context_id;
+        let mut send = Some(send);
+        vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+            tracing::info!("message callback probe");
+            let send = send.take().unwrap();
+            async move {
+                let _probe = DropProbe(id);
+                send.send(()).ok();
+                futures::future::pending::<()>().await;
+                Ok(())
+            }
+        })?;
+        Ok(())
+    }))
     .with_subscriber(receiver.dispatch())
     .await
     .unwrap();

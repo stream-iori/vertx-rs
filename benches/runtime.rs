@@ -98,7 +98,7 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
             sampling: sampling.clone(),
             churn: churn.clone(),
         };
-        deployments.push(vertx.deploy(|| runner).await.unwrap());
+        deployments.push(vertx.deploy(runner).await.unwrap());
     }
 
     let bus = vertx.event_bus();

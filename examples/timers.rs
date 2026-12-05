@@ -66,10 +66,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         monitor: record_monitor,
         audit: record_audit,
     };
-    // let deployment = vertx.deploy(|| subscribers);
+    // let deployment = vertx.deploy(subscribers);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| subscribers).await?;
+    vertx.deploy(subscribers).await?;
 
     let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");

@@ -150,8 +150,8 @@ async fn dispatch_inherits_the_current_deployment_and_runs_after_submission(
         .build()
         .unwrap();
     match model {
-        ThreadingModel::EventLoop => vx.deploy(|| DispatchProbe).await,
-        ThreadingModel::Worker => vx.deploy_worker(|| DispatchProbe).await,
+        ThreadingModel::EventLoop => vx.deploy(DispatchProbe).await,
+        ThreadingModel::Worker => vx.deploy_worker(DispatchProbe).await,
     }
     .unwrap()
     .stop()
@@ -364,8 +364,8 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
     .unwrap();
     let (bus, timer) = started.await.unwrap();
 
-    let retained = vx.deploy(|| local(|_| async { Ok(()) })).await.unwrap();
-    let pending = vx.deploy(|| local(|_| async { Ok(()) }));
+    let retained = vx.deploy(local(|_| async { Ok(()) })).await.unwrap();
+    let pending = vx.deploy(local(|_| async { Ok(()) }));
     drop(vx);
     assert!(timer.is_cancelled());
     assert!(matches!(

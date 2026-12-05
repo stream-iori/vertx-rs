@@ -66,13 +66,13 @@ async fn demonstrate_detached_task(vertx: &Vertx) -> Result<()> {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (subscription_ready, started) = oneshot::channel();
-    let create_counter = || Counter {
+    let counter = Counter {
         subscription_ready: Some(subscription_ready),
     };
-    // let startup = vertx.deploy(create_counter);
+    // let startup = vertx.deploy(counter);
     // let startup_result = startup.await;
     // let group = startup_result?;
-    let group = vertx.deploy(create_counter).await?;
+    let group = vertx.deploy(counter).await?;
 
     // let subscription_result = started.await;
     // let subscription =

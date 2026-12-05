@@ -13,22 +13,20 @@ use vertx_rs::{RequestAddress, Vertx};
 async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
     const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
     const GET: RequestAddress<(), usize> = RequestAddress::new("get");
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let values = Rc::new(RefCell::new(Vec::<u32>::new()));
-            let writer = values.clone();
-            let bus = vertx.event_bus();
-            bus.consumer(&PUT)?.handler_local(move |env| {
-                writer.borrow_mut().push(*env.body());
-                env.reply(())
-            })?;
-            bus.consumer(&GET)?.handler_local(move |env| {
-                let n = values.borrow().len();
-                env.reply(n)
-            })?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        let values = Rc::new(RefCell::new(Vec::<u32>::new()));
+        let writer = values.clone();
+        let bus = vertx.event_bus();
+        bus.consumer(&PUT)?.handler_local(move |env| {
+            writer.borrow_mut().push(*env.body());
+            env.reply(())
+        })?;
+        bus.consumer(&GET)?.handler_local(move |env| {
+            let n = values.borrow().len();
+            env.reply(n)
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.event_bus().request(&PUT, 1).await.unwrap();
@@ -41,20 +39,18 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
 async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
     const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
     const GET: RequestAddress<(), u32> = RequestAddress::new("get");
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let value = Rc::new(Cell::new(0u32));
-            let writer = value.clone();
-            let bus = vertx.event_bus();
-            bus.consumer(&PUT)?.handler_local(move |env| {
-                writer.set(*env.body());
-                env.reply(())
-            })?;
-            bus.consumer(&GET)?
-                .handler_local(move |env| env.reply(value.get()))?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        let value = Rc::new(Cell::new(0u32));
+        let writer = value.clone();
+        let bus = vertx.event_bus();
+        bus.consumer(&PUT)?.handler_local(move |env| {
+            writer.set(*env.body());
+            env.reply(())
+        })?;
+        bus.consumer(&GET)?
+            .handler_local(move |env| env.reply(value.get()))?;
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.event_bus().request(&PUT, 42).await.unwrap();
@@ -69,15 +65,13 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
     let count = Arc::new(AtomicUsize::new(0));
     for _ in 0..3 {
         let count = count.clone();
-        vx.deploy(move || {
-            local(move |vertx| async move {
-                vertx.event_bus().consumer(&COUNT)?.handler(move |env| {
-                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                    env.reply(n)
-                })?;
-                Ok(())
-            })
-        })
+        vx.deploy(local(move |vertx| async move {
+            vertx.event_bus().consumer(&COUNT)?.handler(move |env| {
+                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                env.reply(n)
+            })?;
+            Ok(())
+        }))
         .await
         .unwrap();
     }
@@ -94,15 +88,13 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
     let snapshot = Arc::new(vec![1, 2, 3]);
     for _ in 0..2 {
         let snapshot = snapshot.clone();
-        vx.deploy(move || {
-            local(move |vertx| async move {
-                vertx.event_bus().consumer(&SNAPSHOT)?.handler(move |env| {
-                    let values = (*snapshot).clone();
-                    env.reply(values)
-                })?;
-                Ok(())
-            })
-        })
+        vx.deploy(local(move |vertx| async move {
+            vertx.event_bus().consumer(&SNAPSHOT)?.handler(move |env| {
+                let values = (*snapshot).clone();
+                env.reply(values)
+            })?;
+            Ok(())
+        }))
         .await
         .unwrap();
     }

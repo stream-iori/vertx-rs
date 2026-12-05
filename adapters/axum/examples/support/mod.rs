@@ -70,13 +70,13 @@ pub async fn deploy(
         options,
         ready,
     };
-    let create_http = || Http {
+    let http = Http {
         startup: Some(startup),
     };
-    // let deployment = vertx.deploy(create_http);
+    // let deployment = vertx.deploy(http);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(create_http).await?;
+    vertx.deploy(http).await?;
 
     // let start_result = started.await;
     // start_result.map_err(|_| startup_channel_closed())

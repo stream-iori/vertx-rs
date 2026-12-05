@@ -19,35 +19,33 @@ async fn worker_context_serializes_all_ordinary_executions() {
     let maximum = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = oneshot::channel();
     let (a, m) = (active.clone(), maximum.clone());
-    vx.deploy_worker(move || {
-        worker(move |vertx| async move {
-            let id = ExecutionInfo::current().unwrap().deployment_id;
-            let deployment = vertx.current_deployment().unwrap();
-            let mut handles = Vec::new();
-            for _ in 0..32 {
-                let (a, m) = (a.clone(), m.clone());
-                handles.push(deployment.context().unwrap().spawn(async move {
-                    for _ in 0..5 {
-                        let n = a.fetch_add(1, Ordering::SeqCst) + 1;
-                        m.fetch_max(n, Ordering::SeqCst);
-                        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                        std::thread::sleep(Duration::from_micros(100));
-                        a.fetch_sub(1, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                    }
-                    Ok(())
-                })?);
-            }
-            deployment.context().unwrap().spawn(async move {
-                for handle in handles {
-                    handle.await?;
+    vx.deploy_worker(worker(move |vertx| async move {
+        let id = ExecutionInfo::current().unwrap().deployment_id;
+        let deployment = vertx.current_deployment().unwrap();
+        let mut handles = Vec::new();
+        for _ in 0..32 {
+            let (a, m) = (a.clone(), m.clone());
+            handles.push(deployment.context().unwrap().spawn(async move {
+                for _ in 0..5 {
+                    let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+                    m.fetch_max(n, Ordering::SeqCst);
+                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                    std::thread::sleep(Duration::from_micros(100));
+                    a.fetch_sub(1, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
                 }
-                tx.send(()).ok();
                 Ok(())
-            })?;
+            })?);
+        }
+        deployment.context().unwrap().spawn(async move {
+            for handle in handles {
+                handle.await?;
+            }
+            tx.send(()).ok();
             Ok(())
-        })
-    })
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(3), rx)

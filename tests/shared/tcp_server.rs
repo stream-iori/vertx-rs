@@ -43,12 +43,10 @@ where
 {
     let (tx, rx) = oneshot::channel();
     let group = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let server = vertx.serve_tcp_local(addr, opts, factory()).await?;
-                tx.send(server).map_err(|_| VertxError::ReplyClosed)
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let server = vertx.serve_tcp_local(addr, opts, factory()).await?;
+            tx.send(server).map_err(|_| VertxError::ReplyClosed)
+        }))
         .await?;
     let server = rx.await.map_err(|_| VertxError::ReplyClosed)?;
     Ok((group.members()[0].clone(), server))

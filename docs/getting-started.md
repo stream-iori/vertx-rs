@@ -20,7 +20,7 @@ main 构建 Vertx
 ```
 
 - `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
-- `deploy(...).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
+- `vertx.deploy(Pinger).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
 - 服务端用 `bus.consumer(&PING)?.handler(...)` 注册回调。回调直接返回 `Result<()>`，应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
 - `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 

@@ -79,10 +79,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let global = events.clone();
     vertx.set_exception_handler(move |error| report_exception(&global, "global", error))?;
     let reports = events.clone();
-    // let startup = vertx.deploy(move || Service { reports });
+    // let startup = vertx.deploy(Service { reports });
     // let startup_result = startup.await;
     // let group = startup_result?;
-    let group = vertx.deploy(move || Service { reports }).await?;
+    let group = vertx.deploy(Service { reports }).await?;
     let deployment = group.single_member().expect("deploy starts one member");
     deployment
         .set_exception_handler(move |error| report_exception(&events, "deployment", error))?;

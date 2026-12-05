@@ -19,14 +19,14 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
     └─ 失败或取消 ────────────────────────────┘
 ```
 
-- `Vertx::deploy(|| MyVerticle::new()).await` 把 Send factory 送到目标 EventLoop，在那里创建 Verticle。Verticle 及其生命周期 Future 可以持有 `Rc`。用 `deploy_worker` 部署 Worker 时，两者都要求 `Send`。
+- `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deploy_local(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
 - 部署成功时，异步 `start` 已完成。在 `start` 里用 `handler` 或 `handler_local` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
-- 丢弃部署等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。factory 或 start panic 时框架继续清理，跳过用户 stop。
+- 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 
 ## 父子部署
 
-一个根部署可以启动多个直接子部署，当前深度上限为一层。四个部署入口都遵守同一规则。 [与 Vert.x 5 的对照](scope.md#父子部署对照)
+一个根部署可以启动多个直接子部署，当前深度上限为一层。所有部署入口都遵守同一规则。 [与 Vert.x 5 的对照](scope.md#父子部署对照)
 
 ```text
 根部署
@@ -44,12 +44,15 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 ## 部署组
 
-| 入口                                 | 工厂                                 | 成员数量                               |
-| ------------------------------------ | ------------------------------------ | -------------------------------------- |
-| `deploy` / `deploy_worker`           | 调用一次的 `FnOnce() -> V`           | 1                                      |
-| `deploy_with` / `deploy_worker_with` | 每个成员调用一次的 `Fn(Arc<C>) -> V` | `DeploymentOptions` 默认 1，可指定更多 |
+| 入口 | 参数 | 执行位置 |
+| --- | --- | --- |
+| `deploy(verticle)` | 一个已构造的 `Send` 对象 | EventLoop |
+| `deploy_local(factory)` | 构造一个对象的闭包 | EventLoop |
+| `deploy_worker(verticle)` | 一个已构造的 Worker 对象 | Worker |
+| `deploy_many(count, factory)` / `deploy_worker_many(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
 
-四个入口都返回 `DeploymentGroup`。成员按顺序启动，共用调用时确定的父部署。用 `group.stop().await` 停止整组。
+批量部署从序号 0 开始，等前一个成员启动成功后再构造下一个。共享配置可由闭包捕获。成员数为 0 时返回 `InvalidOptions`。
+所有入口都返回 `DeploymentGroup`，组内成员共用调用时确定的父部署。用 `group.stop().await` 停止整组。
 用 `group.members()` 选择成员，查看 ID、设置异常回调或管理单个部署的停止。要求恰好一个成员时用 `group.single_member()`。部署内部用 `vertx.current_deployment()` 获取当前成员。
 
 - `stop()` 在调用时通知所有成员，返回的 Future 等待整组清理。`stopped()` 可独立观察结果。组内成员或成员的直接子部署等待整组时返回 `WouldDeadlock`。

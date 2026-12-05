@@ -67,10 +67,10 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(|| Transformer);
+    // let deployment = vertx.deploy(Transformer);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| Transformer).await?;
+    vertx.deploy(Transformer).await?;
     let bus = vertx.event_bus();
     // let request = request_transform(&bus, "alpha");
     // request.await

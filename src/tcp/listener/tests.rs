@@ -160,6 +160,6 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
         .worker_threads(1)
         .build()
         .unwrap();
-    vertx.deploy(|| Rebind).await.unwrap();
+    vertx.deploy(Rebind).await.unwrap();
     vertx.close().await.unwrap();
 }

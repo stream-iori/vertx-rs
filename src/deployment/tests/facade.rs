@@ -90,7 +90,7 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
     let (stopped, mut cleaned) = oneshot::channel();
     let (destroyed, mut drop_notice) = oneshot::channel();
     let (exited, mut thread_exit) = oneshot::channel();
-    let factory = move || Service {
+    let service = Service {
         retained: None,
         ready: Some(ready),
         stopped: Some(stopped),
@@ -98,8 +98,8 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         exited: Some(exited),
     };
     let deployment = match model {
-        ThreadingModel::EventLoop => owner.deploy(factory).await,
-        ThreadingModel::Worker => owner.deploy_worker(factory).await,
+        ThreadingModel::EventLoop => owner.deploy(service).await,
+        ThreadingModel::Worker => owner.deploy_worker(service).await,
     }
     .unwrap();
     let timeout = Duration::from_secs(5);

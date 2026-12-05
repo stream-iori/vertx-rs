@@ -127,13 +127,13 @@ async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (notify_start, started) = oneshot::channel();
-    let create_service = || Service {
+    let service = Service {
         started: Some(notify_start),
     };
-    // let startup = vertx.deploy(create_service);
+    // let startup = vertx.deploy(service);
     // let startup_result = startup.await;
     // let group = startup_result?;
-    let group = vertx.deploy(create_service).await?;
+    let group = vertx.deploy(service).await?;
     let bus = vertx.event_bus();
 
     // let start_result = started.await;

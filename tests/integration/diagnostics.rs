@@ -28,7 +28,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
     let (entered, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let id = vx
-        .deploy(|| StopGate {
+        .deploy(StopGate {
             entered: Some(entered),
             release: Some(wait),
         })

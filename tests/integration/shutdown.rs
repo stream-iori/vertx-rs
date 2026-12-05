@@ -68,7 +68,7 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
         .build()
         .unwrap();
     let (tx, rx) = oneshot::channel();
-    let id = vx.deploy(|| SlowStop(Some(rx))).await.unwrap();
+    let id = vx.deploy(SlowStop(Some(rx))).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::ZERO, id.stop())
             .await
@@ -96,7 +96,7 @@ async fn stop_can_execute_blocking_cleanup_during_global_close(vx: Vertx) {
             Ok(())
         }
     }
-    vx.deploy(|| Cleanup).await.unwrap();
+    vx.deploy(Cleanup).await.unwrap();
     vx.close().await.unwrap();
 }
 
@@ -140,7 +140,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vx: Vertx) {
     let (destroyed, destruction) = oneshot::channel();
     let (thread, thread_info) = oneshot::channel();
     let id = vx
-        .deploy(move || {
+        .deploy_local(move || {
             let _ = thread.send(tokio::runtime::Handle::current());
             Cleanup {
                 release: Some(wait),
@@ -206,7 +206,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vx: Vertx
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        vx.deploy(|| local(|_| async { Ok(()) })).await,
+        vx.deploy(local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -277,7 +277,7 @@ async fn concurrent_close_requests_run_stop_once(vx: Vertx) {
 
     let stops = Arc::new(AtomicUsize::new(0));
     let count = stops.clone();
-    vx.deploy(move || CountStops(count)).await.unwrap();
+    vx.deploy(CountStops(count)).await.unwrap();
     let ready = Barrier::new(2);
     std::thread::scope(|threads| {
         let request = threads.spawn(|| {
@@ -305,33 +305,31 @@ async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(vx: Vertx) {
     let (tx, rx) = oneshot::channel();
     let owner = vx.clone();
     let deployment = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let current = vertx.current_deployment().unwrap();
-                let instance = vertx.clone();
-                vertx.spawn_local(async move {
-                    assert!(matches!(
-                        current.stopped().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    assert!(matches!(
-                        owner.closed().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    assert!(matches!(
-                        current.stop().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    assert!(matches!(
-                        instance.spawn_local(async { Ok(()) }),
-                        Err(VertxError::DeploymentTerminated(_))
-                    ));
-                    tx.send(()).ok();
-                    Ok(())
-                })?;
+        .deploy(local(move |vertx| async move {
+            let current = vertx.current_deployment().unwrap();
+            let instance = vertx.clone();
+            vertx.spawn_local(async move {
+                assert!(matches!(
+                    current.stopped().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                assert!(matches!(
+                    owner.closed().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                assert!(matches!(
+                    current.stop().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                assert!(matches!(
+                    instance.spawn_local(async { Ok(()) }),
+                    Err(VertxError::DeploymentTerminated(_))
+                ));
+                tx.send(()).ok();
                 Ok(())
-            })
-        })
+            })?;
+            Ok(())
+        }))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), rx)
@@ -350,12 +348,10 @@ async fn close_during_start_cancels_deploy_without_cleanup_error(vx: Vertx) {
     let owner = vx.clone();
     let deployment = tokio::spawn(async move {
         owner
-            .deploy(move || {
-                local(move |_| async move {
-                    tx.send(()).ok();
-                    std::future::pending::<Result<()>>().await
-                })
-            })
+            .deploy(local(move |_| async move {
+                tx.send(()).ok();
+                std::future::pending::<Result<()>>().await
+            }))
             .await
     });
     rx.await.unwrap();
@@ -380,7 +376,7 @@ async fn stop_error_is_returned_and_resources_still_close(vx: Vertx) {
             Err(VertxError::Other("stop failed".into()))
         }
     }
-    vx.deploy(|| BadStop).await.unwrap();
+    vx.deploy(BadStop).await.unwrap();
     let bus = vx.event_bus();
     assert!(matches!(
         vx.close().await,
@@ -421,7 +417,7 @@ async fn concurrent_undeploy_runs_stop_exactly_once(vx: Vertx) {
     let (tx, rx) = oneshot::channel();
     let (start, started) = oneshot::channel();
     let id = vx
-        .deploy(move || OnceStop {
+        .deploy(OnceStop {
             count: n,
             release: Some(rx),
             started: Some(start),
@@ -455,7 +451,7 @@ async fn cancelled_close_waiter_does_not_cancel_cleanup(vx: Vertx) {
         }
     }
     let (tx, rx) = oneshot::channel();
-    vx.deploy(|| Gate(Some(rx))).await.unwrap();
+    vx.deploy(Gate(Some(rx))).await.unwrap();
     let close = vx.close();
     assert!(vx.is_admission_closed());
     drop(close);
@@ -492,7 +488,7 @@ async fn blocking_created_during_stop_cannot_be_admitted_by_an_external_task(vx:
     let (tx, rx) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let id = vx
-        .deploy(move || Retained {
+        .deploy(Retained {
             tx: Some(tx),
             release: Some(wait),
         })
@@ -539,9 +535,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
         .build()
         .unwrap();
     let (done, finished) = oneshot::channel();
-    vx.deploy_worker(move || StopWorker(Some(done)))
-        .await
-        .unwrap();
+    vx.deploy_worker(StopWorker(Some(done))).await.unwrap();
     vx.close().await.unwrap();
     finished.await.unwrap();
 }

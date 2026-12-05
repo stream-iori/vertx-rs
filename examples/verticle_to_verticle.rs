@@ -42,15 +42,15 @@ impl Verticle for Greeter {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let uppercase_deployment = vertx.deploy(|| Uppercase);
+    // let uppercase_deployment = vertx.deploy(Uppercase);
     // let uppercase_result = uppercase_deployment.await;
     // uppercase_result?;
-    vertx.deploy(|| Uppercase).await?;
+    vertx.deploy(Uppercase).await?;
 
-    // let greeter_deployment = vertx.deploy(|| Greeter);
+    // let greeter_deployment = vertx.deploy(Greeter);
     // let greeter_result = greeter_deployment.await;
     // greeter_result?;
-    vertx.deploy(|| Greeter).await?;
+    vertx.deploy(Greeter).await?;
     let bus = vertx.event_bus();
     // let request = bus.request(&GREET, "vertx".to_owned());
     // let reply_result = request.await;

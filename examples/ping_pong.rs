@@ -20,10 +20,10 @@ impl Verticle for Pinger {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(|| Pinger);
+    // let deployment = vertx.deploy(Pinger);
     // let deployment_result = deployment.await;
     // let group = deployment_result?;
-    let group = vertx.deploy(|| Pinger).await?;
+    let group = vertx.deploy(Pinger).await?;
     // deploy 成功时，start 已完成，订阅已就绪。
     let bus = vertx.event_bus();
     // let request = bus.request(&PING, ()); // 创建 Future。

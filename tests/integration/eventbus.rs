@@ -400,19 +400,17 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     const UPSTREAM: RequestAddress<String, String> = RequestAddress::new("upstream");
     const CALLER: RequestAddress<String, String> = RequestAddress::new("caller");
     echo(&vx, &UPSTREAM).await;
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let bus = vertx.event_bus();
-            bus.consumer(&CALLER)?.handler(move |env| {
-                let bus = bus.clone();
-                async move {
-                    let response = bus.request(&UPSTREAM, env.body().clone()).await?;
-                    env.reply(response)
-                }
-            })?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        let bus = vertx.event_bus();
+        bus.consumer(&CALLER)?.handler(move |env| {
+            let bus = bus.clone();
+            async move {
+                let response = bus.request(&UPSTREAM, env.body().clone()).await?;
+                env.reply(response)
+            }
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     assert_eq!(
@@ -448,7 +446,7 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
             Ok(())
         }
     }
-    let deployment = vx.deploy(|| LateConsumer(None)).await.unwrap();
+    let deployment = vx.deploy(LateConsumer(None)).await.unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
     vx.close().await.unwrap();
@@ -493,16 +491,14 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
     let other_bus = other.event_bus();
     let candidate = other_bus.consumer(&FOREIGN).unwrap();
     let id = vx
-        .deploy(move || {
-            local(move |_| async move {
-                assert!(matches!(
-                    other_bus.consumer(&FOREIGN)?.handler(|_| Ok(())),
-                    Err(VertxError::ContextMismatch)
-                ));
-                own_bus.consumer(&OWNED)?.handler(|_| Ok(()))?;
-                Ok(())
-            })
-        })
+        .deploy(local(move |_| async move {
+            assert!(matches!(
+                other_bus.consumer(&FOREIGN)?.handler(|_| Ok(())),
+                Err(VertxError::ContextMismatch)
+            ));
+            own_bus.consumer(&OWNED)?.handler(|_| Ok(()))?;
+            Ok(())
+        }))
         .await
         .unwrap();
     assert!(matches!(
@@ -605,23 +601,21 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
 async fn message_passing_between_consumer_tasks(vx: Vertx) {
     const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let bus = vertx.event_bus();
-            bus.consumer(&DOUBLE)?.handler(|env| {
-                let n = *env.body() * 2;
+    vx.deploy(local(|vertx| async move {
+        let bus = vertx.event_bus();
+        bus.consumer(&DOUBLE)?.handler(|env| {
+            let n = *env.body() * 2;
+            env.reply(n)
+        })?;
+        bus.consumer(&FORWARD)?.handler(move |env| {
+            let bus = bus.clone();
+            async move {
+                let n = bus.request(&DOUBLE, *env.body()).await?;
                 env.reply(n)
-            })?;
-            bus.consumer(&FORWARD)?.handler(move |env| {
-                let bus = bus.clone();
-                async move {
-                    let n = bus.request(&DOUBLE, *env.body()).await?;
-                    env.reply(n)
-                }
-            })?;
-            Ok(())
-        })
-    })
+            }
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     assert_eq!(vx.event_bus().request(&FORWARD, 21).await.unwrap(), 42);
@@ -764,33 +758,31 @@ async fn handler_finishes_one_message_before_dequeueing_the_next(vx: Vertx) {
     let (entered, mut started) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let bus = vertx.event_bus();
-            let consumer = bus.consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
-            let context_id = ExecutionInfo::current().unwrap().context_id;
-            let thread = std::thread::current().id();
-            consumer.handler(move |request| {
+    vx.deploy(local(move |vertx| async move {
+        let bus = vertx.event_bus();
+        let consumer = bus.consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
+        let context_id = ExecutionInfo::current().unwrap().context_id;
+        let thread = std::thread::current().id();
+        consumer.handler(move |request| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
+            assert_eq!(std::thread::current().id(), thread);
+            let value = *request.body();
+            let gate = handler_gate.clone();
+            let entered = entered.clone();
+            async move {
+                entered.send(value).unwrap();
+                gate.acquire().await.unwrap().forget();
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                 assert_eq!(std::thread::current().id(), thread);
-                let value = *request.body();
-                let gate = handler_gate.clone();
-                let entered = entered.clone();
-                async move {
-                    entered.send(value).unwrap();
-                    gate.acquire().await.unwrap().forget();
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                    assert_eq!(std::thread::current().id(), thread);
-                    request.reply(value)
-                }
-            })?;
-            bus.consumer(&CHECK)?.handler(move |request| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                request.reply(())
-            })?;
-            Ok(())
-        })
-    })
+                request.reply(value)
+            }
+        })?;
+        bus.consumer(&CHECK)?.handler(move |request| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
+            request.reply(())
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     let bus = vx.event_bus();

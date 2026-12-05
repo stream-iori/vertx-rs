@@ -40,13 +40,11 @@ async fn exception_hook_update_after_stop_is_rejected_even_with_retained_handler
     const RETAINED: MessageAddress<()> = MessageAddress::new("retained-hook-owner");
     let (ready, registered) = oneshot::channel();
     let deployment = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let handler = vertx.event_bus().consumer(&RETAINED)?.handler(|_| Ok(()))?;
-                ready.send(handler).ok().unwrap();
-                Ok(())
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let handler = vertx.event_bus().consumer(&RETAINED)?.handler(|_| Ok(()))?;
+            ready.send(handler).ok().unwrap();
+            Ok(())
+        }))
         .await
         .unwrap();
     let handler = registered.await.unwrap();
@@ -138,15 +136,13 @@ async fn instance_exception_handler_receives_message_errors(vx: Vertx) {
         tx.send(e.to_string()).ok();
     })
     .unwrap();
-    vx.deploy(|| {
-        local(|vertx| async move {
-            vertx
-                .event_bus()
-                .consumer(&ERROR)?
-                .handler(|_| Err(VertxError::Other("expected".into())))?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        vertx
+            .event_bus()
+            .consumer(&ERROR)?
+            .handler(|_| Err(VertxError::Other("expected".into())))?;
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.event_bus().send(&ERROR, ()).await.unwrap();
@@ -196,11 +192,11 @@ async fn message_error_and_panic_preserve_context_and_subscription(
         Ok(())
     };
     let id = if worker_context {
-        vx.deploy_worker(move || worker(move |vertx| std::future::ready(start(vertx))))
+        vx.deploy_worker(worker(move |vertx| std::future::ready(start(vertx))))
             .await
             .unwrap()
     } else {
-        vx.deploy(move || local(move |vertx| std::future::ready(start(vertx))))
+        vx.deploy(local(move |vertx| std::future::ready(start(vertx))))
             .await
             .unwrap()
     };
@@ -248,41 +244,39 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
         instance_reports.send(("instance", error.clone())).unwrap();
     })
     .unwrap();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let deployment = vertx.current_deployment().unwrap();
-            let deployment_reports = reports.clone();
-            deployment.set_exception_handler(move |error| {
-                deployment_reports
-                    .send(("deployment", error.clone()))
-                    .unwrap();
-            })?;
-            let bus = vertx.event_bus();
-            let mut configured = bus.consumer(&ADDRESS)?;
-            configured.set_exception_handler(move |error| {
-                reports.send(("subscription", error.clone())).unwrap();
-                panic!("the exception hook itself failed");
-            });
-            let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
-                let command = *request.body();
-                if command == 3 {
-                    deployment.clear_exception_handler()?;
-                }
-                match command {
-                    1..=3 => Err(VertxError::Other(command.to_string())),
-                    4 => request.fail(400, "business failure"),
-                    5 => panic!("synchronous callback failed"),
-                    value => request.reply(value * 2),
-                }
-            };
-            let mut fallback = bus.consumer(&FALLBACK)?;
-            fallback.set_exception_handler(|_| panic!("cleared before startup"));
-            fallback.clear_exception_handler();
-            configured.handler(handle.clone())?;
-            fallback.handler(handle)?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let deployment = vertx.current_deployment().unwrap();
+        let deployment_reports = reports.clone();
+        deployment.set_exception_handler(move |error| {
+            deployment_reports
+                .send(("deployment", error.clone()))
+                .unwrap();
+        })?;
+        let bus = vertx.event_bus();
+        let mut configured = bus.consumer(&ADDRESS)?;
+        configured.set_exception_handler(move |error| {
+            reports.send(("subscription", error.clone())).unwrap();
+            panic!("the exception hook itself failed");
+        });
+        let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
+            let command = *request.body();
+            if command == 3 {
+                deployment.clear_exception_handler()?;
+            }
+            match command {
+                1..=3 => Err(VertxError::Other(command.to_string())),
+                4 => request.fail(400, "business failure"),
+                5 => panic!("synchronous callback failed"),
+                value => request.reply(value * 2),
+            }
+        };
+        let mut fallback = bus.consumer(&FALLBACK)?;
+        fallback.set_exception_handler(|_| panic!("cleared before startup"));
+        fallback.clear_exception_handler();
+        configured.handler(handle.clone())?;
+        fallback.handler(handle)?;
+        Ok(())
+    }))
     .await
     .unwrap();
 
@@ -383,24 +377,22 @@ async fn context_exception_handler_can_clear_itself_without_deadlock(vx: Vertx) 
     })
     .unwrap();
     let (tx, rx) = oneshot::channel();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let tx = Mutex::new(Some(tx));
-            let deployment = vertx.current_deployment().unwrap();
-            let own = deployment.clone();
-            deployment.set_exception_handler(move |_| {
-                own.clear_exception_handler().unwrap();
-                if let Some(tx) = tx.lock().unwrap().take() {
-                    tx.send(()).ok();
-                }
-            })?;
-            vertx
-                .event_bus()
-                .consumer(&FAIL)?
-                .handler(|_| Err(VertxError::Other("error".into())))?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let tx = Mutex::new(Some(tx));
+        let deployment = vertx.current_deployment().unwrap();
+        let own = deployment.clone();
+        deployment.set_exception_handler(move |_| {
+            own.clear_exception_handler().unwrap();
+            if let Some(tx) = tx.lock().unwrap().take() {
+                tx.send(()).ok();
+            }
+        })?;
+        vertx
+            .event_bus()
+            .consumer(&FAIL)?
+            .handler(|_| Err(VertxError::Other("error".into())))?;
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.event_bus().send(&FAIL, ()).await.unwrap();
@@ -429,7 +421,7 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(vx: Vertx) {
             Err(VertxError::Other("stop failure".into()))
         }
     }
-    let error = vx.deploy(|| Broken).await.unwrap_err();
+    let error = vx.deploy(Broken).await.unwrap_err();
     assert!(
         std::error::Error::source(&error)
             .unwrap()

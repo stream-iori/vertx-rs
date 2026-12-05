@@ -61,10 +61,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
     //     .await?;
 
     // deploy 成功时，LookupService::start 已完成注册。
-    // let deployment = vertx.deploy(|| LookupService);
+    // let deployment = vertx.deploy(LookupService);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| LookupService).await?;
+    vertx.deploy(LookupService).await?;
 
     let bus = vertx.event_bus();
     // 调用方和第一条请求的处理器共用一个 Barrier。每次都等两边到齐。

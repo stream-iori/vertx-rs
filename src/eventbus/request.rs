@@ -34,7 +34,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// vertx.deploy(|| LengthService).await?;
+/// vertx.deploy(LengthService).await?;
 /// assert_eq!(vertx.event_bus().request(&LENGTH, String::from("rust")).await?, 4);
 /// vertx.close().await
 /// # }

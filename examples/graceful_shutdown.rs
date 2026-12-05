@@ -91,10 +91,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         }),
         stop_count: stop_count.clone(),
     };
-    // let deployment = vertx.deploy(|| service);
+    // let deployment = vertx.deploy(service);
     // let deployment_result = deployment.await;
     // deployment_result?;
-    vertx.deploy(|| service).await?;
+    vertx.deploy(service).await?;
 
     // let task_start_result = task_started.await;
     // task_start_result.map_err(|_| support::channel_closed("task startup"))?;

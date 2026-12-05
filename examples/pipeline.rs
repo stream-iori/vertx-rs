@@ -2,11 +2,8 @@
 //! cargo run --example pipeline
 mod support;
 
-use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    ConsumerOptions, DeploymentOptions, MessageAddress, Result, Verticle, Vertx, WorkerVerticle,
-};
+use vertx_rs::{ConsumerOptions, MessageAddress, Result, Verticle, Vertx, WorkerVerticle};
 
 #[derive(Debug, PartialEq, Eq)]
 struct HashResult {
@@ -34,10 +31,6 @@ impl Verticle for Source {
         })?;
         Ok(())
     }
-}
-
-struct HashConfig {
-    salt: u64,
 }
 
 struct Hasher {
@@ -119,33 +112,28 @@ impl WorkerVerticle for Collector {
 async fn run(vertx: &Vertx) -> Result<()> {
     // 先启动下游，确保上游开始发送时接收方已经登记。
     let (results_ready, collected) = oneshot::channel();
-    let create_collector = || Collector {
+    let collector = Collector {
         results_ready: Some(results_ready),
     };
-    // let collector_deployment = vertx.deploy_worker(create_collector);
+    // let collector_deployment = vertx.deploy_worker(collector);
     // let collector_result = collector_deployment.await;
     // collector_result?;
-    vertx.deploy_worker(create_collector).await?;
+    vertx.deploy_worker(collector).await?;
 
     let salt = 0x5a5a;
-    let options = DeploymentOptions::new()
-        .instances(NonZeroUsize::new(2).unwrap())
-        .config(HashConfig { salt });
-    // let hasher_deployment = vertx.deploy_with(|config| Hasher { salt: config.salt }, options);
+    // let hasher_deployment = vertx.deploy_many(2, move |_| Hasher { salt });
     // let hasher_result = hasher_deployment.await;
     // let hashers = hasher_result?;
-    let hashers = vertx
-        .deploy_with(|config| Hasher { salt: config.salt }, options)
-        .await?;
+    let hashers = vertx.deploy_many(2, move |_| Hasher { salt }).await?;
     assert_eq!(hashers.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
         hashers.members().len()
     );
-    // let source_deployment = vertx.deploy(|| Source);
+    // let source_deployment = vertx.deploy(Source);
     // let source_result = source_deployment.await;
     // source_result?;
-    vertx.deploy(|| Source).await?;
+    vertx.deploy(Source).await?;
 
     // let collected_result = collected.await;
     // let mut results = collected_result.map_err(|_| support::channel_closed("collector output"))?;

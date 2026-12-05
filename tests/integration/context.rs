@@ -65,7 +65,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
     let samples = Arc::new(Mutex::new(Vec::new()));
     let s = samples.clone();
     let id = vx
-        .deploy(move || {
+        .deploy_local(move || {
             s.lock().unwrap().push(std::thread::current().id());
             Affinity {
                 samples: s,
@@ -90,16 +90,14 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
 #[tokio::test]
 async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     const INC: RequestAddress<(), u64> = RequestAddress::new("inc");
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let count = Cell::new(0u64);
-            vertx.event_bus().consumer(&INC)?.handler(move |env| {
-                count.set(count.get() + 1);
-                env.reply(count.get())
-            })?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        let count = Cell::new(0u64);
+        vertx.event_bus().consumer(&INC)?.handler(move |env| {
+            count.set(count.get() + 1);
+            env.reply(count.get())
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     for n in 1..=3 {
@@ -130,21 +128,19 @@ async fn context_introspection_event_loop_full(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn context_introspection_worker_full(vx: Vertx) {
-    vx.deploy_worker(|| {
-        worker(|_| async move {
-            let current = ExecutionInfo::current().unwrap();
-            assert_eq!(current.threading_model, ThreadingModel::Worker);
-            assert!(current.event_loop_id.is_none());
-            assert!(matches!(
-                ExecutionInfo::current().map(|info| info.thread),
-                Some(ExecutorThread::Worker)
-            ));
-            let id = ExecutionInfo::current().unwrap().deployment_id;
-            tokio::task::yield_now().await;
-            assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-            Ok(())
-        })
-    })
+    vx.deploy_worker(worker(|_| async move {
+        let current = ExecutionInfo::current().unwrap();
+        assert_eq!(current.threading_model, ThreadingModel::Worker);
+        assert!(current.event_loop_id.is_none());
+        assert!(matches!(
+            ExecutionInfo::current().map(|info| info.thread),
+            Some(ExecutorThread::Worker)
+        ));
+        let id = ExecutionInfo::current().unwrap().deployment_id;
+        tokio::task::yield_now().await;
+        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -160,24 +156,22 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         address: &'static RequestAddress<'static, (), DeploymentId>,
     ) -> Deployment {
         let group = vx
-            .deploy(move || {
-                local(move |vertx| async move {
-                    let startup = ExecutionInfo::current().unwrap();
-                    let id = startup.deployment_id.unwrap();
-                    let thread = std::thread::current().id();
-                    vertx
-                        .event_bus()
-                        .consumer(address)?
-                        .handler(move |request| async move {
-                            assert_eq!(ExecutionInfo::current(), Some(startup));
-                            tokio::task::yield_now().await;
-                            assert_eq!(ExecutionInfo::current(), Some(startup));
-                            assert_eq!(std::thread::current().id(), thread);
-                            request.reply(id)
-                        })?;
-                    Ok(())
-                })
-            })
+            .deploy(local(move |vertx| async move {
+                let startup = ExecutionInfo::current().unwrap();
+                let id = startup.deployment_id.unwrap();
+                let thread = std::thread::current().id();
+                vertx
+                    .event_bus()
+                    .consumer(address)?
+                    .handler(move |request| async move {
+                        assert_eq!(ExecutionInfo::current(), Some(startup));
+                        tokio::task::yield_now().await;
+                        assert_eq!(ExecutionInfo::current(), Some(startup));
+                        assert_eq!(std::thread::current().id(), thread);
+                        request.reply(id)
+                    })?;
+                Ok(())
+            }))
             .await
             .unwrap();
         group.single_member().unwrap().clone()
@@ -207,19 +201,17 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
 #[rstest]
 #[tokio::test]
 async fn raw_tokio_spawn_has_no_logical_context(vx: Vertx) {
-    vx.deploy(|| {
-        local(|_| async move {
-            let own = ExecutionInfo::current().unwrap().deployment_id;
-            let thread = std::thread::current().id();
-            tokio::spawn(async move {
-                assert!(ExecutionInfo::current().is_none());
-                assert_eq!(std::thread::current().id(), thread);
-            })
-            .await?;
-            assert_eq!(ExecutionInfo::current().unwrap().deployment_id, own);
-            Ok(())
+    vx.deploy(local(|_| async move {
+        let own = ExecutionInfo::current().unwrap().deployment_id;
+        let thread = std::thread::current().id();
+        tokio::spawn(async move {
+            assert!(ExecutionInfo::current().is_none());
+            assert_eq!(std::thread::current().id(), thread);
         })
-    })
+        .await?;
+        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, own);
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -284,15 +276,13 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
 #[tokio::test]
 async fn spawn_local_requires_the_event_loop() {
     let vx = vx();
-    vx.deploy_worker(|| {
-        worker(|vertx| async move {
-            assert!(matches!(
-                vertx.spawn_local(async { Ok(()) }),
-                Err(VertxError::ContextMismatch)
-            ));
-            Ok(())
-        })
-    })
+    vx.deploy_worker(worker(|vertx| async move {
+        assert!(matches!(
+            vertx.spawn_local(async { Ok(()) }),
+            Err(VertxError::ContextMismatch)
+        ));
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();

@@ -43,16 +43,14 @@ where
 {
     let (ready, started) = oneshot::channel();
     let deployment = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let incoming = vertx.listen_tcp(addr).await?;
-                let addr = incoming.local_addr();
-                let task = vertx.spawn_local(async move { run(incoming).await })?;
-                ready
-                    .send((addr, task))
-                    .map_err(|_| VertxError::ReplyClosed)
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let incoming = vertx.listen_tcp(addr).await?;
+            let addr = incoming.local_addr();
+            let task = vertx.spawn_local(async move { run(incoming).await })?;
+            ready
+                .send((addr, task))
+                .map_err(|_| VertxError::ReplyClosed)
+        }))
         .await
         .unwrap();
     let (addr, task) = started.await.unwrap();
@@ -230,19 +228,17 @@ async fn worker_rejects_managed_listener_before_binding() {
     let vx = instance(1);
     let reservation = std::net::TcpListener::bind(EPHEMERAL).unwrap();
     let occupied = reservation.local_addr().unwrap();
-    vx.deploy_worker(move || {
-        worker(move |vertx| async move {
-            assert!(matches!(
-                vertx.listen_tcp(occupied).await,
-                Err(VertxError::ContextMismatch)
-            ));
-            assert!(matches!(
-                vertx.listen_tcp(EPHEMERAL).await,
-                Err(VertxError::ContextMismatch)
-            ));
-            Ok(())
-        })
-    })
+    vx.deploy_worker(worker(move |vertx| async move {
+        assert!(matches!(
+            vertx.listen_tcp(occupied).await,
+            Err(VertxError::ContextMismatch)
+        ));
+        assert!(matches!(
+            vertx.listen_tcp(EPHEMERAL).await,
+            Err(VertxError::ContextMismatch)
+        ));
+        Ok(())
+    }))
     .await
     .unwrap();
     drop(reservation);
@@ -255,33 +251,29 @@ async fn worker_rejects_managed_listener_before_binding() {
 async fn different_context_on_same_event_loop_cannot_accept() {
     let vx = instance(1);
     let (owner, owning_thread) = oneshot::channel();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            retain(vertx.listen_tcp(EPHEMERAL).await?);
-            owner
-                .send((
-                    ExecutionInfo::current().unwrap().context_id,
-                    thread::current().id(),
-                ))
-                .unwrap();
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        retain(vertx.listen_tcp(EPHEMERAL).await?);
+        owner
+            .send((
+                ExecutionInfo::current().unwrap().context_id,
+                thread::current().id(),
+            ))
+            .unwrap();
+        Ok(())
+    }))
     .await
     .unwrap();
     let (id, thread) = owning_thread.await.unwrap();
-    vx.deploy(move || {
-        local(move |_| async move {
-            assert_ne!(ExecutionInfo::current().unwrap().context_id, id);
-            assert_eq!(std::thread::current().id(), thread);
-            let mut incoming = RETAINED.take().unwrap();
-            assert!(matches!(
-                incoming.accept().await,
-                Err(VertxError::ContextMismatch)
-            ));
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |_| async move {
+        assert_ne!(ExecutionInfo::current().unwrap().context_id, id);
+        assert_eq!(std::thread::current().id(), thread);
+        let mut incoming = RETAINED.take().unwrap();
+        assert!(matches!(
+            incoming.accept().await,
+            Err(VertxError::ContextMismatch)
+        ));
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -292,31 +284,29 @@ async fn occupied_port_and_duplicate_registration_report_distinct_errors() {
     let vx = instance(1);
     let occupied = std::net::TcpListener::bind(EPHEMERAL).unwrap();
     let addr = occupied.local_addr().unwrap();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            assert!(matches!(
-                vertx.listen_tcp(addr).await,
-                Err(VertxError::TcpIo {
-                    operation: "bind",
-                    addr: reported,
-                    kind: io::ErrorKind::AddrInUse,
-                    ..
-                }) if reported == addr
-            ));
+    vx.deploy(local(move |vertx| async move {
+        assert!(matches!(
+            vertx.listen_tcp(addr).await,
+            Err(VertxError::TcpIo {
+                operation: "bind",
+                addr: reported,
+                kind: io::ErrorKind::AddrInUse,
+                ..
+            }) if reported == addr
+        ));
 
-            let first = vertx.listen_tcp(EPHEMERAL).await?;
-            let second = vertx.listen_tcp(EPHEMERAL).await?;
-            assert_ne!(first.local_addr(), second.local_addr());
-            let addr = first.local_addr();
-            assert!(matches!(
-                vertx.listen_tcp(addr).await,
-                Err(VertxError::InvalidOptions(_))
-            ));
-            drop(first);
-            assert_eq!(vertx.listen_tcp(addr).await?.local_addr(), addr);
-            Ok(())
-        })
-    })
+        let first = vertx.listen_tcp(EPHEMERAL).await?;
+        let second = vertx.listen_tcp(EPHEMERAL).await?;
+        assert_ne!(first.local_addr(), second.local_addr());
+        let addr = first.local_addr();
+        assert!(matches!(
+            vertx.listen_tcp(addr).await,
+            Err(VertxError::InvalidOptions(_))
+        ));
+        drop(first);
+        assert_eq!(vertx.listen_tcp(addr).await?.local_addr(), addr);
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -362,16 +352,14 @@ async fn thread_local_listener_allows_event_loop_to_exit_after_last_owner_drops(
     let (report, exited) = oneshot::channel();
     let (ready, bound) = oneshot::channel();
     let deployment = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                report_on_thread_exit(report);
-                let incoming = vertx.listen_tcp(EPHEMERAL).await?;
-                let addr = incoming.local_addr();
-                retain(incoming);
-                ready.send(addr).unwrap();
-                Ok(())
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            report_on_thread_exit(report);
+            let incoming = vertx.listen_tcp(EPHEMERAL).await?;
+            let addr = incoming.local_addr();
+            retain(incoming);
+            ready.send(addr).unwrap();
+            Ok(())
+        }))
         .await
         .unwrap();
     let addr = bound.await.unwrap();
@@ -390,15 +378,13 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
     let vx = instance(1);
     let (ready, bound) = oneshot::channel();
     let id = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let incoming = vertx.listen_tcp(EPHEMERAL).await?;
-                let addr = incoming.local_addr();
-                retain(incoming);
-                ready.send(addr).unwrap();
-                Ok(())
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let incoming = vertx.listen_tcp(EPHEMERAL).await?;
+            let addr = incoming.local_addr();
+            retain(incoming);
+            ready.send(addr).unwrap();
+            Ok(())
+        }))
         .await
         .unwrap();
     let addr = bound.await.unwrap();
@@ -407,19 +393,17 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
 
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let replacement = vertx.listen_tcp(addr).await?;
-            let mut stale = RETAINED.take().unwrap();
-            assert!(matches!(
-                stale.accept().await,
-                Err(VertxError::DeploymentTerminated(id)) if id == owner
-            ));
-            drop(stale);
-            assert!(std::net::TcpListener::bind(replacement.local_addr()).is_err());
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let replacement = vertx.listen_tcp(addr).await?;
+        let mut stale = RETAINED.take().unwrap();
+        assert!(matches!(
+            stale.accept().await,
+            Err(VertxError::DeploymentTerminated(id)) if id == owner
+        ));
+        drop(stale);
+        assert!(std::net::TcpListener::bind(replacement.local_addr()).is_err());
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -430,14 +414,12 @@ async fn start_panic_releases_listener_even_if_its_handle_is_retained() {
     let vx = instance(1);
     let (ready, bound) = oneshot::channel();
     let result = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let listener = vertx.listen_tcp(EPHEMERAL).await?;
-                ready.send(listener.local_addr()).unwrap();
-                retain(listener);
-                panic!("start after binding");
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let listener = vertx.listen_tcp(EPHEMERAL).await?;
+            ready.send(listener.local_addr()).unwrap();
+            retain(listener);
+            panic!("start after binding");
+        }))
         .await;
     assert!(matches!(result, Err(VertxError::Panic(message)) if message == "start after binding"));
     let addr = bound.await.unwrap();
@@ -451,17 +433,15 @@ async fn failed_start_rolls_back_listener_before_returning() {
     let vx = instance(1);
     let (ready, bound) = oneshot::channel();
     let result = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let incoming = vertx.listen_tcp(EPHEMERAL).await?;
-                let addr = incoming.local_addr();
-                retain(incoming);
-                ready.send(addr).unwrap();
-                Err(VertxError::StartFailed(
-                    "injected TCP startup failure".into(),
-                ))
-            })
-        })
+        .deploy(local(move |vertx| async move {
+            let incoming = vertx.listen_tcp(EPHEMERAL).await?;
+            let addr = incoming.local_addr();
+            retain(incoming);
+            ready.send(addr).unwrap();
+            Err(VertxError::StartFailed(
+                "injected TCP startup failure".into(),
+            ))
+        }))
         .await;
     assert!(matches!(result, Err(VertxError::StartFailed(_))));
     let addr = bound.await.unwrap();
@@ -477,17 +457,15 @@ async fn cancelling_deploy_rolls_back_its_registration() {
     let (ready, bound) = oneshot::channel();
     let deploy = tokio::spawn(async move {
         owner
-            .deploy(move || {
-                local(move |vertx| async move {
-                    let incoming = vertx.listen_tcp(EPHEMERAL).await?;
-                    let addr = incoming.local_addr();
-                    retain(incoming);
-                    ready
-                        .send((vertx.current_deployment().unwrap(), addr))
-                        .unwrap();
-                    pending::<Result<()>>().await
-                })
-            })
+            .deploy(local(move |vertx| async move {
+                let incoming = vertx.listen_tcp(EPHEMERAL).await?;
+                let addr = incoming.local_addr();
+                retain(incoming);
+                ready
+                    .send((vertx.current_deployment().unwrap(), addr))
+                    .unwrap();
+                pending::<Result<()>>().await
+            }))
             .await
     });
     let (id, addr) = bound.await.unwrap();

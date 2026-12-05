@@ -10,32 +10,30 @@ use vertx_rs::{ExecutionInfo, ExecutorThread, RequestAddress, Vertx, VertxError}
 #[tokio::test]
 async fn worker_verticle_processes_messages(vx: Vertx) {
     const DOUBLE: RequestAddress<u64, u64> = RequestAddress::new("worker");
-    vx.deploy_worker(|| {
-        worker(|vertx| async move {
-            let bus = vertx.event_bus();
-            assert!(matches!(
-                bus.consumer(&DOUBLE)?.handler_local(|env| env.reply(0)),
-                Err(VertxError::ContextMismatch)
-            ));
-            assert!(matches!(
-                bus.consumer(&DOUBLE)?
-                    .handler_local(async |env| env.reply(0)),
-                Err(VertxError::ContextMismatch)
-            ));
-            assert_eq!(vertx.diagnostics().active_consumers, 0);
-            let startup = ExecutionInfo::current().unwrap();
-            bus.consumer(&DOUBLE)?.handler(move |request| async move {
-                assert_eq!(ExecutionInfo::current(), Some(startup));
-                tokio::task::yield_now().await;
-                let execution = ExecutionInfo::current().unwrap();
-                assert_eq!(execution, startup);
-                assert_eq!(execution.thread, ExecutorThread::Worker);
-                let doubled = *request.body() * 2;
-                request.reply(doubled)
-            })?;
-            Ok(())
-        })
-    })
+    vx.deploy_worker(worker(|vertx| async move {
+        let bus = vertx.event_bus();
+        assert!(matches!(
+            bus.consumer(&DOUBLE)?.handler_local(|env| env.reply(0)),
+            Err(VertxError::ContextMismatch)
+        ));
+        assert!(matches!(
+            bus.consumer(&DOUBLE)?
+                .handler_local(async |env| env.reply(0)),
+            Err(VertxError::ContextMismatch)
+        ));
+        assert_eq!(vertx.diagnostics().active_consumers, 0);
+        let startup = ExecutionInfo::current().unwrap();
+        bus.consumer(&DOUBLE)?.handler(move |request| async move {
+            assert_eq!(ExecutionInfo::current(), Some(startup));
+            tokio::task::yield_now().await;
+            let execution = ExecutionInfo::current().unwrap();
+            assert_eq!(execution, startup);
+            assert_eq!(execution.thread, ExecutorThread::Worker);
+            let doubled = *request.body() * 2;
+            request.reply(doubled)
+        })?;
+        Ok(())
+    }))
     .await
     .unwrap();
     assert_eq!(vx.event_bus().request(&DOUBLE, 21).await.unwrap(), 42);
@@ -55,12 +53,10 @@ async fn worker_contexts_can_execute_in_parallel() {
         let v = vx.clone();
         let b = barrier.clone();
         jobs.push(tokio::spawn(async move {
-            v.deploy_worker(move || {
-                worker(move |_| async move {
-                    b.wait();
-                    Ok(())
-                })
-            })
+            v.deploy_worker(worker(move |_| async move {
+                b.wait();
+                Ok(())
+            }))
             .await
         }));
     }
@@ -88,13 +84,11 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
     for _ in 0..2 {
         let (v, threads, barrier) = (vx.clone(), threads.clone(), barrier.clone());
         deployments.push(tokio::spawn(async move {
-            v.deploy_worker(move || {
-                worker(move |_| async move {
-                    threads.lock().unwrap().insert(std::thread::current().id());
-                    barrier.wait();
-                    Ok(())
-                })
-            })
+            v.deploy_worker(worker(move |_| async move {
+                threads.lock().unwrap().insert(std::thread::current().id());
+                barrier.wait();
+                Ok(())
+            }))
             .await
         }));
     }
@@ -135,33 +129,31 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
         socket.read_exact(&mut byte).await.unwrap();
         socket.write_all(&[byte[0] + 1]).await.unwrap();
     });
-    vx.deploy_worker(move || {
-        worker(move |vertx| async move {
-            let id = ExecutionInfo::current().unwrap().deployment_id;
-            let thread = std::thread::current().id();
-            let mut socket = tokio::time::timeout(
-                Duration::from_secs(2),
-                tokio::net::TcpStream::connect(address),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            socket.write_all(&[41]).await.unwrap();
-            let mut byte = [0];
-            socket.read_exact(&mut byte).await.unwrap();
-            assert_eq!(byte, [42]);
-            vertx.timer(Duration::from_millis(1))?.await?;
-            let mut periodic = vertx.periodic(Duration::ZERO, Duration::from_millis(1))?;
-            periodic.tick().await?;
-            assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-            assert_eq!(std::thread::current().id(), thread);
-            assert!(matches!(
-                ExecutionInfo::current().map(|info| info.thread),
-                Some(ExecutorThread::Worker)
-            ));
-            Ok(())
-        })
-    })
+    vx.deploy_worker(worker(move |vertx| async move {
+        let id = ExecutionInfo::current().unwrap().deployment_id;
+        let thread = std::thread::current().id();
+        let mut socket = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        socket.write_all(&[41]).await.unwrap();
+        let mut byte = [0];
+        socket.read_exact(&mut byte).await.unwrap();
+        assert_eq!(byte, [42]);
+        vertx.timer(Duration::from_millis(1))?.await?;
+        let mut periodic = vertx.periodic(Duration::ZERO, Duration::from_millis(1))?;
+        periodic.tick().await?;
+        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+        assert_eq!(std::thread::current().id(), thread);
+        assert!(matches!(
+            ExecutionInfo::current().map(|info| info.thread),
+            Some(ExecutorThread::Worker)
+        ));
+        Ok(())
+    }))
     .await
     .unwrap();
     server.await.unwrap();

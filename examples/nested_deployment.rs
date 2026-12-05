@@ -35,10 +35,10 @@ struct Application {
 impl Verticle for Application {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
-        // let deployment = vertx.deploy_worker(|| Lookup { dropped });
+        // let deployment = vertx.deploy_worker(Lookup { dropped });
         // let deployment_result = deployment.await;
         // deployment_result?;
-        vertx.deploy_worker(|| Lookup { dropped }).await?;
+        vertx.deploy_worker(Lookup { dropped }).await?;
         Ok(())
     }
 
@@ -50,13 +50,13 @@ impl Verticle for Application {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let create_application = || Application {
+    let application = Application {
         lookup_dropped: Arc::new(AtomicBool::new(false)),
     };
-    // let deployment = vertx.deploy(create_application);
+    // let deployment = vertx.deploy(application);
     // let deployment_result = deployment.await;
     // let app = deployment_result?;
-    let app = vertx.deploy(create_application).await?;
+    let app = vertx.deploy(application).await?;
     let bus = vertx.event_bus();
 
     // let request = bus.request(&LOOKUP, ());

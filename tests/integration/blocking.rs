@@ -83,30 +83,28 @@ async fn ordered_blocking_created_in_a_closure_can_be_polled_later(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn execute_blocking_from_event_loop_verticle(vx: Vertx) {
-    vx.deploy(|| {
-        local(|vertx| async move {
-            let thread = std::thread::current().id();
-            let id = ExecutionInfo::current().unwrap().deployment_id;
-            let result = vertx
-                .execute_blocking(move || {
-                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                    assert_eq!(
-                        ExecutionInfo::current().unwrap().threading_model,
-                        ThreadingModel::EventLoop
-                    );
-                    assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
-                        Some(ExecutorThread::Worker)
-                    ));
-                    Ok(42)
-                })
-                .await?;
-            assert_eq!(result, 42);
-            assert_eq!(std::thread::current().id(), thread);
-            assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-            Ok(())
-        })
-    })
+    vx.deploy(local(|vertx| async move {
+        let thread = std::thread::current().id();
+        let id = ExecutionInfo::current().unwrap().deployment_id;
+        let result = vertx
+            .execute_blocking(move || {
+                assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                assert_eq!(
+                    ExecutionInfo::current().unwrap().threading_model,
+                    ThreadingModel::EventLoop
+                );
+                assert!(matches!(
+                    ExecutionInfo::current().map(|info| info.thread),
+                    Some(ExecutorThread::Worker)
+                ));
+                Ok(42)
+            })
+            .await?;
+        assert_eq!(result, 42);
+        assert_eq!(std::thread::current().id(), thread);
+        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+        Ok(())
+    }))
     .await
     .unwrap();
     vx.close().await.unwrap();
@@ -132,30 +130,28 @@ async fn execute_blocking_after_undeploy_returns_terminated(vx: Vertx) {
 async fn execute_blocking_is_fifo_by_default(vx: Vertx) {
     let order = Arc::new(Mutex::new(Vec::new()));
     let o = order.clone();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let (a, b, c) = (o.clone(), o.clone(), o.clone());
-            let (x, y, z) = tokio::join!(
-                vertx.execute_blocking(move || {
-                    a.lock().unwrap().push(0);
-                    std::thread::sleep(Duration::from_millis(5));
-                    Ok(())
-                }),
-                vertx.execute_blocking(move || {
-                    b.lock().unwrap().push(1);
-                    Ok(())
-                }),
-                vertx.execute_blocking(move || {
-                    c.lock().unwrap().push(2);
-                    Ok(())
-                })
-            );
-            x?;
-            y?;
-            z?;
-            Ok(())
-        })
-    })
+    vx.deploy(local(move |vertx| async move {
+        let (a, b, c) = (o.clone(), o.clone(), o.clone());
+        let (x, y, z) = tokio::join!(
+            vertx.execute_blocking(move || {
+                a.lock().unwrap().push(0);
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(())
+            }),
+            vertx.execute_blocking(move || {
+                b.lock().unwrap().push(1);
+                Ok(())
+            }),
+            vertx.execute_blocking(move || {
+                c.lock().unwrap().push(2);
+                Ok(())
+            })
+        );
+        x?;
+        y?;
+        z?;
+        Ok(())
+    }))
     .await
     .unwrap();
     assert_eq!(*order.lock().unwrap(), vec![0, 1, 2]);
@@ -168,35 +164,33 @@ async fn unordered_blocking_obeys_configured_limit_and_can_overlap(vx: Vertx) {
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
     let m = maximum.clone();
-    vx.deploy(move || {
-        local(move |vertx| async move {
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let jobs = (0..8).map(|_| {
-                let (a, m, b) = (active.clone(), m.clone(), barrier.clone());
-                let vertx = &vertx;
-                async move {
-                    let id = ExecutionInfo::current().unwrap().context_id;
-                    let operation = move || {
-                        assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                        assert!(matches!(
-                            ExecutionInfo::current().map(|info| info.thread),
-                            Some(ExecutorThread::Worker)
-                        ));
-                        let n = a.fetch_add(1, Ordering::SeqCst) + 1;
-                        m.fetch_max(n, Ordering::SeqCst);
-                        b.wait();
-                        a.fetch_sub(1, Ordering::SeqCst);
-                        Ok(())
-                    };
-                    vertx.execute_blocking_with(operation, false).await
-                }
-            });
-            for r in futures::future::join_all(jobs).await {
-                r?;
+    vx.deploy(local(move |vertx| async move {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let jobs = (0..8).map(|_| {
+            let (a, m, b) = (active.clone(), m.clone(), barrier.clone());
+            let vertx = &vertx;
+            async move {
+                let id = ExecutionInfo::current().unwrap().context_id;
+                let operation = move || {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                    assert!(matches!(
+                        ExecutionInfo::current().map(|info| info.thread),
+                        Some(ExecutorThread::Worker)
+                    ));
+                    let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+                    m.fetch_max(n, Ordering::SeqCst);
+                    b.wait();
+                    a.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                };
+                vertx.execute_blocking_with(operation, false).await
             }
-            Ok(())
-        })
-    })
+        });
+        for r in futures::future::join_all(jobs).await {
+            r?;
+        }
+        Ok(())
+    }))
     .await
     .unwrap();
     assert_eq!(maximum.load(Ordering::SeqCst), 2);
@@ -216,22 +210,20 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let id = vx
-        .deploy(move || {
-            local(move |vertx| async move {
-                let instance = vertx.clone();
-                vertx.spawn_local(async move {
-                    instance
-                        .execute_blocking(move || {
-                            started_tx.send(()).ok();
-                            release_rx.recv().unwrap();
-                            Ok(())
-                        })
-                        .await?;
-                    Ok(())
-                })?;
+        .deploy(local(move |vertx| async move {
+            let instance = vertx.clone();
+            vertx.spawn_local(async move {
+                instance
+                    .execute_blocking(move || {
+                        started_tx.send(()).ok();
+                        release_rx.recv().unwrap();
+                        Ok(())
+                    })
+                    .await?;
                 Ok(())
-            })
-        })
+            })?;
+            Ok(())
+        }))
         .await
         .unwrap();
     started_rx.await.unwrap();
