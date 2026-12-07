@@ -36,8 +36,8 @@ pub use error::{Result, VertxError};
 pub use eventbus::{
     BytesCodec, Codec, Consumer, ConsumerOptions, DefaultCodec, DeliveryOptions, Envelope,
     EventBus, Headers, Identity, LocalTransform, MessageAddress, Processor, PublishReport,
-    RequestAdapter, RequestAddress, RequestMessage, RequestOptions, ResponseMessage, Subscription,
-    TypedReplyHandle, Utf8Codec,
+    RequestAdapter, RequestAdapterBuilder, RequestAddress, RequestMessage, RequestOptions,
+    ResponseMessage, Subscription, TypedReplyHandle, U32BeCodec, Utf8Codec,
 };
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};

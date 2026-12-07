@@ -39,7 +39,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
             vertx
                 .event_bus()
                 .request_consumer(&AFFINITY)?
-                .handler_local(move |_| {
+                .processor_local(move |request: vertx_rs::RequestMessage<_, _>| {
                     let (samples, count, instance) =
                         (samples.clone(), count.clone(), instance.clone());
                     async move {
@@ -48,7 +48,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
                         instance.execute_blocking(|| Ok(42)).await?;
                         samples.lock().unwrap().push(std::thread::current().id());
                         count.set(count.get() + 1);
-                        Ok(count.get().into())
+                        request.reply(count.get())
                     }
                 })?;
             Ok(())
@@ -95,9 +95,9 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
         vertx
             .event_bus()
             .request_consumer(&INC)?
-            .handler(move |_| {
+            .handler(move |request| {
                 count.set(count.get() + 1);
-                Ok(count.get().into())
+                request.reply(count.get())
             })?;
         Ok(())
     }))
@@ -163,16 +163,15 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 let startup = ExecutionInfo::current().unwrap();
                 let id = startup.deployment_id.unwrap();
                 let thread = std::thread::current().id();
-                vertx
-                    .event_bus()
-                    .request_consumer(address)?
-                    .handler(move |_| async move {
+                vertx.event_bus().request_consumer(address)?.processor(
+                    move |request: vertx_rs::RequestMessage<_, _>| async move {
                         assert_eq!(ExecutionInfo::current(), Some(startup));
                         tokio::task::yield_now().await;
                         assert_eq!(ExecutionInfo::current(), Some(startup));
                         assert_eq!(std::thread::current().id(), thread);
-                        Ok(id.into())
-                    })?;
+                        request.reply(id)
+                    },
+                )?;
                 Ok(())
             }))
             .await

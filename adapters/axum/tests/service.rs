@@ -25,7 +25,7 @@ impl Verticle for Echo {
         vertx
             .event_bus()
             .request_consumer(&WORK)?
-            .handler(|_| Ok("pong".to_owned().into()))?;
+            .handler(|request| request.reply("pong".to_owned()))?;
         Ok(())
     }
 }

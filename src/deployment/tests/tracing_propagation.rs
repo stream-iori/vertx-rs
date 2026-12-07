@@ -93,13 +93,18 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let vx = vx();
         let bus = vx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
-        let (_handler, mut observed) =
-            observe_on_instance(&vx, bus.consumer(&STAGES).unwrap(), Some(gate.clone())).await;
+        let (_handler, mut observed) = observe_on_instance(
+            &vx,
+            bus.consumer_with(&STAGES, crate::ConsumerOptions::new().with_max_in_flight(1))
+                .unwrap(),
+            Some(gate.clone()),
+        )
+        .await;
         call_on_context(&vx, |vertx| {
             vertx
                 .event_bus()
                 .request_consumer(&TIMED)?
-                .handler_manual(move |request| {
+                .processor(move |request| {
                     let stopping = vertx.stopping();
                     async move {
                         stopping.await;
@@ -283,10 +288,10 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         vertx
             .event_bus()
             .request_consumer(&TRACE_HOP)?
-            .handler(move |_| {
+            .handler(move |request| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                 tracing::info!("receiver execution probe");
-                Ok(().into())
+                request.reply(())
             })?;
         Ok(())
     }))

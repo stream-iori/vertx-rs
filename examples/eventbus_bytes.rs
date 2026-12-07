@@ -3,7 +3,7 @@
 mod support;
 
 use vertx_rs::{
-    Envelope, RequestAdapter, RequestAddress, ResponseMessage, Result, Verticle, Vertx, VertxError,
+    RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
 };
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
@@ -31,20 +31,15 @@ impl Verticle for Double {
     }
 }
 
-fn double(request: Envelope<Vec<u8>>) -> Result<ResponseMessage<Vec<u8>>> {
+fn double(request: RequestMessage<Vec<u8>, Vec<u8>>) -> Result<()> {
     let Some(value) = decode(request.body()) else {
-        return Err(VertxError::RecipientFailure {
-            code: 400,
-            message: "expected exactly four bytes".into(),
-        });
+        return support::ignore_late_reply(request.fail(400, "expected exactly four bytes"));
     };
-    value
-        .checked_mul(2)
-        .map(|doubled| encode(doubled).into())
-        .ok_or_else(|| VertxError::RecipientFailure {
-            code: 422,
-            message: "result exceeds u32".into(),
-        })
+    let reply = match value.checked_mul(2) {
+        Some(doubled) => request.reply(encode(doubled)),
+        None => request.fail(422, "result exceeds u32"),
+    };
+    support::ignore_late_reply(reply)
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
@@ -52,7 +47,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // let deployment_result = deployment.await;
     // deployment_result?;
     vertx.deploy(Double).await?;
-    let adapter = RequestAdapter::with_default_codecs(&vertx.event_bus(), DOUBLE);
+    let adapter = RequestAdapter::builder(&vertx.event_bus(), DOUBLE).build();
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 

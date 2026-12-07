@@ -32,7 +32,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 | EventLoop 线程数 | 2 × available_parallelism()，builder 可覆盖 |
 | Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_capacity` 配置 |
-| 消费者处理顺序 | 每个订阅逐条处理 |
+| 消费者处理顺序 | 同步回调逐条完成，异步处理按订阅的在途上限重叠 |
 | 请求 timeout | 30 秒 |
 
 `execute_blocking(f)` 等价于 `execute_blocking_with(f, true)`，用每个来源 Context 的公平锁保持 FIFO。`execute_blocking_with(f, false)` 跳过该锁，实际并行度受共享 Worker 池限制。独立的外部调用各有自己的来源，可以并行占用 Worker。

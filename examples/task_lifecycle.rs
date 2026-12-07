@@ -21,13 +21,13 @@ impl Verticle for Counter {
 
         let bus = vertx.event_bus();
         let health = bus.request_consumer(&HEALTH)?;
-        health.handler(|_| Ok("ready".into()))?;
+        health.handler(|request| support::ignore_late_reply(request.reply("ready")))?;
 
         let mut count = 0;
         let counter = bus.request_consumer(&COUNT)?;
-        let subscription = counter.handler(move |_| {
+        let subscription = counter.handler(move |request| {
             count += 1;
-            Ok(count.into())
+            support::ignore_late_reply(request.reply(count))
         })?;
         self.subscription_ready
             .take()

@@ -40,7 +40,7 @@ impl Verticle for Uppercase {
         let bus = vertx.event_bus();
         bus.request_consumer(&UPPERCASE)?.handler(|request| {
             let response = request.body().to_uppercase();
-            Ok(response.into())
+            support::ignore_late_reply(request.reply(response))
         })?;
         Ok(())
     }
@@ -51,18 +51,20 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        bus.request_consumer(&GREET)?.handler(move |request| {
-            let bus = bus.clone();
-            async move {
-                // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let name = request.into_body();
-                // let request = bus.request(&UPPERCASE, name);
-                // let reply_result = request.await;
-                // let uppercase = reply_result?;
-                let uppercase = bus.request(&UPPERCASE, name).await?;
-                Ok(format!("Hello, {uppercase}!").into())
-            }
-        })?;
+        bus.request_consumer(&GREET)?.processor(
+            move |request: vertx_rs::RequestMessage<_, _>| {
+                let bus = bus.clone();
+                async move {
+                    // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
+                    let (name, _, reply) = request.into_parts();
+                    // let request = bus.request(&UPPERCASE, name);
+                    // let reply_result = request.await;
+                    // let uppercase = reply_result?;
+                    let uppercase = bus.request(&UPPERCASE, name).await?;
+                    support::ignore_late_reply(reply.reply(format!("Hello, {uppercase}!")))
+                }
+            },
+        )?;
         Ok(())
     }
 }

@@ -173,10 +173,8 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     .unwrap();
     let start = move |vertx: Vertx| {
         let context = ExecutionInfo::current().unwrap().context_id;
-        vertx
-            .event_bus()
-            .request_consumer(&PANIC)?
-            .handler(move |env| {
+        vertx.event_bus().request_consumer(&PANIC)?.processor(
+            move |env: vertx_rs::RequestMessage<_, _>| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
                 let should_fail = *env.body();
                 if should_fail && panic && !worker_context {
@@ -189,9 +187,10 @@ async fn message_error_and_panic_preserve_context_and_subscription(
                         assert!(!panic, "test panic in future");
                         return Err(VertxError::Other("expected message failure".into()));
                     }
-                    Ok(42u32.into())
+                    env.reply(42u32)
                 }
-            })?;
+            },
+        )?;
         Ok(())
     };
     let id = if worker_context {
@@ -261,19 +260,16 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
             reports.send(("subscription", error.clone())).unwrap();
             panic!("the exception hook itself failed");
         });
-        let handle = move |request: vertx_rs::Envelope<u32>| {
+        let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
             let command = *request.body();
             if command == 3 {
                 deployment.clear_exception_handler()?;
             }
             match command {
                 1..=3 => Err(VertxError::Other(command.to_string())),
-                4 => Err(VertxError::RecipientFailure {
-                    code: 400,
-                    message: "business failure".into(),
-                }),
+                4 => request.fail(400, "business failure"),
                 5 => panic!("synchronous callback failed"),
-                value => Ok((value * 2).into()),
+                value => request.reply(value * 2),
             }
         };
         let mut fallback = bus.request_consumer(&FALLBACK)?;
@@ -326,7 +322,12 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
 async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: Vertx) {
     const DROP_PANIC: MessageAddress<()> = MessageAddress::new("drop-panic");
     let bus = vx.event_bus();
-    let mut consumer = bus.consumer(&DROP_PANIC).unwrap();
+    let mut consumer = bus
+        .consumer_with(
+            &DROP_PANIC,
+            vertx_rs::ConsumerOptions::new().with_max_in_flight(1),
+        )
+        .unwrap();
     let (reports, mut received) = mpsc::unbounded_channel();
     let instance_reports = reports.clone();
     vx.set_exception_handler(move |error| {
@@ -339,7 +340,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(&vx, move |_| {
-        consumer.handler(move |_| {
+        consumer.processor(move |_| {
             let entered = entered.clone();
             async move {
                 let _probe = OnDrop(Some(|| panic!("message destructor failed")));

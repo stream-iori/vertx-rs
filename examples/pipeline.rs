@@ -42,16 +42,21 @@ impl Verticle for Hasher {
         let salt = self.salt;
         let bus = vertx.event_bus();
         let instance = vertx.clone();
-        bus.consumer_with(&HASH, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |message| {
-                let instance = instance.clone();
-                async move {
-                    let seed = message.into_body();
-                    // let processing = hash_seed(&instance, seed, salt);
-                    // processing.await
-                    hash_seed(&instance, seed, salt).await
-                }
-            })?;
+        bus.consumer_with(
+            &HASH,
+            ConsumerOptions::new()
+                .with_capacity(1)
+                .with_max_in_flight(1),
+        )?
+        .processor(move |message: vertx_rs::Envelope<_>| {
+            let instance = instance.clone();
+            async move {
+                let seed = message.into_body();
+                // let processing = hash_seed(&instance, seed, salt);
+                // processing.await
+                hash_seed(&instance, seed, salt).await
+            }
+        })?;
         Ok(())
     }
 }

@@ -3,9 +3,10 @@
 mod support;
 
 use std::collections::HashMap;
+use std::future::{Ready, ready};
 use vertx_rs::{
-    Codec, Envelope, Processor, RequestAdapter, RequestAddress, ResponseMessage, Result, Verticle,
-    Vertx, VertxError,
+    Codec, Processor, RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx,
+    VertxError,
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -118,13 +119,24 @@ struct QuoteProcessor {
     prices: HashMap<u16, u32>,
 }
 
-impl Processor<Envelope<QuoteRequest>> for QuoteProcessor {
-    type Output = Result<ResponseMessage<Quote>>;
+impl Processor<RequestMessage<QuoteRequest, Quote>> for QuoteProcessor {
+    type Future = Ready<Result<()>>;
 
-    fn process(&mut self, request: Envelope<QuoteRequest>) -> Self::Output {
+    fn process(&mut self, request: RequestMessage<QuoteRequest, Quote>) -> Self::Future {
+        let reply = match self.quote(request.body()) {
+            Ok(quote) => request.reply(quote),
+            Err(VertxError::RecipientFailure { code, message }) => request.fail(code, message),
+            Err(error) => Err(error),
+        };
+        ready(support::ignore_late_reply(reply))
+    }
+}
+
+impl QuoteProcessor {
+    fn quote(&self, request: &QuoteRequest) -> Result<Quote> {
         let mut total_units = 0;
         let mut total_cents = 0;
-        for line in request.into_body().lines {
+        for line in &request.lines {
             if line.quantity == 0 {
                 return Err(VertxError::RecipientFailure {
                     code: 422,
@@ -143,19 +155,16 @@ impl Processor<Envelope<QuoteRequest>> for QuoteProcessor {
         Ok(Quote {
             total_units,
             total_cents,
-        }
-        .into())
+        })
     }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(Catalog).await?;
-    let adapter = RequestAdapter::new(
-        &vertx.event_bus(),
-        QUOTE,
-        wire::RequestCodec,
-        wire::ReplyCodec,
-    );
+    let adapter = RequestAdapter::builder(&vertx.event_bus(), QUOTE)
+        .request_codec(wire::RequestCodec)
+        .reply_codec(wire::ReplyCodec)
+        .build();
 
     // Two units of SKU 101 and three units of SKU 202.
     let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];

@@ -41,7 +41,7 @@ pub(super) fn observe<T: Send + 'static>(
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
-    let task = consumer.handler(move |message| {
+    let task = consumer.processor(move |message: Envelope<T>| {
         sent.send(message).ok();
         let gate = gate.clone();
         async move {
@@ -193,7 +193,10 @@ pub(super) async fn echo(
             vertx
                 .event_bus()
                 .request_consumer(address)?
-                .handler(|env| Ok(env.into_body().into()))?;
+                .handler(|env| {
+                    let (body, _, reply) = env.into_parts();
+                    reply.reply(body)
+                })?;
             Ok(())
         }))
         .await

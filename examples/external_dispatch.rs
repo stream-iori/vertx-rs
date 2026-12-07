@@ -39,24 +39,26 @@ impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
         let inspect = bus.request_consumer(&INSPECT)?;
-        inspect.handler(|_| {
+        inspect.handler(|request| {
             let execution = ExecutionInfo::current().expect("managed request");
-            Ok((execution, current().id()).into())
+            support::ignore_late_reply(request.reply((execution, current().id())))
         })?;
 
         let instance = vertx.clone();
         let blocking = bus.request_consumer(&RUN_BLOCKING)?;
-        blocking.handler(move |request| {
-            let instance = instance.clone();
-            async move {
-                let probe = request.into_body();
-                // let work = instance.execute_blocking(move || probe.run());
-                // let work_result = work.await;
-                // work_result?;
-                instance.execute_blocking(move || probe.run()).await?;
-                Ok(().into())
-            }
-        })?;
+        blocking.processor(
+            move |request: vertx_rs::RequestMessage<BlockingProbe, ()>| {
+                let instance = instance.clone();
+                async move {
+                    let (probe, _, reply) = request.into_parts();
+                    // let work = instance.execute_blocking(move || probe.run());
+                    // let work_result = work.await;
+                    // work_result?;
+                    instance.execute_blocking(move || probe.run()).await?;
+                    support::ignore_late_reply(reply.reply(()))
+                }
+            },
+        )?;
 
         let execution = ExecutionInfo::current().expect("managed start");
         self.started

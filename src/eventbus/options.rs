@@ -142,19 +142,23 @@ impl RequestOptions {
     }
 }
 
-/// Mailbox capacity for a subscription.
+/// Mailbox capacity and asynchronous processing limits for a subscription.
 #[derive(Debug, Clone)]
 #[must_use = "options take effect only when passed to an operation"]
 pub struct ConsumerOptions {
     capacity: usize,
+    max_in_flight: usize,
 }
 impl Default for ConsumerOptions {
     fn default() -> Self {
-        Self { capacity: 256 }
+        Self {
+            capacity: 256,
+            max_in_flight: 16,
+        }
     }
 }
 impl ConsumerOptions {
-    /// Creates options with a mailbox capacity of 256 and serial processing.
+    /// Creates options with a mailbox capacity of 256 and up to 16 active processor Futures.
     pub fn new() -> Self {
         Self::default()
     }
@@ -168,10 +172,25 @@ impl ConsumerOptions {
         self.capacity
     }
 
+    /// Limits overlapping processor Futures. A value of one processes messages serially.
+    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight;
+        self
+    }
+
+    /// Returns the configured number of processor Futures that can be active.
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight
+    }
+
     pub(crate) fn validate(&self) -> crate::Result<()> {
         if self.capacity == 0 || self.capacity > tokio::sync::Semaphore::MAX_PERMITS {
             Err(crate::VertxError::InvalidOptions(
                 "consumer capacity must be in 1..=Semaphore::MAX_PERMITS".into(),
+            ))
+        } else if self.max_in_flight == 0 {
+            Err(crate::VertxError::InvalidOptions(
+                "consumer max_in_flight must be positive".into(),
             ))
         } else {
             Ok(())

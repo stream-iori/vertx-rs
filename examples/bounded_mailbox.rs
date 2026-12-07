@@ -18,8 +18,13 @@ impl Verticle for Mailbox {
         let resume_message_0 = self.resume_message_0.clone();
         let message_started_sender = self.message_started_sender.clone();
         let bus = vertx.event_bus();
-        let inbox = bus.consumer_with(&MAILBOX, ConsumerOptions::new().with_capacity(1))?;
-        inbox.handler(move |message| {
+        let inbox = bus.consumer_with(
+            &MAILBOX,
+            ConsumerOptions::new()
+                .with_capacity(1)
+                .with_max_in_flight(1),
+        )?;
+        inbox.processor(move |message: vertx_rs::Envelope<_>| {
             handle_message(
                 message.into_body(),
                 resume_message_0.clone(),

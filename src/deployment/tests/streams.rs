@@ -114,8 +114,13 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
         &vx,
-        bus.consumer_with(&BLOCKED_SEND, ConsumerOptions::new().with_capacity(1))
-            .unwrap(),
+        bus.consumer_with(
+            &BLOCKED_SEND,
+            ConsumerOptions::new()
+                .with_capacity(1)
+                .with_max_in_flight(1),
+        )
+        .unwrap(),
         Some(gate.clone()),
     )
     .await;

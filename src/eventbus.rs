@@ -14,7 +14,9 @@ mod route;
 mod transform;
 
 pub use bus::EventBus;
-pub use codec::{BytesCodec, Codec, DefaultCodec, RequestAdapter, Utf8Codec};
+pub use codec::{
+    BytesCodec, Codec, DefaultCodec, RequestAdapter, RequestAdapterBuilder, U32BeCodec, Utf8Codec,
+};
 pub use consumer::{Consumer, Processor, Subscription};
 pub use delivery::PublishReport;
 pub use envelope::{Envelope, ResponseMessage};

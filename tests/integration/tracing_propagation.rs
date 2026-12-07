@@ -77,17 +77,20 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(local(move |vertx| async move {
         let id = ExecutionInfo::current().unwrap().context_id;
         let mut send = Some(send);
-        vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
-            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-            tracing::info!("message callback probe");
-            let send = send.take().unwrap();
-            async move {
-                let _probe = DropProbe(id);
-                send.send(()).ok();
-                futures::future::pending::<()>().await;
-                Ok(())
-            }
-        })?;
+        vertx
+            .event_bus()
+            .consumer(&DROP_TRACE)?
+            .processor(move |_| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("message callback probe");
+                let send = send.take().unwrap();
+                async move {
+                    let _probe = DropProbe(id);
+                    send.send(()).ok();
+                    futures::future::pending::<()>().await;
+                    Ok(())
+                }
+            })?;
         Ok(())
     }))
     .with_subscriber(receiver.dispatch())
@@ -104,4 +107,64 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         assert!(sender.text().contains(probe));
         assert!(!receiver.text().contains(probe));
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn processor_trace_stays_open_until_the_future_finishes(vx: Vertx) {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+
+    struct SpanClose(tokio::sync::mpsc::UnboundedSender<()>);
+    impl<S> tracing_subscriber::Layer<S> for SpanClose
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+            if ctx
+                .span(&id)
+                .is_some_and(|span| span.name() == "message_handler")
+            {
+                self.0.send(()).ok();
+            }
+        }
+    }
+
+    const ADDRESS: MessageAddress<()> = MessageAddress::new("processor-trace");
+    let (entered, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    vx.deploy(local(move |vertx| async move {
+        let mut signals = Some((entered, gate));
+        vertx.event_bus().consumer(&ADDRESS)?.processor(move |_| {
+            let (entered, gate) = signals.take().unwrap();
+            async move {
+                entered.send(()).unwrap();
+                gate.await.unwrap();
+                Ok(())
+            }
+        })?;
+        Ok(())
+    }))
+    .await
+    .unwrap();
+
+    let (report, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpanClose(report)));
+    vx.event_bus()
+        .send(&ADDRESS, ())
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    let timeout = Duration::from_secs(2);
+    tokio::time::timeout(timeout, started)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(closed.try_recv().is_err());
+    release.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(timeout, closed.recv()).await.unwrap(),
+        Some(())
+    );
+    vx.close().await.unwrap();
 }

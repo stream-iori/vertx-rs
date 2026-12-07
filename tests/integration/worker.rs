@@ -14,26 +14,27 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
         let bus = vertx.event_bus();
         assert!(matches!(
             bus.request_consumer(&DOUBLE)?
-                .handler_local(|_| Ok(0.into())),
+                .handler_local(|request| request.reply(0)),
             Err(VertxError::ContextMismatch)
         ));
         assert!(matches!(
             bus.request_consumer(&DOUBLE)?
-                .handler_local(async |_| Ok(0.into())),
+                .processor_local(async |request: vertx_rs::RequestMessage<_, _>| request.reply(0)),
             Err(VertxError::ContextMismatch)
         ));
         assert_eq!(vertx.diagnostics().active_consumers, 0);
         let startup = ExecutionInfo::current().unwrap();
-        bus.request_consumer(&DOUBLE)?
-            .handler(move |request| async move {
+        bus.request_consumer(&DOUBLE)?.processor(
+            move |request: vertx_rs::RequestMessage<_, _>| async move {
                 assert_eq!(ExecutionInfo::current(), Some(startup));
                 tokio::task::yield_now().await;
                 let execution = ExecutionInfo::current().unwrap();
                 assert_eq!(execution, startup);
                 assert_eq!(execution.thread, ExecutorThread::Worker);
                 let doubled = *request.body() * 2;
-                Ok(doubled.into())
-            })?;
+                request.reply(doubled)
+            },
+        )?;
         Ok(())
     }))
     .await

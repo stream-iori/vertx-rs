@@ -288,7 +288,7 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(vx: Vertx)
                     .request_consumer(&CONFIGURED)?
                     .handler(move |env| {
                         let body = format!("{}:{}", prefix, env.body());
-                        Ok(body.into())
+                        env.reply(body)
                     })?;
                 started.send(index).unwrap();
                 Ok(())
@@ -502,7 +502,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vx: Vertx) {
 #[tokio::test]
 async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     const HANG: MessageAddress<()> = MessageAddress::new("hang");
-    let (started_tx, started_rx) = oneshot::channel();
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let d = dropped.clone();
     struct OnDrop(Arc<AtomicUsize>);
@@ -514,9 +514,8 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     }
     let id = vx
         .deploy(local(move |vertx| async move {
-            let mut started = Some(started_tx);
-            vertx.event_bus().consumer(&HANG)?.handler(move |_| {
-                let started = started.take().unwrap();
+            vertx.event_bus().consumer(&HANG)?.processor(move |_| {
+                let started = started_tx.clone();
                 let drops = d.clone();
                 async move {
                     let _guard = OnDrop(drops);
@@ -529,9 +528,15 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
         .await
         .unwrap();
     vx.event_bus().send(&HANG, ()).await.unwrap();
-    started_rx.await.unwrap();
+    vx.event_bus().send(&HANG, ()).await.unwrap();
+    for _ in 0..2 {
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
     id.stop().await.unwrap();
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
     vx.close().await.unwrap();
 }
 

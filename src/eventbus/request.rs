@@ -22,7 +22,8 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let bus = vertx.event_bus();
 ///         bus.request_consumer(&LENGTH)?.handler(|request| {
-///             Ok(request.body().len().into())
+///             let length = request.body().len();
+///             request.reply(length)
 ///         })?;
 ///         Ok(())
 ///     }
@@ -62,7 +63,7 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn wrong_reply(bus: &EventBus) -> Result<()> {
-///     bus.request_consumer(&LENGTH)?.handler(|_| Ok(String::from("four").into()))?;
+///     bus.request_consumer(&LENGTH)?.handler(|request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }
 /// ```
@@ -184,10 +185,6 @@ impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
     /// Consumes the request and sends an application failure.
     pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
         self.reply.fail(code, message)
-    }
-
-    pub(super) fn into_envelope_and_reply(self) -> (Envelope<Req>, TypedReplyHandle<Resp>) {
-        (self.message, self.reply)
     }
 
     /// Extracts the body, headers and reply handle for independent use.

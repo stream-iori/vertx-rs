@@ -20,7 +20,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deploy_local(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
-- 部署成功时，异步 `start` 已完成。在 `start` 里用 `handler` 或 `handler_local` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
+- 部署成功时，异步 `start` 已完成。在 `start` 里用 `handler` 或 `processor` 及其本地入口注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 
@@ -66,7 +66,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `Vertx::run_on_context`                      | 将一次返回 `()` 的回调排进目标 Context，方法返回 `()`。所有权归目标作用域                                                |
 | `Vertx::spawn_local`                         | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc`                                                                     |
-| EventBus `handler` / `handler_local`            | 处理发往 Verticle 地址的业务消息，使用注册订阅时的 Context |
+| EventBus `handler` / `processor` 及其本地入口            | 处理发往 Verticle 地址的业务消息，使用注册订阅时的 Context |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行                       |
 | `Vertx::stopping()`                          | 返回可移入任务的等待信号。调用时选定当前部署或实例作用域                                                                |
 

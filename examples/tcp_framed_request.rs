@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
     Codec, EventBus, RequestAdapter, RequestAddress, Result, TcpConnection, TcpServerOptions,
-    Verticle, Vertx, VertxError,
+    U32BeCodec, Verticle, Vertx, VertxError,
 };
 
 const NUMBER_BYTES: usize = size_of::<u32>();
@@ -24,14 +24,11 @@ impl Verticle for Doubler {
             .event_bus()
             .request_consumer(&DOUBLE)?
             .handler(|request| {
-                request
-                    .body()
-                    .checked_mul(2)
-                    .map(Into::into)
-                    .ok_or_else(|| VertxError::RecipientFailure {
-                        code: 400,
-                        message: "number is too large".into(),
-                    })
+                let reply = match request.body().checked_mul(2) {
+                    Some(value) => request.reply(value),
+                    None => request.fail(400, "number is too large"),
+                };
+                support::ignore_late_reply(reply)
             })?;
         Ok(())
     }
@@ -43,28 +40,13 @@ fn framed<T: AsyncRead + AsyncWrite>(io: T) -> Framed<T, LengthDelimitedCodec> {
         .new_framed(io)
 }
 
-struct U32Codec;
-
-impl Codec<u32> for U32Codec {
-    fn encode(&self, value: u32) -> Result<Vec<u8>> {
-        Ok(value.to_be_bytes().to_vec())
-    }
-
-    fn decode(&self, frame: &[u8]) -> Result<u32> {
-        let value = frame
-            .try_into()
-            .map_err(|_| VertxError::Other("expected four bytes per frame".into()))?;
-        Ok(u32::from_be_bytes(value))
-    }
-}
-
 fn frame_error(error: io::Error) -> VertxError {
     VertxError::Other(format!("TCP frame: {error}"))
 }
 
 async fn serve_connection(bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
     let mut frames = framed(connection);
-    let adapter = RequestAdapter::new(bus, DOUBLE, U32Codec, U32Codec);
+    let adapter = RequestAdapter::builder(bus, DOUBLE).build();
     loop {
         // let reading = frames.try_next();
         // let frame_result = reading.await;
@@ -118,7 +100,7 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
             .await
             .map_err(frame_error)?
             .ok_or_else(|| VertxError::Other("TCP server closed before replying".into()))?;
-        assert_eq!(U32Codec.decode(&frame)?, expected);
+        assert_eq!(U32BeCodec.decode(&frame)?, expected);
     }
     println!("decoded two TCP responses: 42 and 14");
     Ok(())

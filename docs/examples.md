@@ -14,7 +14,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `handler`、`request`、双向本地转换 |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `handler`、`processor`、双向本地转换 |
 | [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`spawn_local` |
 
 ### 消息与背压
@@ -131,7 +131,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 - `deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
-- 每个消息队列容量为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
+- 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
 - Hasher 用异步 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
 - Collector 收到第五条时通过 oneshot 通知应用。应用按 seed 排序并复算校验。
 
@@ -196,7 +196,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：定时延迟回复
 
 ```text
-一条请求 → handler_manual 拆出回复句柄 → 异步等待 100 ms → reply_with()
+一条请求 → processor 拆出回复句柄 → 异步等待 100 ms → reply_with()
 ```
 
 回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，保留回复句柄并用 `vertx.sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
@@ -204,11 +204,11 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 
 ## eventbus_bytes 传输字节
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。`RequestAdapter::with_default_codecs` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`，`RequestAdapter::builder(...).build()` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
 
 ## eventbus_codec 批量商品报价
 
-`RequestAdapter` 绑定报价请求和回复的 codec。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。目录的 `QuoteProcessor` 按商品编号和数量计算报价，框架发送类型化回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
+适配器通过 `request_codec(...).reply_codec(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。目录的 `QuoteProcessor` 按商品编号和数量计算报价，处理器显式发送类型化回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
 ## error_handling 业务拒绝与异常
 

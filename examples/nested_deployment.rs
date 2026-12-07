@@ -17,7 +17,7 @@ impl WorkerVerticle for Lookup {
         vertx
             .event_bus()
             .request_consumer(&LOOKUP)?
-            .handler(|_| Ok(42.into()))?;
+            .handler(|request| support::ignore_late_reply(request.reply(42)))?;
         Ok(())
     }
 }

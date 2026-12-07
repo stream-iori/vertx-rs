@@ -9,8 +9,8 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, Envelope, Headers, MessageAddress, RequestAddress, RequestOptions,
-    ResponseMessage, Result, Vertx, VertxError,
+    ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress, RequestMessage,
+    RequestOptions, Result, Vertx, VertxError,
 };
 
 #[rstest]
@@ -29,16 +29,14 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = call_on_context(&vx, move |vertx| {
-        let task = subscription.handler(|_| Ok("ok".to_owned().into()))?;
+        let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
         let bus = vertx.event_bus();
         assert!(matches!(
-            bus.request_consumer(&WRONG_BODY)?
-                .handler(|_| Ok(String::new().into())),
+            bus.request_consumer(&WRONG_BODY)?.handler(|_| Ok(())),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
-            bus.request_consumer(&WRONG_REPLY)?
-                .handler(|_| Ok(false.into())),
+            bus.request_consumer(&WRONG_REPLY)?.handler(|_| Ok(())),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
@@ -77,8 +75,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         let bus = vertx.event_bus();
         let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
         assert!(matches!(
-            bus.request_consumer(&LOOKUP)?
-                .handler(|_| Ok(String::new().into())),
+            bus.request_consumer(&LOOKUP)?.handler(|_| Ok(())),
             Err(VertxError::TypeMismatch(_))
         ));
         Ok(task)
@@ -94,7 +91,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         vertx
             .event_bus()
             .request_consumer(&WRONG_REPLY)?
-            .handler(|_| Ok(true.into()))?;
+            .handler(|request| request.reply(true))?;
         Ok(())
     })
     .await
@@ -112,9 +109,9 @@ async fn request_and_reply_can_carry_send_only_bodies(vx: Vertx) {
             .event_bus()
             .request_consumer(&COUNTER)?
             .handler(|request| {
-                let body = request.into_body();
+                let (body, _, reply) = request.into_parts();
                 body.set(body.get() + 1);
-                Ok(body.into())
+                reply.reply(body)
             })?;
         Ok(())
     })
@@ -145,7 +142,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     call_on_context(&vx, move |_| {
         consumer.handler(|request| {
             let answer = request.body().to_string();
-            Ok(answer.into())
+            request.reply(answer)
         })?;
         Ok(())
     })
@@ -165,26 +162,25 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
         let bus = vertx.event_bus();
         bus.request_consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
-                return Err(VertxError::RecipientFailure {
-                    code: 404,
-                    message: "missing".into(),
-                });
+                return request.fail(404, "missing");
             }
-            let (body, headers) = request.into_parts();
+            let (body, headers, reply) = request.into_parts();
             assert_eq!(body, 42);
             assert_eq!(
                 headers.get_all("query").collect::<Vec<_>>(),
                 ["first", "second"]
             );
-            let mut headers = Headers::new();
-            headers.append("matched", "yes");
-            Ok(ResponseMessage::new("found".to_owned(), headers))
+            reply.reply_with(
+                "found".to_owned(),
+                DeliveryOptions::new().header("matched", "yes"),
+            )
         })?;
         bus.request_consumer(&FIND)?.handler(|request| {
             assert_eq!(*request.body(), 43);
-            let mut headers = Headers::new();
-            headers.append("source", "direct");
-            Ok(ResponseMessage::new("second".to_owned(), headers))
+            request.reply_with(
+                "second".to_owned(),
+                DeliveryOptions::new().header("source", "direct"),
+            )
         })?;
         Ok(())
     })
@@ -231,8 +227,13 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
         let mut report = Some(report);
         vertx
             .event_bus()
-            .request_consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))?
-            .handler_manual(move |request| {
+            .request_consumer_with(
+                &FULL,
+                ConsumerOptions::new()
+                    .with_capacity(1)
+                    .with_max_in_flight(1),
+            )?
+            .processor(move |request: RequestMessage<_, _>| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -309,8 +310,9 @@ impl Drop for DropNotice {
     }
 }
 
-fn echo(request: Envelope<u32>) -> Result<ResponseMessage<u32>> {
-    Ok(request.into_body().into())
+fn echo(request: RequestMessage<u32, u32>) -> Result<()> {
+    let value = *request.body();
+    request.reply(value)
 }
 
 #[rstest]
@@ -329,14 +331,19 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
         drop(bus.request_consumer(&KEEP)?.handler(echo)?);
         let mut signals = Some((started, destroyed, gate));
         let handle = bus
-            .request_consumer_with(&CANCEL, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |_| {
+            .request_consumer_with(
+                &CANCEL,
+                ConsumerOptions::new()
+                    .with_capacity(1)
+                    .with_max_in_flight(1),
+            )?
+            .processor(move |request: RequestMessage<_, _>| {
                 let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                 async move {
                     let _notice = DropNotice(Some(destroyed));
                     started.send(()).unwrap();
                     gate.await.unwrap();
-                    Ok(().into())
+                    request.reply(())
                 }
             })?;
         ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
@@ -423,12 +430,16 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
     }
 
     struct Greet;
-    impl Processor<Envelope<Name>> for Greet {
-        type Output = Result<ResponseMessage<Greeting>>;
+    impl Processor<RequestMessage<Name, Greeting>> for Greet {
+        type Future = std::future::Ready<Result<()>>;
 
-        fn process(&mut self, message: Envelope<Name>) -> Self::Output {
-            let (Name(name), headers) = message.into_parts();
-            Ok(ResponseMessage::new(Greeting(name), headers))
+        fn process(&mut self, message: RequestMessage<Name, Greeting>) -> Self::Future {
+            let (Name(name), headers, reply) = message.into_parts();
+            let mut options = DeliveryOptions::new();
+            for (key, value) in headers.iter() {
+                options = options.header(key, value);
+            }
+            ready(reply.reply_with(Greeting(name), options))
         }
     }
 
@@ -475,7 +486,7 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
-    use vertx_rs::RequestAdapter;
+    use vertx_rs::{Codec, RequestAdapter};
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
     call_on_context(&vx, |vertx| {
@@ -484,14 +495,15 @@ async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
             .request_consumer(&ADDRESS)?
             .handler(|message| {
                 assert_eq!(message.headers().get("source"), Some("adapter"));
-                Ok(message.into_body().to_uppercase().into_bytes().into())
+                let reply = message.body().to_uppercase().into_bytes();
+                message.reply(reply)
             })?;
         Ok(())
     })
     .await
     .unwrap();
 
-    let adapter = RequestAdapter::with_default_codecs(&vx.event_bus(), ADDRESS);
+    let adapter = RequestAdapter::builder(&vx.event_bus(), ADDRESS).build();
     assert!(matches!(
         adapter.request(&[0xff]).await,
         Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
@@ -504,12 +516,37 @@ async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
         .await
         .unwrap();
     assert_eq!(reply, "HÉ".as_bytes());
+
+    struct ReverseBytes;
+    impl Codec<Vec<u8>> for ReverseBytes {
+        fn encode(&self, mut value: Vec<u8>) -> Result<Vec<u8>> {
+            value.reverse();
+            Ok(value)
+        }
+
+        fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+            Ok(bytes.iter().rev().copied().collect())
+        }
+    }
+
+    let adapter = RequestAdapter::builder(&vx.event_bus(), ADDRESS)
+        .reply_codec(ReverseBytes)
+        .build();
+    assert!(matches!(
+        adapter.request(&[0xff]).await,
+        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
+    ));
+    let reply = adapter
+        .request_with(b"hello", RequestOptions::new().header("source", "adapter"))
+        .await
+        .unwrap();
+    assert_eq!(reply, b"OLLEH");
     vx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn automatic_late_reply_leaves_the_processor_running(vx: Vertx) {
+async fn explicit_late_reply_leaves_the_processor_running(vx: Vertx) {
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("late-automatic-reply");
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
@@ -518,14 +555,18 @@ async fn automatic_late_reply_leaves_the_processor_running(vx: Vertx) {
         let mut consumer = vertx.event_bus().request_consumer(&ADDRESS)?;
         consumer.set_exception_handler(move |error| report.send(error.clone()).unwrap());
         let mut signals = Some((entered, gate));
-        consumer.handler(move |message| {
+        consumer.processor(move |message: RequestMessage<_, _>| {
             let signals = signals.take();
             async move {
                 if let Some((entered, gate)) = signals {
                     entered.send(()).unwrap();
                     gate.await.unwrap();
                 }
-                Ok(message.into_body().into())
+                let value = *message.body();
+                match message.reply(value) {
+                    Err(VertxError::ReplyClosed) if value == 1 => Ok(()),
+                    result => result,
+                }
             }
         })?;
         Ok(())
