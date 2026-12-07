@@ -1,56 +1,53 @@
-use super::envelope::ErasedEnvelope;
+use super::envelope::Queued;
 use super::queue::{QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
 use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 struct Subscriber {
     id: ResourceId,
-    sender: QueueSender,
+    // Routes share a name index, while the channel keeps its concrete message type.
+    sender: Arc<dyn Any + Send + Sync>,
+    state: Arc<QueueState>,
 }
 
 struct Route {
-    kind: RouteKind,
+    message_type: TypeId,
     subscribers: Vec<Subscriber>,
     cursor: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteKind {
-    Message(TypeId),
-    Request { body: TypeId, reply: TypeId },
-}
-
-impl RouteKind {
-    pub(super) fn message<T: 'static>() -> Self {
-        Self::Message(TypeId::of::<T>())
+impl Subscriber {
+    fn sender<M: Send + 'static>(&self, address: &str) -> Result<Arc<QueueSender<M>>> {
+        self.sender
+            .clone()
+            .downcast::<QueueSender<M>>()
+            .map_err(|_| VertxError::TypeMismatch(address.into()))
     }
 
-    pub(super) fn request<T: 'static, R: 'static>() -> Self {
-        Self::Request {
-            body: TypeId::of::<T>(),
-            reply: TypeId::of::<R>(),
-        }
+    fn cancel(self) {
+        self.state.cancel();
+        // Drop the sender here, outside the routing locks.
     }
 }
 
 impl Route {
-    fn new(kind: RouteKind) -> Self {
+    fn new(message_type: TypeId) -> Self {
         Self {
-            kind,
+            message_type,
             subscribers: Vec::new(),
             cursor: 0,
         }
     }
 
-    fn check_kind(&self, address: &str, kind: RouteKind) -> Result<()> {
-        if self.kind == kind {
+    fn check_type<M: 'static>(&self, address: &str) -> Result<()> {
+        if self.message_type == TypeId::of::<M>() {
             Ok(())
         } else {
             Err(VertxError::TypeMismatch(address.into()))
@@ -58,9 +55,9 @@ impl Route {
     }
 }
 
-pub(super) struct Registration {
+pub(super) struct Registration<M> {
     pub subscription: SubscriptionRegistration,
-    pub rx: mpsc::Receiver<ErasedEnvelope>,
+    pub rx: mpsc::Receiver<Queued<M>>,
     pub state: Arc<QueueState>,
 }
 
@@ -72,10 +69,6 @@ pub(crate) struct SubscriptionRegistration {
 }
 
 impl SubscriptionRegistration {
-    pub(super) fn address(&self) -> &str {
-        &self.address
-    }
-
     pub fn unregister(&self) {
         self.remove(QueueClosure::Closed);
     }
@@ -120,22 +113,21 @@ impl Router {
         }
     }
 
-    pub(super) fn register(
+    pub(super) fn register<M: Send + 'static>(
         self: &Arc<Self>,
         address: &str,
-        kind: RouteKind,
         owner: SubscriptionOwner,
         cancel: CancellationToken,
         capacity: usize,
-    ) -> Result<Registration> {
+    ) -> Result<Registration<M>> {
         let _admission = self.admission.read().unwrap();
         self.ensure_open()?;
         let id = ResourceId::next();
         let mut route = self
             .routes
             .entry(address.into())
-            .or_insert_with(|| Route::new(kind));
-        route.check_kind(address, kind)?;
+            .or_insert_with(|| Route::new(TypeId::of::<M>()));
+        route.check_type::<M>(address)?;
         let stats = self.diagnostics.register_queue(
             id.0,
             address,
@@ -143,7 +135,7 @@ impl Router {
             Some(owner.context_id),
             owner.deployment_id,
         );
-        let (sender, rx) = QueueSender::channel(
+        let (sender, rx) = QueueSender::<M>::channel(
             address,
             capacity,
             owner.task_id,
@@ -152,7 +144,11 @@ impl Router {
             stats,
         );
         let state = sender.state.clone();
-        route.subscribers.push(Subscriber { id, sender });
+        route.subscribers.push(Subscriber {
+            id,
+            sender: Arc::new(sender),
+            state: state.clone(),
+        });
         self.diagnostics.consumer(1);
         Ok(Registration {
             subscription: SubscriptionRegistration {
@@ -166,7 +162,7 @@ impl Router {
     }
 
     fn unregister(&self, address: &str, id: ResourceId, closure: QueueClosure) {
-        let sender = {
+        let removed = {
             let Entry::Occupied(mut entry) = self.routes.entry(address.into()) else {
                 return;
             };
@@ -179,10 +175,10 @@ impl Router {
             if entry.get().subscribers.is_empty() {
                 entry.remove();
             }
-            removed.sender
+            removed
         };
         // Cancellation and sender Drop can wake code that reenters the router.
-        sender.cancel();
+        removed.cancel();
     }
 
     pub(super) fn close(&self) {
@@ -191,19 +187,19 @@ impl Router {
             let _admission = self.admission.write().unwrap();
             self.remove_all()
         };
-        for sender in removed {
-            sender.cancel();
+        for subscriber in removed {
+            subscriber.cancel();
         }
     }
 
-    fn remove_all(&self) -> Vec<QueueSender> {
+    fn remove_all(&self) -> Vec<Subscriber> {
         let mut removed = Vec::new();
         self.routes.retain(|_, route| {
             self.diagnostics
                 .consumer(-(route.subscribers.len() as isize));
             for sub in route.subscribers.drain(..) {
                 self.mark_removed(&sub, QueueClosure::Closed);
-                removed.push(sub.sender);
+                removed.push(sub);
             }
             false
         });
@@ -211,33 +207,36 @@ impl Router {
     }
 
     fn mark_removed(&self, sub: &Subscriber, closure: QueueClosure) {
-        sub.sender.mark_inactive(closure);
+        sub.state.mark_inactive(closure);
         self.diagnostics.unregister_queue(sub.id.0);
     }
 
-    pub(super) fn select(&self, address: &str, kind: RouteKind) -> Result<QueueSender> {
+    pub(super) fn select<M: Send + 'static>(&self, address: &str) -> Result<Arc<QueueSender<M>>> {
         self.ensure_open()?;
         let mut route = self
             .routes
             .get_mut(address)
             .ok_or_else(|| VertxError::NoConsumer(address.into()))?;
-        route.check_kind(address, kind)?;
+        route.check_type::<M>(address)?;
         let index = route.cursor % route.subscribers.len();
         route.cursor = route.cursor.wrapping_add(1);
-        Ok(route.subscribers[index].sender.clone())
+        route.subscribers[index].sender(address)
     }
 
-    pub(super) fn subscribers<T: 'static>(&self, address: &str) -> Result<Vec<QueueSender>> {
+    pub(super) fn subscribers<M: Send + 'static>(
+        &self,
+        address: &str,
+    ) -> Result<Vec<Arc<QueueSender<M>>>> {
         self.ensure_open()?;
         let Some(route) = self.routes.get(address) else {
             return Ok(Vec::new());
         };
-        route.check_kind(address, RouteKind::message::<T>())?;
-        Ok(route
+        route.check_type::<M>(address)?;
+        route
             .subscribers
             .iter()
-            .map(|sub| sub.sender.clone())
-            .collect())
+            .map(|sub| sub.sender(address))
+            .collect()
     }
 }
 

@@ -285,7 +285,7 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(vx: Vertx)
             local(move |vertx| async move {
                 vertx
                     .event_bus()
-                    .consumer(&CONFIGURED)?
+                    .request_consumer(&CONFIGURED)?
                     .handler(move |env| {
                         let body = format!("{}:{}", prefix, env.body());
                         env.reply(body)

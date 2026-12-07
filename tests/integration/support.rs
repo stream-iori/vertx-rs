@@ -37,7 +37,7 @@ pub(super) async fn call_on_context<T: Send + 'static>(
 }
 
 pub(super) fn observe<T: Send + 'static>(
-    consumer: Consumer<T>,
+    consumer: Consumer<Envelope<T>>,
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
@@ -56,7 +56,7 @@ pub(super) fn observe<T: Send + 'static>(
 
 pub(super) async fn observe_on_instance<T: Send + 'static>(
     vx: &Vertx,
-    consumer: Consumer<T>,
+    consumer: Consumer<Envelope<T>>,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
     call_on_context(vx, move |_| observe(consumer, gate))
@@ -190,10 +190,13 @@ pub(super) async fn echo(
 ) -> Deployment {
     let group = vx
         .deploy(local(move |vertx| async move {
-            vertx.event_bus().consumer(address)?.handler(|env| {
-                let body = env.body().clone();
-                env.reply(body)
-            })?;
+            vertx
+                .event_bus()
+                .request_consumer(address)?
+                .handler(|env| {
+                    let body = env.body().clone();
+                    env.reply(body)
+                })?;
             Ok(())
         }))
         .await

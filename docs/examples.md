@@ -26,7 +26,7 @@
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列时单发等待，广播跳过 | `send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_many`、`execute_blocking`、`handler` |
 | [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`Vertx::sleep` |
-| [eventbus_codec](../examples/eventbus_codec.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
+| [eventbus_bytes](../examples/eventbus_bytes.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
 
 ### 生命周期与外部接入
 
@@ -96,7 +96,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ── request(&PING, ()) ──→ Pinger ── reply("pong") ──→ 应用
 ```
 
-`Pinger::start` 用 `bus.consumer(&PING)?.handler(...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
+`Pinger::start` 用 `bus.request_consumer(&PING)?.handler(...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -201,9 +201,9 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，保留回复句柄并用 `vertx.sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
 调用方用 `bus.request_message_with` 得到 `ResponseMessage`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
-## eventbus_codec 字节编解码
+## eventbus_bytes 传输字节
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。调用方把 `u32` 编码成四字节大端序，回调解码后将数值翻倍，再编码回复。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。应用负责四字节大端格式，EventBus 投递 `Vec<u8>`。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
 
 ## error_handling 业务拒绝与异常
 

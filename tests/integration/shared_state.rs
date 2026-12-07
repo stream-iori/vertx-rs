@@ -17,11 +17,11 @@ async fn rc_refcell_shared_state_across_tasks(vx: Vertx) {
         let values = Rc::new(RefCell::new(Vec::<u32>::new()));
         let writer = values.clone();
         let bus = vertx.event_bus();
-        bus.consumer(&PUT)?.handler_local(move |env| {
+        bus.request_consumer(&PUT)?.handler_local(move |env| {
             writer.borrow_mut().push(*env.body());
             env.reply(())
         })?;
-        bus.consumer(&GET)?.handler_local(move |env| {
+        bus.request_consumer(&GET)?.handler_local(move |env| {
             let n = values.borrow().len();
             env.reply(n)
         })?;
@@ -43,11 +43,11 @@ async fn rc_cell_shared_scalar_across_tasks(vx: Vertx) {
         let value = Rc::new(Cell::new(0u32));
         let writer = value.clone();
         let bus = vertx.event_bus();
-        bus.consumer(&PUT)?.handler_local(move |env| {
+        bus.request_consumer(&PUT)?.handler_local(move |env| {
             writer.set(*env.body());
             env.reply(())
         })?;
-        bus.consumer(&GET)?
+        bus.request_consumer(&GET)?
             .handler_local(move |env| env.reply(value.get()))?;
         Ok(())
     }))
@@ -66,10 +66,13 @@ async fn arc_atomic_counter_shared_across_verticles(vx: Vertx) {
     for _ in 0..3 {
         let count = count.clone();
         vx.deploy(local(move |vertx| async move {
-            vertx.event_bus().consumer(&COUNT)?.handler(move |env| {
-                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                env.reply(n)
-            })?;
+            vertx
+                .event_bus()
+                .request_consumer(&COUNT)?
+                .handler(move |env| {
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    env.reply(n)
+                })?;
             Ok(())
         }))
         .await
@@ -89,10 +92,13 @@ async fn arc_immutable_snapshot_shared_across_verticles(vx: Vertx) {
     for _ in 0..2 {
         let snapshot = snapshot.clone();
         vx.deploy(local(move |vertx| async move {
-            vertx.event_bus().consumer(&SNAPSHOT)?.handler(move |env| {
-                let values = (*snapshot).clone();
-                env.reply(values)
-            })?;
+            vertx
+                .event_bus()
+                .request_consumer(&SNAPSHOT)?
+                .handler(move |env| {
+                    let values = (*snapshot).clone();
+                    env.reply(values)
+                })?;
             Ok(())
         }))
         .await

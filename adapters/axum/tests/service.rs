@@ -24,7 +24,7 @@ impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         vertx
             .event_bus()
-            .consumer(&WORK)?
+            .request_consumer(&WORK)?
             .handler(|message| message.reply("pong".to_owned()))?;
         Ok(())
     }

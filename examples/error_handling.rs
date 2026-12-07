@@ -37,12 +37,12 @@ struct Service {
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut consumer = bus.consumer(&SERVICE)?;
+        let mut consumer = bus.request_consumer(&SERVICE)?;
         let reports = self.reports.clone();
         consumer
             .set_exception_handler(move |error| report_exception(&reports, "subscription", error));
         consumer.handler(handle_command)?;
-        bus.consumer(&FALLBACK)?.handler(handle_command)?;
+        bus.request_consumer(&FALLBACK)?.handler(handle_command)?;
         Ok(())
     }
 }

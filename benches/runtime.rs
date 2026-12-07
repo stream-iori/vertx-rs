@@ -36,7 +36,7 @@ impl Verticle for Runner {
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
         vertx
             .event_bus()
-            .consumer(&address)?
+            .request_consumer(&address)?
             .handler(move |request| {
                 let handles = match *request.body() {
                     Command::StartTasks(count) => (0..count)

@@ -1,7 +1,4 @@
 use super::Headers;
-use crate::{Result, VertxError};
-use std::any::Any;
-use tokio::sync::oneshot;
 
 pub(crate) fn next_message_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -87,46 +84,9 @@ impl MessageTrace {
         tracing::debug!(instance_id = self.instance, message_id = self.id, request_id = ?self.request_id, address = %self.address, outcome, "request reply");
     }
 }
-pub(crate) struct ErasedEnvelope {
-    pub trace: MessageTrace,
-    pub body: Box<dyn Any + Send>,
-    pub headers: Headers,
-    pub reply_to: Option<oneshot::Sender<Result<ErasedEnvelope>>>,
-}
-impl ErasedEnvelope {
-    pub(super) fn into_message<T: Send + 'static>(
-        self,
-        address: &str,
-    ) -> Result<(Envelope<T>, MessageTrace)> {
-        if self.reply_to.is_some() {
-            return Err(VertxError::Other(
-                "message has an unexpected reply channel".into(),
-            ));
-        }
-        Ok((
-            Envelope {
-                body: decode_body(self.body, address)?,
-                headers: self.headers,
-            },
-            self.trace,
-        ))
-    }
-
-    pub(super) fn into_response<T: Send + 'static>(
-        self,
-        address: &str,
-    ) -> Result<ResponseMessage<T>> {
-        Ok(ResponseMessage {
-            body: decode_body(self.body, address)?,
-            headers: self.headers,
-        })
-    }
-}
-
-fn decode_body<T: Send + 'static>(body: Box<dyn Any + Send>, address: &str) -> Result<T> {
-    body.downcast::<T>()
-        .map(|body| *body)
-        .map_err(|_| VertxError::TypeMismatch(address.into()))
+pub(super) struct Queued<M> {
+    pub(super) trace: MessageTrace,
+    pub(super) message: M,
 }
 
 /// A received one-way message with headers.
@@ -145,6 +105,10 @@ pub struct Envelope<T> {
     headers: Headers,
 }
 impl<T> Envelope<T> {
+    pub(super) fn new(body: T, headers: Headers) -> Self {
+        Self { body, headers }
+    }
+
     /// Borrows the typed message body.
     pub fn body(&self) -> &T {
         &self.body
@@ -183,6 +147,10 @@ pub struct ResponseMessage<T> {
 }
 
 impl<T> ResponseMessage<T> {
+    pub(super) fn new(body: T, headers: Headers) -> Self {
+        Self { body, headers }
+    }
+
     /// Borrows the response body.
     pub fn body(&self) -> &T {
         &self.body

@@ -1,9 +1,7 @@
-use super::envelope::{self, ErasedEnvelope, MessageTrace};
-use super::queue::QueueSender;
-use super::route::RouteKind;
+use super::envelope::{self, MessageTrace, Queued};
 use super::{
-    DeliveryOptions, EventBus, Headers, MessageAddress, RequestAddress, RequestOptions,
-    ResponseMessage,
+    DeliveryOptions, Envelope, EventBus, Headers, MessageAddress, RequestAddress, RequestMessage,
+    RequestOptions, ResponseMessage,
 };
 use crate::context::current_task_id;
 use crate::{Result, VertxError};
@@ -38,7 +36,7 @@ impl EventBus {
         options: DeliveryOptions,
     ) -> Result<PublishReport> {
         let address = address.address();
-        let senders = self.router().subscribers::<T>(address)?;
+        let senders = self.router().subscribers::<Envelope<T>>(address)?;
         let headers = options.into_headers();
         let diagnostics = &self.router().diagnostics;
         let mut report = PublishReport::default();
@@ -48,13 +46,11 @@ impl EventBus {
                 continue;
             };
             // Clone is user code. The slot is ready and the route lock is released.
-            let envelope = ErasedEnvelope {
+            let queued = Queued {
                 trace: MessageTrace::new(diagnostics, address, None),
-                body: Box::new(body.clone()),
-                headers: headers.clone(),
-                reply_to: None,
+                message: Envelope::new(body.clone(), headers.clone()),
             };
-            if reservation.send(envelope).is_ok() {
+            if reservation.send(queued).is_ok() {
                 report.enqueued += 1;
             } else {
                 report.dropped += 1;
@@ -92,20 +88,18 @@ impl EventBus {
         body: T,
         options: DeliveryOptions,
     ) -> Result<()> {
-        let (sender, envelope) = self.prepare(
-            address.address(),
-            RouteKind::message::<T>(),
-            body,
-            options.into_headers(),
-            None,
-            None,
-        )?;
+        let address = address.address();
+        let sender = self.router().select::<Envelope<T>>(address)?;
+        let queued = Queued {
+            trace: MessageTrace::new(&self.router().diagnostics, address, None),
+            message: Envelope::new(body, options.into_headers()),
+        };
         if current_task_id() == Some(sender.consumer_task_id) {
             // Only this task can drain its mailbox, after the handler returns.
             let reservation = sender.try_reserve()?.ok_or(VertxError::WouldDeadlock)?;
-            return reservation.send(envelope);
+            return reservation.send(queued);
         }
-        sender.send(envelope).await
+        sender.send(queued).await
     }
 
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.
@@ -188,40 +182,20 @@ impl EventBus {
         body: Req,
         headers: Headers,
     ) -> Result<ResponseMessage<Resp>> {
+        let sender = self.router().select::<RequestMessage<Req, Resp>>(address)?;
         let (reply_to, reply) = oneshot::channel();
-        let (sender, envelope) = self.prepare(
-            address,
-            RouteKind::request::<Req, Resp>(),
-            body,
-            headers,
-            Some(reply_to),
-            Some(request_id),
-        )?;
-        sender.send(envelope).await?;
+        let trace = MessageTrace::new(&self.router().diagnostics, address, Some(request_id));
+        sender
+            .send(Queued {
+                message: RequestMessage::new(Envelope::new(body, headers), reply_to, trace.clone()),
+                trace: trace.clone(),
+            })
+            .await?;
         let response = tokio::select! { biased;
             _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
             result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
         };
-        response.trace.reply("received");
-        response.into_response(address)
-    }
-
-    fn prepare<T: Send + 'static>(
-        &self,
-        address: &str,
-        kind: RouteKind,
-        body: T,
-        headers: Headers,
-        reply_to: Option<oneshot::Sender<Result<ErasedEnvelope>>>,
-        request_id: Option<u64>,
-    ) -> Result<(QueueSender, ErasedEnvelope)> {
-        let sender = self.router().select(address, kind)?;
-        let envelope = ErasedEnvelope {
-            trace: MessageTrace::new(&self.router().diagnostics, address, request_id),
-            body: Box::new(body),
-            headers,
-            reply_to,
-        };
-        Ok((sender, envelope))
+        trace.reply("received");
+        Ok(response)
     }
 }

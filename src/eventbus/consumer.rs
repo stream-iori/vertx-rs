@@ -1,8 +1,8 @@
-use super::envelope::{ErasedEnvelope, MessageTrace};
+use super::envelope::Queued;
 use super::message_processing::ProcessingFuture;
 use super::queue::{QueueClosure, QueueState};
-use super::route::{Registration, RouteKind, SubscriptionRegistration};
-use super::{ConsumerOptions, Envelope, EventBus};
+use super::route::{Registration, SubscriptionRegistration};
+use super::{ConsumerOptions, EventBus};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
@@ -60,16 +60,16 @@ impl Subscription {
     }
 }
 
-pub(super) struct ConsumerState {
-    rx: mpsc::Receiver<ErasedEnvelope>,
+pub(super) struct ConsumerState<M> {
+    rx: mpsc::Receiver<Queued<M>>,
     registration: SubscriptionRegistration,
     owner: ResourceOwner,
     queue: Arc<QueueState>,
     exception_handler: Option<ExceptionHandler>,
 }
 
-impl ConsumerState {
-    pub(super) fn new(registration: Registration, owner: ResourceOwner) -> Self {
+impl<M> ConsumerState<M> {
+    pub(super) fn new(registration: Registration<M>, owner: ResourceOwner) -> Self {
         Self {
             rx: registration.rx,
             registration: registration.subscription,
@@ -93,7 +93,7 @@ impl ConsumerState {
         drop(self);
     }
 
-    async fn receive(&mut self) -> Option<ErasedEnvelope> {
+    async fn receive(&mut self) -> Option<Queued<M>> {
         let envelope = self.rx.recv().await?;
         self.queue.dequeued();
         envelope.trace.dequeue();
@@ -101,7 +101,7 @@ impl ConsumerState {
     }
 }
 
-impl Drop for ConsumerState {
+impl<M> Drop for ConsumerState<M> {
     fn drop(&mut self) {
         self.registration.unregister();
         self.owner.forget_resource(self.registration.id);
@@ -109,16 +109,18 @@ impl Drop for ConsumerState {
     }
 }
 
-type Decode<M> = fn(ErasedEnvelope, &str) -> Result<(M, MessageTrace)>;
-
-pub(super) struct ConsumerConfig {
+/// Configuration for a subscription that receives messages of type `M`.
+///
+/// Register the route with [`Self::handler`] or [`Self::handler_local`].
+pub struct Consumer<M> {
     bus: EventBus,
     address: String,
     options: ConsumerOptions,
     exception_handler: Option<ExceptionHandler>,
+    message_type: PhantomData<fn(M) -> M>,
 }
 
-impl ConsumerConfig {
+impl<M: Send + 'static> Consumer<M> {
     pub(super) fn new(bus: &EventBus, address: &str, options: ConsumerOptions) -> Result<Self> {
         options.validate()?;
         bus.ensure_open()?;
@@ -127,78 +129,76 @@ impl ConsumerConfig {
             address: address.into(),
             options,
             exception_handler: None,
+            message_type: PhantomData,
         })
     }
 
-    pub(super) fn address(&self) -> &str {
+    /// Returns the configured address.
+    pub fn address(&self) -> &str {
         &self.address
     }
 
-    pub(super) fn set_exception_handler(
-        &mut self,
-        handler: impl Fn(&VertxError) + Send + Sync + 'static,
-    ) {
+    /// Sets the hook used to report individual message failures after startup.
+    pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
         let retired = self.exception_handler.replace(Arc::new(handler));
         retire_exception_handler(retired);
     }
 
-    pub(super) fn clear_exception_handler(&mut self) {
+    /// Restores the deployment and instance fallback before startup.
+    pub fn clear_exception_handler(&mut self) {
         retire_exception_handler(self.exception_handler.take());
     }
 
-    pub(super) fn register<M, Output, Mode>(
+    /// Registers a callback on this instance's current managed Context.
+    /// The callback may return `Result<()>` directly or through a Future.
+    /// Each callback finishes before this subscription takes its next message.
+    ///
+    /// The framework traces each callback and reports individual failures.
+    /// Use [`Subscription::unregister`] to stop receiving and wait for cleanup.
+    pub fn handler<Output, Mode>(
         self,
-        kind: RouteKind,
-        decode: Decode<M>,
         mut callback: impl FnMut(M) -> Output + Send + 'static,
     ) -> Result<Subscription>
     where
         Output: CallbackOutput<(), Mode>,
         Output::Future: Send + 'static,
-        M: 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn(run_handler(inbox, decode, callback))?;
-        self.activate(&context, kind, ready, task)
+        let task = context.spawn(run_handler(inbox, callback))?;
+        self.activate(&context, ready, task)
     }
 
-    pub(super) fn register_local<M, Output, Mode>(
+    /// Registers a callback on the current EventLoop of this instance. The
+    /// callback and its Future may hold non-Send state. See [`Self::handler`].
+    pub fn handler_local<Output, Mode>(
         self,
-        kind: RouteKind,
-        decode: Decode<M>,
         mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
     where
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
-        M: 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn_local(run_handler(inbox, decode, callback))?;
-        self.activate(&context, kind, ready, task)
+        let task = context.spawn_local(run_handler(inbox, callback))?;
+        self.activate(&context, ready, task)
     }
 
     fn activate(
         mut self,
         context: &Context,
-        kind: RouteKind,
-        ready: oneshot::Sender<ConsumerState>,
+        ready: oneshot::Sender<ConsumerState<M>>,
         task: TaskHandle<()>,
     ) -> Result<Subscription> {
         // Publish only after task admission. On a registration error, closing
         // the handoff lets the task exit without a subscription or a second error.
         let task_id = task.id();
-        let mut inbox = self.bus.register_consumer(
-            context,
-            task_id,
-            &self.address,
-            kind,
-            self.options.capacity(),
-        )?;
+        let mut inbox =
+            self.bus
+                .register_consumer(context, task_id, &self.address, self.options.capacity())?;
         inbox.exception_handler = self.exception_handler.take();
         let subscription = Subscription {
             registration: inbox.registration.clone(),
@@ -213,15 +213,14 @@ impl ConsumerConfig {
     }
 }
 
-impl Drop for ConsumerConfig {
+impl<M> Drop for Consumer<M> {
     fn drop(&mut self) {
-        self.clear_exception_handler();
+        retire_exception_handler(self.exception_handler.take());
     }
 }
 
 async fn run_handler<M, F>(
-    inbox: oneshot::Receiver<ConsumerState>,
-    decode: Decode<M>,
+    inbox: oneshot::Receiver<ConsumerState<M>>,
     mut callback: impl FnMut(M) -> F,
 ) -> Result<()>
 where
@@ -237,10 +236,9 @@ where
             () = &mut cancellation => break inbox.cancellation_result(),
             envelope = inbox.receive() => envelope,
         };
-        let Some(envelope) = envelope else {
+        let Some(Queued { message, trace }) = envelope else {
             break Ok(());
         };
-        let (message, trace) = decode(envelope, inbox.registration.address())?;
         let operation = ProcessingFuture::start(trace, inbox.exception_handler.as_ref(), || {
             inbox.queue.can_start().then(|| callback(message))
         });
@@ -264,76 +262,4 @@ where
     };
     inbox.finish_receiving().await;
     outcome
-}
-
-/// Configuration for a subscription to one-way messages.
-///
-/// Register the route with [`Self::handler`] or [`Self::handler_local`].
-pub struct Consumer<T> {
-    config: ConsumerConfig,
-    _marker: PhantomData<fn(T) -> T>,
-}
-
-impl<T: Send + 'static> Consumer<T> {
-    pub(super) fn new(config: ConsumerConfig) -> Self {
-        Self {
-            config,
-            _marker: PhantomData,
-        }
-    }
-
-    /// Registers a callback that returns `Result<()>` directly or through a
-    /// Future. Call it in this instance's managed Context, such as a
-    /// Verticle's `start` method. The framework finishes each callback before
-    /// receiving the next message in this subscription.
-    ///
-    /// The framework traces each callback and reports individual errors before
-    /// continuing with later messages. Use [`Subscription::unregister`] to
-    /// stop receiving messages and wait for cleanup.
-    pub fn handler<Output, Mode>(
-        self,
-        callback: impl FnMut(Envelope<T>) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        self.config.register(
-            RouteKind::message::<T>(),
-            ErasedEnvelope::into_message,
-            callback,
-        )
-    }
-
-    /// Registers a callback on the current EventLoop of this instance. The
-    /// callback and its Future may hold non-Send state. See [`Self::handler`].
-    pub fn handler_local<Output, Mode>(
-        self,
-        callback: impl FnMut(Envelope<T>) -> Output + 'static,
-    ) -> Result<Subscription>
-    where
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: 'static,
-    {
-        self.config.register_local(
-            RouteKind::message::<T>(),
-            ErasedEnvelope::into_message,
-            callback,
-        )
-    }
-
-    /// Returns the configured address.
-    pub fn address(&self) -> &str {
-        self.config.address()
-    }
-
-    /// Sets the hook used to report individual message failures after startup.
-    pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
-        self.config.set_exception_handler(handler);
-    }
-
-    /// Restores the deployment and instance fallback before startup.
-    pub fn clear_exception_handler(&mut self) {
-        self.config.clear_exception_handler();
-    }
 }

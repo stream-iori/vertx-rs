@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, ExecutionInfo, MessageAddress,
-    PublishReport, RequestAddress, Subscription, Vertx, VertxError,
+    Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, Envelope, ExecutionInfo,
+    MessageAddress, PublishReport, RequestAddress, Subscription, Vertx, VertxError,
 };
 
 #[tokio::test]
@@ -44,7 +44,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
             matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         assert!(
-            matches!(bus.consumer(&REQUEST)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(bus.request_consumer(&REQUEST)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         Ok(())
     }).await.unwrap();
@@ -402,7 +402,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     echo(&vx, &UPSTREAM).await;
     vx.deploy(local(|vertx| async move {
         let bus = vertx.event_bus();
-        bus.consumer(&CALLER)?.handler(move |env| {
+        bus.request_consumer(&CALLER)?.handler(move |env| {
             let bus = bus.clone();
             async move {
                 let response = bus.request(&UPSTREAM, env.body().clone()).await?;
@@ -427,7 +427,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
 #[tokio::test]
 async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
     const LATE: MessageAddress<()> = MessageAddress::new("late");
-    struct LateConsumer(Option<Consumer<()>>);
+    struct LateConsumer(Option<Consumer<Envelope<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
         async fn start(&mut self, vertx: &Vertx) -> vertx_rs::Result<()> {
             self.0 = Some(vertx.event_bus().consumer(&LATE)?);
@@ -603,11 +603,11 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vx.deploy(local(|vertx| async move {
         let bus = vertx.event_bus();
-        bus.consumer(&DOUBLE)?.handler(|env| {
+        bus.request_consumer(&DOUBLE)?.handler(|env| {
             let n = *env.body() * 2;
             env.reply(n)
         })?;
-        bus.consumer(&FORWARD)?.handler(move |env| {
+        bus.request_consumer(&FORWARD)?.handler(move |env| {
             let bus = bus.clone();
             async move {
                 let n = bus.request(&DOUBLE, *env.body()).await?;
@@ -760,7 +760,7 @@ async fn handler_finishes_one_message_before_dequeueing_the_next(vx: Vertx) {
     let handler_gate = gate.clone();
     vx.deploy(local(move |vertx| async move {
         let bus = vertx.event_bus();
-        let consumer = bus.consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
+        let consumer = bus.request_consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
         let context_id = ExecutionInfo::current().unwrap().context_id;
         let thread = std::thread::current().id();
         consumer.handler(move |request| {
@@ -777,7 +777,7 @@ async fn handler_finishes_one_message_before_dequeueing_the_next(vx: Vertx) {
                 request.reply(value)
             }
         })?;
-        bus.consumer(&CHECK)?.handler(move |request| {
+        bus.request_consumer(&CHECK)?.handler(move |request| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
             request.reply(())
         })?;

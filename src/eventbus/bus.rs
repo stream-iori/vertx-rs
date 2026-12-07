@@ -1,6 +1,6 @@
 use super::consumer::ConsumerState;
-use super::route::{RouteKind, Router, SubscriptionOwner};
-use super::{ConsumerOptions, ConsumerTarget};
+use super::route::{Router, SubscriptionOwner};
+use super::{Consumer, ConsumerOptions, Envelope, MessageAddress, RequestAddress, RequestMessage};
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
 use crate::scope::{ResourceOwner, ResourceRegistration, WorkScope};
@@ -31,31 +31,59 @@ impl EventBus {
     pub(super) fn router(&self) -> &Arc<Router> {
         &self.router
     }
-    /// Configures a consumer with a mailbox capacity of 256 and serial processing.
-    /// A [`super::RequestAddress`] selects a [`super::RequestConsumer`] with
-    /// a fixed reply type. A [`super::MessageAddress`] selects a [`super::Consumer`].
-    /// Calling [`super::Consumer::handler`], [`super::Consumer::handler_local`] or the
-    /// corresponding request methods registers the route in the
-    /// current managed Context and checks it for type or protocol conflicts.
+    /// Configures a one-way consumer with a mailbox capacity of 256.
+    /// Calling [`Consumer::handler`] or [`Consumer::handler_local`] registers
+    /// the route in the current managed Context.
     ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::{Consumer, EventBus};
-    ///
+    /// ```compile_fail,E0308
+    /// use vertx_rs::EventBus;
     /// fn register_without_address_type(bus: &EventBus) {
-    ///     let _ = bus.consumer::<Consumer<u32>>("numbers");
+    ///     let _ = bus.consumer("numbers");
     /// }
     /// ```
-    pub fn consumer<C>(&self, address: impl ConsumerTarget<C>) -> Result<C> {
+    pub fn consumer<T: Send + 'static>(
+        &self,
+        address: &MessageAddress<'_, T>,
+    ) -> Result<Consumer<Envelope<T>>> {
         self.consumer_with(address, ConsumerOptions::default())
     }
-    /// Configures mailbox capacity. A capacity outside
-    /// `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
-    pub fn consumer_with<C>(
+
+    /// Configures a one-way consumer with an explicit mailbox capacity.
+    /// A capacity outside `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
+    pub fn consumer_with<T: Send + 'static>(
         &self,
-        address: impl ConsumerTarget<C>,
+        address: &MessageAddress<'_, T>,
         options: ConsumerOptions,
-    ) -> Result<C> {
-        address.configure(self, options)
+    ) -> Result<Consumer<Envelope<T>>> {
+        Consumer::new(self, address.address(), options)
+    }
+
+    /// Configures a request consumer with a mailbox capacity of 256.
+    /// Calling [`Consumer::handler`] or [`Consumer::handler_local`] registers
+    /// the route in the current managed Context.
+    ///
+    /// ```compile_fail,E0308
+    /// use vertx_rs::{EventBus, MessageAddress};
+    /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
+    /// fn wrong_consumer(bus: &EventBus) {
+    ///     let _ = bus.request_consumer(&NEWS);
+    /// }
+    /// ```
+    pub fn request_consumer<Req: Send + 'static, Resp: Send + 'static>(
+        &self,
+        address: &RequestAddress<'_, Req, Resp>,
+    ) -> Result<Consumer<RequestMessage<Req, Resp>>> {
+        self.request_consumer_with(address, ConsumerOptions::default())
+    }
+
+    /// Configures a request consumer with an explicit mailbox capacity.
+    /// A capacity outside `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
+    pub fn request_consumer_with<Req: Send + 'static, Resp: Send + 'static>(
+        &self,
+        address: &RequestAddress<'_, Req, Resp>,
+        options: ConsumerOptions,
+    ) -> Result<Consumer<RequestMessage<Req, Resp>>> {
+        Consumer::new(self, address.address(), options)
     }
 
     pub(super) fn handler_context(&self) -> Result<Context> {
@@ -65,14 +93,13 @@ impl EventBus {
             .ok_or(VertxError::ContextMismatch)
     }
 
-    pub(super) fn register_consumer(
+    pub(super) fn register_consumer<M: Send + 'static>(
         &self,
         context: &Context,
         task_id: TaskId,
         address: &str,
-        kind: RouteKind,
         capacity: usize,
-    ) -> Result<ConsumerState> {
+    ) -> Result<ConsumerState<M>> {
         let scope = context.scope();
         let metadata = SubscriptionOwner {
             context_id: context.id(),
@@ -80,13 +107,9 @@ impl EventBus {
             task_id,
         };
         let registration = scope.with_admission(|mut admission| {
-            let registration = self.router.register(
-                address,
-                kind,
-                metadata,
-                scope.cancel.child_token(),
-                capacity,
-            )?;
+            let registration =
+                self.router
+                    .register(address, metadata, scope.cancel.child_token(), capacity)?;
             admission.register_resource(
                 registration.subscription.id,
                 ResourceRegistration::Subscription(registration.subscription.clone()),

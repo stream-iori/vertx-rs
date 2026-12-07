@@ -19,13 +19,16 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Doubler;
 impl Verticle for Doubler {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        vertx.event_bus().consumer(&DOUBLE)?.handler(|request| {
-            let reply = match request.body().checked_mul(2) {
-                Some(value) => request.reply(value),
-                None => request.fail(400, "number is too large"),
-            };
-            support::ignore_late_reply(reply)
-        })?;
+        vertx
+            .event_bus()
+            .request_consumer(&DOUBLE)?
+            .handler(|request| {
+                let reply = match request.body().checked_mul(2) {
+                    Some(value) => request.reply(value),
+                    None => request.fail(400, "number is too large"),
+                };
+                support::ignore_late_reply(reply)
+            })?;
         Ok(())
     }
 }

@@ -1,10 +1,10 @@
 //! 在类型化请求地址上传输字节，调用方和消费任务各自编解码四字节大端整数。
-//! cargo run --example eventbus_codec
+//! cargo run --example eventbus_bytes
 mod support;
 
 use vertx_rs::{RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError};
 
-const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("codec.double");
+const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
 
 fn encode(value: u32) -> Vec<u8> {
     value.to_be_bytes().to_vec()
@@ -19,9 +19,12 @@ struct Double;
 impl Verticle for Double {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         // let bus = vertx.event_bus();
-        // let consumer = bus.consumer(&DOUBLE)?;
+        // let consumer = bus.request_consumer(&DOUBLE)?;
         // consumer.handler(double)?;
-        vertx.event_bus().consumer(&DOUBLE)?.handler(double)?;
+        vertx
+            .event_bus()
+            .request_consumer(&DOUBLE)?
+            .handler(double)?;
         Ok(())
     }
 }

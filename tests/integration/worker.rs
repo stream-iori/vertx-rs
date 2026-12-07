@@ -13,25 +13,27 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
     vx.deploy_worker(worker(|vertx| async move {
         let bus = vertx.event_bus();
         assert!(matches!(
-            bus.consumer(&DOUBLE)?.handler_local(|env| env.reply(0)),
+            bus.request_consumer(&DOUBLE)?
+                .handler_local(|env| env.reply(0)),
             Err(VertxError::ContextMismatch)
         ));
         assert!(matches!(
-            bus.consumer(&DOUBLE)?
+            bus.request_consumer(&DOUBLE)?
                 .handler_local(async |env| env.reply(0)),
             Err(VertxError::ContextMismatch)
         ));
         assert_eq!(vertx.diagnostics().active_consumers, 0);
         let startup = ExecutionInfo::current().unwrap();
-        bus.consumer(&DOUBLE)?.handler(move |request| async move {
-            assert_eq!(ExecutionInfo::current(), Some(startup));
-            tokio::task::yield_now().await;
-            let execution = ExecutionInfo::current().unwrap();
-            assert_eq!(execution, startup);
-            assert_eq!(execution.thread, ExecutorThread::Worker);
-            let doubled = *request.body() * 2;
-            request.reply(doubled)
-        })?;
+        bus.request_consumer(&DOUBLE)?
+            .handler(move |request| async move {
+                assert_eq!(ExecutionInfo::current(), Some(startup));
+                tokio::task::yield_now().await;
+                let execution = ExecutionInfo::current().unwrap();
+                assert_eq!(execution, startup);
+                assert_eq!(execution.thread, ExecutorThread::Worker);
+                let doubled = *request.body() * 2;
+                request.reply(doubled)
+            })?;
         Ok(())
     }))
     .await

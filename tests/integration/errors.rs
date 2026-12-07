@@ -173,22 +173,25 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     .unwrap();
     let start = move |vertx: Vertx| {
         let context = ExecutionInfo::current().unwrap().context_id;
-        vertx.event_bus().consumer(&PANIC)?.handler(move |env| {
-            assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
-            let should_fail = *env.body();
-            if should_fail && panic && !worker_context {
-                panic!("test panic in callback");
-            }
-            async move {
-                tokio::task::yield_now().await;
+        vertx
+            .event_bus()
+            .request_consumer(&PANIC)?
+            .handler(move |env| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
-                if should_fail {
-                    assert!(!panic, "test panic in future");
-                    return Err(VertxError::Other("expected message failure".into()));
+                let should_fail = *env.body();
+                if should_fail && panic && !worker_context {
+                    panic!("test panic in callback");
                 }
-                env.reply(42u32)
-            }
-        })?;
+                async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
+                    if should_fail {
+                        assert!(!panic, "test panic in future");
+                        return Err(VertxError::Other("expected message failure".into()));
+                    }
+                    env.reply(42u32)
+                }
+            })?;
         Ok(())
     };
     let id = if worker_context {
@@ -253,7 +256,7 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
                 .unwrap();
         })?;
         let bus = vertx.event_bus();
-        let mut configured = bus.consumer(&ADDRESS)?;
+        let mut configured = bus.request_consumer(&ADDRESS)?;
         configured.set_exception_handler(move |error| {
             reports.send(("subscription", error.clone())).unwrap();
             panic!("the exception hook itself failed");
@@ -270,7 +273,7 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
                 value => request.reply(value * 2),
             }
         };
-        let mut fallback = bus.consumer(&FALLBACK)?;
+        let mut fallback = bus.request_consumer(&FALLBACK)?;
         fallback.set_exception_handler(|_| panic!("cleared before startup"));
         fallback.clear_exception_handler();
         configured.handler(handle.clone())?;

@@ -19,7 +19,7 @@ impl Verticle for Transformer {
         let instance = vertx.clone();
         vertx
             .event_bus()
-            .consumer(&TRANSFORM)?
+            .request_consumer(&TRANSFORM)?
             .handler(move |request| {
                 let instance = instance.clone();
                 async move {

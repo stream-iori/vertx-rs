@@ -16,7 +16,7 @@ impl WorkerVerticle for Lookup {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         vertx
             .event_bus()
-            .consumer(&LOOKUP)?
+            .request_consumer(&LOOKUP)?
             .handler(|request| support::ignore_late_reply(request.reply(42)))?;
         Ok(())
     }

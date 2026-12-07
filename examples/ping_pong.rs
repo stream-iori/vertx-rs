@@ -11,9 +11,9 @@ struct Pinger;
 impl Verticle for Pinger {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        // let consumer = bus.consumer(&PING)?;
+        // let consumer = bus.request_consumer(&PING)?;
         // consumer.handler(|request| support::ignore_late_reply(request.reply("pong")))?;
-        bus.consumer(&PING)?
+        bus.request_consumer(&PING)?
             .handler(|request| support::ignore_late_reply(request.reply("pong")))?;
         Ok(())
     }

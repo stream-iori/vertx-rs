@@ -70,8 +70,8 @@ name = "deferred_reply"
 path = "examples/deferred_reply.rs"
 
 [[example]]
-name = "eventbus_codec"
-path = "examples/eventbus_codec.rs"
+name = "eventbus_bytes"
+path = "examples/eventbus_bytes.rs"
 
 [[example]]
 name = "error_handling"

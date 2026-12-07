@@ -20,7 +20,7 @@ struct LookupService;
 impl Verticle for LookupService {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let consumer = bus.consumer(&LOOKUP)?;
+        let consumer = bus.request_consumer(&LOOKUP)?;
         consumer.handler(handle_lookup)?;
         Ok(())
     }
@@ -54,7 +54,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     //     .run_on_context(|vertx| async move {
     //         vertx
     //             .event_bus()
-    //             .consumer(&LOOKUP)?
+    //             .request_consumer(&LOOKUP)?
     //             .handler(handle_lookup)?;
     //         Ok(())
     //     })?

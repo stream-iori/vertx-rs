@@ -38,7 +38,7 @@ async fn verticle_pinned_to_single_thread(vx: Vertx) {
             let instance = vertx.clone();
             vertx
                 .event_bus()
-                .consumer(&AFFINITY)?
+                .request_consumer(&AFFINITY)?
                 .handler_local(move |env| {
                     let (samples, count, instance) =
                         (samples.clone(), count.clone(), instance.clone());
@@ -92,10 +92,13 @@ async fn verticle_can_hold_non_send_state_directly(vx: Vertx) {
     const INC: RequestAddress<(), u64> = RequestAddress::new("inc");
     vx.deploy(local(|vertx| async move {
         let count = Cell::new(0u64);
-        vertx.event_bus().consumer(&INC)?.handler(move |env| {
-            count.set(count.get() + 1);
-            env.reply(count.get())
-        })?;
+        vertx
+            .event_bus()
+            .request_consumer(&INC)?
+            .handler(move |env| {
+                count.set(count.get() + 1);
+                env.reply(count.get())
+            })?;
         Ok(())
     }))
     .await
@@ -160,16 +163,15 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 let startup = ExecutionInfo::current().unwrap();
                 let id = startup.deployment_id.unwrap();
                 let thread = std::thread::current().id();
-                vertx
-                    .event_bus()
-                    .consumer(address)?
-                    .handler(move |request| async move {
+                vertx.event_bus().request_consumer(address)?.handler(
+                    move |request| async move {
                         assert_eq!(ExecutionInfo::current(), Some(startup));
                         tokio::task::yield_now().await;
                         assert_eq!(ExecutionInfo::current(), Some(startup));
                         assert_eq!(std::thread::current().id(), thread);
                         request.reply(id)
-                    })?;
+                    },
+                )?;
                 Ok(())
             }))
             .await

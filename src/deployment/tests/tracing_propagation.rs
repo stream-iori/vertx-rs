@@ -98,7 +98,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         call_on_context(&vx, |vertx| {
             vertx
                 .event_bus()
-                .consumer(&TIMED)?
+                .request_consumer(&TIMED)?
                 .handler(move |request| {
                     let stopping = vertx.stopping();
                     async move {
@@ -282,7 +282,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(vx
         send.send(id).ok();
         vertx
             .event_bus()
-            .consumer(&TRACE_HOP)?
+            .request_consumer(&TRACE_HOP)?
             .handler(move |env| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                 tracing::info!("receiver execution probe");

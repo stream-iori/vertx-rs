@@ -38,14 +38,14 @@ struct Service {
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let inspect = bus.consumer(&INSPECT)?;
+        let inspect = bus.request_consumer(&INSPECT)?;
         inspect.handler(|request| {
             let execution = ExecutionInfo::current().expect("managed request");
             support::ignore_late_reply(request.reply((execution, current().id())))
         })?;
 
         let instance = vertx.clone();
-        let blocking = bus.consumer(&RUN_BLOCKING)?;
+        let blocking = bus.request_consumer(&RUN_BLOCKING)?;
         blocking.handler(move |request| {
             let instance = instance.clone();
             async move {

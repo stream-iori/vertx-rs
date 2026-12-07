@@ -1,4 +1,4 @@
-use super::envelope::ErasedEnvelope;
+use super::envelope::Queued;
 use crate::diagnostics::QueueStats;
 use crate::{Result, TaskId, VertxError};
 use std::future::{Future, poll_fn};
@@ -39,6 +39,14 @@ impl QueueState {
         if let Some(stats) = &self.stats {
             stats.queued.fetch_sub(1, Ordering::Relaxed);
         }
+    }
+
+    pub(super) fn mark_inactive(&self, closure: QueueClosure) {
+        self.admission.lock().unwrap().closure = Some(closure);
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.cancel();
     }
 
     pub(super) fn closure(&self) -> Option<QueueClosure> {
@@ -82,16 +90,15 @@ impl Drop for SendGuard<'_> {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct QueueSender {
-    tx: mpsc::Sender<ErasedEnvelope>,
+pub(super) struct QueueSender<M> {
+    tx: mpsc::Sender<Queued<M>>,
     pub(super) state: Arc<QueueState>,
     pub(super) consumer_task_id: TaskId,
     address: String,
     closed: CancellationToken,
 }
 
-impl QueueSender {
+impl<M: Send + 'static> QueueSender<M> {
     pub(super) fn channel(
         address: &str,
         capacity: usize,
@@ -99,7 +106,7 @@ impl QueueSender {
         closed: CancellationToken,
         cancel: CancellationToken,
         stats: Option<Arc<QueueStats>>,
-    ) -> (Self, mpsc::Receiver<ErasedEnvelope>) {
+    ) -> (Self, mpsc::Receiver<Queued<M>>) {
         let (tx, rx) = mpsc::channel(capacity);
         let sender = Self {
             tx,
@@ -116,21 +123,13 @@ impl QueueSender {
         (sender, rx)
     }
 
-    pub(super) fn mark_inactive(&self, closure: QueueClosure) {
-        self.state.admission.lock().unwrap().closure = Some(closure);
-    }
-
-    pub(super) fn cancel(self) {
-        self.state.cancel.cancel();
-    }
-
-    pub(super) async fn send(self, envelope: ErasedEnvelope) -> Result<()> {
+    pub(super) async fn send(self: Arc<Self>, queued: Queued<M>) -> Result<()> {
         let mut reservation = self.reserve();
         poll_fn(|cx| reservation.poll_ready(cx)).await?;
-        reservation.send(envelope)
+        reservation.send(queued)
     }
 
-    fn reserve(self) -> Reservation {
+    fn reserve(self: Arc<Self>) -> Reservation<M> {
         let future = Box::pin(self.tx.clone().reserve_owned());
         Reservation::new(
             self,
@@ -141,7 +140,7 @@ impl QueueSender {
         )
     }
 
-    pub(super) fn try_reserve(self) -> Result<Option<Reservation>> {
+    pub(super) fn try_reserve(self: Arc<Self>) -> Result<Option<Reservation<M>>> {
         self.check_open()?;
         let permit = match self.tx.clone().try_reserve_owned() {
             Ok(permit) => permit,
@@ -179,18 +178,18 @@ impl QueueSender {
     }
 }
 
-type Permit = mpsc::OwnedPermit<ErasedEnvelope>;
-type AcquireResult = std::result::Result<Permit, mpsc::error::SendError<()>>;
-type Acquire = Pin<Box<dyn Future<Output = AcquireResult> + Send>>;
+type Permit<M> = mpsc::OwnedPermit<Queued<M>>;
+type AcquireResult<M> = std::result::Result<Permit<M>, mpsc::error::SendError<()>>;
+type Acquire<M> = Pin<Box<dyn Future<Output = AcquireResult<M>> + Send>>;
 
-enum ReservationState {
-    Acquiring { future: Acquire, waiting: bool },
-    Reserved(Permit),
+enum ReservationState<M> {
+    Acquiring { future: Acquire<M>, waiting: bool },
+    Reserved(Permit<M>),
     Released,
 }
 
-impl ReservationState {
-    fn reserved(permit: Permit, stats: Option<&QueueStats>) -> Self {
+impl<M> ReservationState<M> {
+    fn reserved(permit: Permit<M>, stats: Option<&QueueStats>) -> Self {
         if let Some(stats) = stats {
             stats.reserved.fetch_add(1, Ordering::Relaxed);
         }
@@ -200,14 +199,14 @@ impl ReservationState {
 
 /// One queue position and, once ready, one slot. Drop releases both accounting
 /// and Tokio's reservation even if a waiting sender is aborted before wakeup.
-pub(super) struct Reservation {
-    sender: QueueSender,
+pub(super) struct Reservation<M: Send + 'static> {
+    sender: Arc<QueueSender<M>>,
     cancel: Pin<Box<WaitForCancellationFutureOwned>>,
-    state: ReservationState,
+    state: ReservationState<M>,
 }
 
-impl Reservation {
-    fn new(sender: QueueSender, state: ReservationState) -> Self {
+impl<M: Send + 'static> Reservation<M> {
+    fn new(sender: Arc<QueueSender<M>>, state: ReservationState<M>) -> Self {
         let cancel = sender.state.cancellation();
         Self {
             sender,
@@ -245,14 +244,14 @@ impl Reservation {
         }
     }
 
-    fn finish_acquire(&mut self, result: AcquireResult) -> Result<()> {
+    fn finish_acquire(&mut self, result: AcquireResult<M>) -> Result<()> {
         drop(self.release());
         let permit = result.map_err(|_| self.sender.closed_error())?;
         self.state = ReservationState::reserved(permit, self.sender.state.stats.as_deref());
         self.sender.check_open()
     }
 
-    fn release(&mut self) -> ReservationState {
+    fn release(&mut self) -> ReservationState<M> {
         let state = std::mem::replace(&mut self.state, ReservationState::Released);
         if let Some(stats) = &self.sender.state.stats {
             match &state {
@@ -269,9 +268,9 @@ impl Reservation {
         state
     }
 
-    pub(super) fn send(mut self, mut envelope: ErasedEnvelope) -> Result<()> {
+    pub(super) fn send(mut self, mut queued: Queued<M>) -> Result<()> {
         // Tracing callbacks can reenter the bus before the final liveness check.
-        let trace = envelope.trace.mark_enqueued();
+        let trace = queued.trace.mark_enqueued();
         self.sender.check_open()?;
         let ReservationState::Reserved(permit) = self.release() else {
             return Err(VertxError::Other("queue reservation is not ready".into()));
@@ -285,7 +284,7 @@ impl Reservation {
             // Update counts before waking a receiver which may immediately dequeue.
             stats.queued.fetch_add(1, Ordering::Relaxed);
         }
-        permit.send(envelope);
+        permit.send(queued);
         drop(sending);
         if let Some(trace) = trace {
             trace.log_enqueued();
@@ -294,7 +293,7 @@ impl Reservation {
     }
 }
 
-impl Drop for Reservation {
+impl<M: Send + 'static> Drop for Reservation<M> {
     fn drop(&mut self) {
         drop(self.release());
     }

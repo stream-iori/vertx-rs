@@ -12,7 +12,7 @@ use std::future::{Future, ready};
 /// impl Verticle for Service {
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let prefix = self.0.clone();
-///         vertx.event_bus().consumer(&GREET)?.handler_local(move |message| {
+///         vertx.event_bus().request_consumer(&GREET)?.handler_local(move |message| {
 ///             let prefix = prefix.clone();
 ///             async move {
 ///                 tokio::task::yield_now().await;

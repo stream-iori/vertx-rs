@@ -10,7 +10,6 @@ mod options;
 mod queue;
 mod request;
 mod route;
-mod target;
 
 pub use bus::EventBus;
 pub use consumer::{Consumer, Subscription};
@@ -18,6 +17,5 @@ pub use delivery::PublishReport;
 pub use envelope::{Envelope, ResponseMessage};
 pub use message_address::MessageAddress;
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
-pub use request::{RequestAddress, RequestConsumer, RequestMessage, TypedReplyHandle};
+pub use request::{RequestAddress, RequestMessage, TypedReplyHandle};
 pub(crate) use route::SubscriptionRegistration;
-pub use target::ConsumerTarget;

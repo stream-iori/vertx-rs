@@ -13,7 +13,8 @@ request        → 订阅队列 → 回调(RequestMessage<Req, Resp>)
 
 | `EventBus` 方法 | 地址参数 | 职责 |
 |---|---|---|
-| `consumer` | `&MessageAddress<T>` 或 `&RequestAddress<Req, Resp>` | 配置消费者，分别返回 `Consumer<T>` 或 `RequestConsumer<Req, Resp>` |
+| `consumer` | `&MessageAddress<T>` | 配置单向消费者，返回 `Consumer<Envelope<T>>` |
+| `request_consumer` | `&RequestAddress<Req, Resp>` | 配置请求消费者，返回 `Consumer<RequestMessage<Req, Resp>>` |
 | `send` | `&MessageAddress<T>` | 轮询选择一个消费者，异步等待入队 |
 | `publish` | `&MessageAddress<T>` | 向所有订阅者尝试投递，返回 `PublishReport { enqueued, dropped }` |
 | `request` | `&RequestAddress<Req, Resp>` | 轮询选择一个消费者并等待回复体 |
@@ -50,11 +51,11 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `ResponseMessage<String>`，可用 `into_parts()` 取出两者。
-服务端用 `bus.consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `RequestMessage<u64, String>`。
+服务端用 `bus.request_consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `RequestMessage<u64, String>`。
 `reply`、`reply_with` 和 `fail` 消耗请求的回复能力。需要把回复交给其他任务时，`into_parts()` 可拆出请求体、headers 和 `TypedReplyHandle<String>`。
 请求取消或超时后，已入队的请求仍可被消费。迟到的回复返回 `ReplyClosed`。
 
-应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。应用也可以用 `Vec<u8>` 声明字节协议，在消费时校验字节内容。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_codec-字节编解码)
+应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。应用也可以用 `Vec<u8>` 传字节，在消费时校验字节内容。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_bytes-传输字节)
 
 ## 运行时地址名与类型检查
 
@@ -74,9 +75,11 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 | 编译期 | 地址约束消息体、回复体和投递方法。只有 `RequestMessage` 及其一次性句柄提供回复方法 |
 | 运行时 | 同一实例的首个存活订阅确定该地址名的协议。独立声明的同名地址发生协议或类型冲突时，注册或投递返回 `TypeMismatch`。最后一个订阅注销后允许重绑 |
 
+路由表按地址查找带类型的邮箱发送端。单向消息与请求直接移动到各自的邮箱，请求通过一次性类型化通道取得回复。广播在拿到空位后克隆消息体。
+
 ## 消费循环
 
-在 `start` 里用 `consumer` 创建配置，再用 `handler` 或 `handler_local` 注册。单向消息和请求使用同一组方法。
+在 `start` 里用 `consumer` 或 `request_consumer` 创建配置，再用 `handler` 或 `handler_local` 注册。
 
 | 入口 | 回调的返回类型 | 执行位置 |
 |---|---|---|
@@ -94,7 +97,7 @@ struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut consumer = bus.consumer(&DOUBLE)?;
+        let mut consumer = bus.request_consumer(&DOUBLE)?;
         consumer.set_exception_handler(|error| eprintln!("{error}"));
         consumer.handler(|request| {
             let reply = match request.body().checked_mul(2) {
