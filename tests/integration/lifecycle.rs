@@ -514,7 +514,7 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vx: Vertx) {
     }
     let id = vx
         .deploy(local(move |vertx| async move {
-            vertx.event_bus().consumer(&HANG)?.processor(move |_| {
+            vertx.event_bus().consumer(&HANG)?.handler(move |_| {
                 let started = started_tx.clone();
                 let drops = d.clone();
                 async move {

@@ -6,10 +6,10 @@ use super::{ConsumerOptions, EventBus};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{CallbackOutput, Result, TaskHandle, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
 use std::any::TypeId;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -90,7 +90,7 @@ impl<M> ConsumerState<M> {
     async fn finish_receiving(self) {
         self.registration.unregister();
         self.queue.wait_for_sends().await;
-        // Discard buffered messages before draining active processors.
+        // Discard buffered messages before draining active handlers.
         drop(self);
     }
 
@@ -107,29 +107,6 @@ impl<M> Drop for ConsumerState<M> {
         self.registration.unregister();
         self.owner.forget_resource(self.registration.id);
         retire_exception_handler(self.exception_handler.take());
-    }
-}
-
-/// Asynchronous processing of one delivered message.
-///
-/// Functions and closures returning a Future implement this trait automatically.
-pub trait Processor<M> {
-    /// Future whose completion marks the end of processing.
-    type Future: Future<Output = Result<()>>;
-
-    /// Starts processing a message on the subscription's Context.
-    fn process(&mut self, message: M) -> Self::Future;
-}
-
-impl<M, F, Fut> Processor<M> for F
-where
-    F: FnMut(M) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    type Future = Fut;
-
-    fn process(&mut self, message: M) -> Fut {
-        self(message)
     }
 }
 
@@ -180,88 +157,74 @@ impl<M: Send + 'static> Consumer<M> {
         retire_exception_handler(self.exception_handler.take());
     }
 
-    /// Registers a synchronous callback on the current managed Context.
+    /// Registers a callback on the current managed Context.
     ///
-    /// ```compile_fail
+    /// The callback can return a result directly or through a Future. Messages
+    /// start in mailbox order and can overlap up to the subscription's limit.
+    ///
+    /// ```
     /// use vertx_rs::{EventBus, MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(bus: &EventBus) -> Result<()> {
-    ///     bus.consumer(&NEWS)?.handler(|_| async { Ok(()) })?;
+    ///     bus.consumer(&NEWS)?.handler(|message| {
+    ///         println!("{}", message.into_body());
+    ///         Ok(())
+    ///     })?;
+    ///     bus.consumer(&NEWS)?.handler(|message| async move {
+    ///         tokio::task::yield_now().await;
+    ///         println!("{}", message.into_body());
+    ///         Ok(())
+    ///     })?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn handler(
-        self,
-        mut handler: impl FnMut(M) -> Result<()> + Send + 'static,
-    ) -> Result<Subscription> {
-        self.register(1, move |message| ready(handler(message)))
-    }
-
-    /// Registers a synchronous callback on the current EventLoop.
-    pub fn handler_local(
-        self,
-        mut handler: impl FnMut(M) -> Result<()> + 'static,
-    ) -> Result<Subscription> {
-        self.register_local(1, move |message| ready(handler(message)))
-    }
-
-    /// Registers an asynchronous processor on the current managed Context.
     ///
-    /// Messages start in mailbox order. Up to the configured number of
-    /// processing Futures can overlap on the subscription's Context.
-    ///
-    /// ```compile_fail
-    /// use vertx_rs::{Envelope, EventBus, MessageAddress, Result};
+    /// ```compile_fail,E0277
+    /// use vertx_rs::{EventBus, MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(bus: &EventBus) -> Result<()> {
-    ///     bus.consumer(&NEWS)?.processor(|_: Envelope<u32>| Ok(()))?;
+    ///     bus.consumer(&NEWS)?.handler(|message| message.into_body())?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn processor<P>(self, mut processor: P) -> Result<Subscription>
-    where
-        P: Processor<M> + Send + 'static,
-        P::Future: Send + 'static,
-    {
-        let max_in_flight = self.options.max_in_flight();
-        self.register(max_in_flight, move |message| processor.process(message))
-    }
-
-    /// Registers an asynchronous processor on the current EventLoop.
-    pub fn processor_local<P>(self, mut processor: P) -> Result<Subscription>
-    where
-        P: Processor<M> + 'static,
-        P::Future: 'static,
-    {
-        let max_in_flight = self.options.max_in_flight();
-        self.register_local(max_in_flight, move |message| processor.process(message))
-    }
-
-    fn register<F>(
+    pub fn handler<Output, Mode>(
         self,
-        max_in_flight: usize,
-        callback: impl FnMut(M) -> F + Send + 'static,
+        mut callback: impl FnMut(M) -> Output + Send + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
-        let task = context.spawn(run_subscription(inbox, callback, max_in_flight))?;
+        let callback = move |message| callback(message).into_callback_future();
+        let task = context.spawn(run_subscription(
+            inbox,
+            callback,
+            self.options.max_in_flight(),
+        ))?;
         self.activate(&context, ready, task)
     }
 
-    fn register_local<F>(
+    /// Registers a callback on the current EventLoop.
+    ///
+    /// The callback and its Future can hold thread-local state. See [`Self::handler`].
+    pub fn handler_local<Output, Mode>(
         self,
-        max_in_flight: usize,
-        callback: impl FnMut(M) -> F + 'static,
+        mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
     where
-        F: Future<Output = Result<()>> + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
     {
         let context = self.bus.handler_context()?;
         let (ready, inbox) = oneshot::channel();
-        let task = context.spawn_local(run_subscription(inbox, callback, max_in_flight))?;
+        let callback = move |message| callback(message).into_callback_future();
+        let task = context.spawn_local(run_subscription(
+            inbox,
+            callback,
+            self.options.max_in_flight(),
+        ))?;
         self.activate(&context, ready, task)
     }
 

@@ -102,6 +102,34 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
+async fn synchronous_and_asynchronous_handlers_share_an_address(vx: Vertx) {
+    const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("mixed-handlers");
+    call_on_context(&vx, |vertx| {
+        let bus = vertx.event_bus();
+        bus.request_consumer(&ADDRESS)?.handler(|request| {
+            let value = *request.body();
+            request.reply(value + 1)
+        })?;
+        bus.request_consumer(&ADDRESS)?
+            .handler(|request| async move {
+                tokio::task::yield_now().await;
+                let value = *request.body();
+                request.reply(value + 2)
+            })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let bus = vx.event_bus();
+    for expected in [41, 42, 41] {
+        assert_eq!(bus.request(&ADDRESS, 40).await.unwrap(), expected);
+    }
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
 async fn request_and_reply_can_carry_send_only_bodies(vx: Vertx) {
     const COUNTER: RequestAddress<Cell<u32>, Cell<u32>> = RequestAddress::new("counter");
     call_on_context(&vx, |vertx| {
@@ -233,7 +261,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
                     .with_capacity(1)
                     .with_max_in_flight(1),
             )?
-            .processor(move |request: RequestMessage<_, _>| {
+            .handler(move |request| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -337,7 +365,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
                     .with_capacity(1)
                     .with_max_in_flight(1),
             )?
-            .processor(move |request: RequestMessage<_, _>| {
+            .handler(move |request| {
                 let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                 async move {
                     let _notice = DropNotice(Some(destroyed));
@@ -399,7 +427,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
 #[rstest]
 #[tokio::test]
 async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
-    use vertx_rs::{LocalTransform, Processor};
+    use vertx_rs::LocalTransform;
 
     struct Input(String);
     struct Name(String);
@@ -430,16 +458,14 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
     }
 
     struct Greet;
-    impl Processor<RequestMessage<Name, Greeting>> for Greet {
-        type Future = std::future::Ready<Result<()>>;
-
-        fn process(&mut self, message: RequestMessage<Name, Greeting>) -> Self::Future {
+    impl Greet {
+        fn handle(&self, message: RequestMessage<Name, Greeting>) -> Result<()> {
             let (Name(name), headers, reply) = message.into_parts();
             let mut options = DeliveryOptions::new();
             for (key, value) in headers.iter() {
                 options = options.header(key, value);
             }
-            ready(reply.reply_with(Greeting(name), options))
+            reply.reply_with(Greeting(name), options)
         }
     }
 
@@ -451,7 +477,7 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
         vertx
             .event_bus()
             .request_consumer(&ADDRESS)?
-            .processor(Greet)?;
+            .handler(|message| Greet.handle(message))?;
         Ok(())
     })
     .await
@@ -546,7 +572,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn explicit_late_reply_leaves_the_processor_running(vx: Vertx) {
+async fn explicit_late_reply_leaves_the_subscription_running(vx: Vertx) {
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("late-automatic-reply");
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
@@ -555,7 +581,7 @@ async fn explicit_late_reply_leaves_the_processor_running(vx: Vertx) {
         let mut consumer = vertx.event_bus().request_consumer(&ADDRESS)?;
         consumer.set_exception_handler(move |error| report.send(error.clone()).unwrap());
         let mut signals = Some((entered, gate));
-        consumer.processor(move |message: RequestMessage<_, _>| {
+        consumer.handler(move |message| {
             let signals = signals.take();
             async move {
                 if let Some((entered, gate)) = signals {

@@ -6,7 +6,7 @@
 
 ```text
 send / publish → 本地转换 → 邮箱 → handler(Envelope<T>)
-request        → 本地转换 → 邮箱 → handler 或 processor(RequestMessage)
+request        → 本地转换 → 邮箱 → handler(RequestMessage)
    ↑                                 │
    └──── 回复转换 ← 显式 reply 或 fail ───────┘
 ```
@@ -84,14 +84,14 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 
 ## 消费循环
 
-在 `start` 里用 `consumer` 或 `request_consumer` 创建配置，再注册同步或异步处理器。
+在 `start` 里用 `consumer` 或 `request_consumer` 创建配置，再用 `handler` 或 `handler_local` 注册回调。框架在订阅所属的 Context 上调用回调并轮询它返回的 Future。同一个地址可以同时注册同步和异步回调。
 
-| 入口 | 处理完成的时机 |
+| 回调返回值 | 处理完成的时机 |
 |---|---|
-| `handler` / `handler_local` | 同步回调返回 `Result<()>`，随后可取下一条 |
-| `processor` / `processor_local` | 关联 Future 返回 `Result<()>`，等待期间其他消息可启动 |
+| `Result<()>` | 回调返回时完成 |
+| `Future<Output = Result<()>>` | Future 完成时。等待期间其他消息可按在途上限启动 |
 
-异步入口接受 `Processor<M>`，返回 Future 的函数和闭包也实现该 trait。对应的 `_local` 入口允许在所属 EventLoop 上跨 await 持有 `Rc` 等本地状态。普通入口要求处理器及其 Future 为 `Send + 'static`。注册方法返回 `Result<Subscription>`，注册成功后即可投递。
+`handler` 要求回调和 Future 为 `Send + 'static`。`handler_local` 允许在所属 EventLoop 上跨 await 持有 `Rc` 等本地状态。两个注册方法都返回 `Result<Subscription>`，注册成功后即可投递。
 
 ```rust
 use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
@@ -116,7 +116,7 @@ impl Verticle for Service {
 
 ### 邮箱与在途处理
 
-邮箱容量限制等待或预留的消息数，`with_max_in_flight(n)` 单独限制每个订阅的在途 processor Future 数量。默认上限为 16，设为 1 可逐条等待。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
+邮箱容量限制等待或预留的消息数，`with_max_in_flight(n)` 单独限制每个订阅的在途处理数量。默认上限为 16，设为 1 可逐条等待。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
 
 回调可以把同步计算交给 Worker 池。若同一个 Context 提交多份 blocking 工作，`execute_blocking` 使它们排队，`execute_blocking_with(f, false)` 允许它们在可用的 Worker 上并行。 [满队列示例](examples.md#bounded_mailbox确定性观察满队列) · [Worker 调度](worker-and-futures.md)
 
@@ -129,7 +129,7 @@ impl Verticle for Service {
 | 同实例的部署任务 | 当前部署 |
 | 同实例的实例级任务 | 实例 |
 | 框架外、裸 Tokio 任务或其他实例 | 返回 `ContextMismatch` |
-| Worker 上的 `handler_local` 或 `processor_local` | 返回 `ContextMismatch` |
+| Worker 上的 `handler_local` | 返回 `ContextMismatch` |
 
 在 Verticle 的 `start` 中注册消费者，应用侧用 `deploy(...).await?` 确认注册完成，再发送第一条消息。调用某个业务可复用同一地址，由 `send` 或 `request` 轮询选择一个消费者。需要命中指定实例时，为它配置独立地址，例如 `inventory.warehouse-42`，调用方按同一名称构造类型化地址。该实例完成停止且地址无其他消费者时，新请求得到 `NoConsumer`。 [外部派发示例](examples.md#external_dispatch-外部派发)
 

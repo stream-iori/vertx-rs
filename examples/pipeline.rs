@@ -48,7 +48,7 @@ impl Verticle for Hasher {
                 .with_capacity(1)
                 .with_max_in_flight(1),
         )?
-        .processor(move |message: vertx_rs::Envelope<_>| {
+        .handler(move |message| {
             let instance = instance.clone();
             async move {
                 let seed = message.into_body();

@@ -3,10 +3,8 @@
 mod support;
 
 use std::collections::HashMap;
-use std::future::{Ready, ready};
 use vertx_rs::{
-    Codec, Processor, RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx,
-    VertxError,
+    Codec, RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -104,35 +102,31 @@ struct Catalog;
 
 impl Verticle for Catalog {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let processor = QuoteProcessor {
+        let service = QuoteService {
             prices: HashMap::from([(101, 1299), (202, 450)]),
         };
         vertx
             .event_bus()
             .request_consumer(&QUOTE)?
-            .processor(processor)?;
+            .handler(move |request| service.handle(request))?;
         Ok(())
     }
 }
 
-struct QuoteProcessor {
+struct QuoteService {
     prices: HashMap<u16, u32>,
 }
 
-impl Processor<RequestMessage<QuoteRequest, Quote>> for QuoteProcessor {
-    type Future = Ready<Result<()>>;
-
-    fn process(&mut self, request: RequestMessage<QuoteRequest, Quote>) -> Self::Future {
+impl QuoteService {
+    fn handle(&self, request: RequestMessage<QuoteRequest, Quote>) -> Result<()> {
         let reply = match self.quote(request.body()) {
             Ok(quote) => request.reply(quote),
             Err(VertxError::RecipientFailure { code, message }) => request.fail(code, message),
             Err(error) => Err(error),
         };
-        ready(support::ignore_late_reply(reply))
+        support::ignore_late_reply(reply)
     }
-}
 
-impl QuoteProcessor {
     fn quote(&self, request: &QuoteRequest) -> Result<Quote> {
         let mut total_units = 0;
         let mut total_cents = 0;

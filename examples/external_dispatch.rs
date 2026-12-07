@@ -46,19 +46,17 @@ impl Verticle for Service {
 
         let instance = vertx.clone();
         let blocking = bus.request_consumer(&RUN_BLOCKING)?;
-        blocking.processor(
-            move |request: vertx_rs::RequestMessage<BlockingProbe, ()>| {
-                let instance = instance.clone();
-                async move {
-                    let (probe, _, reply) = request.into_parts();
-                    // let work = instance.execute_blocking(move || probe.run());
-                    // let work_result = work.await;
-                    // work_result?;
-                    instance.execute_blocking(move || probe.run()).await?;
-                    support::ignore_late_reply(reply.reply(()))
-                }
-            },
-        )?;
+        blocking.handler(move |request| {
+            let instance = instance.clone();
+            async move {
+                let (probe, _, reply) = request.into_parts();
+                // let work = instance.execute_blocking(move || probe.run());
+                // let work_result = work.await;
+                // work_result?;
+                instance.execute_blocking(move || probe.run()).await?;
+                support::ignore_late_reply(reply.reply(()))
+            }
+        })?;
 
         let execution = ExecutionInfo::current().expect("managed start");
         self.started

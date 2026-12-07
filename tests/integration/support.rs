@@ -41,7 +41,7 @@ pub(super) fn observe<T: Send + 'static>(
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
-    let task = consumer.processor(move |message: Envelope<T>| {
+    let task = consumer.handler(move |message| {
         sent.send(message).ok();
         let gate = gate.clone();
         async move {

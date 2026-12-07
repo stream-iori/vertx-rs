@@ -17,7 +17,7 @@ pub use bus::EventBus;
 pub use codec::{
     BytesCodec, Codec, DefaultCodec, RequestAdapter, RequestAdapterBuilder, U32BeCodec, Utf8Codec,
 };
-pub use consumer::{Consumer, Processor, Subscription};
+pub use consumer::{Consumer, Subscription};
 pub use delivery::PublishReport;
 pub use envelope::{Envelope, ResponseMessage};
 pub use message_address::MessageAddress;

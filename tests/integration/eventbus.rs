@@ -128,7 +128,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(vx: Vertx) 
                     .with_capacity(1)
                     .with_max_in_flight(1),
             )?
-            .processor(move |message: Envelope<_>| {
+            .handler(move |message| {
                 let (vertx, bus) = (vertx.clone(), bus.clone());
                 let (started, check_full) = (started.clone(), check_full.clone());
                 let (report_full, report_message) = (report_full.clone(), report_message.clone());
@@ -208,18 +208,16 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(vx: Vertx) {
                     .with_max_in_flight(1),
             )?;
             let target = observe(consumer, Some(gate))?;
-            let forwarder = bus
-                .consumer(&FORWARD)?
-                .processor(move |message: Envelope<_>| {
-                    let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
-                    async move {
-                        let mut send = std::pin::pin!(bus.send(&TARGET, message.into_body()));
-                        assert!(futures::poll!(send.as_mut()).is_pending());
-                        waiting.notify_one();
-                        report.try_send(send.await).unwrap();
-                        Ok(())
-                    }
-                })?;
+            let forwarder = bus.consumer(&FORWARD)?.handler(move |message| {
+                let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
+                async move {
+                    let mut send = std::pin::pin!(bus.send(&TARGET, message.into_body()));
+                    assert!(futures::poll!(send.as_mut()).is_pending());
+                    waiting.notify_one();
+                    report.try_send(send.await).unwrap();
+                    Ok(())
+                }
+            })?;
             Ok((target, forwarder))
         }
     })
@@ -428,15 +426,13 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
     echo(&vx, &UPSTREAM).await;
     vx.deploy(local(|vertx| async move {
         let bus = vertx.event_bus();
-        bus.request_consumer(&CALLER)?.processor(
-            move |env: vertx_rs::RequestMessage<String, String>| {
-                let bus = bus.clone();
-                async move {
-                    let response = bus.request(&UPSTREAM, env.body().clone()).await?;
-                    env.reply(response)
-                }
-            },
-        )?;
+        bus.request_consumer(&CALLER)?.handler(move |env| {
+            let bus = bus.clone();
+            async move {
+                let response = bus.request(&UPSTREAM, env.body().clone()).await?;
+                env.reply(response)
+            }
+        })?;
         Ok(())
     }))
     .await
@@ -591,21 +587,18 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = vertx
-            .event_bus()
-            .consumer(&SELF)?
-            .processor_local(move |_| {
-                let (handle, on_drop) = pending.take().expect("exactly one callback");
-                async move {
-                    let _on_drop = on_drop;
-                    let subscription = handle.await.unwrap();
-                    assert!(matches!(
-                        subscription.unregister().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    Ok(())
-                }
-            })?;
+        let subscription = vertx.event_bus().consumer(&SELF)?.handler_local(move |_| {
+            let (handle, on_drop) = pending.take().expect("exactly one callback");
+            async move {
+                let _on_drop = on_drop;
+                let subscription = handle.await.unwrap();
+                assert!(matches!(
+                    subscription.unregister().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                Ok(())
+            }
+        })?;
         let waiter = vertx.spawn_local(subscription.closed())?;
         Ok((subscription, waiter))
     })
@@ -638,14 +631,13 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
             let n = *env.body() * 2;
             env.reply(n)
         })?;
-        bus.request_consumer(&FORWARD)?
-            .processor(move |env: vertx_rs::RequestMessage<_, _>| {
-                let bus = bus.clone();
-                async move {
-                    let n = bus.request(&DOUBLE, *env.body()).await?;
-                    env.reply(n)
-                }
-            })?;
+        bus.request_consumer(&FORWARD)?.handler(move |env| {
+            let bus = bus.clone();
+            async move {
+                let n = bus.request(&DOUBLE, *env.body()).await?;
+                env.reply(n)
+            }
+        })?;
         Ok(())
     }))
     .await
@@ -750,7 +742,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx:
         vertx
             .event_bus()
             .consumer_with(&PINNED, ConsumerOptions::new().with_max_in_flight(1))?
-            .processor(move |envelope: Envelope<PinnedMessage>| {
+            .handler(move |envelope| {
                 sent.send(envelope.body().value).unwrap();
                 let stopping = stopping.take();
                 async move {
@@ -792,7 +784,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx:
 
 #[rstest]
 #[tokio::test]
-async fn processor_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx) {
+async fn handler_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx) {
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
@@ -808,7 +800,7 @@ async fn processor_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx)
         )?;
         let context_id = ExecutionInfo::current().unwrap().context_id;
         let thread = std::thread::current().id();
-        consumer.processor(move |request: vertx_rs::RequestMessage<_, _>| {
+        consumer.handler(move |request| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
             assert_eq!(std::thread::current().id(), thread);
             let value = *request.body();
@@ -900,7 +892,7 @@ async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
                     .with_capacity(1)
                     .with_max_in_flight(1),
             )?
-            .processor(move |message: Envelope<_>| {
+            .handler(move |message| {
                 let signals = signals.take();
                 let report = report.clone();
                 async move {
@@ -945,9 +937,7 @@ async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn processors_overlap_until_the_in_flight_limit(vx: Vertx) {
-    use vertx_rs::RequestMessage;
-
+async fn handlers_overlap_until_the_in_flight_limit(vx: Vertx) {
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("overlapping-work");
     let (report, mut started) = mpsc::unbounded_channel();
     let (release_first, first_gate) = oneshot::channel();
@@ -963,7 +953,7 @@ async fn processors_overlap_until_the_in_flight_limit(vx: Vertx) {
                     .with_capacity(1)
                     .with_max_in_flight(2),
             )?
-            .processor(move |request: RequestMessage<u8, u8>| {
+            .handler(move |request| {
                 let report = report.clone();
                 let value = *request.body();
                 let gate = match value {

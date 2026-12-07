@@ -158,7 +158,7 @@ impl Default for ConsumerOptions {
     }
 }
 impl ConsumerOptions {
-    /// Creates options with a mailbox capacity of 256 and up to 16 active processor Futures.
+    /// Creates options with a mailbox capacity of 256 and up to 16 active handler Futures.
     pub fn new() -> Self {
         Self::default()
     }
@@ -172,13 +172,13 @@ impl ConsumerOptions {
         self.capacity
     }
 
-    /// Limits overlapping processor Futures. A value of one processes messages serially.
+    /// Limits overlapping handler Futures. A value of one processes messages serially.
     pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
         self.max_in_flight = max_in_flight;
         self
     }
 
-    /// Returns the configured number of processor Futures that can be active.
+    /// Returns the configured number of handler Futures that can be active.
     pub fn max_in_flight(&self) -> usize {
         self.max_in_flight
     }

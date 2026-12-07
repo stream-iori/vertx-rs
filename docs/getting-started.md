@@ -30,7 +30,7 @@ main 构建 Vertx
 cargo run --example verticle_to_verticle
 ```
 
-预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用异步 `processor` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
+预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用异步 `handler` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
 
 这里用 `RequestAddress<String, String>` 声明固定的请求和回复类型。试着把 `Uppercase` 处理器里的回复改成 `request.reply(42)`，看编译器在哪里报错，再恢复。 [固定请求地址](eventbus.md#固定请求地址)
 
@@ -62,7 +62,7 @@ cargo run --example task_lifecycle
 
 ```rust
 use std::time::Duration;
-use vertx_rs::{RequestAddress, RequestMessage, Result, Vertx};
+use vertx_rs::{RequestAddress, Result, Vertx};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 const DELAYED_PING: RequestAddress<(), &'static str> = RequestAddress::new("delayed-ping");
@@ -74,7 +74,7 @@ fn install_handlers(vertx: &Vertx) -> Result<()> {
     bus.request_consumer(&PING)?.handler(|request| request.reply("pong"))?;
 
     let instance = vertx.clone();
-    bus.request_consumer(&DELAYED_PING)?.processor(move |request: RequestMessage<(), &'static str>| {
+    bus.request_consumer(&DELAYED_PING)?.handler(move |request| {
         let instance = instance.clone();
         async move {
             instance.sleep(Duration::from_millis(100)).await?;
@@ -85,7 +85,7 @@ fn install_handlers(vertx: &Vertx) -> Result<()> {
 }
 ```
 
-在 Verticle 的 `start` 中调用 `install_handlers`。`run_on_context` 的回调返回 `()`。第一个 `handler` 同步回复，`processor` 在 Future 中等待定时器后显式回复。框架负责驱动 Future，等待时 EventLoop 可以推进其他任务。同步阻塞操作和长计算用 `execute_blocking` 交给 Worker。 [消费循环](eventbus.md#消费循环) · [执行模型](execution-model.md)
+在 Verticle 的 `start` 中调用 `install_handlers`。`run_on_context` 的回调返回 `()`。第一个 `handler` 直接回复，第二个 `handler` 返回 Future，等待定时器后显式回复。框架负责驱动 Future，等待时 EventLoop 可以推进其他任务。同步阻塞操作和长计算用 `execute_blocking` 交给 Worker。 [消费循环](eventbus.md#消费循环) · [执行模型](execution-model.md)
 
 ## 5. 看操作何时开始
 

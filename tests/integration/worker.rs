@@ -19,13 +19,13 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
         ));
         assert!(matches!(
             bus.request_consumer(&DOUBLE)?
-                .processor_local(async |request: vertx_rs::RequestMessage<_, _>| request.reply(0)),
+                .handler_local(async |request| request.reply(0)),
             Err(VertxError::ContextMismatch)
         ));
         assert_eq!(vertx.diagnostics().active_consumers, 0);
         let startup = ExecutionInfo::current().unwrap();
-        bus.request_consumer(&DOUBLE)?.processor(
-            move |request: vertx_rs::RequestMessage<_, _>| async move {
+        bus.request_consumer(&DOUBLE)?
+            .handler(move |request| async move {
                 assert_eq!(ExecutionInfo::current(), Some(startup));
                 tokio::task::yield_now().await;
                 let execution = ExecutionInfo::current().unwrap();
@@ -33,8 +33,7 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
                 assert_eq!(execution.thread, ExecutorThread::Worker);
                 let doubled = *request.body() * 2;
                 request.reply(doubled)
-            },
-        )?;
+            })?;
         Ok(())
     }))
     .await

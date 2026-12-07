@@ -77,20 +77,17 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(local(move |vertx| async move {
         let id = ExecutionInfo::current().unwrap().context_id;
         let mut send = Some(send);
-        vertx
-            .event_bus()
-            .consumer(&DROP_TRACE)?
-            .processor(move |_| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                tracing::info!("message callback probe");
-                let send = send.take().unwrap();
-                async move {
-                    let _probe = DropProbe(id);
-                    send.send(()).ok();
-                    futures::future::pending::<()>().await;
-                    Ok(())
-                }
-            })?;
+        vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+            tracing::info!("message callback probe");
+            let send = send.take().unwrap();
+            async move {
+                let _probe = DropProbe(id);
+                send.send(()).ok();
+                futures::future::pending::<()>().await;
+                Ok(())
+            }
+        })?;
         Ok(())
     }))
     .with_subscriber(receiver.dispatch())
@@ -109,33 +106,60 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     }
 }
 
-#[rstest]
 #[tokio::test]
-async fn processor_trace_stays_open_until_the_future_finishes(vx: Vertx) {
+async fn handler_trace_stays_open_until_the_future_finishes() {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
 
-    struct SpanClose(tokio::sync::mpsc::UnboundedSender<()>);
-    impl<S> tracing_subscriber::Layer<S> for SpanClose
+    if !super::support::in_test_subprocess(
+        "tracing_propagation::handler_trace_stays_open_until_the_future_finishes",
+    ) {
+        return;
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum SpanEvent {
+        Created,
+        Closed,
+    }
+
+    struct SpanProbe(tokio::sync::mpsc::UnboundedSender<SpanEvent>);
+    impl<S> tracing_subscriber::Layer<S> for SpanProbe
     where
         S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
     {
+        fn on_new_span(
+            &self,
+            attributes: &tracing::span::Attributes<'_>,
+            _: &tracing::span::Id,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attributes.metadata().name() == "message_handler" {
+                self.0.send(SpanEvent::Created).ok();
+            }
+        }
+
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
             if ctx
                 .span(&id)
                 .is_some_and(|span| span.name() == "message_handler")
             {
-                self.0.send(()).ok();
+                self.0.send(SpanEvent::Closed).ok();
             }
         }
     }
 
-    const ADDRESS: MessageAddress<()> = MessageAddress::new("processor-trace");
+    const ADDRESS: MessageAddress<()> = MessageAddress::new("handler-trace");
+    let vx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     vx.deploy(local(move |vertx| async move {
         let mut signals = Some((entered, gate));
-        vertx.event_bus().consumer(&ADDRESS)?.processor(move |_| {
+        vertx.event_bus().consumer(&ADDRESS)?.handler(move |_| {
             let (entered, gate) = signals.take().unwrap();
             async move {
                 entered.send(()).unwrap();
@@ -148,11 +172,11 @@ async fn processor_trace_stays_open_until_the_future_finishes(vx: Vertx) {
     .await
     .unwrap();
 
-    let (report, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpanClose(report)));
+    let (report, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpanProbe(report)));
     vx.event_bus()
         .send(&ADDRESS, ())
-        .with_subscriber(dispatch)
+        .with_subscriber(dispatch.clone())
         .await
         .unwrap();
     let timeout = Duration::from_secs(2);
@@ -160,11 +184,15 @@ async fn processor_trace_stays_open_until_the_future_finishes(vx: Vertx) {
         .await
         .unwrap()
         .unwrap();
-    assert!(closed.try_recv().is_err());
+    assert_eq!(events.try_recv(), Ok(SpanEvent::Created));
+    assert_eq!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    );
     release.send(()).unwrap();
     assert_eq!(
-        tokio::time::timeout(timeout, closed.recv()).await.unwrap(),
-        Some(())
+        tokio::time::timeout(timeout, events.recv()).await.unwrap(),
+        Some(SpanEvent::Closed)
     );
     vx.close().await.unwrap();
 }

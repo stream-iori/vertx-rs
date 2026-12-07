@@ -24,7 +24,7 @@ impl Verticle for Mailbox {
                 .with_capacity(1)
                 .with_max_in_flight(1),
         )?;
-        inbox.processor(move |message: vertx_rs::Envelope<_>| {
+        inbox.handler(move |message| {
             handle_message(
                 message.into_body(),
                 resume_message_0.clone(),

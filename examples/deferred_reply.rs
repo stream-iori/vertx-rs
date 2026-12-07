@@ -17,16 +17,17 @@ struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let instance = vertx.clone();
-        vertx.event_bus().request_consumer(&TRANSFORM)?.processor(
-            move |request: RequestMessage<_, _>| {
+        vertx
+            .event_bus()
+            .request_consumer(&TRANSFORM)?
+            .handler(move |request| {
                 let instance = instance.clone();
                 async move {
                     // let processing = handle_transform(&instance, request);
                     // processing.await
                     handle_transform(&instance, request).await
                 }
-            },
-        )?;
+            })?;
         Ok(())
     }
 }

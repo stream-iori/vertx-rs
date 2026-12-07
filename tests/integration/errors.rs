@@ -173,8 +173,10 @@ async fn message_error_and_panic_preserve_context_and_subscription(
     .unwrap();
     let start = move |vertx: Vertx| {
         let context = ExecutionInfo::current().unwrap().context_id;
-        vertx.event_bus().request_consumer(&PANIC)?.processor(
-            move |env: vertx_rs::RequestMessage<_, _>| {
+        vertx
+            .event_bus()
+            .request_consumer(&PANIC)?
+            .handler(move |env| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context);
                 let should_fail = *env.body();
                 if should_fail && panic && !worker_context {
@@ -189,8 +191,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
                     }
                     env.reply(42u32)
                 }
-            },
-        )?;
+            })?;
         Ok(())
     };
     let id = if worker_context {
@@ -340,7 +341,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(vx: V
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(&vx, move |_| {
-        consumer.processor(move |_| {
+        consumer.handler(move |_| {
             let entered = entered.clone();
             async move {
                 let _probe = OnDrop(Some(|| panic!("message destructor failed")));

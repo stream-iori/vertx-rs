@@ -23,7 +23,7 @@ impl Verticle for LookupService {
         let bus = vertx.event_bus();
         let consumer =
             bus.request_consumer_with(&LOOKUP, ConsumerOptions::new().with_max_in_flight(1))?;
-        consumer.processor(handle_lookup)?;
+        consumer.handler(handle_lookup)?;
         Ok(())
     }
 }
@@ -57,7 +57,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     //         vertx
     //             .event_bus()
     //             .request_consumer_with(&LOOKUP, ConsumerOptions::new().with_max_in_flight(1))?
-    //             .processor(handle_lookup)?;
+    //             .handler(handle_lookup)?;
     //         Ok(())
     //     })?
     //     .await?;
