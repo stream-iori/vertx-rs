@@ -44,7 +44,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
             matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         assert!(
-            matches!(bus.request_consumer(&REQUEST)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(bus.request_consumer(&REQUEST)?.handler(|_| Ok(0.into())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         Ok(())
     }).await.unwrap();
@@ -406,7 +406,7 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
             let bus = bus.clone();
             async move {
                 let response = bus.request(&UPSTREAM, env.body().clone()).await?;
-                env.reply(response)
+                Ok(response.into())
             }
         })?;
         Ok(())
@@ -605,13 +605,13 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
         let bus = vertx.event_bus();
         bus.request_consumer(&DOUBLE)?.handler(|env| {
             let n = *env.body() * 2;
-            env.reply(n)
+            Ok(n.into())
         })?;
         bus.request_consumer(&FORWARD)?.handler(move |env| {
             let bus = bus.clone();
             async move {
                 let n = bus.request(&DOUBLE, *env.body()).await?;
-                env.reply(n)
+                Ok(n.into())
             }
         })?;
         Ok(())
@@ -774,12 +774,12 @@ async fn handler_finishes_one_message_before_dequeueing_the_next(vx: Vertx) {
                 gate.acquire().await.unwrap().forget();
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                 assert_eq!(std::thread::current().id(), thread);
-                request.reply(value)
+                Ok(value.into())
             }
         })?;
-        bus.request_consumer(&CHECK)?.handler(move |request| {
+        bus.request_consumer(&CHECK)?.handler(move |_| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-            request.reply(())
+            Ok(().into())
         })?;
         Ok(())
     }))
@@ -817,5 +817,77 @@ async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions,
         vx.event_bus().consumer_with(&INVALID, options),
         Err(VertxError::InvalidOptions(_))
     ));
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
+    use vertx_rs::LocalTransform;
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    struct Parse;
+    impl LocalTransform for Parse {
+        type Input = String;
+        type Output = u32;
+
+        fn transform(input: String) -> vertx_rs::Result<u32> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            input
+                .parse()
+                .map_err(|_| VertxError::Other("invalid number".into()))
+        }
+    }
+    const ADDRESS: MessageAddress<u32, Parse> =
+        MessageAddress::new("transformed-publish").with_transform::<Parse>();
+    let bus = vx.event_bus();
+    let (entered, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let (report, mut observed) = mpsc::unbounded_channel();
+    call_on_context(&vx, move |vertx| {
+        let mut signals = Some((entered, gate));
+        vertx
+            .event_bus()
+            .consumer_with(&ADDRESS, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |message| {
+                let signals = signals.take();
+                let report = report.clone();
+                async move {
+                    if let Some((entered, gate)) = signals {
+                        entered.send(()).unwrap();
+                        gate.await.unwrap();
+                    }
+                    report.send(message.into_body()).unwrap();
+                    Ok(())
+                }
+            })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        bus.publish(&ADDRESS, "bad".into()),
+        Err(VertxError::Other(message)) if message == "invalid number"
+    ));
+    assert!(matches!(
+        bus.send(&ADDRESS, "bad".into()).await,
+        Err(VertxError::Other(message)) if message == "invalid number"
+    ));
+    bus.send(&ADDRESS, "1".into()).await.unwrap();
+    started.await.unwrap();
+    assert_eq!(bus.publish(&ADDRESS, "2".into()).unwrap().enqueued, 1);
+    assert_eq!(bus.publish(&ADDRESS, "bad".into()).unwrap().dropped, 1);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 4);
+    release.send(()).unwrap();
+    assert_eq!(observed.recv().await, Some(1));
+    assert_eq!(observed.recv().await, Some(2));
+
+    let (_subscription, mut other) =
+        observe_on_instance(&vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    assert_eq!(bus.publish(&ADDRESS, "3".into()).unwrap().enqueued, 2);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 5);
+    assert_eq!(observed.recv().await, Some(3));
+    assert_eq!(other.recv().await.unwrap().into_body(), 3);
     vx.close().await.unwrap();
 }

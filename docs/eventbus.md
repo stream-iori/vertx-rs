@@ -5,10 +5,10 @@
 `EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
 
 ```text
-send / publish → 订阅队列 → 回调(Envelope<T>)
-request        → 订阅队列 → 回调(RequestMessage<Req, Resp>)
+send / publish → 本地转换 → 邮箱 → handler(Envelope<T>)
+request        → 本地转换 → 邮箱 → handler(Envelope<Req>)
    ↑                                 │
-   └─────────── reply(Resp) ─────────┘
+   └──── 回复转换 ← 自动发送 ResponseMessage<Resp> ────┘
 ```
 
 | `EventBus` 方法 | 地址参数 | 职责 |
@@ -51,11 +51,16 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `ResponseMessage<String>`，可用 `into_parts()` 取出两者。
-服务端用 `bus.request_consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `RequestMessage<u64, String>`。
-`reply`、`reply_with` 和 `fail` 消耗请求的回复能力。需要把回复交给其他任务时，`into_parts()` 可拆出请求体、headers 和 `TypedReplyHandle<String>`。
-请求取消或超时后，已入队的请求仍可被消费。迟到的回复返回 `ReplyClosed`。
+服务端用 `bus.request_consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `Envelope<u64>`，返回 `Result<ResponseMessage<String>>` 或产出该结果的 Future。用 `Ok(body.into())` 返回正文，或用 `ResponseMessage::new(body, headers)` 附带 headers。
+需要自行决定回复时机时，用 `handler_manual` 或 `handler_manual_local` 接收 `RequestMessage`。用 `into_parts()` 可以把一次性 `TypedReplyHandle` 转交给其他任务。请求取消或超时后，已入队的请求仍可被消费。自动回复会记录迟到并继续消费，显式回复会向处理器返回 `ReplyClosed`。
 
-应用可以在 TCP 连接边界分帧和编解码，把解码后的类型交给 EventBus。应用也可以用 `Vec<u8>` 传字节，在消费时校验字节内容。 [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) · [字节消息示例](examples.md#eventbus_bytes-传输字节)
+## 本地转换与字节协议
+
+`LocalTransform` 消耗输入并返回接收方的类型。默认的 `Identity<T>` 直接 move。单向地址用 `with_transform`，请求地址用 `with_request_transform` 和 `with_reply_transform` 分别声明两个方向。同名路由按类型和转换标记检查完整协议。 [双向转换示例](examples.md#verticle_to_verticle两个部署之间的请求)
+
+入站转换在调用方拿到邮箱许可后执行。广播从第一个可用邮箱取得许可后转换一次，向每个可投递邮箱克隆结果。转换失败时释放许可并向调用方返回错误。回复转换发生在调用方收到成功回复后，保留 headers。两次转换都在请求的同一段超时 Future 内运行。同步转换应尽快完成。
+
+`RequestAdapter` 为地址绑定请求和回复 codec，处理每次调用的解码、类型化请求和编码。`with_default_codecs` 根据调用方的输入和输出类型选择默认 codec。库提供 `Vec<u8>` 字节直通和 `String` UTF-8；自定义格式可以实现 `Codec<T>`。请求解码失败会在投递前返回，业务失败原样传回调用方。TCP 分帧由连接处理层完成。 [批量报价示例](examples.md#eventbus_codec-批量商品报价) · [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求)
 
 ## 运行时地址名与类型检查
 
@@ -75,18 +80,17 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 | 编译期 | 地址约束消息体、回复体和投递方法。只有 `RequestMessage` 及其一次性句柄提供回复方法 |
 | 运行时 | 同一实例的首个存活订阅确定该地址名的协议。独立声明的同名地址发生协议或类型冲突时，注册或投递返回 `TypeMismatch`。最后一个订阅注销后允许重绑 |
 
-路由表按地址查找带类型的邮箱发送端。单向消息与请求直接移动到各自的邮箱，请求通过一次性类型化通道取得回复。广播在拿到空位后克隆消息体。
-
 ## 消费循环
 
 在 `start` 里用 `consumer` 或 `request_consumer` 创建配置，再用 `handler` 或 `handler_local` 注册。
 
-| 入口 | 回调的返回类型 | 执行位置 |
+| 处理器 | 返回类型 | 框架行为 |
 |---|---|---|
-| `handler` | `Result<()>` 或 `Future<Output = Result<()>>` | 当前 EventLoop 或 Worker |
-| `handler_local` | `Result<()>` 或 `Future<Output = Result<()>>` | 所属 EventLoop，可跨 `.await` 持有 `Rc` 等本地状态 |
+| 单向 `handler` | `Result<()>` 或对应的 Future | 处理一条消息 |
+| 请求 `handler` | `Result<ResponseMessage<Resp>>` 或对应的 Future | 自动发送回复 |
+| 请求 `handler_manual` | `Result<()>` 或对应的 Future | 处理器自行回复或转交回复句柄 |
 
-注册方法返回 `Result<Subscription>`。注册成功后即可投递，部署成功也表示其 `start` 中注册的订阅已就绪。框架从邮箱取消息，调用回调。异步回调的 Future 完成后，框架按产生的 `Result<()>` 处理本条消息的执行结果。请求的业务回复通过 `reply`、`reply_with` 或 `fail` 发出。
+闭包可直接传给 `handler`。具名处理器实现 `Processor<Envelope<T>>` 后用 `processor` 注册。对应的 `_local` 入口允许在所属 EventLoop 上跨 await 持有 `Rc` 等本地状态。普通入口要求处理器及其 Future 为 `Send + 'static`。注册方法返回 `Result<Subscription>`，注册成功后即可投递。
 
 ```rust
 use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
@@ -96,27 +100,17 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Service;
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus();
-        let mut consumer = bus.request_consumer(&DOUBLE)?;
-        consumer.set_exception_handler(|error| eprintln!("{error}"));
-        consumer.handler(|request| {
-            let reply = match request.body().checked_mul(2) {
-                Some(value) => request.reply(value),
-                None => request.fail(400, "value is too large"),
-            };
-            match reply {
-                Err(VertxError::ReplyClosed) => Ok(()),
-                result => result,
-            }
+        vertx.event_bus().request_consumer(&DOUBLE)?.handler(|request| {
+            request.body().checked_mul(2).map(Into::into).ok_or_else(|| {
+                VertxError::RecipientFailure { code: 400, message: "value is too large".into() }
+            })
         })?;
         Ok(())
     }
 }
 ```
 
-- 两个入口都消耗消费者配置，接受 `FnMut`。普通入口要求回调及其 Future 满足 `Send + 'static`，本地入口只要求 `'static`。EventLoop 上的同步回调应尽快返回。异步回调可直接传入返回 `Result<()>` 的 `async fn`，也可在闭包内返回 `async move` 块。 [延迟回复示例](examples.md#deferred_reply定时延迟回复)
-- 单条处理的 `Err` 或 unwind panic 交给订阅、部署或实例中第一个已配置的异常回调，随后继续消费。订阅回调在启动前配置，部署和实例回调在报告时查找。消费任务的终止错误可从 `Subscription::closed()` 读取。 [异常路由](diagnostics.md#异常路由)
-- `fail` 把业务失败交给请求方。迟到的 `reply` 或 `fail` 返回 `ReplyClosed`，上例在回复处将它作为这条请求的正常结束。 [超时示例](examples.md#request_timeout超时和迟到回复)
+自动回复把 `RecipientFailure` 交给请求方。其他处理错误和 unwind panic 走订阅、部署或实例的异常回调，随后继续消费。发生异常时请求方通过关闭的回复通道收到 `ReplyClosed`。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
 
 ### 邮箱与逐条处理
 

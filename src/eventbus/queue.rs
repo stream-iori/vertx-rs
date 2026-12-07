@@ -123,21 +123,17 @@ impl<M: Send + 'static> QueueSender<M> {
         (sender, rx)
     }
 
-    pub(super) async fn send(self: Arc<Self>, queued: Queued<M>) -> Result<()> {
-        let mut reservation = self.reserve();
-        poll_fn(|cx| reservation.poll_ready(cx)).await?;
-        reservation.send(queued)
-    }
-
-    fn reserve(self: Arc<Self>) -> Reservation<M> {
+    pub(super) async fn reserve(self: Arc<Self>) -> Result<Reservation<M>> {
         let future = Box::pin(self.tx.clone().reserve_owned());
-        Reservation::new(
+        let mut reservation = Reservation::new(
             self,
             ReservationState::Acquiring {
                 future,
                 waiting: false,
             },
-        )
+        );
+        poll_fn(|cx| reservation.poll_ready(cx)).await?;
+        Ok(reservation)
     }
 
     pub(super) fn try_reserve(self: Arc<Self>) -> Result<Option<Reservation<M>>> {

@@ -14,7 +14,7 @@
 | 示例 | 场景 | 重点 API |
 |---|---|---|
 | [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `handler`、`request`、`reply` |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | `handler`、`request`、双向本地转换 |
 | [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`spawn_local` |
 
 ### 消息与背压
@@ -27,6 +27,7 @@
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_many`、`execute_blocking`、`handler` |
 | [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`Vertx::sleep` |
 | [eventbus_bytes](../examples/eventbus_bytes.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
+| [eventbus_codec](../examples/eventbus_codec.rs) | 应用边界处理二进制报价协议 | 版本和长度校验、`RequestAddress<QuoteRequest, Quote>` |
 
 ### 生命周期与外部接入
 
@@ -105,7 +106,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ←── Hello, VERTX! ─────┘ ←── VERTX ──────────┘
 ```
 
-先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 的处理器等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
+先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`GREET` 入站时去掉姓名两端的空白，回复时把业务返回的 `String` 转为 `Vec<u8>`。`Greeter` 的处理器等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
 
 ## task_lifecycle：分离任务与注销订阅
 
@@ -195,7 +196,7 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 ## deferred_reply：定时延迟回复
 
 ```text
-一条请求 → handler 拆出回复句柄 → 异步等待 100 ms → reply_with()
+一条请求 → handler_manual 拆出回复句柄 → 异步等待 100 ms → reply_with()
 ```
 
 回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，保留回复句柄并用 `vertx.sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
@@ -203,7 +204,11 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 
 ## eventbus_bytes 传输字节
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。应用负责四字节大端格式，EventBus 投递 `Vec<u8>`。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`。`RequestAdapter::with_default_codecs` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
+
+## eventbus_codec 批量商品报价
+
+`RequestAdapter` 绑定报价请求和回复的 codec。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。目录的 `QuoteProcessor` 按商品编号和数量计算报价，框架发送类型化回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
 ## error_handling 业务拒绝与异常
 

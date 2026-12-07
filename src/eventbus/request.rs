@@ -1,10 +1,11 @@
 use super::envelope::MessageTrace;
-use super::{DeliveryOptions, Envelope, Headers, ResponseMessage};
+use super::{DeliveryOptions, Envelope, Headers, Identity, LocalTransform, ResponseMessage};
 use crate::{Result, VertxError};
+use std::any::TypeId;
 use std::marker::PhantomData;
 use tokio::sync::oneshot;
 
-type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
+type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (Req, Resp, In, Out)>;
 
 /// An address shared by requesters and consumers, with one request and reply
 /// type. Pass it to [`super::EventBus::request`] and [`super::EventBus::request_consumer`].
@@ -21,8 +22,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
 ///         let bus = vertx.event_bus();
 ///         bus.request_consumer(&LENGTH)?.handler(|request| {
-///             let length = request.body().len();
-///             request.reply(length)
+///             Ok(request.body().len().into())
 ///         })?;
 ///         Ok(())
 ///     }
@@ -62,7 +62,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn wrong_reply(bus: &EventBus) -> Result<()> {
-///     bus.request_consumer(&LENGTH)?.handler(|request| request.reply("four"))?;
+///     bus.request_consumer(&LENGTH)?.handler(|_| Ok(String::from("four").into()))?;
 ///     Ok(())
 /// }
 /// ```
@@ -83,9 +83,9 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///     let _ = bus.publish(&LENGTH, String::from("rust"));
 /// }
 /// ```
-pub struct RequestAddress<'a, Req, Resp> {
+pub struct RequestAddress<'a, Req, Resp, In = Identity<Req>, Out = Identity<Resp>> {
     address: &'a str,
-    types: RequestTypes<Req, Resp>,
+    types: RequestTypes<Req, Resp, In, Out>,
 }
 
 impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp> {
@@ -95,6 +95,38 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
             address,
             types: PhantomData,
         }
+    }
+}
+
+impl<'a, Req, Resp, In, Out> RequestAddress<'a, Req, Resp, In, Out>
+where
+    Req: Send + 'static,
+    Resp: Send + 'static,
+    In: LocalTransform<Output = Req>,
+    Out: LocalTransform<Input = Resp>,
+{
+    /// Selects a transform from the caller's request type to the handler's body.
+    pub const fn with_request_transform<X: LocalTransform<Output = Req>>(
+        self,
+    ) -> RequestAddress<'a, Req, Resp, X, Out> {
+        RequestAddress {
+            address: self.address,
+            types: PhantomData,
+        }
+    }
+
+    /// Selects a transform from the handler's reply to the caller's response type.
+    pub const fn with_reply_transform<X: LocalTransform<Input = Resp>>(
+        self,
+    ) -> RequestAddress<'a, Req, Resp, In, X> {
+        RequestAddress {
+            address: self.address,
+            types: PhantomData,
+        }
+    }
+
+    pub(super) fn protocol(&self) -> TypeId {
+        TypeId::of::<RequestAddress<'static, Req, Resp, In, Out>>()
     }
 
     /// Returns the configured address.
@@ -154,6 +186,10 @@ impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
         self.reply.fail(code, message)
     }
 
+    pub(super) fn into_envelope_and_reply(self) -> (Envelope<Req>, TypedReplyHandle<Resp>) {
+        (self.message, self.reply)
+    }
+
     /// Extracts the body, headers and reply handle for independent use.
     pub fn into_parts(self) -> (Req, Headers, TypedReplyHandle<Resp>) {
         let (body, headers) = self.message.into_parts();
@@ -185,29 +221,26 @@ impl<Resp: Send + 'static> TypedReplyHandle<Resp> {
 
     /// Sends a reply with explicit headers.
     pub fn reply_with(self, response: Resp, options: DeliveryOptions) -> Result<()> {
-        let result = self
-            .tx
-            .send(Ok(ResponseMessage::new(response, options.into_headers())))
-            .map_err(|_| VertxError::ReplyClosed);
-        self.trace.reply(if result.is_ok() {
-            "sent"
-        } else {
-            "reply_closed"
-        });
-        result
+        self.complete(Ok(ResponseMessage::new(response, options.into_headers())))
     }
 
     /// Sends a `RecipientFailure` to the requester.
     pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        let result = self
-            .tx
-            .send(Err(VertxError::RecipientFailure {
-                code,
-                message: message.into(),
-            }))
-            .map_err(|_| VertxError::ReplyClosed);
-        self.trace.reply(if result.is_ok() {
+        self.complete(Err(VertxError::RecipientFailure {
+            code,
+            message: message.into(),
+        }))
+    }
+
+    pub(super) fn complete(self, reply: Result<ResponseMessage<Resp>>) -> Result<()> {
+        let outcome = if reply.is_ok() {
+            "sent"
+        } else {
             "recipient_failure"
+        };
+        let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
+        self.trace.reply(if result.is_ok() {
+            outcome
         } else {
             "reply_closed"
         });

@@ -20,6 +20,7 @@ fn register(bus: &EventBus, address: &str) -> Registration<Envelope<u32>> {
     router
         .register(
             address,
+            MessageAddress::<u32>::new(address).protocol(),
             SubscriptionOwner {
                 context_id: ContextId(0),
                 deployment_id: None,

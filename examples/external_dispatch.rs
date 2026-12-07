@@ -39,9 +39,9 @@ impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
         let inspect = bus.request_consumer(&INSPECT)?;
-        inspect.handler(|request| {
+        inspect.handler(|_| {
             let execution = ExecutionInfo::current().expect("managed request");
-            support::ignore_late_reply(request.reply((execution, current().id())))
+            Ok((execution, current().id()).into())
         })?;
 
         let instance = vertx.clone();
@@ -49,12 +49,12 @@ impl Verticle for Service {
         blocking.handler(move |request| {
             let instance = instance.clone();
             async move {
-                let (probe, _, reply) = request.into_parts();
+                let probe = request.into_body();
                 // let work = instance.execute_blocking(move || probe.run());
                 // let work_result = work.await;
                 // work_result?;
                 instance.execute_blocking(move || probe.run()).await?;
-                support::ignore_late_reply(reply.reply(()))
+                Ok(().into())
             }
         })?;
 

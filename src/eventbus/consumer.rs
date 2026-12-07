@@ -2,12 +2,13 @@ use super::envelope::Queued;
 use super::message_processing::ProcessingFuture;
 use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
-use super::{ConsumerOptions, EventBus};
+use super::{ConsumerOptions, Envelope, EventBus, RequestMessage, ResponseMessage};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
 use crate::{CallbackOutput, Result, TaskHandle, TaskId, VertxError};
 use futures::{FutureExt, future::Shared};
+use std::any::TypeId;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -109,24 +110,54 @@ impl<M> Drop for ConsumerState<M> {
     }
 }
 
+/// Business processing of one delivered message.
+///
+/// The consuming API constrains the output to a synchronous result or Future.
+/// A function or closure implements this trait automatically.
+pub trait Processor<M> {
+    /// Result or Future returned by the processor.
+    type Output;
+
+    /// Processes one message on the subscription's Context.
+    fn process(&mut self, message: M) -> Self::Output;
+}
+
+impl<M, F, O> Processor<M> for F
+where
+    F: FnMut(M) -> O,
+{
+    type Output = O;
+
+    fn process(&mut self, message: M) -> O {
+        self(message)
+    }
+}
+
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Register the route with [`Self::handler`] or [`Self::handler_local`].
+/// Register the route with `handler` or `handler_local`.
 pub struct Consumer<M> {
     bus: EventBus,
     address: String,
+    protocol: TypeId,
     options: ConsumerOptions,
     exception_handler: Option<ExceptionHandler>,
     message_type: PhantomData<fn(M) -> M>,
 }
 
 impl<M: Send + 'static> Consumer<M> {
-    pub(super) fn new(bus: &EventBus, address: &str, options: ConsumerOptions) -> Result<Self> {
+    pub(super) fn new(
+        bus: &EventBus,
+        address: &str,
+        protocol: TypeId,
+        options: ConsumerOptions,
+    ) -> Result<Self> {
         options.validate()?;
         bus.ensure_open()?;
         Ok(Self {
             bus: bus.clone(),
             address: address.into(),
+            protocol,
             options,
             exception_handler: None,
             message_type: PhantomData,
@@ -155,7 +186,7 @@ impl<M: Send + 'static> Consumer<M> {
     ///
     /// The framework traces each callback and reports individual failures.
     /// Use [`Subscription::unregister`] to stop receiving and wait for cleanup.
-    pub fn handler<Output, Mode>(
+    fn register<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + Send + 'static,
     ) -> Result<Subscription>
@@ -172,7 +203,7 @@ impl<M: Send + 'static> Consumer<M> {
 
     /// Registers a callback on the current EventLoop of this instance. The
     /// callback and its Future may hold non-Send state. See [`Self::handler`].
-    pub fn handler_local<Output, Mode>(
+    fn register_local<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
@@ -196,9 +227,13 @@ impl<M: Send + 'static> Consumer<M> {
         // Publish only after task admission. On a registration error, closing
         // the handoff lets the task exit without a subscription or a second error.
         let task_id = task.id();
-        let mut inbox =
-            self.bus
-                .register_consumer(context, task_id, &self.address, self.options.capacity())?;
+        let mut inbox = self.bus.register_consumer(
+            context,
+            task_id,
+            &self.address,
+            self.protocol,
+            self.options.capacity(),
+        )?;
         inbox.exception_handler = self.exception_handler.take();
         let subscription = Subscription {
             registration: inbox.registration.clone(),
@@ -210,6 +245,142 @@ impl<M: Send + 'static> Consumer<M> {
             .send(inbox)
             .map_err(|_| context.scope().terminated())?;
         Ok(subscription)
+    }
+}
+
+impl<T: Send + 'static> Consumer<Envelope<T>> {
+    /// Handles a one-way message.
+    pub fn handler<O, Mode>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> O + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<(), Mode>,
+        O::Future: Send + 'static,
+    {
+        self.processor(callback)
+    }
+
+    /// Registers a typed one-way message processor.
+    pub fn processor<P, O, Mode>(self, mut processor: P) -> Result<Subscription>
+    where
+        P: Processor<Envelope<T>, Output = O> + Send + 'static,
+        O: CallbackOutput<(), Mode>,
+        O::Future: Send + 'static,
+    {
+        self.register(move |message| processor.process(message))
+    }
+
+    /// Handles a one-way message on the current EventLoop.
+    pub fn handler_local<O, Mode>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> O + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<(), Mode>,
+        O::Future: 'static,
+    {
+        self.processor_local(callback)
+    }
+
+    /// Registers a typed one-way message processor on the current EventLoop.
+    pub fn processor_local<P, O, Mode>(self, mut processor: P) -> Result<Subscription>
+    where
+        P: Processor<Envelope<T>, Output = O> + 'static,
+        O: CallbackOutput<(), Mode>,
+        O::Future: 'static,
+    {
+        self.register_local(move |message| processor.process(message))
+    }
+}
+
+impl<T: Send + 'static, R: Send + 'static> Consumer<RequestMessage<T, R>> {
+    /// Handles a request. The framework sends its reply.
+    pub fn handler<O, Mode>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> O + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<ResponseMessage<R>, Mode>,
+        O::Future: Send + 'static,
+    {
+        self.processor(callback)
+    }
+
+    /// Registers a typed request processor.
+    pub fn processor<P, O, Mode>(self, mut processor: P) -> Result<Subscription>
+    where
+        P: Processor<Envelope<T>, Output = O> + Send + 'static,
+        O: CallbackOutput<ResponseMessage<R>, Mode>,
+        O::Future: Send + 'static,
+    {
+        self.register(move |request| {
+            let (message, reply) = request.into_envelope_and_reply();
+            finish_reply(processor.process(message).into_callback_future(), reply)
+        })
+    }
+
+    /// Handles a request with an explicit, transferable reply handle.
+    pub fn handler_manual<O, Mode>(
+        self,
+        callback: impl FnMut(RequestMessage<T, R>) -> O + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<(), Mode>,
+        O::Future: Send + 'static,
+    {
+        self.register(callback)
+    }
+
+    /// Handles a request on the current EventLoop. The framework sends its reply.
+    pub fn handler_local<O, Mode>(
+        self,
+        callback: impl FnMut(Envelope<T>) -> O + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<ResponseMessage<R>, Mode>,
+        O::Future: 'static,
+    {
+        self.processor_local(callback)
+    }
+
+    /// Registers a typed request processor on the current EventLoop.
+    pub fn processor_local<P, O, Mode>(self, mut processor: P) -> Result<Subscription>
+    where
+        P: Processor<Envelope<T>, Output = O> + 'static,
+        O: CallbackOutput<ResponseMessage<R>, Mode>,
+        O::Future: 'static,
+    {
+        self.register_local(move |request| {
+            let (message, reply) = request.into_envelope_and_reply();
+            finish_reply(processor.process(message).into_callback_future(), reply)
+        })
+    }
+
+    /// Handles a request on the current EventLoop with an explicit, transferable reply handle.
+    pub fn handler_manual_local<O, Mode>(
+        self,
+        callback: impl FnMut(RequestMessage<T, R>) -> O + 'static,
+    ) -> Result<Subscription>
+    where
+        O: CallbackOutput<(), Mode>,
+        O::Future: 'static,
+    {
+        self.register_local(callback)
+    }
+}
+
+async fn finish_reply<R: Send + 'static>(
+    processing: impl Future<Output = Result<ResponseMessage<R>>>,
+    reply: super::TypedReplyHandle<R>,
+) -> Result<()> {
+    let response = match processing.await {
+        outcome @ (Ok(_) | Err(VertxError::RecipientFailure { .. })) => outcome,
+        Err(error) => return Err(error),
+    };
+    match reply.complete(response) {
+        Err(VertxError::ReplyClosed) => Ok(()),
+        result => result,
     }
 }
 

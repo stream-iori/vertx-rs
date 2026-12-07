@@ -193,10 +193,7 @@ pub(super) async fn echo(
             vertx
                 .event_bus()
                 .request_consumer(address)?
-                .handler(|env| {
-                    let body = env.body().clone();
-                    env.reply(body)
-                })?;
+                .handler(|env| Ok(env.into_body().into()))?;
             Ok(())
         }))
         .await

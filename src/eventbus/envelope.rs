@@ -146,8 +146,15 @@ pub struct ResponseMessage<T> {
     headers: Headers,
 }
 
+impl<T> From<T> for ResponseMessage<T> {
+    fn from(body: T) -> Self {
+        Self::new(body, Headers::new())
+    }
+}
+
 impl<T> ResponseMessage<T> {
-    pub(super) fn new(body: T, headers: Headers) -> Self {
+    /// Creates a response with the supplied body and headers.
+    pub fn new(body: T, headers: Headers) -> Self {
         Self { body, headers }
     }
 

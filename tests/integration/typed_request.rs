@@ -9,8 +9,8 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress, RequestMessage,
-    RequestOptions, Result, Vertx, VertxError,
+    ConsumerOptions, Envelope, Headers, MessageAddress, RequestAddress, RequestOptions,
+    ResponseMessage, Result, Vertx, VertxError,
 };
 
 #[rstest]
@@ -29,14 +29,16 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = call_on_context(&vx, move |vertx| {
-        let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
+        let task = subscription.handler(|_| Ok("ok".to_owned().into()))?;
         let bus = vertx.event_bus();
         assert!(matches!(
-            bus.request_consumer(&WRONG_BODY)?.handler(|_| Ok(())),
+            bus.request_consumer(&WRONG_BODY)?
+                .handler(|_| Ok(String::new().into())),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
-            bus.request_consumer(&WRONG_REPLY)?.handler(|_| Ok(())),
+            bus.request_consumer(&WRONG_REPLY)?
+                .handler(|_| Ok(false.into())),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
@@ -75,7 +77,8 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         let bus = vertx.event_bus();
         let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
         assert!(matches!(
-            bus.request_consumer(&LOOKUP)?.handler(|_| Ok(())),
+            bus.request_consumer(&LOOKUP)?
+                .handler(|_| Ok(String::new().into())),
             Err(VertxError::TypeMismatch(_))
         ));
         Ok(task)
@@ -91,7 +94,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         vertx
             .event_bus()
             .request_consumer(&WRONG_REPLY)?
-            .handler(|request| request.reply(true))?;
+            .handler(|_| Ok(true.into()))?;
         Ok(())
     })
     .await
@@ -109,9 +112,9 @@ async fn request_and_reply_can_carry_send_only_bodies(vx: Vertx) {
             .event_bus()
             .request_consumer(&COUNTER)?
             .handler(|request| {
-                let (body, _, reply) = request.into_parts();
+                let body = request.into_body();
                 body.set(body.get() + 1);
-                reply.reply(body)
+                Ok(body.into())
             })?;
         Ok(())
     })
@@ -142,7 +145,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     call_on_context(&vx, move |_| {
         consumer.handler(|request| {
             let answer = request.body().to_string();
-            request.reply(answer)
+            Ok(answer.into())
         })?;
         Ok(())
     })
@@ -162,25 +165,26 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
         let bus = vertx.event_bus();
         bus.request_consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
-                return request.fail(404, "missing");
+                return Err(VertxError::RecipientFailure {
+                    code: 404,
+                    message: "missing".into(),
+                });
             }
-            let (body, headers, reply) = request.into_parts();
+            let (body, headers) = request.into_parts();
             assert_eq!(body, 42);
             assert_eq!(
                 headers.get_all("query").collect::<Vec<_>>(),
                 ["first", "second"]
             );
-            reply.reply_with(
-                "found".to_owned(),
-                DeliveryOptions::new().header("matched", "yes"),
-            )
+            let mut headers = Headers::new();
+            headers.append("matched", "yes");
+            Ok(ResponseMessage::new("found".to_owned(), headers))
         })?;
         bus.request_consumer(&FIND)?.handler(|request| {
             assert_eq!(*request.body(), 43);
-            request.reply_with(
-                "second".to_owned(),
-                DeliveryOptions::new().header("source", "direct"),
-            )
+            let mut headers = Headers::new();
+            headers.append("source", "direct");
+            Ok(ResponseMessage::new("second".to_owned(), headers))
         })?;
         Ok(())
     })
@@ -228,7 +232,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
         vertx
             .event_bus()
             .request_consumer_with(&FULL, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |request| {
+            .handler_manual(move |request| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -305,9 +309,8 @@ impl Drop for DropNotice {
     }
 }
 
-fn echo(request: RequestMessage<u32, u32>) -> Result<()> {
-    let value = *request.body();
-    request.reply(value)
+fn echo(request: Envelope<u32>) -> Result<ResponseMessage<u32>> {
+    Ok(request.into_body().into())
 }
 
 #[rstest]
@@ -327,13 +330,13 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
         let mut signals = Some((started, destroyed, gate));
         let handle = bus
             .request_consumer_with(&CANCEL, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |request| {
+            .handler(move |_| {
                 let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                 async move {
                     let _notice = DropNotice(Some(destroyed));
                     started.send(()).unwrap();
                     gate.await.unwrap();
-                    request.reply(())
+                    Ok(().into())
                 }
             })?;
         ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
@@ -383,5 +386,165 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
     destruction.try_recv().unwrap();
     client.await.unwrap().unwrap();
     assert_eq!(bus.request(&KEEP, 2).await.unwrap(), 2);
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
+    use vertx_rs::{LocalTransform, Processor};
+
+    struct Input(String);
+    struct Name(String);
+    struct Greeting(String);
+    struct Normalize;
+    struct AsBytes;
+
+    impl LocalTransform for Normalize {
+        type Input = Input;
+        type Output = Name;
+
+        fn transform(mut input: Input) -> Result<Name> {
+            input.0.make_ascii_uppercase();
+            Ok(Name(input.0))
+        }
+    }
+
+    impl LocalTransform for AsBytes {
+        type Input = Greeting;
+        type Output = Vec<u8>;
+
+        fn transform(reply: Greeting) -> Result<Vec<u8>> {
+            if reply.0.is_empty() {
+                return Err(VertxError::Other("empty greeting".into()));
+            }
+            Ok(reply.0.into_bytes())
+        }
+    }
+
+    struct Greet;
+    impl Processor<Envelope<Name>> for Greet {
+        type Output = Result<ResponseMessage<Greeting>>;
+
+        fn process(&mut self, message: Envelope<Name>) -> Self::Output {
+            let (Name(name), headers) = message.into_parts();
+            Ok(ResponseMessage::new(Greeting(name), headers))
+        }
+    }
+
+    const BASE: RequestAddress<Name, Greeting> = RequestAddress::new("transformed-greeting");
+    const ADDRESS: RequestAddress<Name, Greeting, Normalize, AsBytes> = BASE
+        .with_request_transform::<Normalize>()
+        .with_reply_transform::<AsBytes>();
+    call_on_context(&vx, |vertx| {
+        vertx
+            .event_bus()
+            .request_consumer(&ADDRESS)?
+            .processor(Greet)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let bus = vx.event_bus();
+    assert!(matches!(
+        bus.request(&BASE, Name("same name, different protocol".into()))
+            .await,
+        Err(VertxError::TypeMismatch(_))
+    ));
+    assert!(matches!(
+        bus.request(&ADDRESS, Input(String::new())).await,
+        Err(VertxError::Other(message)) if message == "empty greeting"
+    ));
+    let name = String::from("vertx");
+    let allocation = name.as_ptr();
+    let reply = bus
+        .request_message_with(
+            &ADDRESS,
+            Input(name),
+            RequestOptions::new().header("correlation", "example"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.body().as_ptr(), allocation);
+    assert_eq!(reply.body(), b"VERTX");
+    assert_eq!(reply.headers().get("correlation"), Some("example"));
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
+    use vertx_rs::RequestAdapter;
+
+    const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
+    call_on_context(&vx, |vertx| {
+        vertx
+            .event_bus()
+            .request_consumer(&ADDRESS)?
+            .handler(|message| {
+                assert_eq!(message.headers().get("source"), Some("adapter"));
+                Ok(message.into_body().to_uppercase().into_bytes().into())
+            })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let adapter = RequestAdapter::with_default_codecs(&vx.event_bus(), ADDRESS);
+    assert!(matches!(
+        adapter.request(&[0xff]).await,
+        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
+    ));
+    let reply = adapter
+        .request_with(
+            "hé".as_bytes(),
+            RequestOptions::new().header("source", "adapter"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "HÉ".as_bytes());
+    vx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn automatic_late_reply_leaves_the_processor_running(vx: Vertx) {
+    const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("late-automatic-reply");
+    let (entered, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let (report, mut errors) = tokio::sync::mpsc::unbounded_channel();
+    call_on_context(&vx, move |vertx| {
+        let mut consumer = vertx.event_bus().request_consumer(&ADDRESS)?;
+        consumer.set_exception_handler(move |error| report.send(error.clone()).unwrap());
+        let mut signals = Some((entered, gate));
+        consumer.handler(move |message| {
+            let signals = signals.take();
+            async move {
+                if let Some((entered, gate)) = signals {
+                    entered.send(()).unwrap();
+                    gate.await.unwrap();
+                }
+                Ok(message.into_body().into())
+            }
+        })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let bus = vx.event_bus();
+    let timeout = Duration::from_secs(30);
+    let mut late = pin!(bus.request_with(&ADDRESS, 1, RequestOptions::new().with_timeout(timeout)));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    started.await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(timeout).await;
+    assert!(matches!(late.await, Err(VertxError::Timeout(_))));
+    tokio::time::resume();
+
+    release.send(()).unwrap();
+    assert_eq!(bus.request(&ADDRESS, 2).await.unwrap(), 2);
+    assert!(errors.try_recv().is_err());
     vx.close().await.unwrap();
 }

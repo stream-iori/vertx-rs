@@ -189,7 +189,7 @@ async fn message_error_and_panic_preserve_context_and_subscription(
                         assert!(!panic, "test panic in future");
                         return Err(VertxError::Other("expected message failure".into()));
                     }
-                    env.reply(42u32)
+                    Ok(42u32.into())
                 }
             })?;
         Ok(())
@@ -261,16 +261,19 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(vx: 
             reports.send(("subscription", error.clone())).unwrap();
             panic!("the exception hook itself failed");
         });
-        let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
+        let handle = move |request: vertx_rs::Envelope<u32>| {
             let command = *request.body();
             if command == 3 {
                 deployment.clear_exception_handler()?;
             }
             match command {
                 1..=3 => Err(VertxError::Other(command.to_string())),
-                4 => request.fail(400, "business failure"),
+                4 => Err(VertxError::RecipientFailure {
+                    code: 400,
+                    message: "business failure".into(),
+                }),
                 5 => panic!("synchronous callback failed"),
-                value => request.reply(value * 2),
+                value => Ok((value * 2).into()),
             }
         };
         let mut fallback = bus.request_consumer(&FALLBACK)?;

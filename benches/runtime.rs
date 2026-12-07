@@ -63,7 +63,7 @@ impl Verticle for Runner {
                         vec![task]
                     }
                 };
-                request.reply(handles)
+                Ok(handles.into())
             })?;
         Ok(())
     }

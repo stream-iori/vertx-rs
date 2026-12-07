@@ -18,7 +18,7 @@ struct Subscriber {
 }
 
 struct Route {
-    message_type: TypeId,
+    protocol: TypeId,
     subscribers: Vec<Subscriber>,
     cursor: usize,
 }
@@ -38,16 +38,16 @@ impl Subscriber {
 }
 
 impl Route {
-    fn new(message_type: TypeId) -> Self {
+    fn new(protocol: TypeId) -> Self {
         Self {
-            message_type,
+            protocol,
             subscribers: Vec::new(),
             cursor: 0,
         }
     }
 
-    fn check_type<M: 'static>(&self, address: &str) -> Result<()> {
-        if self.message_type == TypeId::of::<M>() {
+    fn check_protocol(&self, address: &str, protocol: TypeId) -> Result<()> {
+        if self.protocol == protocol {
             Ok(())
         } else {
             Err(VertxError::TypeMismatch(address.into()))
@@ -116,6 +116,7 @@ impl Router {
     pub(super) fn register<M: Send + 'static>(
         self: &Arc<Self>,
         address: &str,
+        protocol: TypeId,
         owner: SubscriptionOwner,
         cancel: CancellationToken,
         capacity: usize,
@@ -126,8 +127,8 @@ impl Router {
         let mut route = self
             .routes
             .entry(address.into())
-            .or_insert_with(|| Route::new(TypeId::of::<M>()));
-        route.check_type::<M>(address)?;
+            .or_insert_with(|| Route::new(protocol));
+        route.check_protocol(address, protocol)?;
         let stats = self.diagnostics.register_queue(
             id.0,
             address,
@@ -211,13 +212,17 @@ impl Router {
         self.diagnostics.unregister_queue(sub.id.0);
     }
 
-    pub(super) fn select<M: Send + 'static>(&self, address: &str) -> Result<Arc<QueueSender<M>>> {
+    pub(super) fn select<M: Send + 'static>(
+        &self,
+        address: &str,
+        protocol: TypeId,
+    ) -> Result<Arc<QueueSender<M>>> {
         self.ensure_open()?;
         let mut route = self
             .routes
             .get_mut(address)
             .ok_or_else(|| VertxError::NoConsumer(address.into()))?;
-        route.check_type::<M>(address)?;
+        route.check_protocol(address, protocol)?;
         let index = route.cursor % route.subscribers.len();
         route.cursor = route.cursor.wrapping_add(1);
         route.subscribers[index].sender(address)
@@ -226,12 +231,13 @@ impl Router {
     pub(super) fn subscribers<M: Send + 'static>(
         &self,
         address: &str,
+        protocol: TypeId,
     ) -> Result<Vec<Arc<QueueSender<M>>>> {
         self.ensure_open()?;
         let Some(route) = self.routes.get(address) else {
             return Ok(Vec::new());
         };
-        route.check_type::<M>(address)?;
+        route.check_protocol(address, protocol)?;
         route
             .subscribers
             .iter()

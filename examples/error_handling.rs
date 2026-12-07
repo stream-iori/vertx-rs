@@ -5,7 +5,7 @@ mod support;
 
 use tokio::sync::mpsc;
 use vertx_rs::{
-    EventBus, ExecutionInfo, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
+    Envelope, EventBus, ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError,
 };
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
@@ -20,14 +20,16 @@ enum Command {
     Health,
 }
 
-fn handle_command(request: RequestMessage<Command, String>) -> Result<()> {
-    let reply = match *request.body() {
-        Command::Reject => request.fail(409, "business rejected"),
-        Command::Error => return Err(VertxError::Other("message processing error".into())),
+fn handle_command(request: Envelope<Command>) -> Result<vertx_rs::ResponseMessage<String>> {
+    match *request.body() {
+        Command::Reject => Err(VertxError::RecipientFailure {
+            code: 409,
+            message: "business rejected".into(),
+        }),
+        Command::Error => Err(VertxError::Other("message processing error".into())),
         Command::Panic => panic!("expected message processing panic"),
-        Command::Health => request.reply("healthy".to_owned()),
-    };
-    support::ignore_late_reply(reply)
+        Command::Health => Ok("healthy".to_owned().into()),
+    }
 }
 
 struct Service {

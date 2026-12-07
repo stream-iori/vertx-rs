@@ -288,7 +288,7 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(vx: Vertx)
                     .request_consumer(&CONFIGURED)?
                     .handler(move |env| {
                         let body = format!("{}:{}", prefix, env.body());
-                        env.reply(body)
+                        Ok(body.into())
                     })?;
                 started.send(index).unwrap();
                 Ok(())

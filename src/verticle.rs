@@ -6,7 +6,7 @@ use std::future::{Future, ready};
 /// `handler_local`.
 ///
 /// ```
-/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
+/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
 /// const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 /// struct Service(std::rc::Rc<String>);
 /// impl Verticle for Service {
@@ -17,10 +17,7 @@ use std::future::{Future, ready};
 ///             async move {
 ///                 tokio::task::yield_now().await;
 ///                 let greeting = format!("{prefix} {}", message.body());
-///                 match message.reply(greeting) {
-///                     Ok(()) | Err(VertxError::ReplyClosed) => Ok(()),
-///                     Err(error) => Err(error),
-///                 }
+///                 Ok(greeting.into())
 ///             }
 ///         })?;
 ///         Ok(())

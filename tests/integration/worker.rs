@@ -14,12 +14,12 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
         let bus = vertx.event_bus();
         assert!(matches!(
             bus.request_consumer(&DOUBLE)?
-                .handler_local(|env| env.reply(0)),
+                .handler_local(|_| Ok(0.into())),
             Err(VertxError::ContextMismatch)
         ));
         assert!(matches!(
             bus.request_consumer(&DOUBLE)?
-                .handler_local(async |env| env.reply(0)),
+                .handler_local(async |_| Ok(0.into())),
             Err(VertxError::ContextMismatch)
         ));
         assert_eq!(vertx.diagnostics().active_consumers, 0);
@@ -32,7 +32,7 @@ async fn worker_verticle_processes_messages(vx: Vertx) {
                 assert_eq!(execution, startup);
                 assert_eq!(execution.thread, ExecutorThread::Worker);
                 let doubled = *request.body() * 2;
-                request.reply(doubled)
+                Ok(doubled.into())
             })?;
         Ok(())
     }))
