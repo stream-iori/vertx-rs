@@ -2,120 +2,69 @@
 //! cargo run --example task_lifecycle
 mod support;
 
-use tokio::sync::oneshot;
-use vertx_rs::{RequestAddress, Result, Subscription, Verticle, Vertx, VertxError};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
+const DETACH_TASK: RequestAddress<(), ()> = RequestAddress::new("counter.detach_task");
+const UNREGISTER_COUNT: RequestAddress<(), ()> = RequestAddress::new("counter.unregister_count");
 
-struct Counter {
-    subscription_ready: Option<oneshot::Sender<Subscription>>,
-}
+struct Counter;
 
 impl Verticle for Counter {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        // let demonstration = demonstrate_detached_task(vertx);
-        // let demonstration_result = demonstration.await;
-        // demonstration_result?;
-        demonstrate_detached_task(vertx).await?;
-
         let bus = vertx.event_bus();
-        let health = bus.request_consumer(&HEALTH)?;
-        health.handler(|request| support::ignore_late_reply(request.reply("ready")))?;
+        let instance = vertx.clone();
+        bus.request_consumer(&DETACH_TASK)?
+            .handler(move |request| {
+                let (_, _, reply) = request.into_parts();
+                let task = instance
+                    .spawn_local(async move { support::ignore_late_reply(reply.reply(())) })?;
+                // 子任务和这个同步 handler 在同一条 EventLoop 上，等 handler 返回后才能执行。
+                drop(task);
+                Ok(())
+            })?;
+
+        bus.request_consumer(&HEALTH)?
+            .handler(|request| support::ignore_late_reply(request.reply("ready")))?;
 
         let mut count = 0;
-        let counter = bus.request_consumer(&COUNT)?;
-        let subscription = counter.handler(move |request| {
+        let subscription = bus.request_consumer(&COUNT)?.handler(move |request| {
             count += 1;
             support::ignore_late_reply(request.reply(count))
         })?;
-        self.subscription_ready
-            .take()
-            .expect("start is called once")
-            .send(subscription)
-            .map_err(|_| support::channel_closed("subscription startup"))
+
+        bus.request_consumer(&UNREGISTER_COUNT)?
+            .handler(move |request| {
+                let cleanup = subscription.unregister();
+                async move {
+                    cleanup.await?;
+                    support::ignore_late_reply(request.reply(()))
+                }
+            })?;
+        Ok(())
     }
 }
 
-async fn demonstrate_detached_task(vertx: &Vertx) -> Result<()> {
-    let (release, wait_for_release) = oneshot::channel();
-    let (notify_completion, finished) = oneshot::channel();
-    let task = vertx.spawn_local(async move {
-        // let release_result = wait_for_release.await;
-        // release_result.map_err(|_| support::channel_closed("task release"))?;
-        wait_for_release
-            .await
-            .map_err(|_| support::channel_closed("task release"))?;
-        notify_completion
-            .send(())
-            .map_err(|_| support::channel_closed("task completion"))
-    })?;
-    // 先丢掉句柄，再放行任务，用 finished 确认任务仍能跑完。
-    drop(task);
-    release
-        .send(())
-        .map_err(|_| support::channel_closed("task release"))?;
-    // let completion_result = finished.await;
-    // completion_result.map_err(|_| support::channel_closed("task completion"))?;
-    finished
-        .await
-        .map_err(|_| support::channel_closed("task completion"))?;
-    println!("detached task still completed");
-    Ok(())
-}
-
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (subscription_ready, started) = oneshot::channel();
-    let counter = Counter {
-        subscription_ready: Some(subscription_ready),
-    };
-    // let startup = vertx.deploy(counter);
-    // let startup_result = startup.await;
-    // let group = startup_result?;
-    let group = vertx.deploy(counter).await?;
-
-    // let subscription_result = started.await;
-    // let subscription =
-    //     subscription_result.map_err(|_| support::channel_closed("subscription startup"))?;
-    let subscription = started
-        .await
-        .map_err(|_| support::channel_closed("subscription startup"))?;
-
+    let group = vertx.deploy(Counter).await?;
     let bus = vertx.event_bus();
-    // let first_request = bus.request(&COUNT, ());
-    // let first_reply_result = first_request.await;
-    // let first_count = first_reply_result?;
-    // assert_eq!(first_count, 1);
-    assert_eq!(bus.request(&COUNT, ()).await?, 1);
 
-    // let second_request = bus.request(&COUNT, ());
-    // let second_reply_result = second_request.await;
-    // let second_count = second_reply_result?;
-    // assert_eq!(second_count, 2);
+    bus.request(&DETACH_TASK, ()).await?;
+    println!("detached task still completed");
+
+    assert_eq!(bus.request(&COUNT, ()).await?, 1);
     assert_eq!(bus.request(&COUNT, ()).await?, 2);
 
-    // let unregistering = subscription.unregister();
-    // let unregister_result = unregistering.await;
-    // unregister_result?;
-    subscription.unregister().await?;
-
-    // let request = bus.request(&COUNT, ());
-    // let reply_after_unregister = request.await;
-    let reply_after_unregister = bus.request(&COUNT, ()).await;
+    bus.request(&UNREGISTER_COUNT, ()).await?;
     assert!(matches!(
-        reply_after_unregister,
-        Err(VertxError::NoConsumer(_))
+        bus.request(&COUNT, ()).await,
+        Err(VertxError::NoConsumer(address)) if address == COUNT.address()
     ));
 
-    // let health_request = bus.request(&HEALTH, ());
-    // let health_result = health_request.await;
-    // let status = health_result?;
-    let status = bus.request(&HEALTH, ()).await?;
-    assert_eq!(status, "ready");
+    assert_eq!(bus.request(&HEALTH, ()).await?, "ready");
     println!("count subscription removed; health endpoint still replies");
 
-    // let stopping = group.stop();
-    // stopping.await
     group.stop().await
 }
 

@@ -3,14 +3,16 @@
 //! 预期会出现 panic hook 输出和错误日志，但消费者继续运行，程序最终退出成功。
 mod support;
 
-use tokio::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use vertx_rs::{
-    EventBus, ExecutionInfo, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
+    ConsumerOptions, EventBus, ExecutionInfo, RequestAddress, RequestMessage, Result, Verticle,
+    Vertx, VertxError,
 };
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
 const FALLBACK: RequestAddress<Command, String> = RequestAddress::new("service.fallback");
 type ExceptionReport = (&'static str, &'static str);
+type ExceptionReports = Arc<Mutex<Vec<ExceptionReport>>>;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -30,46 +32,47 @@ fn handle_command(request: RequestMessage<Command, String>) -> Result<()> {
 }
 
 struct Service {
-    reports: mpsc::UnboundedSender<ExceptionReport>,
+    reports: ExceptionReports,
 }
 
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let mut consumer = bus.request_consumer(&SERVICE)?;
+        let serial = ConsumerOptions::new().with_max_in_flight(1);
+        let mut consumer = bus.request_consumer_with(&SERVICE, serial.clone())?;
         let reports = self.reports.clone();
         consumer
             .set_exception_handler(move |error| report_exception(&reports, "subscription", error));
         consumer.handler(handle_command)?;
-        bus.request_consumer(&FALLBACK)?.handler(handle_command)?;
+        bus.request_consumer_with(&FALLBACK, serial)?
+            .handler(handle_command)?;
         Ok(())
     }
 }
 
-fn report_exception(
-    reports: &mpsc::UnboundedSender<ExceptionReport>,
-    layer: &'static str,
-    error: &VertxError,
-) {
+fn report_exception(reports: &ExceptionReports, layer: &'static str, error: &VertxError) {
     assert!(ExecutionInfo::current().is_some());
-    let _ = reports.send((layer, error.kind()));
+    reports.lock().unwrap().push((layer, error.kind()));
 }
 
 async fn check_exception(
     bus: &EventBus,
     address: &RequestAddress<'_, Command, String>,
     command: Command,
-    reports: &mut mpsc::UnboundedReceiver<ExceptionReport>,
+    reports: &ExceptionReports,
     expected: ExceptionReport,
-) {
+) -> Result<()> {
     let response = bus.request(address, command).await;
     assert!(matches!(response, Err(VertxError::ReplyClosed)));
 
-    assert_eq!(reports.recv().await, Some(expected));
+    // 同一个消费者串行处理，健康请求回包时前一条消息的异常回调已完成。
+    assert_eq!(bus.request(address, Command::Health).await?, "healthy");
+    assert_eq!(std::mem::take(&mut *reports.lock().unwrap()), [expected]);
+    Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (events, mut received) = mpsc::unbounded_channel();
+    let events = ExceptionReports::default();
     let instance_reports = events.clone();
     vertx.set_exception_handler(move |error| {
         report_exception(&instance_reports, "instance", error)
@@ -80,8 +83,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         })
         .await?;
     let deployment = group.single_member().expect("deploy starts one member");
-    deployment
-        .set_exception_handler(move |error| report_exception(&events, "deployment", error))?;
+    let deployment_reports = events.clone();
+    deployment.set_exception_handler(move |error| {
+        report_exception(&deployment_reports, "deployment", error)
+    })?;
     let bus = vertx.event_bus();
     // 业务拒绝直接回复请求方。
     let rejection = bus.request(&SERVICE, Command::Reject).await;
@@ -91,10 +96,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     ));
     let healthy = bus.request(&SERVICE, Command::Health).await?;
     assert_eq!(healthy, "healthy");
-    assert!(matches!(
-        received.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
+    assert!(events.lock().unwrap().is_empty());
     println!("business rejection: RecipientFailure; no exception hook");
 
     // service 有自己的异常回调。
@@ -102,10 +104,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         &bus,
         &SERVICE,
         Command::Error,
-        &mut received,
+        &events,
         ("subscription", "other"),
     )
-    .await;
+    .await?;
     println!("message error reached subscription hook");
 
     // fallback 的异常交给所属部署。
@@ -113,10 +115,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         &bus,
         &FALLBACK,
         Command::Error,
-        &mut received,
+        &events,
         ("deployment", "other"),
     )
-    .await;
+    .await?;
     println!("message error reached deployment hook");
     deployment.clear_exception_handler()?;
 
@@ -125,19 +127,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
         &bus,
         &FALLBACK,
         Command::Panic,
-        &mut received,
+        &events,
         ("instance", "panic"),
     )
-    .await;
+    .await?;
     println!("message panic reached instance hook");
 
-    // panic 之后，同一个消费者还能处理下一条请求。
-    let healthy = bus.request(&FALLBACK, Command::Health).await?;
-    assert_eq!(healthy, "healthy");
-    assert!(matches!(
-        received.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
     println!("consumer recovered; each exception reported once");
     Ok(())
 }

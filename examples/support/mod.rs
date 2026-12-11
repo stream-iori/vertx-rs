@@ -1,4 +1,7 @@
 //! 核心示例共用的日志、超时和实例清理。
+#[allow(dead_code, reason = "shared by examples that collect batches")]
+pub mod batch;
+
 use std::future::Future;
 use std::time::Duration;
 use vertx_rs::{Result, Vertx, VertxError};

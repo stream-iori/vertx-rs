@@ -2,8 +2,11 @@
 //! cargo run --example pipeline
 mod support;
 
-use tokio::sync::oneshot;
-use vertx_rs::{ConsumerOptions, MessageAddress, Result, Verticle, Vertx, WorkerVerticle};
+use std::sync::Arc;
+use support::batch::Batch;
+use vertx_rs::{
+    ConsumerOptions, MessageAddress, RequestAddress, Result, Verticle, Vertx, WorkerVerticle,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 struct HashResult {
@@ -13,6 +16,7 @@ struct HashResult {
 
 const HASH: MessageAddress<u64> = MessageAddress::new("hash");
 const RESULTS: MessageAddress<HashResult> = MessageAddress::new("results");
+const COLLECT: RequestAddress<(), Vec<HashResult>> = RequestAddress::new("results.collect");
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
 struct Source;
@@ -84,46 +88,24 @@ fn checksum(seed: u64) -> u64 {
     })
 }
 
-struct Collector {
-    results_ready: Option<oneshot::Sender<Vec<HashResult>>>,
-}
+struct Collector;
 
 impl WorkerVerticle for Collector {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let mut results_ready = self.results_ready.take();
-        let mut batch = Vec::with_capacity(SEEDS.len());
-        vertx
-            .event_bus()
-            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |message| {
-                if results_ready.is_none() {
-                    return Ok(());
-                }
-                batch.push(message.into_body());
-                if batch.len() == SEEDS.len() {
-                    results_ready
-                        .take()
-                        .expect("batch is still collecting")
-                        .send(std::mem::take(&mut batch))
-                        .map_err(|_| support::channel_closed("collector output"))
-                } else {
-                    Ok(())
-                }
-            })?;
+        let batch = Arc::new(Batch::new(SEEDS.len()));
+        let bus = vertx.event_bus();
+        let results = batch.clone();
+        bus.consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
+            .handler(move |message| results.record(message.into_body()))?;
+        bus.request_consumer(&COLLECT)?
+            .handler(move |request| batch.collect(request.into_parts().2))?;
         Ok(())
     }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
     // 先启动下游，确保上游开始发送时接收方已经登记。
-    let (results_ready, collected) = oneshot::channel();
-    let collector = Collector {
-        results_ready: Some(results_ready),
-    };
-    // let collector_deployment = vertx.deploy_worker(collector);
-    // let collector_result = collector_deployment.await;
-    // collector_result?;
-    vertx.deploy_worker(collector).await?;
+    vertx.deploy_worker(Collector).await?;
 
     let salt = 0x5a5a;
     // let hasher_deployment = vertx.deploy_many(2, move |_| Hasher { salt });
@@ -140,11 +122,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // source_result?;
     vertx.deploy(Source).await?;
 
-    // let collected_result = collected.await;
-    // let mut results = collected_result.map_err(|_| support::channel_closed("collector output"))?;
-    let mut results = collected
-        .await
-        .map_err(|_| support::channel_closed("collector output"))?;
+    let mut results = vertx.event_bus().request(&COLLECT, ()).await?;
     results.sort_unstable_by_key(|result| result.seed);
     let expected = SEEDS.map(|seed| HashResult {
         seed,

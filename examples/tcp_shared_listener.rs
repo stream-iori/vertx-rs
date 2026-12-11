@@ -6,9 +6,9 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopId, ExecutionInfo, Result, TaskHandle, TcpIncoming, Verticle, Vertx, VertxError,
+    EventLoopId, ExecutionInfo, RequestAddress, Result, TaskHandle, TcpIncoming, Verticle, Vertx,
+    VertxError,
 };
 
 struct BoundEcho {
@@ -18,22 +18,23 @@ struct BoundEcho {
 
 struct Echo {
     addr: SocketAddr,
-    ready: Option<oneshot::Sender<BoundEcho>>,
+    bound_at: &'static str,
 }
 
 impl Verticle for Echo {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        // let listening = vertx.listen_tcp(self.addr);
-        // let listen_result = listening.await;
-        // let incoming = listen_result?;
         let incoming = vertx.listen_tcp(self.addr).await?;
         let addr = incoming.local_addr();
         let exchange = vertx.spawn_local(echo_once(incoming))?;
-        self.ready
-            .take()
-            .expect("start called once")
-            .send(BoundEcho { addr, exchange })
-            .map_err(|_| support::channel_closed("listener startup"))
+        let mut bound = Some(BoundEcho { addr, exchange });
+        vertx
+            .event_bus()
+            .request_consumer(&RequestAddress::<(), BoundEcho>::new(self.bound_at))?
+            .handler(move |request| match bound.take() {
+                Some(bound) => support::ignore_late_reply(request.reply(bound)),
+                None => support::ignore_late_reply(request.fail(409, "listener already claimed")),
+            })?;
+        Ok(())
     }
 }
 
@@ -61,22 +62,12 @@ async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
     Ok(event_loop)
 }
 
-async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
-    let (ready, bound) = oneshot::channel();
-    let echo = Echo {
-        addr,
-        ready: Some(ready),
-    };
-    // let deployment = vertx.deploy(echo);
-    // let deployment_result = deployment.await;
-    // deployment_result?;
-    vertx.deploy(echo).await?;
-
-    // let bound_result = bound.await;
-    // bound_result.map_err(|_| support::channel_closed("listener startup"))
-    bound
+async fn start_echo(vertx: &Vertx, addr: SocketAddr, bound_at: &'static str) -> Result<BoundEcho> {
+    vertx.deploy(Echo { addr, bound_at }).await?;
+    vertx
+        .event_bus()
+        .request(&RequestAddress::new(bound_at), ())
         .await
-        .map_err(|_| support::channel_closed("listener startup"))
 }
 
 async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
@@ -106,15 +97,8 @@ fn io_error(error: io::Error) -> VertxError {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     // 第一个监听器让系统分配端口，第二个使用同一个实际地址。
-    // let first_startup = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into());
-    // let first_result = first_startup.await;
-    // let first = first_result?;
-    let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
-
-    // let second_startup = start_echo(vertx, first.addr);
-    // let second_result = second_startup.await;
-    // let second = second_result?;
-    let second = start_echo(vertx, first.addr).await?;
+    let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into(), "echo.first.bound").await?;
+    let second = start_echo(vertx, first.addr, "echo.second.bound").await?;
     assert_eq!(first.addr, second.addr);
 
     // let first_check = check_echo(first.addr, 41);
