@@ -1,7 +1,8 @@
 //! Axum routing on vertx-rs managed HTTP/1.1 connections.
 
-use axum::{Extension, Router, extract::ConnectInfo};
+use axum::{Router, extract::ConnectInfo};
 use hyper::server::conn::http1;
+use hyper::service::{Service, service_fn};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -51,15 +52,17 @@ fn connection_handler(
     router: Router,
 ) -> impl for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static {
     async move |connection: TcpConnection<'_>| {
-        let router = router
-            .clone()
-            .layer(Extension(ConnectInfo(connection.peer_addr())));
+        let peer = ConnectInfo(connection.peer_addr());
+        let router = TowerToHyperService::new(router.clone());
+        let service = service_fn(move |mut request| {
+            request.extensions_mut().insert(peer);
+            router.call(request)
+        });
         let stopping = connection.stopping();
         let mut http = http1::Builder::new();
         http.timer(TokioTimer::new())
             .header_read_timeout(Duration::from_secs(30));
-        let mut http =
-            pin!(http.serve_connection(TokioIo::new(connection), TowerToHyperService::new(router)));
+        let mut http = pin!(http.serve_connection(TokioIo::new(connection), service));
         let result = tokio::select! {
             biased;
             _ = stopping => {

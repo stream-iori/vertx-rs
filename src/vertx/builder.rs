@@ -62,14 +62,16 @@ impl VertxBuilder {
         self.worker_threads = n;
         self
     }
-    /// Configures the wait timeout and the cooperative task drain grace.
+    /// Configures the cooperative task drain grace (default 500 ms).
+    /// Zero requests immediate abort of remaining tasks. Use
+    /// [`tokio::time::timeout`] to limit how long a caller waits for shutdown.
     pub fn shutdown_options(mut self, options: ShutdownOptions) -> Self {
         self.shutdown_options = options;
         self
     }
     /// Creates an instance, joining startup threads before returning a failure.
     ///
-    /// Zero thread counts, a zero shutdown wait timeout or blocked thread check interval,
+    /// Zero thread counts, a zero blocked thread check interval,
     /// and thread counts whose pool storage cannot be reserved return [`VertxError::InvalidOptions`].
     /// Runtime/thread creation errors return [`VertxError::Other`] with the failed
     /// stage and underlying error text. Rollback errors are retained in

@@ -5,7 +5,21 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+
+pub(crate) async fn wait_for_completion(
+    mut done: watch::Receiver<Option<Result<()>>>,
+    on_closed: impl FnOnce() -> VertxError,
+) -> Result<()> {
+    loop {
+        if let Some(result) = done.borrow_and_update().clone() {
+            return result;
+        }
+        if done.changed().await.is_err() {
+            return Err(on_closed());
+        }
+    }
+}
 
 pub(crate) async fn wait_with_context_check(
     check: impl Fn() -> Result<()>,
@@ -196,5 +210,31 @@ impl<F> Drop for TracedFuture<F> {
         let _dispatch = tracing::dispatcher::set_default(&self.dispatch);
         let _span = self.span.enter();
         drop(self.future.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn completion_wait_reads_the_final_result_after_the_sender_exits() {
+        let (tx, rx) = watch::channel(None);
+        tx.send_replace(Some(Err(VertxError::WouldDeadlock)));
+        drop(tx);
+        assert!(matches!(
+            wait_for_completion(rx, || VertxError::VertxClosed).await,
+            Err(VertxError::WouldDeadlock)
+        ));
+    }
+
+    #[tokio::test]
+    async fn completion_wait_uses_the_fallback_if_the_sender_exits_without_a_result() {
+        let (tx, rx) = watch::channel(None);
+        drop(tx);
+        assert!(matches!(
+            wait_for_completion(rx, || VertxError::VertxClosed).await,
+            Err(VertxError::VertxClosed)
+        ));
     }
 }

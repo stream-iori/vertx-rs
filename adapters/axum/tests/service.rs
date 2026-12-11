@@ -197,17 +197,35 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
         .unwrap();
     let router = Router::new().route(
         "/",
-        get(|| async {
+        get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
             let execution = ExecutionInfo::current().unwrap();
             assert_eq!(execution.deployment_id, None);
-            "instance service"
+            peer.to_string()
         }),
     );
     let server = vertx_rs_axum::serve_axum(&vertx, support::loopback(), router)
         .await
         .unwrap();
     let addr = server.local_addr();
-    assert_eq!(support::request(addr).await.unwrap(), "instance service");
+    let (first, second) =
+        tokio::try_join!(TcpStream::connect(addr), TcpStream::connect(addr)).unwrap();
+    let check_peer = async |mut stream: TcpStream| {
+        let peer = stream.local_addr().unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 "));
+        assert_eq!(body, peer.to_string());
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(check_peer(first), check_peer(second));
+    })
+    .await
+    .unwrap();
     vertx.close().await.unwrap();
     server.closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());

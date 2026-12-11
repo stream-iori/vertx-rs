@@ -132,6 +132,14 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
 }
 
 #[tokio::test]
+async fn empty_instance_drain_ignores_grace_and_closes_at_the_call() {
+    let vx = instance();
+    let closing = vx.close_with_drain(&[], Duration::MAX);
+    assert!(vx.is_admission_closed());
+    closing.await.unwrap();
+}
+
+#[tokio::test]
 async fn invalid_instance_drain_leaves_all_services_running() {
     let vx = instance();
     let other = instance();
@@ -146,6 +154,11 @@ async fn invalid_instance_drain_leaves_all_services_running() {
     let (_, foreign) = start(&other, ephemeral(), options(1), || async |_| Ok(()))
         .await
         .unwrap();
+    assert!(matches!(
+        vx.close_with_drain(std::slice::from_ref(&foreign), Duration::ZERO)
+            .await,
+        Err(VertxError::InvalidOptions(_))
+    ));
     assert!(matches!(
         vx.close_with_drain(&[server.clone(), foreign], GRACE).await,
         Err(VertxError::InvalidOptions(_))

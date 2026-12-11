@@ -1,6 +1,6 @@
 use crate::context::{Context, ContextData};
 use crate::scope::WorkScope;
-use crate::task::wait_with_context_check;
+use crate::task::{wait_for_completion, wait_with_context_check};
 use crate::{Result, VertxError};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -162,15 +162,10 @@ impl DeploymentScope {
     }
 }
 
-async fn wait_for_stop(mut done: watch::Receiver<Option<Result<()>>>) -> Result<()> {
-    loop {
-        if let Some(result) = done.borrow().clone() {
-            return result;
-        }
-        done.changed()
-            .await
-            .map_err(|_| VertxError::Other("deployment completion closed".into()))?;
-    }
+fn wait_for_stop(done: watch::Receiver<Option<Result<()>>>) -> impl Future<Output = Result<()>> {
+    wait_for_completion(done, || {
+        VertxError::Other("deployment completion closed".into())
+    })
 }
 
 #[cfg(test)]

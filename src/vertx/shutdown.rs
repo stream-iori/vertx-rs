@@ -2,7 +2,7 @@ use super::{Executors, Vertx, VertxInner};
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
-use crate::task::wait_with_context_check;
+use crate::task::{wait_for_completion, wait_with_context_check};
 use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
 use futures::future::join_all;
@@ -101,9 +101,6 @@ impl VertxInner {
                 return Ok(());
             }
 
-            let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
-                VertxError::InvalidOptions("instance drain deadline is out of range".into())
-            })?;
             if services
                 .iter()
                 .any(|service| service.instance_id() != self.services.diagnostics.instance)
@@ -116,6 +113,9 @@ impl VertxInner {
                 scope.close_instance_admission();
                 CloseRequest::Immediate(roots(&deployments))
             } else {
+                let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
+                    VertxError::InvalidOptions("instance drain deadline is out of range".into())
+                })?;
                 let mut seen = HashSet::new();
                 let services = services
                     .iter()
@@ -261,16 +261,7 @@ impl VertxInner {
     }
 
     async fn wait_closed(&self) -> Result<()> {
-        let mut result = self.close_result.subscribe();
-        loop {
-            if let Some(outcome) = result.borrow().clone() {
-                return outcome;
-            }
-            result
-                .changed()
-                .await
-                .map_err(|_| VertxError::VertxClosed)?;
-        }
+        wait_for_completion(self.close_result.subscribe(), || VertxError::VertxClosed).await
     }
 }
 

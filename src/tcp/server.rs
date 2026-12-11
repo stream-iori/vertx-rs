@@ -1,8 +1,7 @@
 use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::error::retain_failure;
-use crate::task::TaskAbortHandle;
-use crate::task::{ActiveTasks, wait_with_context_check};
+use crate::task::{ActiveTasks, TaskAbortHandle, wait_for_completion, wait_with_context_check};
 use crate::{ContextId, Result, TaskId, VertxError};
 use std::cell::RefCell;
 use std::fmt;
@@ -169,20 +168,11 @@ impl TcpServer {
     }
 
     pub(crate) fn request_instance_drain(&self, deadline: Instant, grace: Duration) {
-        self.control.drain.send_if_modified(|pending| {
-            if pending.is_some_and(|drain| drain.deadline <= deadline) {
-                return false;
-            }
-            *pending = Some(Drain { deadline, grace });
-            true
-        });
-        self.control.stop.cancel();
+        self.control.request_instance_drain(deadline, grace);
     }
 
     pub(crate) fn force_at_deadline(&self) {
-        if self.control.record_drain_timeout() {
-            self.control.force.cancel();
-        }
+        self.control.expire_drain();
     }
 
     /// Returns the bound address, including any OS-assigned port.
@@ -221,16 +211,7 @@ impl TcpServer {
     }
 
     pub(crate) async fn wait(&self) -> Result<()> {
-        let mut result = self.control.done.subscribe();
-        loop {
-            if let Some(outcome) = result.borrow().as_ref() {
-                return outcome.clone();
-            }
-            result
-                .changed()
-                .await
-                .map_err(|_| VertxError::VertxClosed)?;
-        }
+        wait_for_completion(self.control.done.subscribe(), || VertxError::VertxClosed).await
     }
 
     fn check_waiter(&self) -> Result<()> {
@@ -259,18 +240,11 @@ impl Context {
     {
         let (incoming, budget) =
             listen_managed(self, addr, options.max_connections_per_address()).await?;
-        let task_id = TaskId::next();
-        let control = Arc::new(Control {
-            addr: incoming.local_addr(),
-            owner: self.id(),
-            instance_id: self.diagnostics().instance,
-            task_id,
-            drain: watch::channel(None).0,
-            stop: CancellationToken::new(),
-            force: CancellationToken::new(),
-            completion: Mutex::new(Completion::Pending),
-            done: watch::channel(None).0,
-        });
+        let control = Arc::new(Control::new(
+            self.id(),
+            incoming.local_addr(),
+            self.diagnostics().instance,
+        ));
         let task = ServerTask {
             incoming: Some(incoming),
             handler: Rc::new(handler),
@@ -283,7 +257,7 @@ impl Context {
             }),
         };
         self.spawn_local_with_id(
-            task_id,
+            control.task_id,
             options.exception_handler.take(),
             run_server(self.clone(), task, budget),
         )?;
@@ -337,6 +311,20 @@ enum Completion {
 }
 
 impl Control {
+    fn new(owner: ContextId, addr: SocketAddr, instance_id: u64) -> Self {
+        Self {
+            owner,
+            addr,
+            instance_id,
+            task_id: TaskId::next(),
+            drain: watch::channel(None).0,
+            stop: CancellationToken::new(),
+            force: CancellationToken::new(),
+            completion: Mutex::new(Completion::Pending),
+            done: watch::channel(None).0,
+        }
+    }
+
     fn request_shutdown(&self, grace: Duration) -> Result<()> {
         if self.drain.borrow().is_none() {
             let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
@@ -354,16 +342,28 @@ impl Control {
         Ok(())
     }
 
+    fn request_instance_drain(&self, deadline: Instant, grace: Duration) {
+        self.drain.send_if_modified(|pending| {
+            if pending.is_some_and(|drain| drain.deadline <= deadline) {
+                return false;
+            }
+            *pending = Some(Drain { deadline, grace });
+            true
+        });
+        self.stop.cancel();
+    }
+
     // Record a deadline before signalling force, even if the owning scope
     // aborts the server driver before it can poll again.
-    fn record_drain_timeout(&self) -> bool {
+    fn expire_drain(&self) {
         let mut completion = self.completion.lock().unwrap();
         if matches!(*completion, Completion::Finished) {
-            return false;
+            return;
         }
         let drain = self.drain.borrow().expect("a deadline requires a drain");
         *completion = Completion::TimedOut(drain);
-        true
+        drop(completion);
+        self.force.cancel();
     }
 
     fn finish(&self, mut outcome: Result<()>) {
@@ -420,6 +420,8 @@ impl ServerState {
 
 impl Drop for ServerState {
     fn drop(&mut self) {
+        // The server task and every connection permit hold this state until
+        // their sockets and registrations have been released.
         self.control.finish(self.outcome.get_mut().clone());
     }
 }
@@ -495,7 +497,7 @@ where
                 changed.expect("the server owns the deadline sender");
             }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(drain.deadline)) => {
-                control.record_drain_timeout();
+                control.expire_drain();
                 break;
             }
         }
@@ -612,6 +614,30 @@ mod tests {
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
         ));
         vx.close().await.unwrap();
+    }
+
+    #[test]
+    fn drain_timeout_is_published_once_alongside_the_original_accept_error() {
+        let addr = (Ipv4Addr::LOCALHOST, 8080).into();
+        let control = super::Control::new(crate::ContextId(1), addr, 1);
+        control.request_shutdown(Duration::ZERO).unwrap();
+        control.expire_drain();
+        control.expire_drain();
+        assert!(control.force.is_cancelled());
+        assert!(control.done.borrow().is_none());
+
+        control.finish(Err(VertxError::TcpIo {
+            operation: "accept",
+            addr,
+            kind: std::io::ErrorKind::Other,
+            message: "accept failed".into(),
+        }));
+        assert!(matches!(control.done.borrow().as_ref(),
+            Some(Err(VertxError::LifecycleFailed { cause, cleanup }))
+            if matches!(cause.as_ref(), VertxError::TcpIo { operation: "accept", .. })
+                && matches!(cleanup.as_slice(), [VertxError::TcpDrainTimeout { task_id, .. }]
+                    if *task_id == control.task_id)
+        ));
     }
 
     #[tokio::test]
