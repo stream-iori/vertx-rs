@@ -5,17 +5,17 @@ mod support;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+use support::batch::Batch;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    CloseStage, ExecutionInfo, ExecutorThread, Result, ShutdownOptions, Verticle, Vertx,
+    CloseStage, ExecutionInfo, ExecutorThread, RequestAddress, Result, ShutdownOptions, TaskHandle,
+    Verticle, Vertx,
 };
 
 const CALLER_WAIT: Duration = Duration::from_millis(250);
 
-struct StopObserver {
-    started: oneshot::Sender<()>,
-    stopped: oneshot::Sender<()>,
-}
+const STOP_TASK: RequestAddress<(), TaskHandle<()>> = RequestAddress::new("shutdown.stop_task");
+const TASK_STARTED: RequestAddress<(), Vec<()>> = RequestAddress::new("shutdown.task_started");
 
 struct BlockingCleanup {
     started: oneshot::Sender<()>,
@@ -38,26 +38,30 @@ impl BlockingCleanup {
 }
 
 struct Service {
-    observer: Option<StopObserver>,
     cleanup: Option<BlockingCleanup>,
     stop_count: Arc<AtomicUsize>,
 }
 
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let observer = self.observer.take().expect("start called once");
+        let started = Arc::new(Batch::new(1));
+        let observed = started.clone();
+        let bus = vertx.event_bus();
+        bus.request_consumer(&TASK_STARTED)?
+            .handler(move |request| observed.collect(request.into_parts().2))?;
+
         let stopping = vertx.stopping();
-        vertx.spawn_local(async move {
-            observer
-                .started
-                .send(())
-                .map_err(|_| support::channel_closed("task startup"))?;
+        let task = vertx.spawn_local(async move {
+            started.record(())?;
             stopping.await;
-            observer
-                .stopped
-                .send(())
-                .map_err(|_| support::channel_closed("task stop"))
+            Ok(())
         })?;
+        let mut task = Some(task);
+        bus.request_consumer(&STOP_TASK)?
+            .handler(move |request| match task.take() {
+                Some(task) => support::ignore_late_reply(request.reply(task)),
+                None => support::ignore_late_reply(request.fail(409, "task already claimed")),
+            })?;
         Ok(())
     }
 
@@ -74,17 +78,11 @@ impl Verticle for Service {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (notify_task_start, task_started) = oneshot::channel();
-    let (notify_task_stop, task_stopped) = oneshot::channel();
     let (notify_cleanup_start, cleanup_started) = oneshot::channel();
     let (resume_cleanup, wait_for_resume) = mpsc::channel();
     let stop_count = Arc::new(AtomicUsize::new(0));
 
     let service = Service {
-        observer: Some(StopObserver {
-            started: notify_task_start,
-            stopped: notify_task_stop,
-        }),
         cleanup: Some(BlockingCleanup {
             started: notify_cleanup_start,
             resume: wait_for_resume,
@@ -96,11 +94,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // deployment_result?;
     vertx.deploy(service).await?;
 
-    // let task_start_result = task_started.await;
-    // task_start_result.map_err(|_| support::channel_closed("task startup"))?;
-    task_started
-        .await
-        .map_err(|_| support::channel_closed("task startup"))?;
+    let bus = vertx.event_bus();
+    let task = bus.request(&STOP_TASK, ()).await?;
+    bus.request(&TASK_STARTED, ()).await?;
 
     let instance_stopping = vertx.stopping();
     // 提交一个发起关闭的回调。调用方在外部等待关闭完成。
@@ -110,12 +106,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     });
 
     instance_stopping.await;
-    // let task_stop_result = task_stopped.await;
-    // task_stop_result.map_err(|_| support::channel_closed("task stop"))?;
-    task_stopped
-        .await
-        .map_err(|_| support::channel_closed("task stop"))?;
+    task.await?;
 
+    // 关闭已经开始，用独立信号确认 Worker 进入清理，再限制等待关闭的时间。
     // let cleanup_start_result = cleanup_started.await;
     // cleanup_start_result.map_err(|_| support::channel_closed("cleanup startup"))?;
     cleanup_started

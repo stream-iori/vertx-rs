@@ -110,15 +110,15 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## task_lifecycle：分离任务与注销订阅
 
-`Counter::start` 用 `spawn_local` 提交任务。用通道在丢弃 `TaskHandle` 后才放行任务，确认它仍运行到结束。向 `Counter` 发两次请求，得到计数 `1` 和 `2`。等待 `handler` 返回的订阅完成 `unregister()` 后，再请求 `COUNT` 得到 `NoConsumer`。向 `HEALTH` 请求仍可得到 `ready`，最后用 `group.stop()` 停止整组。
+向 `counter.detach_task` 发请求。同步 handler 用 `spawn_local` 提交子任务后立即丢弃 `TaskHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `group.stop()` 停止整组。
 
 ## timers：定时广播
 
-应用创建两个 channel，把发送端交给 Verticle，在 `start` 中注册 `HEARTBEAT` 的两个订阅。部署完成后调用 `set_periodic(period, period, callback)`，前三次触发各广播一条消息。两个接收端各自读到 `[1, 2, 3]` 后，应用调用 `cancel()`，等待周期句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
+Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。部署完成后调用 `set_periodic(period, period, callback)`，前三次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，再取消定时器并确认句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
-用 `deploy(...).await` 等待 `LookupService::start` 注册好消费者，再发请求。第一条请求进入串行回调后等待放行。用 `bus.request_with` 发起第二条带超时的请求。调用方得到 `Timeout` 后放行第一条，框架随后把第二条交给回调，其 `reply` 返回 `ReplyClosed`。
+用 `deploy(...).await` 等待 `LookupService::start` 注册好消费者，再发请求。第一条请求进入串行回调后向独立地址请求放行。调用方确认第一条已开始，再用 `bus.request_with` 发起第二条带超时的请求。收到 `Timeout` 后通过 `lookup.release` 放行第一条。第二条随后交给回调，调用方通过 `lookup.late_reply` 核对迟到回复返回了 `ReplyClosed`。
 
 ## pipeline：配置、多实例与背压
 
@@ -133,7 +133,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
 - Hasher 用异步 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `execute_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
-- Collector 收到第五条时通过 oneshot 通知应用。应用按 seed 排序并复算校验。
+- 应用请求 `results.collect`。Collector 攒齐五条结果后回包，应用按 seed 排序并复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
 两个 Hasher 可以并行，结果到达顺序可能和输入顺序不同。`execute_blocking` 的 FIFO 以来源 Context 为单位。
@@ -148,8 +148,8 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 最终接收 [1, 2]
 ```
 
-`Mailbox::start` 注册容量为 1 的消费者。回调先报告收到的值，消息 0 的回调随后通过 `Notify` 等待放行。调用方读到 0 后发送消息 1，填满邮箱。此时广播报告 `enqueued=0`、`dropped=1`。
-`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，然后用 `notify_one()` 放行消息 0 的回调。消费者取出消息 1 后，消息 2 入队。
+`Mailbox::start` 注册容量为 1 的消费者。消息 0 的回调向独立地址请求放行。调用方发送消息 1，等它占住唯一的邮箱位置。此时广播报告 `enqueued=0`、`dropped=1`。
+`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，然后请求 `mailbox.release` 放行消息 0 的回调。消费者取出消息 1 后，消息 2 入队。最后请求 `mailbox.observed`，确认实际处理顺序为 `[0, 1, 2]`。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -175,9 +175,9 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-调用方在单线程 Tokio runtime 上从同一个外部 OS 线程派发两次短回调。`run_on_context` 返回 `()`，示例通过 channel 读取回调中的执行信息，核对实际线程相同、Context ID 不同。
-`service.inspect` 的回复包含 Context、部署与实际 OS 线程信息，调用方核对与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
-目标部署停止之前，向 `service.blocking` 发请求，由处理器启动 blocking 操作并用通道等待放行。调用方在放行 Worker 之前，从 `diagnostics().threads` 读取任务、线程与 `started_at`，输出当前耗时。
+调用方在单线程 Tokio runtime 上从同一个外部 OS 线程派发两次短回调。`run_on_context` 返回 `()`，示例请求 `service.callbacks` 获取两次回调的执行信息，核对实际线程相同、Context ID 不同。
+`service.inspect` 的回复包含 Context、部署与实际 OS 线程信息，服务在回包前核对与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
+目标部署停止之前，向 `service.blocking` 发请求，由处理器启动 blocking 操作并用通道等待放行。调用方通过 `service.blocking_started` 确认 Worker 已进入闭包，再从 `diagnostics().threads` 读取任务、线程与 `started_at`。采样后用同步通道放行 Worker。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 
@@ -186,8 +186,8 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 外部 timeout(..., vertx.closed()) → 等待超时 → 放行清理 → vertx.closed().await
 ```
 
-部署任务就绪后，调用方用 `run_on_context` 提交发起关闭的回调，用 `stopping().await` 观察实例收到停止信号，并最终用 `closed().await` 确认关闭完成。
-`stop` 中的 blocking 闭包通过 channel 等待放行。外部等到协作任务退出且 blocking 已启动，再用 `tokio::time::timeout` 限制本次关闭等待，并确认实例拒绝新业务。
+调用方先通过 EventBus 取得 `TaskHandle` 并确认任务就绪，再用 `run_on_context` 提交发起关闭的回调，用 `stopping().await` 观察实例收到停止信号，并最终用 `closed().await` 确认关闭完成。
+`stop` 中的 blocking 闭包通过 channel 等待放行。外部等待 `TaskHandle` 完成，并通过独立信号确认 blocking 已启动，再用 `tokio::time::timeout` 限制本次关闭等待，并确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `closed()` 确认全部执行器线程退出。
 
 gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的等待，不留下永久阻塞的清理操作。
@@ -221,7 +221,7 @@ service.fallback 上的 Err → 部署回调
 ```
 
 两个订阅通过 `handler` 运行同一个处理函数，`service` 单独配置订阅回调。发生 `Err` 或 panic 且回复句柄随消息释放时，请求方得到 `ReplyClosed`。
-最后用正常请求验证消费者继续工作，每次异常只通知一个回调。
+每次异常后，向同一个消费者发健康请求。收到回复后检查记录，确认消费者继续工作且只记录了一次预期异常。
 演示 panic 时默认 Rust panic hook 会打印 `expected message processing panic`，程序仍以退出码 0 结束。
 
 ## tcp_framed_request TCP 分帧与类型化请求
@@ -235,7 +235,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 ## tcp_shared_listener：手动接收 TCP 连接
 
-第一个普通 Verticle 绑定 `127.0.0.1:0`，第二个用返回的实际地址加入。两个 Verticle 各用一个 `spawn_local`
+第一个普通 Verticle 绑定 `127.0.0.1:0`，应用向它请求实际地址，再用同一个地址部署第二个 Verticle。两个 Verticle 各用一个 `spawn_local`
 任务接收一条连接并回显一个字节。示例内置客户端，向同一端口发送 `41` 和 `42`，并核对回显。
 预期输出同一个本地地址和两个不同的 `EventLoopId`，端口及处理顺序由实际调度决定。
 

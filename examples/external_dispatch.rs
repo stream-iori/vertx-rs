@@ -2,74 +2,81 @@
 //! cargo run --example external_dispatch
 mod support;
 
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, channel},
+};
 use std::thread::{ThreadId, current};
-use tokio::sync::{mpsc, oneshot};
+use support::batch::Batch;
 use vertx_rs::{
     ContextId, EventBus, ExecutionInfo, RequestAddress, Result, ThreadOperation, Verticle, Vertx,
     VertxError,
 };
 
+type CallbackExecution = (ContextId, ThreadId);
+
 const INSPECT: RequestAddress<(), (ExecutionInfo, ThreadId)> =
     RequestAddress::new("service.inspect");
-const RUN_BLOCKING: RequestAddress<BlockingProbe, ()> = RequestAddress::new("service.blocking");
-
-struct BlockingProbe {
-    notify_start: oneshot::Sender<ContextId>,
-    resume: Receiver<()>,
-}
-
-impl BlockingProbe {
-    fn run(self) -> Result<()> {
-        let execution = ExecutionInfo::current().expect("managed blocking work");
-        self.notify_start
-            .send(execution.context_id)
-            .map_err(|_| support::channel_closed("blocking startup"))?;
-        self.resume
-            .recv()
-            .map_err(|_| support::channel_closed("blocking resume"))
-    }
-}
+const CALLBACKS: RequestAddress<(), Vec<CallbackExecution>> =
+    RequestAddress::new("service.callbacks");
+const BLOCKING_STARTED: RequestAddress<(), Vec<ContextId>> =
+    RequestAddress::new("service.blocking_started");
+const RUN_BLOCKING: RequestAddress<Receiver<()>, ()> = RequestAddress::new("service.blocking");
 
 struct Service {
-    started: Option<oneshot::Sender<(ExecutionInfo, ThreadId)>>,
+    callbacks: Arc<Batch<CallbackExecution>>,
 }
 
 impl Verticle for Service {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
         let bus = vertx.event_bus();
-        let inspect = bus.request_consumer(&INSPECT)?;
-        inspect.handler(|request| {
+        let started_on = (
+            ExecutionInfo::current().expect("managed start"),
+            current().id(),
+        );
+        bus.request_consumer(&INSPECT)?.handler(move |request| {
             let execution = ExecutionInfo::current().expect("managed request");
-            support::ignore_late_reply(request.reply((execution, current().id())))
+            let running_on = (execution, current().id());
+            assert_eq!(running_on, started_on);
+            support::ignore_late_reply(request.reply(running_on))
         })?;
+
+        let callbacks = self.callbacks.clone();
+        bus.request_consumer(&CALLBACKS)?
+            .handler(move |request| callbacks.collect(request.into_parts().2))?;
+
+        let blocking_started = Arc::new(Batch::new(1));
+        let observation = blocking_started.clone();
+        bus.request_consumer(&BLOCKING_STARTED)?
+            .handler(move |request| observation.collect(request.into_parts().2))?;
 
         let instance = vertx.clone();
-        let blocking = bus.request_consumer(&RUN_BLOCKING)?;
-        blocking.handler(move |request| {
-            let instance = instance.clone();
-            async move {
-                let (probe, _, reply) = request.into_parts();
-                // let work = instance.execute_blocking(move || probe.run());
-                // let work_result = work.await;
-                // work_result?;
-                instance.execute_blocking(move || probe.run()).await?;
-                support::ignore_late_reply(reply.reply(()))
-            }
-        })?;
-
-        let execution = ExecutionInfo::current().expect("managed start");
-        self.started
-            .take()
-            .expect("start called once")
-            .send((execution, current().id()))
-            .map_err(|_| support::channel_closed("service startup"))
+        bus.request_consumer(&RUN_BLOCKING)?
+            .handler(move |request| {
+                let instance = instance.clone();
+                let blocking_started = blocking_started.clone();
+                async move {
+                    let (resume, _, reply) = request.into_parts();
+                    instance
+                        .execute_blocking(move || {
+                            let execution =
+                                ExecutionInfo::current().expect("managed blocking work");
+                            blocking_started.record(execution.context_id)?;
+                            // 外部采样前，保持同步 Worker 工作处于运行状态。
+                            resume
+                                .recv()
+                                .map_err(|_| support::channel_closed("blocking resume"))
+                        })
+                        .await?;
+                    support::ignore_late_reply(reply.reply(()))
+                }
+            })?;
+        Ok(())
     }
 }
 
-fn submit_callbacks(vertx: &Vertx, report: mpsc::UnboundedSender<(ContextId, ThreadId)>) {
+fn submit_callbacks(vertx: &Vertx, report: &Arc<Batch<CallbackExecution>>) {
     let caller = current().id();
-    // 两次短回调用来观察派发位置。业务请求走下面的 EventBus。
     for _ in 0..2 {
         let report = report.clone();
         vertx.run_on_context(move |vertx| {
@@ -79,31 +86,27 @@ fn submit_callbacks(vertx: &Vertx, report: mpsc::UnboundedSender<(ContextId, Thr
                 .context_id;
             let thread = current().id();
             assert_ne!(thread, caller);
-            report.send((context_id, thread)).ok();
+            report
+                .record((context_id, thread))
+                .expect("record callback");
         });
     }
 }
 
 async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
-    let (notify_start, started) = oneshot::channel();
     let (resume, wait_for_resume) = channel();
-    let probe = BlockingProbe {
-        notify_start,
-        resume: wait_for_resume,
-    };
-    let request = bus.request(&RUN_BLOCKING, probe);
+    let request = bus.request(&RUN_BLOCKING, wait_for_resume);
     let observation = async move {
-        // let start_result = started.await;
-        // let context_id = start_result.map_err(|_| support::channel_closed("blocking startup"))?;
-        let context_id = started
-            .await
-            .map_err(|_| support::channel_closed("blocking startup"))?;
+        let observations = bus.request(&BLOCKING_STARTED, ()).await?;
+        let [context_id] = observations.as_slice() else {
+            unreachable!("one blocking operation was started");
+        };
         let snapshot = vertx.diagnostics();
         let worker = snapshot
             .threads
             .iter()
             .find(|thread| {
-                thread.context_id == context_id && thread.operation == ThreadOperation::Blocking
+                thread.context_id == *context_id && thread.operation == ThreadOperation::Blocking
             })
             .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
         println!(
@@ -126,57 +129,31 @@ async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (notify_start, started) = oneshot::channel();
-    let service = Service {
-        started: Some(notify_start),
-    };
-    // let startup = vertx.deploy(service);
-    // let startup_result = startup.await;
-    // let group = startup_result?;
-    let group = vertx.deploy(service).await?;
+    let callbacks = Arc::new(Batch::new(2));
+    let group = vertx
+        .deploy(Service {
+            callbacks: callbacks.clone(),
+        })
+        .await?;
     let bus = vertx.event_bus();
-
-    // let start_result = started.await;
-    // let (execution, owner_thread) =
-    //     start_result.map_err(|_| support::channel_closed("service startup"))?;
-    let (execution, owner_thread) = started
-        .await
-        .map_err(|_| support::channel_closed("service startup"))?;
 
     // main 使用单线程 Tokio runtime，两次提交都来自这个外部线程。
     assert!(ExecutionInfo::current().is_none());
-    let (report, mut callbacks) = mpsc::unbounded_channel();
-    submit_callbacks(vertx, report);
-
-    // let receive_first = callbacks.recv();
-    // let first_observation = receive_first.await;
-    // let (first_context, first_thread) =
-    //     first_observation.ok_or_else(|| support::channel_closed("first callback observation"))?;
-    let (first_context, first_thread) = callbacks
-        .recv()
-        .await
-        .ok_or_else(|| support::channel_closed("first callback observation"))?;
-
-    // let receive_second = callbacks.recv();
-    // let second_observation = receive_second.await;
-    // let (second_context, second_thread) =
-    //     second_observation.ok_or_else(|| support::channel_closed("second callback observation"))?;
-    let (second_context, second_thread) = callbacks
-        .recv()
-        .await
-        .ok_or_else(|| support::channel_closed("second callback observation"))?;
-
-    // let request = bus.request(&INSPECT, ());
-    // let reply_result = request.await;
-    // let (request_execution, request_thread) = reply_result?;
-    let (request_execution, request_thread) = bus.request(&INSPECT, ()).await?;
-    assert_eq!(request_execution, execution);
-    assert_eq!(request_thread, owner_thread);
+    submit_callbacks(vertx, &callbacks);
+    let observations = bus.request(&CALLBACKS, ()).await?;
+    let [
+        (first_context, first_thread),
+        (second_context, second_thread),
+    ] = observations.as_slice()
+    else {
+        unreachable!("two callbacks were submitted");
+    };
+    let (request_execution, _) = bus.request(&INSPECT, ()).await?;
 
     assert_eq!(first_thread, second_thread);
     assert_ne!(first_context, second_context);
-    assert_ne!(first_context, request_execution.context_id);
-    assert_ne!(second_context, request_execution.context_id);
+    assert_ne!(*first_context, request_execution.context_id);
+    assert_ne!(*second_context, request_execution.context_id);
     println!("instance contexts {first_context} and {second_context} ran on {first_thread:?}");
     println!(
         "request ran in deployment context {}",
