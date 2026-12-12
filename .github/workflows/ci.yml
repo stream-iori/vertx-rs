@@ -46,6 +46,9 @@ jobs:
           for example in examples/*.rs; do
             cargo run --example "$(basename "$example" .rs)"
           done
+          for example in adapters/codec/examples/*.rs; do
+            cargo run -p vertx-rs-codec --example "$(basename "$example" .rs)"
+          done
           cargo run -p vertx-rs-axum --example axum_http1
       - name: Test standalone application
         run: cargo run --manifest-path tests/downstream/Cargo.toml

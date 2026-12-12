@@ -2,46 +2,18 @@
 //! cargo run --example verticle_to_verticle
 mod support;
 
-use vertx_rs::{LocalTransform, RequestAddress, Result, Verticle, Vertx, VertxRuntime};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
 
-const GREET: RequestAddress<String, String, TrimName, GreetingBytes> = RequestAddress::new("greet")
-    .with_request_transform::<TrimName>()
-    .with_reply_transform::<GreetingBytes>();
-
-struct TrimName;
-
-impl LocalTransform for TrimName {
-    type Input = String;
-    type Output = String;
-
-    fn transform(mut name: String) -> Result<String> {
-        name.truncate(name.trim_end().len());
-        name.drain(..name.len() - name.trim_start().len());
-        Ok(name)
-    }
-}
-
-struct GreetingBytes;
-
-impl LocalTransform for GreetingBytes {
-    type Input = String;
-    type Output = Vec<u8>;
-
-    fn transform(greeting: String) -> Result<Vec<u8>> {
-        Ok(greeting.into_bytes())
-    }
-}
+const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
 
 struct Uppercase;
 
 impl Verticle for Uppercase {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus();
-        bus.request_consumer(&UPPERCASE)?.handler(|request| {
-            let response = request.body().to_uppercase();
-            support::ignore_late_reply(request.reply(response))
-        })?;
+        vertx
+            .event_bus()
+            .respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
         Ok(())
     }
 }
@@ -56,10 +28,10 @@ impl Verticle for Greeter {
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
                 let (name, _, reply) = request.into_parts();
-                // let request = bus.request(&UPPERCASE, name);
+                // let request = bus.request(&UPPERCASE, name.trim().to_owned());
                 // let reply_result = request.await;
                 // let uppercase = reply_result?;
-                let uppercase = bus.request(&UPPERCASE, name).await?;
+                let uppercase = bus.request(&UPPERCASE, name.trim().to_owned()).await?;
                 support::ignore_late_reply(reply.reply(format!("Hello, {uppercase}!")))
             }
         })?;
@@ -82,8 +54,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // let reply_result = request.await;
     // let greeting = reply_result?;
     let greeting = bus.request(&GREET, "  vertx  ".to_owned()).await?;
-    assert_eq!(greeting, b"Hello, VERTX!");
-    println!("{}", String::from_utf8_lossy(&greeting));
+    assert_eq!(greeting, "Hello, VERTX!");
+    println!("{greeting}");
     Ok(())
 }
 

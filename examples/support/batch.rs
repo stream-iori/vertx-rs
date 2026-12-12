@@ -1,6 +1,6 @@
 //! One batch of observations, returned through an EventBus request.
 use std::sync::Mutex;
-use vertx_rs::{Result, TypedReplyHandle};
+use vertx_rs::{Result, eventbus::Reply};
 
 pub struct Batch<T> {
     size: usize,
@@ -9,7 +9,7 @@ pub struct Batch<T> {
 
 struct State<T> {
     values: Vec<T>,
-    reply: Option<TypedReplyHandle<Vec<T>>>,
+    reply: Option<Reply<Vec<T>>>,
     collected: bool,
 }
 
@@ -37,7 +37,7 @@ impl<T: Send + 'static> Batch<T> {
         Self::reply(ready)
     }
 
-    pub fn collect(&self, reply: TypedReplyHandle<Vec<T>>) -> Result<()> {
+    pub fn collect(&self, reply: Reply<Vec<T>>) -> Result<()> {
         let ready = {
             let mut state = self.state.lock().unwrap();
             if state.collected || state.reply.is_some() {
@@ -50,7 +50,7 @@ impl<T: Send + 'static> Batch<T> {
         Self::reply(ready)
     }
 
-    fn take_ready(&self, state: &mut State<T>) -> Option<(TypedReplyHandle<Vec<T>>, Vec<T>)> {
+    fn take_ready(&self, state: &mut State<T>) -> Option<(Reply<Vec<T>>, Vec<T>)> {
         if state.values.len() == self.size {
             let reply = state.reply.take()?;
             state.collected = true;
@@ -60,7 +60,7 @@ impl<T: Send + 'static> Batch<T> {
         }
     }
 
-    fn reply(ready: Option<(TypedReplyHandle<Vec<T>>, Vec<T>)>) -> Result<()> {
+    fn reply(ready: Option<(Reply<Vec<T>>, Vec<T>)>) -> Result<()> {
         if let Some((reply, values)) = ready {
             super::ignore_late_reply(reply.reply(values))?;
         }

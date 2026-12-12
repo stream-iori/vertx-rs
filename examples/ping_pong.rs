@@ -10,30 +10,18 @@ struct Pinger;
 
 impl Verticle for Pinger {
     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus();
-        // let consumer = bus.request_consumer(&PING)?;
-        // consumer.handler(|request| support::ignore_late_reply(request.reply("pong")))?;
-        bus.request_consumer(&PING)?
-            .handler(|request| support::ignore_late_reply(request.reply("pong")))?;
+        vertx.event_bus().respond(&PING, |_| async { "pong" })?;
         Ok(())
     }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(Pinger);
-    // let deployment_result = deployment.await;
-    // let group = deployment_result?;
     let group = vertx.deploy(Pinger).await?;
     // deploy 成功时，start 已完成，订阅已就绪。
     let bus = vertx.event_bus();
-    // let request = bus.request(&PING, ()); // 创建 Future。
-    // let reply_result = request.await; // 等到请求完成，得到 Result。
-    // let reply = reply_result?; // 取出回复，或把错误传给调用方。
     let reply = bus.request(&PING, ()).await?;
     assert_eq!(reply, "pong");
     println!("ping -> {reply}");
-    // let stopping = group.stop();
-    // stopping.await
     group.stop().await
 }
 

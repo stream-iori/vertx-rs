@@ -65,6 +65,8 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 入口                                         | 约束                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `Vertx::run_on_context`                      | 将一次返回 `()` 的回调排进目标 Context，方法返回 `()`。所有权归目标作用域                                                |
+| `Vertx::spawn` | 立即提交 Send Future。同实例继承当前 Context，其他调用创建目标实例级 EventLoop 任务 |
+| `Vertx::until_stopping` | 在当前任务等待，停止返回 None，同轮停止优先 |
 | `Vertx::spawn_local`                         | 在所属 EventLoop 上提交。Future 和结果可以持有 `Rc`                                                                     |
 | EventBus `handler` / `handler_local`            | 处理发往 Verticle 地址的业务消息，使用注册订阅时的 Context |
 | `execute_blocking` / `execute_blocking_with` | 闭包返回 `Result<T>`，调用方一次 `.await?` 获取结果。默认按来源 Context 排队，传 `false` 允许并行                       |
@@ -75,7 +77,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 `TaskHandle<T>` 等待得到 `Result<T>`。丢弃句柄会分离等待者，任务继续由作用域管理。
 调用 `cancel()` 请求取消。正在执行的 poll 若返回结果，就保留这个结果。若任务尚未开始或该 poll 返回 `Pending`，取消后等待得到 `TaskCancelled`。结果发布晚于用户 Future 析构。
 任务提交时分配一次 `TaskId`，诊断和执行器使用同一个 ID。提交失败释放登记，关闭期间迟到的取消句柄会收到已请求的中止。
-普通任务向部署或实例报告失败，等待句柄也能读到错误。[EventBus 订阅](eventbus.md#消费循环)和[定时回调](timers-and-config.md)各用自己的句柄停止。
+普通任务向部署或实例报告失败，等待句柄也能读到错误。[受管 Handler](eventbus.md#消费循环)用订阅句柄注销。手动接收用 `Receiver::close` 或丢弃接收器。[周期任务](timers-and-config.md)复用普通任务的停止和错误处理。
 
 ## 停止部署
 

@@ -3,7 +3,7 @@
 use super::{Registration, Router, SubscriptionOwner};
 use crate::diagnostics::Diagnostics;
 use crate::scope::WorkScope;
-use crate::{ContextId, Envelope, EventBus, MessageAddress, TaskId, VertxError};
+use crate::{ContextId, EventBus, MessageAddress, TaskId, VertxError, eventbus::Envelope};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -24,7 +24,10 @@ fn register(bus: &EventBus, address: &str) -> Registration<Envelope<u32>> {
             SubscriptionOwner {
                 context_id: ContextId(0),
                 deployment_id: None,
-                task_id: TaskId::next(),
+                task: crate::eventbus::queue::ConsumerTask::Handler {
+                    id: TaskId::next(),
+                    serial: true,
+                },
             },
             router.closed.child_token(),
             1,

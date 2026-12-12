@@ -7,27 +7,32 @@
 核心示例的 `main` 配置实例，`run` 展开演示流程，`support/mod.rs` 集中处理日志、超时和关闭。
 成功关闭后，共用代码会检查部署、任务、消费者、队列及 blocking 活跃计数归零。
 
+编解码示例在独立包中，用 `cargo run -p vertx-rs-codec --example <示例名>` 运行。
+
 ## 选择示例
 
 ### 入门
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `consumer`、`handler`、`request` |
-| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | 同步和异步 `handler`、双向本地转换 |
+| [ping_pong](../examples/ping_pong.rs) | 部署一个服务，往返一次请求 | `respond`、`request` |
+| [verticle_to_verticle](../examples/verticle_to_verticle.rs) | 一个部署通过 EventBus 调另一个部署 | 显式回复、自动回复、类型化调用 |
 | [task_lifecycle](../examples/task_lifecycle.rs) | 分离任务等待者，单独注销一个订阅 | `Subscription::unregister`、`spawn_local` |
 
 ### 消息与背压
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `set_periodic`、`TimerHandle::cancel`、`publish` |
+| [counter](../examples/counter.rs) | 单个受管任务独占计数器 | `serve`、`recv`、`reply` |
+| [supervisor](../examples/supervisor.rs) | 同时等待邮箱、时钟和停止信号 | `subscribe`、`select!`、`stopping` |
+| [typed_service](../examples/typed_service.rs) | 自动回复返回领域结果 | `respond_with`、`with_max_in_flight` |
+| [timers](../examples/timers.rs) | 定时广播三次心跳给两个订阅者 | `interval_at`、`until_stopping`、`publish` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后取出已入队的请求，再尝试回复 | `RequestOptions`、`Timeout`、`ReplyClosed` |
 | [bounded_mailbox](../examples/bounded_mailbox.rs) | 满队列时单发等待，广播跳过 | `send`、`publish`、`PublishReport` |
 | [pipeline](../examples/pipeline.rs) | 有限数据源 → 两个计算节点 → Worker 汇总 | `send`、`deploy_many`、`execute_blocking`、`handler` |
-| [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `TypedReplyHandle`、`ResponseMessage`、`Vertx::sleep` |
-| [eventbus_bytes](../examples/eventbus_bytes.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
-| [eventbus_codec](../examples/eventbus_codec.rs) | 应用边界处理二进制报价协议 | 版本和长度校验、`RequestAddress<QuoteRequest, Quote>` |
+| [deferred_reply](../examples/deferred_reply.rs) | 在同一个 EventLoop 上等待，再带关联 header 回复 | `Reply`、`ResponseMessage`、`tokio::time::sleep` |
+| [eventbus_bytes](../adapters/codec/examples/eventbus_bytes.rs) | 经由 EventBus 传输和校验字节 | `RequestAddress<Vec<u8>, Vec<u8>>`、`fail` |
+| [eventbus_codec](../adapters/codec/examples/eventbus_codec.rs) | 应用边界处理二进制报价协议 | 版本和长度校验、`RequestAddress<QuoteRequest, Quote>` |
 
 ### 生命周期与外部接入
 
@@ -63,13 +68,13 @@ let server = vertx
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [tcp_framed_request](../examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
+| [tcp_framed_request](../adapters/codec/examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn_local` |
 | [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`VertxRuntime::close_with_drain` |
 
 ## 运行方式
 
-在仓库根目录运行示例，命令是 `cargo run --example <示例名>`。第一个 Verticle 用下面的命令运行。
+在仓库根目录运行核心示例，命令是 `cargo run --example <示例名>`。第一个 Verticle 用下面的命令运行。
 
 ```sh
 cargo run --example ping_pong
@@ -97,7 +102,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ── request(&PING, ()) ──→ Pinger ── reply("pong") ──→ 应用
 ```
 
-`Pinger::start` 用 `bus.request_consumer(&PING)?.handler(...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
+`Pinger::start` 用 `bus.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再调用 `group.stop()`。 [逐步阅读](getting-started.md#1-部署一个-verticle)
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -106,7 +111,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 应用 ←── Hello, VERTX! ─────┘ ←── VERTX ──────────┘
 ```
 
-先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`GREET` 入站时去掉姓名两端的空白，回复时把业务返回的 `String` 转为 `Vec<u8>`。`Greeter` 的处理器等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
+先部署 `Uppercase`，再部署 `Greeter`。它们共享一个 EventLoop，各有自己的 Context。`Greeter` 先去掉姓名两端的空白，再把大写结果拼成问候语。`Greeter` 的处理器等待大写请求的回复时，`Uppercase` 可以运行。输出 `Hello, VERTX!`。
 
 ## task_lifecycle：分离任务与注销订阅
 
@@ -114,7 +119,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 
 ## timers：定时广播
 
-Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。部署完成后调用 `set_periodic(period, period, callback)`，前三次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，再取消定时器并确认句柄返回 `TimerCancelled`。 [定时器](timers-and-config.md)
+Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `interval_at` 延迟首轮、跳过错过的节拍，每次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，确认广播任务正常结束。 [定时器](timers-and-config.md)
 
 ## request_timeout：超时和迟到回复
 
@@ -199,16 +204,16 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 一条请求 → handler 拆出回复句柄 → 异步等待 100 ms → reply_with()
 ```
 
-回调从 `RequestMessage` 拆出正文、headers 和 `TypedReplyHandle`，保留回复句柄并用 `vertx.sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
+回调从 `Request` 拆出正文、headers 和 `Reply`，保留回复句柄并用 `tokio::time::sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
 调用方用 `bus.request_message_with` 得到 `ResponseMessage`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_bytes 传输字节
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`，`RequestAdapter::builder(...).build()` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`，`RequestAdapter::new(...)` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
 
 ## eventbus_codec 批量商品报价
 
-适配器通过 `request_codec(...).reply_codec(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`handler` 调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
+适配器通过 `RequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`handler` 调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
 ## error_handling 业务拒绝与异常
 

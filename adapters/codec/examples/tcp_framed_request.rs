@@ -1,6 +1,7 @@
 //! 长度前缀 TCP 帧在连接边界编解码，EventBus 传递类型化数据。
-//! cargo run --example tcp_framed_request
+//! cargo run -p vertx-rs-codec --example tcp_framed_request
 mod support;
+use vertx_rs_codec::{Codec, RequestAdapter, U32BeCodec};
 
 use futures::{SinkExt, TryStreamExt};
 use std::io;
@@ -10,8 +11,8 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    Codec, EventBus, RequestAdapter, RequestAddress, Result, TcpConnection, TcpServerOptions,
-    U32BeCodec, Verticle, Vertx, VertxError, VertxRuntime,
+    EventBus, RequestAddress, Result, TcpConnection, TcpServerOptions, Verticle, Vertx, VertxError,
+    VertxRuntime,
 };
 
 const NUMBER_BYTES: usize = size_of::<u32>();
@@ -46,7 +47,7 @@ fn frame_error(error: io::Error) -> VertxError {
 
 async fn serve_connection(bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
     let mut frames = framed(connection);
-    let adapter = RequestAdapter::builder(bus, DOUBLE).build();
+    let adapter = RequestAdapter::new(bus, DOUBLE);
     loop {
         // let reading = frames.try_next();
         // let frame_result = reading.await;
@@ -137,7 +138,6 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    support::init_tracing();
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)

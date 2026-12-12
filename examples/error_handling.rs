@@ -5,8 +5,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 use vertx_rs::{
-    ConsumerOptions, EventBus, ExecutionInfo, RequestAddress, RequestMessage, Result, Verticle,
-    Vertx, VertxError, VertxRuntime,
+    EventBus, ExecutionInfo, RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    eventbus::{ConsumerOptions, Request},
 };
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
@@ -22,7 +22,7 @@ enum Command {
     Health,
 }
 
-fn handle_command(request: RequestMessage<Command, String>) -> Result<()> {
+fn handle_command(request: Request<Command, String>) -> Result<()> {
     match *request.body() {
         Command::Reject => support::ignore_late_reply(request.fail(409, "business rejected")),
         Command::Error => Err(VertxError::Other("message processing error".into())),

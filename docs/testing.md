@@ -19,10 +19,10 @@
 - 用两个 EventLoop 校验 `run_on_context` 从同一外部线程提交时的线程绑定和 Context 隔离。覆盖同一实例 EventLoop/Worker Context 的继承、在所属 EventLoop 上的裸 Tokio 调用和跨实例派发。本地任务和 TCP 入口在错误的执行环境返回 `ContextMismatch`。
 - 应用从框架外提交的实例级任务在部署停止后仍可运行。用作用域关闭前已入队及关闭后才提交的回调验证跳过与析构。需要任务结果的入口仍通过 `Result` 报告 `DeploymentTerminated` 或 `VertxClosed`。
 - 验证 `run_on_context` 的回调 panic 上报后仍可继续派发。用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
-- 在单个 EventLoop 上停止一个部署，验证当前作用域的定时器取消且其他部署的定时器继续有效。将睡眠 Future 移出部署后，核对原期限和取消结果。
+- 验证 `until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
-- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
+- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
 - 父子部署验证调用时归属、四个入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、调用即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。
@@ -38,8 +38,9 @@
 - 等空位的 `send` 重复轮询只登记一个等待者。丢弃、超时、受管任务取消、注销和实例关闭会释放等待。publish 先获得许可再 Clone。
 - pipe 验证背压、有限 EOF、异步 flush/close、主错与清理错误、!Send/!Unpin、取消析构及 Context/Span 隔离。
 - 队列快照区分 queued/reserved/waiting，详情受限；并发关闭/注销后活跃计数归零。
-- Timer 延后首次 poll、scope/global 取消、周期 Skip 均有测试。
-- 全 workspace 的单测、集成测试、Rustdoc、Clippy 和格式检查通过。跨业务门面的改动实际运行全部核心和 Axum 示例。
+- 虚拟时间下验证绝对期限和 Burst、Skip、Delay。真实 EventLoop 和 Worker 验证任务归属与协作停止。
+- Receiver 覆盖跨 Context 拒绝、取消安全和外部保留句柄。Handler 覆盖串行自请求、显式并发和迟到回复。
+- 全 workspace 的单测、集成测试、Rustdoc、Clippy 和格式检查通过。跨业务门面的改动实际运行全部核心、Codec 和 Axum 示例。
 - 不以未经测量的性能或完整 Vert.x Core 兼容率作承诺。
 
 ## 测试组织
@@ -108,7 +109,9 @@ cargo test --test integration tcp::
 cargo test --test integration tcp_server::
 cargo test --test integration deployment_tree::
 cargo run --example ping_pong
-cargo run --example tcp_framed_request
+cargo run -p vertx-rs-codec --example tcp_framed_request
+cargo test --test integration receiver::
+cargo bench --bench messaging
 cargo test -p vertx-rs-axum --test service
 cargo test --test integration read_and_close_errors
 cargo test --lib eventloop::tests::cancellation::
@@ -136,6 +139,12 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 `cargo bench --bench runtime` 在 release 模式测量同时存活的 1,000 和 10,000 个任务。每组使用 1 或 2 个 EventLoop，分别开启和关闭诊断。
 提交耗时包含所有任务到达首次 poll，清理耗时从发出完成信号到全部任务已析构并返回。快照耗时是在后台任务持续让出并重新排队时，采样 128 次得到的均值。
 每组先预热两次，再取七次样本的中位数。前后对比在同一台机器使用相同参数。
+
+`stop_close_ms` 单独统计任务回收以后，停止各部署并关闭实例所用的时间。
+
+`cargo bench --bench messaging` 测量单发送方与一个 EventLoop 上单个消费者之间的传输。对比 Tokio mpsc、受管 Handler 和手动 Receiver。请求测试记录每条请求的往返时间，背压测试在已满邮箱上轮询并丢弃挂起的发送，核对等待和预留计数归零。详见[本轮测量条件和结果](../todo/tokio-eventbus.md#执行记录)。
+
+### 早期任务登记优化
 
 在 Apple M4、macOS 27.2.1、Rust 1.100.0 上，对比基线 `158ec91` 与重构后的实现。
 

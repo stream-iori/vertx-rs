@@ -5,8 +5,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    ConsumerOptions, RequestAddress, RequestOptions, Result, Verticle, Vertx, VertxError,
-    VertxRuntime,
+    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    eventbus::{ConsumerOptions, RequestOptions},
 };
 
 const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");

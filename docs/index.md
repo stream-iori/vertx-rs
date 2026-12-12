@@ -6,6 +6,7 @@
 ```text
 VertxRuntime::vertx   → 借用可克隆的业务句柄
 Verticle::start / stop → 框架传入所属 Vertx
+Vertx::spawn          → 提交受管 Future，使用 Tokio Time 等待
 Vertx::run_on_context  → 在选定 Context 派发一次回调
 EventBus::request     → 按地址调用 Verticle 并等待回复
 ```
@@ -17,9 +18,9 @@ EventBus::request     → 按地址调用 Verticle 并等待回复
 | [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
 | [生命周期与关闭](lifecycle.md) | 父子部署、部署组、受管任务、排空与关闭 |
-| [EventBus](eventbus.md) | 受管消息处理、类型化地址、消费者归属及路由竞态 |
+| [EventBus](eventbus.md) | Receiver、受管消息处理、类型化地址、消费者归属及路由竞态 |
 | [Stream、Sink 与背压传输](streams.md) | 通用 pipe 和向 EventBus 逐条发送 |
-| [Timer 与配置](timers-and-config.md) | Timer、默认配置、blocking 顺序及工具链依赖 |
+| [Tokio Time 与配置](timers-and-config.md) | Tokio Time、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |
 | [示例与共享状态](examples.md) | 示例介绍及共享状态建议 |
 | [与 Vert.x 5 的对照与范围](scope.md) | 能力对照、范围边界及官方语义依据 |
@@ -38,7 +39,7 @@ EventBus::request     → 按地址调用 Verticle 并等待回复
 | 路由、消费者与消息队列 | [EventBus](eventbus.md) |
 | Stream、Sink 与 pipe | [背压传输](streams.md) |
 | TCP 监听、连接限额与 HTTP 接入 | [共享 TCP 监听](execution-model.md#共享-tcp-监听)、[网络示例](examples.md#tcp-与-http-示例) |
-| Timer、blocking 与构建配置 | [Timer 与配置](timers-and-config.md)、[执行模型](execution-model.md) |
+| Tokio Time、blocking 与构建配置 | [Tokio Time 与配置](timers-and-config.md)、[执行模型](execution-model.md) |
 | 错误、日志与诊断 | [错误与可观测性](diagnostics.md) |
 
 ## 维护约定

@@ -659,7 +659,7 @@ mod tests {
             reported.send(("service", error.clone())).unwrap();
         });
         let server = vx
-            .spawn_managed(move |_| async move {
+            .spawn(async move {
                 let ctx = Context::current().unwrap();
                 let server = ctx
                     .serve_tcp((Ipv4Addr::LOCALHOST, 0).into(), options, async |_| Ok(()))

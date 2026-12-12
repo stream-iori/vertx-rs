@@ -20,6 +20,8 @@ mod eventbus;
 mod facade;
 #[path = "integration/lifecycle.rs"]
 mod lifecycle;
+#[path = "integration/receiver.rs"]
+mod receiver;
 #[path = "integration/shared_state.rs"]
 mod shared_state;
 #[path = "integration/shutdown.rs"]

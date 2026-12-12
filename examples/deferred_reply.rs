@@ -4,8 +4,8 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    DeliveryOptions, EventBus, RequestAddress, RequestMessage, RequestOptions, ResponseMessage,
-    Result, Verticle, Vertx, VertxRuntime,
+    EventBus, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
+    eventbus::{DeliveryOptions, Request, RequestOptions, ResponseMessage},
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
@@ -32,7 +32,7 @@ impl Verticle for Transformer {
     }
 }
 
-async fn handle_transform(vertx: &Vertx, request: RequestMessage<String, String>) -> Result<()> {
+async fn handle_transform(vertx: &Vertx, request: Request<String, String>) -> Result<()> {
     let (body, headers, reply) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
         return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
@@ -40,10 +40,13 @@ async fn handle_transform(vertx: &Vertx, request: RequestMessage<String, String>
 
     let event_loop_thread = std::thread::current().id();
     // 处理器保留 reply，等待期间 EventLoop 可以运行其他任务。
-    // let delay = vertx.sleep(REPLY_DELAY);
-    // let delay_result = delay.await;
-    // delay_result?;
-    vertx.sleep(REPLY_DELAY).await?;
+    if vertx
+        .until_stopping(tokio::time::sleep(REPLY_DELAY))
+        .await
+        .is_none()
+    {
+        return Ok(());
+    }
     assert_eq!(std::thread::current().id(), event_loop_thread);
 
     let response = body.to_uppercase();

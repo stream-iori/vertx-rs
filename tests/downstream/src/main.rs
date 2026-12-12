@@ -8,11 +8,12 @@ use tokio::{
     time::timeout,
 };
 use vertx_rs::{
-    CloseStage, ConsumerOptions, EventBus, RequestAddress, RequestOptions, Result, Verticle, Vertx,
-    VertxError, VertxRuntime,
+    CloseStage, EventBus, RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    eventbus::{ConsumerOptions, RequestOptions},
 };
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
+const HEALTH: RequestAddress<(), bool> = RequestAddress::new("health");
 const LIMIT: Duration = Duration::from_secs(5);
 
 struct Calculator {
@@ -21,6 +22,7 @@ struct Calculator {
 
 impl Verticle for Calculator {
     async fn start(&mut self, vx: &Vertx) -> Result<()> {
+        vx.event_bus().respond(&HEALTH, |_| async { true })?;
         let services = vx.clone();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
@@ -79,6 +81,7 @@ async fn cycle() -> Result<()> {
     })
     .await?;
     let bus = vx.event_bus();
+    assert!(bus.request(&HEALTH, ()).await?);
     assert!(matches!(
         bus.request(&DOUBLE, u32::MAX).await,
         Err(VertxError::RecipientFailure { code: 422, .. })

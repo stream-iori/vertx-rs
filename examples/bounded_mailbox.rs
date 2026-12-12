@@ -5,7 +5,8 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    ConsumerOptions, MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
+    MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
+    eventbus::ConsumerOptions,
 };
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");

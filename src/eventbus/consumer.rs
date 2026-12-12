@@ -1,7 +1,8 @@
+use super::Receiver;
 use super::envelope::Queued;
 use super::message_processing::ProcessingFuture;
-use super::queue::{QueueClosure, QueueState};
-use super::route::{Registration, SubscriptionRegistration};
+use super::queue::{ConsumerTask, QueueClosure};
+use super::route::SubscriptionRegistration;
 use super::{ConsumerOptions, EventBus};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
@@ -12,7 +13,7 @@ use std::any::TypeId;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 /// A running EventBus subscription with shared cleanup results.
 /// Dropping the handle leaves the subscription managed by its scope.
@@ -58,55 +59,6 @@ impl Subscription {
             },
             done,
         )
-    }
-}
-
-pub(super) struct ConsumerState<M> {
-    rx: mpsc::Receiver<Queued<M>>,
-    registration: SubscriptionRegistration,
-    owner: ResourceOwner,
-    queue: Arc<QueueState>,
-    exception_handler: Option<ExceptionHandler>,
-}
-
-impl<M> ConsumerState<M> {
-    pub(super) fn new(registration: Registration<M>, owner: ResourceOwner) -> Self {
-        Self {
-            rx: registration.rx,
-            registration: registration.subscription,
-            owner,
-            queue: registration.state,
-            exception_handler: None,
-        }
-    }
-
-    fn cancellation_result(&self) -> Result<()> {
-        match self.queue.closure() {
-            Some(QueueClosure::Unregistered) => Ok(()),
-            _ => Err(self.owner.terminated()),
-        }
-    }
-
-    async fn finish_receiving(self) {
-        self.registration.unregister();
-        self.queue.wait_for_sends().await;
-        // Discard buffered messages before draining active handlers.
-        drop(self);
-    }
-
-    async fn receive(&mut self) -> Option<Queued<M>> {
-        let envelope = self.rx.recv().await?;
-        self.queue.dequeued();
-        envelope.trace.dequeue();
-        Some(envelope)
-    }
-}
-
-impl<M> Drop for ConsumerState<M> {
-    fn drop(&mut self) {
-        self.registration.unregister();
-        self.owner.forget_resource(self.registration.id);
-        retire_exception_handler(self.exception_handler.take());
     }
 }
 
@@ -231,7 +183,7 @@ impl<M: Send + 'static> Consumer<M> {
     fn activate(
         mut self,
         context: &Context,
-        ready: oneshot::Sender<ConsumerState<M>>,
+        ready: oneshot::Sender<Receiver<M>>,
         task: TaskHandle<()>,
     ) -> Result<Subscription> {
         // Publish only after task admission. On a registration error, closing
@@ -239,7 +191,10 @@ impl<M: Send + 'static> Consumer<M> {
         let task_id = task.id();
         let mut inbox = self.bus.register_consumer(
             context,
-            task_id,
+            ConsumerTask::Handler {
+                id: task_id,
+                serial: self.options.max_in_flight() == 1,
+            },
             &self.address,
             self.protocol,
             self.options.capacity(),
@@ -265,7 +220,7 @@ impl<M> Drop for Consumer<M> {
 }
 
 async fn run_subscription<M, F>(
-    inbox: oneshot::Receiver<ConsumerState<M>>,
+    inbox: oneshot::Receiver<Receiver<M>>,
     mut callback: impl FnMut(M) -> F,
     max_in_flight: usize,
 ) -> Result<()>

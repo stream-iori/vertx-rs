@@ -1,10 +1,10 @@
 //! 在类型化请求地址上传输字节，调用方和消费任务各自编解码四字节大端整数。
-//! cargo run --example eventbus_bytes
+//! cargo run -p vertx-rs-codec --example eventbus_bytes
 mod support;
+use vertx_rs_codec::RequestAdapter;
 
 use vertx_rs::{
-    RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
-    VertxRuntime,
+    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
 };
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
@@ -32,7 +32,7 @@ impl Verticle for Double {
     }
 }
 
-fn double(request: RequestMessage<Vec<u8>, Vec<u8>>) -> Result<()> {
+fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
     let Some(value) = decode(request.body()) else {
         return support::ignore_late_reply(request.fail(400, "expected exactly four bytes"));
     };
@@ -48,7 +48,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // let deployment_result = deployment.await;
     // deployment_result?;
     vertx.deploy(Double).await?;
-    let adapter = RequestAdapter::builder(&vertx.event_bus(), DOUBLE).build();
+    let adapter = RequestAdapter::new(&vertx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 
@@ -63,7 +63,6 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    support::init_tracing();
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)

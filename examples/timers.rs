@@ -1,12 +1,12 @@
-//! 注册周期回调广播三次心跳，两个订阅者收到相同的序列。
+//! 用 Tokio 周期任务广播三次心跳，两个订阅者收到相同的序列。
 //! cargo run --example timers
 mod support;
 
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    EventBus, MessageAddress, PublishReport, RequestAddress, Result, TimerHandle, Verticle, Vertx,
-    VertxError, VertxRuntime,
+    EventBus, MessageAddress, RequestAddress, Result, TaskHandle, Verticle, Vertx, VertxRuntime,
+    eventbus::PublishReport,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -35,11 +35,16 @@ fn subscribe(bus: &EventBus, observations: &RequestAddress<'_, (), Vec<u32>>) ->
     Ok(())
 }
 
-fn start_broadcast(vertx: &Vertx) -> Result<TimerHandle> {
-    let mut sequences = SEQUENCES.into_iter();
-    vertx.set_periodic(PERIOD, PERIOD, move |vertx| {
-        if let Some(sequence) = sequences.next() {
-            let report = vertx.event_bus().publish(&HEARTBEAT, sequence)?;
+fn start_broadcast(vertx: &Vertx) -> Result<TaskHandle<()>> {
+    let vx = vertx.clone();
+    vertx.spawn(async move {
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        for sequence in SEQUENCES {
+            if vx.until_stopping(ticks.tick()).await.is_none() {
+                break;
+            }
+            let report = vx.event_bus().publish(&HEARTBEAT, sequence)?;
             assert_eq!(
                 report,
                 PublishReport {
@@ -60,11 +65,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
     assert_eq!(bus.request(&MONITOR, ()).await?, SEQUENCES);
     assert_eq!(bus.request(&AUDIT, ()).await?, SEQUENCES);
 
-    heartbeat.cancel();
-    // let timer_result = heartbeat.await;
-    // assert!(matches!(timer_result, Err(VertxError::TimerCancelled)));
-    assert!(matches!(heartbeat.await, Err(VertxError::TimerCancelled)));
-    println!("monitor and audit received [1, 2, 3]; periodic timer cancelled");
+    heartbeat.await?;
+    println!("monitor and audit received [1, 2, 3]");
     Ok(())
 }
 

@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{
-    ExecutionInfo, MessageAddress, RequestAddress, RequestOptions, VertxError, VertxRuntime,
+    ExecutionInfo, MessageAddress, RequestAddress, VertxError, VertxRuntime,
+    eventbus::RequestOptions,
 };
 
 #[tokio::test]
@@ -99,8 +100,11 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
             vx,
-            bus.consumer_with(&STAGES, crate::ConsumerOptions::new().with_max_in_flight(1))
-                .unwrap(),
+            bus.consumer_with(
+                &STAGES,
+                crate::eventbus::ConsumerOptions::new().with_max_in_flight(1),
+            )
+            .unwrap(),
             Some(gate.clone()),
         )
         .await;

@@ -10,7 +10,7 @@ readme = "README.md"
 
 [workspace]
 resolver = "3"
-members = ["adapters/axum"]
+members = ["adapters/axum", "adapters/codec"]
 default-members = ["."]
 
 [dependencies]
@@ -24,7 +24,6 @@ tracing = "0.1.44"
 [dev-dependencies]
 rstest = { version = "0.28.0", default-features = false }
 tokio = { version = "1.54.0", features = ["full", "test-util"] }
-tokio-util = { version = "0.7.20", features = ["codec"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 [[example]]
@@ -72,14 +71,6 @@ name = "deferred_reply"
 path = "examples/deferred_reply.rs"
 
 [[example]]
-name = "eventbus_bytes"
-path = "examples/eventbus_bytes.rs"
-
-[[example]]
-name = "eventbus_codec"
-path = "examples/eventbus_codec.rs"
-
-[[example]]
 name = "error_handling"
 path = "examples/error_handling.rs"
 
@@ -92,9 +83,21 @@ name = "nested_deployment"
 path = "examples/nested_deployment.rs"
 
 [[example]]
-name = "tcp_framed_request"
-path = "examples/tcp_framed_request.rs"
+name = "counter"
+path = "examples/counter.rs"
+
+[[example]]
+name = "supervisor"
+path = "examples/supervisor.rs"
+
+[[example]]
+name = "typed_service"
+path = "examples/typed_service.rs"
 
 [[bench]]
 name = "runtime"
+harness = false
+
+[[bench]]
+name = "messaging"
 harness = false

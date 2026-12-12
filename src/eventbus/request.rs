@@ -1,11 +1,13 @@
 use super::envelope::MessageTrace;
-use super::{DeliveryOptions, Envelope, Headers, Identity, LocalTransform, ResponseMessage};
+use super::{DeliveryOptions, Envelope, Headers, ResponseMessage};
+use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
 use std::any::TypeId;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 
-type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (Req, Resp, In, Out)>;
+type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// An address shared by requesters and consumers, with one request and reply
 /// type. Pass it to [`super::EventBus::request`] and [`super::EventBus::request_consumer`].
@@ -70,7 +72,7 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 /// ```
 ///
 /// ```compile_fail
-/// use vertx_rs::{Consumer, EventBus, RequestAddress};
+/// use vertx_rs::{eventbus::Consumer, EventBus, RequestAddress};
 ///
 /// fn wrong_consumer(bus: &EventBus, address: &RequestAddress<'_, String, usize>) {
 ///     let _ = bus.consumer::<Consumer<String>>(address);
@@ -85,9 +87,9 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 ///     let _ = bus.publish(&LENGTH, String::from("rust"));
 /// }
 /// ```
-pub struct RequestAddress<'a, Req, Resp, In = Identity<Req>, Out = Identity<Resp>> {
+pub struct RequestAddress<'a, Req, Resp> {
     address: &'a str,
-    types: RequestTypes<Req, Resp, In, Out>,
+    types: RequestTypes<Req, Resp>,
 }
 
 impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp> {
@@ -98,37 +100,8 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
             types: PhantomData,
         }
     }
-}
-
-impl<'a, Req, Resp, In, Out> RequestAddress<'a, Req, Resp, In, Out>
-where
-    Req: Send + 'static,
-    Resp: Send + 'static,
-    In: LocalTransform<Output = Req>,
-    Out: LocalTransform<Input = Resp>,
-{
-    /// Selects a transform from the caller's request type to the handler's body.
-    pub const fn with_request_transform<X: LocalTransform<Output = Req>>(
-        self,
-    ) -> RequestAddress<'a, Req, Resp, X, Out> {
-        RequestAddress {
-            address: self.address,
-            types: PhantomData,
-        }
-    }
-
-    /// Selects a transform from the handler's reply to the caller's response type.
-    pub const fn with_reply_transform<X: LocalTransform<Input = Resp>>(
-        self,
-    ) -> RequestAddress<'a, Req, Resp, In, X> {
-        RequestAddress {
-            address: self.address,
-            types: PhantomData,
-        }
-    }
-
     pub(super) fn protocol(&self) -> TypeId {
-        TypeId::of::<RequestAddress<'static, Req, Resp, In, Out>>()
+        TypeId::of::<RequestAddress<'static, Req, Resp>>()
     }
 
     /// Returns the configured address.
@@ -140,26 +113,31 @@ where
 /// An incoming typed request with a one-shot reply of type `Resp`.
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::RequestMessage;
+/// use vertx_rs::eventbus::Request;
 ///
-/// fn wrong_reply(request: RequestMessage<String, usize>) {
+/// fn wrong_reply(request: Request<String, usize>) {
 ///     let _ = request.reply(String::from("wrong type"));
 /// }
 /// ```
-pub struct RequestMessage<Req, Resp> {
+pub struct Request<Req, Resp> {
     message: Envelope<Req>,
-    reply: TypedReplyHandle<Resp>,
+    reply: Reply<Resp>,
 }
 
-impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
+impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     pub(super) fn new(
         message: Envelope<Req>,
         tx: oneshot::Sender<Result<ResponseMessage<Resp>>>,
         trace: MessageTrace,
+        diagnostics: Arc<Diagnostics>,
     ) -> Self {
         Self {
             message,
-            reply: TypedReplyHandle { tx, trace },
+            reply: Reply {
+                tx,
+                trace,
+                diagnostics,
+            },
         }
     }
 
@@ -189,7 +167,7 @@ impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
     }
 
     /// Extracts the body, headers and reply handle for independent use.
-    pub fn into_parts(self) -> (Req, Headers, TypedReplyHandle<Resp>) {
+    pub fn into_parts(self) -> (Req, Headers, Reply<Resp>) {
         let (body, headers) = self.message.into_parts();
         (body, headers, self.reply)
     }
@@ -199,19 +177,20 @@ impl<Req, Resp: Send + 'static> RequestMessage<Req, Resp> {
 /// Dropping it without replying closes the request's reply channel.
 ///
 /// ```compile_fail,E0382
-/// use vertx_rs::TypedReplyHandle;
+/// use vertx_rs::eventbus::Reply;
 ///
-/// fn reply_twice(reply: TypedReplyHandle<usize>) {
+/// fn reply_twice(reply: Reply<usize>) {
 ///     let _ = reply.reply(1);
 ///     let _ = reply.reply(2);
 /// }
 /// ```
-pub struct TypedReplyHandle<Resp> {
+pub struct Reply<Resp> {
+    diagnostics: Arc<Diagnostics>,
     trace: MessageTrace,
     tx: oneshot::Sender<Result<ResponseMessage<Resp>>>,
 }
 
-impl<Resp: Send + 'static> TypedReplyHandle<Resp> {
+impl<Resp: Send + 'static> Reply<Resp> {
     /// Sends a reply with empty headers. A late reply returns `ReplyClosed`.
     pub fn reply(self, response: Resp) -> Result<()> {
         self.reply_with(response, DeliveryOptions::new())
@@ -230,13 +209,27 @@ impl<Resp: Send + 'static> TypedReplyHandle<Resp> {
         }))
     }
 
-    pub(super) fn complete(self, reply: Result<ResponseMessage<Resp>>) -> Result<()> {
+    pub(super) fn automatic(self, response: Resp) -> Result<()> {
+        match self.deliver(Ok(response.into()), true) {
+            Err(VertxError::ReplyClosed) => Ok(()),
+            result => result,
+        }
+    }
+
+    fn complete(self, reply: Result<ResponseMessage<Resp>>) -> Result<()> {
+        self.deliver(reply, false)
+    }
+
+    fn deliver(self, reply: Result<ResponseMessage<Resp>>, automatic: bool) -> Result<()> {
         let outcome = if reply.is_ok() {
             "sent"
         } else {
             "recipient_failure"
         };
         let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
+        if result.is_err() {
+            self.diagnostics.late_reply(automatic);
+        }
         self.trace.reply(if result.is_ok() {
             outcome
         } else {

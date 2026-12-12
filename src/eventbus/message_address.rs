@@ -1,8 +1,5 @@
-use super::{Identity, LocalTransform};
 use std::any::TypeId;
 use std::marker::PhantomData;
-
-type MessageTypes<T, In> = PhantomData<fn(T, In) -> (T, In)>;
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
@@ -41,9 +38,9 @@ type MessageTypes<T, In> = PhantomData<fn(T, In) -> (T, In)>;
 ///     let _: Result<u32> = bus.request(&HEARTBEAT, 1).await;
 /// }
 /// ```
-pub struct MessageAddress<'a, T, In = Identity<T>> {
+pub struct MessageAddress<'a, T> {
     address: &'a str,
-    message_type: MessageTypes<T, In>,
+    message_type: PhantomData<fn(T) -> T>,
 }
 
 impl<'a, T: Send + 'static> MessageAddress<'a, T> {
@@ -54,19 +51,8 @@ impl<'a, T: Send + 'static> MessageAddress<'a, T> {
             message_type: PhantomData,
         }
     }
-}
-
-impl<'a, T: Send + 'static, In: LocalTransform<Output = T>> MessageAddress<'a, T, In> {
-    /// Selects an owned-value transform from the sender's type to `T`.
-    pub const fn with_transform<X: LocalTransform<Output = T>>(self) -> MessageAddress<'a, T, X> {
-        MessageAddress {
-            address: self.address,
-            message_type: PhantomData,
-        }
-    }
-
     pub(super) fn protocol(&self) -> TypeId {
-        TypeId::of::<MessageAddress<'static, T, In>>()
+        TypeId::of::<MessageAddress<'static, T>>()
     }
 
     /// Returns the declared address.

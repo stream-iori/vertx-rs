@@ -109,6 +109,14 @@ pub struct DiagnosticsSnapshot {
     pub request_timeouts: u64,
     /// Cumulative count of individual broadcast deliveries dropped.
     pub broadcast_dropped: u64,
+    /// Active managed message handlers, including those draining after unregister.
+    pub in_flight_messages: usize,
+    /// Replies whose requester had already left, including automatic responses.
+    pub late_replies: u64,
+    /// Automatic replies that could not be delivered to the requester.
+    pub automatic_reply_failures: u64,
+    /// Rejected immediate sends including full, closed and mismatched routes.
+    pub rejected_try_sends: u64,
     /// Instance lifecycle stage, including [`CloseStage::Closed`] after the executor joins.
     pub close_stage: CloseStage,
     /// Stage of each deployment still present at the time of sampling.

@@ -149,9 +149,12 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
         let mut byte = [0];
         socket.read_exact(&mut byte).await.unwrap();
         assert_eq!(byte, [42]);
-        vertx.timer(Duration::from_millis(1))?.await?;
-        let mut periodic = vertx.periodic(Duration::ZERO, Duration::from_millis(1))?;
-        periodic.tick().await?;
+        vertx
+            .until_stopping(tokio::time::sleep(Duration::from_millis(1)))
+            .await
+            .unwrap();
+        let mut periodic = tokio::time::interval(Duration::from_millis(1));
+        periodic.tick().await;
         assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
         assert_eq!(std::thread::current().id(), thread);
         assert!(matches!(

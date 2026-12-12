@@ -9,7 +9,8 @@ mod deployment;
 mod deployment_group;
 mod diagnostics;
 mod error;
-mod eventbus;
+/// Typed, bounded, in-process routing and scoped receivers.
+pub mod eventbus;
 mod eventloop;
 mod execution_info;
 mod scope;
@@ -17,7 +18,6 @@ mod streams;
 mod task;
 mod tcp;
 mod threading_model;
-mod timer;
 mod verticle;
 mod vertx;
 mod worker_pool;
@@ -31,18 +31,12 @@ pub use diagnostics::{
     QueueSnapshot, TaskSnapshot, TaskStage, ThreadOperation, ThreadSnapshot,
 };
 pub use error::{Result, VertxError};
-pub use eventbus::{
-    BytesCodec, Codec, Consumer, ConsumerOptions, DefaultCodec, DeliveryOptions, Envelope,
-    EventBus, Headers, Identity, LocalTransform, MessageAddress, PublishReport, RequestAdapter,
-    RequestAdapterBuilder, RequestAddress, RequestMessage, RequestOptions, ResponseMessage,
-    Subscription, TypedReplyHandle, U32BeCodec, Utf8Codec,
-};
+pub use eventbus::{EventBus, MessageAddress, RequestAddress};
 pub use eventloop::EventLoopId;
 pub use execution_info::{ExecutionInfo, ExecutorThread};
 pub use streams::{PipeOptions, pipe_to, pipe_to_with};
 pub use task::{TaskHandle, TaskId};
 pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
 pub use threading_model::ThreadingModel;
-pub use timer::{Periodic, Timer, TimerHandle};
 pub use verticle::{Verticle, WorkerVerticle};
 pub use vertx::{ShutdownOptions, Vertx, VertxRuntime, VertxRuntimeBuilder};

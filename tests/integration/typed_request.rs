@@ -9,8 +9,8 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress, RequestMessage,
-    RequestOptions, Result, Vertx, VertxError, VertxRuntime,
+    MessageAddress, RequestAddress, Result, Vertx, VertxError, VertxRuntime,
+    eventbus::{ConsumerOptions, DeliveryOptions, Request, RequestOptions},
 };
 
 #[rstest]
@@ -344,7 +344,7 @@ impl Drop for DropNotice {
     }
 }
 
-fn echo(request: RequestMessage<u32, u32>) -> Result<()> {
+fn echo(request: Request<u32, u32>) -> Result<()> {
     let value = *request.body();
     request.reply(value)
 }
@@ -433,80 +433,31 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, runtim
 
 #[rstest]
 #[tokio::test]
-async fn address_transforms_owned_values_in_both_directions(runtime: VertxRuntime) {
+async fn owned_messages_preserve_allocations_and_headers(runtime: VertxRuntime) {
     let vx = runtime.vertx();
-    use vertx_rs::LocalTransform;
-
-    struct Input(String);
-    struct Name(String);
-    struct Greeting(String);
-    struct Normalize;
-    struct AsBytes;
-
-    impl LocalTransform for Normalize {
-        type Input = Input;
-        type Output = Name;
-
-        fn transform(mut input: Input) -> Result<Name> {
-            input.0.make_ascii_uppercase();
-            Ok(Name(input.0))
-        }
-    }
-
-    impl LocalTransform for AsBytes {
-        type Input = Greeting;
-        type Output = Vec<u8>;
-
-        fn transform(reply: Greeting) -> Result<Vec<u8>> {
-            if reply.0.is_empty() {
-                return Err(VertxError::Other("empty greeting".into()));
-            }
-            Ok(reply.0.into_bytes())
-        }
-    }
-
-    struct Greet;
-    impl Greet {
-        fn handle(&self, message: RequestMessage<Name, Greeting>) -> Result<()> {
-            let (Name(name), headers, reply) = message.into_parts();
-            let mut options = DeliveryOptions::new();
-            for (key, value) in headers.iter() {
-                options = options.header(key, value);
-            }
-            reply.reply_with(Greeting(name), options)
-        }
-    }
-
-    const BASE: RequestAddress<Name, Greeting> = RequestAddress::new("transformed-greeting");
-    const ADDRESS: RequestAddress<Name, Greeting, Normalize, AsBytes> = BASE
-        .with_request_transform::<Normalize>()
-        .with_reply_transform::<AsBytes>();
-    call_on_context(vx, |vertx| {
-        vertx
-            .event_bus()
+    const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("owned");
+    call_on_context(vx, |v| {
+        v.event_bus()
             .request_consumer(&ADDRESS)?
-            .handler(|message| Greet.handle(message))?;
+            .handler(|request| {
+                let (mut name, headers, reply) = request.into_parts();
+                name.make_ascii_uppercase();
+                reply.reply_with(
+                    name.into_bytes(),
+                    DeliveryOptions::new().with_headers(headers),
+                )
+            })?;
         Ok(())
     })
     .await
     .unwrap();
-
     let bus = vx.event_bus();
-    assert!(matches!(
-        bus.request(&BASE, Name("same name, different protocol".into()))
-            .await,
-        Err(VertxError::TypeMismatch(_))
-    ));
-    assert!(matches!(
-        bus.request(&ADDRESS, Input(String::new())).await,
-        Err(VertxError::Other(message)) if message == "empty greeting"
-    ));
     let name = String::from("vertx");
     let allocation = name.as_ptr();
     let reply = bus
         .request_message_with(
             &ADDRESS,
-            Input(name),
+            name,
             RequestOptions::new().header("correlation", "example"),
         )
         .await
@@ -514,68 +465,6 @@ async fn address_transforms_owned_values_in_both_directions(runtime: VertxRuntim
     assert_eq!(reply.body().as_ptr(), allocation);
     assert_eq!(reply.body(), b"VERTX");
     assert_eq!(reply.headers().get("correlation"), Some("example"));
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn default_codecs_validate_input_and_return_encoded_reply(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    use vertx_rs::{Codec, RequestAdapter};
-
-    const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    call_on_context(vx, |vertx| {
-        vertx
-            .event_bus()
-            .request_consumer(&ADDRESS)?
-            .handler(|message| {
-                assert_eq!(message.headers().get("source"), Some("adapter"));
-                let reply = message.body().to_uppercase().into_bytes();
-                message.reply(reply)
-            })?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-
-    let adapter = RequestAdapter::builder(&vx.event_bus(), ADDRESS).build();
-    assert!(matches!(
-        adapter.request(&[0xff]).await,
-        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
-    ));
-    let reply = adapter
-        .request_with(
-            "hé".as_bytes(),
-            RequestOptions::new().header("source", "adapter"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reply, "HÉ".as_bytes());
-
-    struct ReverseBytes;
-    impl Codec<Vec<u8>> for ReverseBytes {
-        fn encode(&self, mut value: Vec<u8>) -> Result<Vec<u8>> {
-            value.reverse();
-            Ok(value)
-        }
-
-        fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>> {
-            Ok(bytes.iter().rev().copied().collect())
-        }
-    }
-
-    let adapter = RequestAdapter::builder(&vx.event_bus(), ADDRESS)
-        .reply_codec(ReverseBytes)
-        .build();
-    assert!(matches!(
-        adapter.request(&[0xff]).await,
-        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
-    ));
-    let reply = adapter
-        .request_with(b"hello", RequestOptions::new().header("source", "adapter"))
-        .await
-        .unwrap();
-    assert_eq!(reply, b"OLLEH");
     runtime.close().await.unwrap();
 }
 

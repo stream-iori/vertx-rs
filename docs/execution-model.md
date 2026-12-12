@@ -38,12 +38,13 @@ VertxRuntime
 | 实例级任务调用本实例的 `Vertx` | 当前任务的执行环境 | 实例 |
 | 本实例的 EventLoop 线程上从裸 Tokio 等无 Context 环境调用 `run_on_context` | 在当前 EventLoop 创建新的实例级 Context | 目标实例 |
 | 从其他线程或其他实例调用 `run_on_context` | 按调用方的 OS `ThreadId` 固定选择目标 EventLoop，每次提交创建新的实例级 Context | 目标实例 |
+| 框架外或跨实例调用 `spawn` | 轮选目标实例的 EventLoop，新建实例级 Context | 目标实例 |
 | 框架外调用 `serve_tcp` 或 `execute_blocking` | TCP 选择实例级 EventLoop，blocking 交给目标实例的 Worker | 目标实例 |
 | 向 Verticle 注册的 EventBus 地址发消息 | 接收方注册订阅时所在的 EventLoop 或 Worker | 接收方部署 |
 
 `run_on_context` 在调用时选定执行环境，回调在受管任务首次 poll 时执行。当前 Context 正在执行普通 poll 时，新回调等它让出执行权后再运行。跨线程提交时，目标执行器可以和提交方并行推进。同一个外部线程连续向同一实例提交的回调使用同一个 EventLoop，各有自己的 Context。 [受管任务](lifecycle.md#受管任务)
 `Context` 是框架内部执行状态。`Deployment` 通过弱引用指向部署执行目标。框架传入的 `Vertx` 及其克隆可供后台任务调用服务，实例的关闭所有权由应用侧持有。
-普通任务、EventBus 回调与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`sleep` 同样在调用时确定归属和期限。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)
+普通任务、EventBus 回调与端口监听通过作用域登记，关闭时统一清理。部署、`execute_blocking` 和 TCP 启动 Future 在调用时确定归属，首次 poll 时准入。`until_stopping` 在调用时捕获停止作用域。Tokio 时钟只提供唤醒，线程归属随任务。根部署的直接子部署各有自己的 Context，随父部署清理。 [父子部署](lifecycle.md#父子部署)
 同实例的部署进入停止阶段后，普通受管任务提交返回 `DeploymentTerminated`。实例关闭准入后则返回 `VertxClosed`。`run_on_context` 在目标已停止接收任务时跳过回调。
 `Vertx::spawn_local`、`Vertx::serve_tcp_local` 和 `Vertx::listen_tcp` 要求当前正在本实例所属的 EventLoop 上执行。TCP 本地启动 Future 也要在同一个逻辑 Context 内 poll。执行位置不匹配时返回 `ContextMismatch`。
 
@@ -52,7 +53,7 @@ VertxRuntime
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
 Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
-同 Context 的其他任务可在该 Future 等待时执行。EventBus 的异步订阅可在设定的在途上限内交错轮询消息。同一 EventLoop 上的其他订阅也可以在等待期间执行。
+同 Context 的其他任务可在该 Future 等待时执行。EventBus 的异步订阅默认串行，显式开启并发后可在设定的在途上限内交错轮询消息。同一 EventLoop 上的其他订阅也可以在等待期间执行。
 
 ```text
 poll(A): CURRENT=A → poll user A → restore

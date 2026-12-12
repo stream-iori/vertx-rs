@@ -142,13 +142,13 @@ impl EventLoopPool {
         Fut: Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
-        let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let parent = tracing::Span::current();
+        let trace = crate::task::TraceScope {
+            dispatch: tracing::dispatcher::get_default(Clone::clone),
+            span: tracing::Span::current(),
+        };
         let factory = move || {
-            tracing::dispatcher::with_default(&dispatch, || {
-                let _span = parent.enter();
-                crate::task::TracedFuture::new(factory(), dispatch.clone(), parent.clone())
-            })
+            let future = trace.in_scope(factory);
+            crate::task::TracedFuture::new(future, trace)
         };
         let admission = self.loops[loop_id.0].admission.lock().unwrap();
         let sender = admission.as_ref().ok_or(VertxError::VertxClosed)?;

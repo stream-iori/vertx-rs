@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    DeploymentId, ExecutionInfo, MessageAddress, RequestAddress, Result, Subscription, Verticle,
-    Vertx, VertxError, VertxRuntime, WorkerVerticle,
+    DeploymentId, ExecutionInfo, MessageAddress, RequestAddress, Result, Verticle, Vertx,
+    VertxError, VertxRuntime, WorkerVerticle, eventbus::Subscription,
 };
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
@@ -530,15 +530,21 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
     }
     let id = vx
         .deploy(local(move |vertx| async move {
-            vertx.event_bus().consumer(&HANG)?.handler(move |_| {
-                let started = started_tx.clone();
-                let drops = d.clone();
-                async move {
-                    let _guard = OnDrop(drops);
-                    started.send(()).ok();
-                    std::future::pending::<Result<()>>().await
-                }
-            })?;
+            vertx
+                .event_bus()
+                .consumer_with(
+                    &HANG,
+                    vertx_rs::eventbus::ConsumerOptions::new().with_max_in_flight(2),
+                )?
+                .handler(move |_| {
+                    let started = started_tx.clone();
+                    let drops = d.clone();
+                    async move {
+                        let _guard = OnDrop(drops);
+                        started.send(()).ok();
+                        std::future::pending::<Result<()>>().await
+                    }
+                })?;
             Ok(())
         }))
         .await

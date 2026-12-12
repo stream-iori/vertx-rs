@@ -289,6 +289,31 @@ impl Diagnostics {
             s.summary.active_consumers = s.summary.active_consumers.saturating_add_signed(delta);
         }
     }
+    pub fn handler_activity(&self, delta: isize) {
+        if self.options.enabled {
+            let mut state = self.state.lock().unwrap();
+            state.summary.in_flight_messages = state
+                .summary
+                .in_flight_messages
+                .checked_add_signed(delta)
+                .expect("unbalanced handler accounting");
+        }
+    }
+
+    pub fn late_reply(&self, automatic: bool) {
+        if self.options.enabled {
+            let mut state = self.state.lock().unwrap();
+            state.summary.late_replies += 1;
+            state.summary.automatic_reply_failures += u64::from(automatic);
+        }
+    }
+
+    pub fn rejected_send(&self) {
+        if self.options.enabled {
+            self.state.lock().unwrap().summary.rejected_try_sends += 1;
+        }
+    }
+
     pub fn timeout(&self) {
         if self.options.enabled {
             self.state.lock().unwrap().summary.request_timeouts += 1;

@@ -257,7 +257,7 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
     let target_runtime = runtime();
     let target = target_runtime.vertx().clone();
     let other = target.clone();
-    let (_deployment, (timer, info)) =
+    let (_deployment, (stopping, info)) =
         super::support::start_local(&origin, move |vertx| async move {
             let execution = ExecutionInfo::current().unwrap();
             assert_eq!(
@@ -277,16 +277,17 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
             });
             let received = callback_ran.await.unwrap();
             assert_eq!(ExecutionInfo::current(), Some(execution));
-            Ok((other.timer(Duration::from_secs(60))?, received))
+            Ok((other.stopping(), received))
         })
         .await;
 
     assert!(matches!(info.thread, ExecutorThread::EventLoop(_)));
     assert_eq!(info.deployment_id, None);
     origin_runtime.close().await.unwrap();
-    assert!(!timer.is_cancelled());
+    tokio::pin!(stopping);
+    assert!(futures::poll!(&mut stopping).is_pending());
     target_runtime.close().await.unwrap();
-    assert!(timer.is_cancelled());
+    assert!(futures::poll!(Box::pin(stopping)).is_ready());
 }
 
 #[tokio::test]
@@ -362,23 +363,18 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
         let instance = vertx.clone();
         vertx.spawn_local(async move {
             let _guard = Dropped(Some(destroyed));
-            ready
-                .send((
-                    instance.event_bus(),
-                    instance.timer(Duration::from_secs(60))?,
-                ))
-                .ok();
+            ready.send((instance.event_bus(), instance.stopping())).ok();
             pending::<Result<()>>().await
         })
     })
     .await
     .unwrap();
-    let (bus, timer) = started.await.unwrap();
+    let (bus, stopping) = started.await.unwrap();
 
     let retained = vx.deploy(local(|_| async { Ok(()) })).await.unwrap();
     let pending = vx.deploy(local(|_| async { Ok(()) }));
     drop(runtime);
-    assert!(timer.is_cancelled());
+    assert!(futures::poll!(Box::pin(stopping)).is_ready());
     assert!(matches!(
         bus.consumer(&CLOSED),
         Err(VertxError::VertxClosed)

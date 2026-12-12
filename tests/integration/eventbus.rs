@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, Envelope, ExecutionInfo,
-    MessageAddress, PublishReport, RequestAddress, Subscription, Vertx, VertxError, VertxRuntime,
+    DiagnosticsOptions, ExecutionInfo, MessageAddress, RequestAddress, Vertx, VertxError,
+    VertxRuntime,
+    eventbus::{Consumer, ConsumerOptions, DeliveryOptions, Envelope, PublishReport, Subscription},
 };
 
 #[tokio::test]
@@ -805,7 +806,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
 
 #[rstest]
 #[tokio::test]
-async fn handler_with_limit_one_finishes_before_dequeueing_the_next(runtime: VertxRuntime) {
+async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
@@ -814,12 +815,7 @@ async fn handler_with_limit_one_finishes_before_dequeueing_the_next(runtime: Ver
     let handler_gate = gate.clone();
     vx.deploy(local(move |vertx| async move {
         let bus = vertx.event_bus();
-        let consumer = bus.request_consumer_with(
-            &WORK,
-            ConsumerOptions::new()
-                .with_capacity(1)
-                .with_max_in_flight(1),
-        )?;
+        let consumer = bus.request_consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
         let context_id = ExecutionInfo::current().unwrap().context_id;
         let thread = std::thread::current().id();
         consumer.handler(move |request| {
@@ -886,25 +882,9 @@ async fn invalid_consumer_options_are_rejected(
 
 #[rstest]
 #[tokio::test]
-async fn publish_transforms_only_when_a_slot_is_available(runtime: VertxRuntime) {
+async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     let vx = runtime.vertx();
-    use vertx_rs::LocalTransform;
-
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    struct Parse;
-    impl LocalTransform for Parse {
-        type Input = String;
-        type Output = u32;
-
-        fn transform(input: String) -> vertx_rs::Result<u32> {
-            CALLS.fetch_add(1, Ordering::Relaxed);
-            input
-                .parse()
-                .map_err(|_| VertxError::Other("invalid number".into()))
-        }
-    }
-    const ADDRESS: MessageAddress<u32, Parse> =
-        MessageAddress::new("transformed-publish").with_transform::<Parse>();
+    const ADDRESS: MessageAddress<u32> = MessageAddress::new("bounded-publish");
     let bus = vx.event_bus();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
@@ -936,27 +916,17 @@ async fn publish_transforms_only_when_a_slot_is_available(runtime: VertxRuntime)
     .await
     .unwrap();
 
-    assert!(matches!(
-        bus.publish(&ADDRESS, "bad".into()),
-        Err(VertxError::Other(message)) if message == "invalid number"
-    ));
-    assert!(matches!(
-        bus.send(&ADDRESS, "bad".into()).await,
-        Err(VertxError::Other(message)) if message == "invalid number"
-    ));
-    bus.send(&ADDRESS, "1".into()).await.unwrap();
+    bus.send(&ADDRESS, 1).await.unwrap();
     started.await.unwrap();
-    assert_eq!(bus.publish(&ADDRESS, "2".into()).unwrap().enqueued, 1);
-    assert_eq!(bus.publish(&ADDRESS, "bad".into()).unwrap().dropped, 1);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 4);
+    assert_eq!(bus.publish(&ADDRESS, 2).unwrap().enqueued, 1);
+    assert_eq!(bus.publish(&ADDRESS, 99).unwrap().dropped, 1);
     release.send(()).unwrap();
     assert_eq!(observed.recv().await, Some(1));
     assert_eq!(observed.recv().await, Some(2));
 
     let (_subscription, mut other) =
         observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
-    assert_eq!(bus.publish(&ADDRESS, "3".into()).unwrap().enqueued, 2);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 5);
+    assert_eq!(bus.publish(&ADDRESS, 3).unwrap().enqueued, 2);
     assert_eq!(observed.recv().await, Some(3));
     assert_eq!(other.recv().await.unwrap().into_body(), 3);
     runtime.close().await.unwrap();

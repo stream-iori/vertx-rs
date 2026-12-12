@@ -1,8 +1,8 @@
 use super::envelope::Queued;
-use super::queue::{QueueClosure, QueueSender, QueueState};
+use super::queue::{ConsumerTask, QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
-use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
+use crate::{ContextId, DeploymentId, Result, VertxError};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use std::any::{Any, TypeId};
@@ -83,7 +83,7 @@ impl SubscriptionRegistration {
 pub(super) struct SubscriptionOwner {
     pub context_id: ContextId,
     pub deployment_id: Option<DeploymentId>,
-    pub task_id: TaskId,
+    pub task: ConsumerTask,
 }
 
 pub(super) struct Router {
@@ -139,7 +139,7 @@ impl Router {
         let (sender, rx) = QueueSender::<M>::channel(
             address,
             capacity,
-            owner.task_id,
+            owner.task,
             self.closed.clone(),
             cancel,
             stats,

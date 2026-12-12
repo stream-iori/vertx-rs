@@ -5,8 +5,8 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    ConsumerOptions, MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
-    WorkerVerticle,
+    MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime, WorkerVerticle,
+    eventbus::ConsumerOptions,
 };
 
 #[derive(Debug, PartialEq, Eq)]

@@ -2,16 +2,13 @@ use super::Vertx;
 use crate::context::Context;
 use crate::eventloop::{EventLoopId, EventLoopPool};
 use crate::scope::WorkScope;
-use crate::timer::TimerCompletion;
 use crate::{
-    CallbackOutput, Deployment, EventBus, Periodic, Result, TaskHandle, TcpConnection, TcpIncoming,
-    TcpServer, TcpServerOptions, Timer, TimerHandle, VertxError,
+    Deployment, EventBus, Result, TaskHandle, TcpConnection, TcpIncoming, TcpServer,
+    TcpServerOptions, VertxError,
 };
 use std::future::Future;
 use std::mem::DropGuard;
 use std::net::SocketAddr;
-use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 impl Vertx {
     fn execution_context(&self, pick_loop: impl FnOnce(&EventLoopPool) -> EventLoopId) -> Context {
@@ -116,15 +113,16 @@ impl Vertx {
         }
     }
 
-    pub(crate) fn spawn_managed<F, Fut, T>(&self, callback: F) -> Result<TaskHandle<T>>
+    /// Submits a Send future to the current managed Context of this instance.
+    /// External and cross-instance calls choose an instance-level EventLoop.
+    /// Construct runtime-bound resources such as Tokio sleeps inside the future.
+    /// Dropping the handle detaches the waiter. Scope shutdown still tracks the task.
+    pub fn spawn<F, T>(&self, future: F) -> Result<TaskHandle<T>>
     where
-        F: FnOnce(Vertx) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T>> + Send + 'static,
+        F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let ctx = self.execution_context(EventLoopPool::pick);
-        let vertx = self.clone();
-        ctx.spawn(async move { callback(vertx).await })
+        self.execution_context(EventLoopPool::pick).spawn(future)
     }
 
     /// Queues a local future on the current scope's EventLoop. Both the future
@@ -138,80 +136,21 @@ impl Vertx {
         self.current_context()?.spawn_local(future)
     }
 
-    /// Waits for a delay measured from this call. Stopping the owning scope
-    /// returns [`VertxError::TimerCancelled`]. Polling requires a Tokio time driver.
-    pub fn sleep(
+    /// Drives an operation in the caller's task until the scope selected at
+    /// this call stops. Stop wins a tie and drops the unfinished operation.
+    /// Use cancellation-safe operations. Already submitted work is not undone.
+    /// This neither spawns a task nor grants access to the scope's cancel token.
+    pub fn until_stopping<F: Future>(
         &self,
-        delay: Duration,
-    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let timer = self.timer(delay);
-        async move { timer?.await }
-    }
-
-    /// Creates a one-shot timer. The deadline starts at this call, and stopping
-    /// the owning scope cancels the timer. Polling requires a Tokio time driver.
-    pub fn timer(&self, delay: Duration) -> Result<Timer> {
-        let cancel = self.with_work_scope(timer_cancellation)?;
-        Timer::new(delay, cancel)
-    }
-
-    /// Creates a periodic timer with Skip policy. The first deadline is measured
-    /// from this call. The period must be positive.
-    pub fn periodic(&self, initial_delay: Duration, period: Duration) -> Result<Periodic> {
-        let cancel = self.with_work_scope(timer_cancellation)?;
-        Periodic::new(initial_delay, period, cancel)
-    }
-
-    /// Schedules a managed callback once, measuring the delay from this call.
-    /// Inherits this instance's current Context or uses an instance-level EventLoop.
-    /// The callback returns `Result<()>` directly or through a Future.
-    /// A callback error ends the timer and is observable through its handle.
-    pub fn set_timer<F, Output, Mode>(&self, delay: Duration, callback: F) -> Result<TimerHandle>
-    where
-        F: FnOnce(Vertx) -> Output + Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        let mut timer = self.timer(delay)?;
-        let cancel = timer.cancel_token();
-        let task = self.spawn_managed(move |vertx| async move {
-            let wait = (&mut timer).await;
-            if !timer_can_trigger(&vertx, wait, || timer.cancellation_requested())? {
-                return Ok(TimerCompletion::Cancelled);
+        future: F,
+    ) -> impl Future<Output = Option<F::Output>> + use<F> {
+        let stopping = self.stopping();
+        async move {
+            tokio::select! { biased;
+                _ = stopping => None,
+                result = future => Some(result),
             }
-            callback(vertx).into_callback_future().await?;
-            Ok(TimerCompletion::Fired)
-        })?;
-        Ok(TimerHandle::new(cancel, task))
-    }
-
-    /// Schedules serial callbacks starting at the initial deadline. Missed
-    /// ticks use Skip. A callback error ends the timer and is observable
-    /// through its handle. Each callback returns `Result<()>` directly or
-    /// through a Future. The period must be positive.
-    pub fn set_periodic<F, Output, Mode>(
-        &self,
-        initial_delay: Duration,
-        period: Duration,
-        mut callback: F,
-    ) -> Result<TimerHandle>
-    where
-        F: FnMut(Vertx) -> Output + Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        let mut timer = self.periodic(initial_delay, period)?;
-        let cancel = timer.cancel_token();
-        let task = self.spawn_managed(move |vertx| async move {
-            loop {
-                let wait = timer.tick().await;
-                if !timer_can_trigger(&vertx, wait, || timer.is_cancelled())? {
-                    return Ok(TimerCompletion::Cancelled);
-                }
-                callback(vertx.clone()).into_callback_future().await?;
-            }
-        })?;
-        Ok(TimerHandle::new(cancel, task))
+        }
     }
 
     /// Runs a closure on the Worker pool, FIFO per source execution.
@@ -313,23 +252,6 @@ impl Vertx {
     }
 }
 
-fn timer_cancellation(scope: &WorkScope) -> Result<CancellationToken> {
-    scope.ensure_open()?;
-    Ok(scope.cancel.clone())
-}
-
-fn timer_can_trigger(
-    vertx: &Vertx,
-    wait: Result<()>,
-    cancelled: impl FnOnce() -> bool,
-) -> Result<bool> {
-    match wait {
-        Ok(()) => Ok(vertx.with_work_scope(|scope| scope.ensure_open()).is_ok() && !cancelled()),
-        Err(VertxError::TimerCancelled) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 async fn serve_tcp<F>(
     ctx: Context,
     addr: SocketAddr,
@@ -369,9 +291,10 @@ mod tests {
             .build()
             .unwrap();
         let vertx = runtime.vertx();
+        let service = vertx.clone();
         let (ticket, server) = vertx
-            .spawn_managed(|vertx| async move {
-                let server = vertx
+            .spawn(async move {
+                let server = service
                     .serve_tcp_local(
                         "127.0.0.1:0".parse().unwrap(),
                         TcpServerOptions::default(),

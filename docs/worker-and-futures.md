@@ -39,4 +39,4 @@ select_ok 返回的剩余 Future 由调用方决定继续等待或丢弃。空�
 
 ## 相关主题
 
-[执行模型与 Context](execution-model.md)、[Timer 与配置](timers-and-config.md)。
+[执行模型与 Context](execution-model.md)、[Tokio Time 与配置](timers-and-config.md)。

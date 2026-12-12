@@ -2,25 +2,27 @@
 
 [返回文档索引](index.md)
 
-`EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。`MessageAddress<T>` 声明单向消息体，`RequestAddress<Req, Resp>` 声明请求体和回复体。
+`EventBus` 负责注册和投递。发送方和消费者共享同一个地址声明。已知通信双方时，直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
 
 ```text
-send / publish → 本地转换 → 邮箱 → handler(Envelope<T>)
-request        → 本地转换 → 邮箱 → handler(RequestMessage)
-   ↑                                 │
-   └──── 回复转换 ← 显式 reply 或 fail ───────┘
+send / try_send / publish → 有界邮箱 → subscribe → recv → Envelope<T>
+                               └────→ handler / handler_local
+request → 有界邮箱 → serve → recv → Request<Q,R> → Reply<R>
+              ├───→ request_consumer → handler → reply / fail
+              └───→ respond → Q → Future<Output = R> → 自动回复
 ```
 
-| `EventBus` 方法 | 地址参数 | 职责 |
-|---|---|---|
-| `consumer` | `&MessageAddress<T>` | 配置单向消费者，返回 `Consumer<Envelope<T>>` |
-| `request_consumer` | `&RequestAddress<Req, Resp>` | 配置请求消费者，返回 `Consumer<RequestMessage<Req, Resp>>` |
-| `send` | `&MessageAddress<T>` | 轮询选择一个消费者，异步等待入队 |
-| `publish` | `&MessageAddress<T>` | 向所有订阅者尝试投递，返回 `PublishReport { enqueued, dropped }` |
-| `request` | `&RequestAddress<Req, Resp>` | 轮询选择一个消费者并等待回复体 |
-| `request_message` | `&RequestAddress<Req, Resp>` | 等待包括回复体和 headers 的 `ResponseMessage<Resp>` |
+根目录导出 `EventBus`、`MessageAddress` 和 `RequestAddress`，其余消息、接收器、配置和错误从 `vertx_rs::eventbus` 导入。
 
-以上方法的 `_with` 版本显式传入配置。`ConsumerOptions` 设置邮箱容量。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
+| 入口 | 参数和效果 |
+|---|---|
+| `subscribe` / `serve` | 当前 Context 立即注册，返回单读者 `Receiver`。对应的 `_with` 直接接收容量 |
+| `consumer` / `request_consumer` | 先创建配置，调用 `handler` 或 `handler_local` 才注册。配置版本传 `ConsumerOptions` |
+| `respond` / `respond_local` | 自动回复，配置版本为 `respond_with` / `respond_local_with` |
+| `send` / `try_send` / `publish` | 单播等待容量、立即尝试单播、尽力广播 |
+| `request` / `request_message` | 分别返回正文或带 headers 的 `ResponseMessage` |
+
+`ConsumerOptions` 设置邮箱容量。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
 Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
@@ -40,6 +42,8 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 调用方可用 `tokio::time::timeout(duration, bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
 
+`try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。
+
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
 ## 固定请求地址
@@ -51,18 +55,18 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_message(&LOOKUP, id).await` 获取 `ResponseMessage<String>`，可用 `into_parts()` 取出两者。
-服务端用 `bus.request_consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `RequestMessage<u64, String>`。用 `reply` 回复正文，`reply_with` 附带 headers，`fail` 返回业务拒绝。
-用 `into_parts()` 可以把一次性 `TypedReplyHandle` 转交给其他任务。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
+服务端用 `bus.request_consumer(&LOOKUP)?.handler(...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with` 附带 headers，`fail` 返回业务拒绝。
+用 `into_parts()` 可以把一次性 `Reply` 转交给其他任务。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
-## 本地转换与字节协议
+简单服务用 `bus.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
 
-`LocalTransform` 消耗输入并返回接收方的类型。默认的 `Identity<T>` 直接 move。单向地址用 `with_transform`，请求地址用 `with_request_transform` 和 `with_reply_transform` 分别声明两个方向。同名路由按类型和转换标记检查完整协议。 [双向转换示例](examples.md#verticle_to_verticle两个部署之间的请求)
+串行处理器请求选中自身时，等待容量前返回 `WouldDeadlock`，请求不会入队。同一 Context 的其他订阅可以继续工作。并发处理器有空闲名额时可以嵌套请求，同一订阅的所有名额相互等待或跨地址循环仍可能超时。避免循环依赖。
 
-入站转换在调用方拿到邮箱许可后执行。广播从第一个可用邮箱取得许可后转换一次，向每个可投递邮箱克隆结果。转换失败时释放许可并向调用方返回错误。回复转换发生在调用方收到成功回复后，保留 headers。两次转换都在请求的同一段超时 Future 内运行。同步转换应尽快完成。
+## 字节协议
 
-`RequestAdapter::builder(&bus, address).build()` 根据调用方的输入和输出类型选择默认 codec。内置 `Vec<u8>` 字节直通、`String` UTF-8 和 `u32` 四字节大端。`request_codec` 和 `reply_codec` 可分别覆盖，每侧有默认实现或显式配置即可构建。自定义格式实现 `Codec<T>`，常用格式可通过 `DefaultCodec` 注册为该 Rust 类型的编译期默认值。
+进程内的单播和请求直接移动类型化的 Rust 值。业务在投递前或收到回复后用 `From`、`TryFrom` 转换。如果转换也有时间预算，在外层用 `timeout_at` 包住整个操作。
 
-适配器处理每次调用的解码、类型化请求和编码。请求解码失败会在投递前返回，业务失败原样传回调用方。TCP 分帧由连接处理层完成。 [批量报价示例](examples.md#eventbus_codec-批量商品报价) · [TCP 分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求)
+可选的 [vertx-rs-codec](../adapters/codec/README.md) 通过 `RequestAdapter::new(&bus, address)` 选择默认 codec，支持 `Vec<u8>`、UTF-8 字符串和四字节大端 `u32`。自定义协议实现 `Codec<T>`，用 `RequestAdapter::with_codecs` 传入请求及回复 codec。解码失败在投递前返回。TCP 分帧由连接层负责。[报价示例](../adapters/codec/examples/eventbus_codec.rs) · [分帧示例](../adapters/codec/examples/tcp_framed_request.rs)
 
 ## 运行时地址名与类型检查
 
@@ -79,8 +83,25 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 
 | 检查时机 | 约束 |
 |---|---|
-| 编译期 | 地址约束消息体、回复体和投递方法。只有 `RequestMessage` 及其一次性句柄提供回复方法 |
+| 编译期 | 地址约束消息体、回复体和投递方法。只有 `Request` 及其一次性句柄提供回复方法 |
 | 运行时 | 同一实例的首个存活订阅确定该地址名的协议。独立声明的同名地址发生协议或类型冲突时，注册或投递返回 `TypeMismatch`。最后一个订阅注销后允许重绑 |
+
+## 手动接收
+
+```rust
+let mut inbox = vx.event_bus().subscribe(&HEARTBEAT)?;
+vx.spawn(async move {
+    while let Some((msg, trace)) = inbox.recv_traced().await? {
+        trace.instrument(async move { println!("{}", msg.into_body()) }).await;
+    }
+    Ok(())
+})?;
+```
+
+- 在 `start` 注册，随后可移动到同一逻辑 Context 的任务。每次轮询都检查归属，裸 Tokio 任务或其他 Context 得到 `ContextMismatch`，队列保持原样。线程相同也不能替代 Context。
+- `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。需要传播消息追踪时用 `recv_traced` 配合 `instrument`。
+- `close()`、丢弃 Receiver 或停止作用域会摘路由、唤醒等待者、丢弃缓冲消息。外部仍持有 Receiver 也会清理。部署停止会等待已提交的发送释放队列。已取走的消息由调用方负责。
+- 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，让一个任务在循环内收消息。[计数器](../examples/counter.rs) · [多事件循环](../examples/supervisor.rs)
 
 ## 消费循环
 
@@ -112,11 +133,11 @@ impl Verticle for Service {
 }
 ```
 
-处理完成与发送回复是两个事件。请求方等待显式回复。处理器返回的错误和 unwind panic 走订阅、部署或实例的异常回调，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
+手动回复和处理完成是两个事件。请求方等待回复。处理器返回的错误和 unwind panic 走订阅、部署或实例的异常回调，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
 
 ### 邮箱与在途处理
 
-邮箱容量限制等待或预留的消息数，`with_max_in_flight(n)` 单独限制每个订阅的在途处理数量。默认上限为 16，设为 1 可逐条等待。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
+邮箱容量限制等待或预留的消息数，`with_max_in_flight(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
 
 回调可以把同步计算交给 Worker 池。若同一个 Context 提交多份 blocking 工作，`execute_blocking` 使它们排队，`execute_blocking_with(f, false)` 允许它们在可用的 Worker 上并行。 [满队列示例](examples.md#bounded_mailbox确定性观察满队列) · [Worker 调度](worker-and-futures.md)
 

@@ -22,14 +22,14 @@
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | `stop`、`close`、`close_with_drain` 和 TCP `shutdown` 同样在调用时发起。`stopped` / `closed` 可只观察结果，实例关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
-| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `handler` 和 `handler_local` 都接受同步回调或返回 Future 的回调。订阅在注册的 Context 上执行，异步处理有独立的在途上限，请求由应用显式回复 |
-| EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 默认移动 Rust 值，可按地址声明本地转换。协议入口用 `RequestAdapter` 绑定字节 codec |
+| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | 原 Context 上的 Receiver 或受管 Handler，默认串行，支持显式和自动回复 |
+| EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。向 EventBus 转发时，逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
 | 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一 `Vertx` 内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
 | TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) |
-| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | `set_timer`、`set_periodic` 注册受管回调并返回 `TimerHandle`。`sleep`、`Timer` 和 `Periodic::tick` 供调用方直接等待 |
+| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `until_stopping` 等待本轮或停止 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
 | 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics()` 快照与 `tracing` 事件，指标导出由应用接入 |

@@ -1,7 +1,6 @@
 //! Local typed messaging with bounded consumer queues.
 
 mod bus;
-mod codec;
 mod consumer;
 mod delivery;
 mod envelope;
@@ -9,19 +8,16 @@ mod message_address;
 mod message_processing;
 mod options;
 mod queue;
+mod receiver;
 mod request;
 mod route;
-mod transform;
 
 pub use bus::EventBus;
-pub use codec::{
-    BytesCodec, Codec, DefaultCodec, RequestAdapter, RequestAdapterBuilder, U32BeCodec, Utf8Codec,
-};
 pub use consumer::{Consumer, Subscription};
-pub use delivery::PublishReport;
+pub use delivery::{PublishReport, TrySendError};
 pub use envelope::{Envelope, ResponseMessage};
 pub use message_address::MessageAddress;
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
-pub use request::{RequestAddress, RequestMessage, TypedReplyHandle};
+pub use receiver::{MessageContext, Receiver};
+pub use request::{Reply, Request, RequestAddress};
 pub(crate) use route::SubscriptionRegistration;
-pub use transform::{Identity, LocalTransform};

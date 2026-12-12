@@ -1,11 +1,11 @@
 //! 在应用边界处理二进制报价协议，EventBus 内传递类型化请求和回复。
-//! cargo run --example eventbus_codec
+//! cargo run -p vertx-rs-codec --example eventbus_codec
 mod support;
+use vertx_rs_codec::{Codec, RequestAdapter};
 
 use std::collections::HashMap;
 use vertx_rs::{
-    Codec, RequestAdapter, RequestAddress, RequestMessage, Result, Verticle, Vertx, VertxError,
-    VertxRuntime,
+    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -26,7 +26,8 @@ struct Quote {
 
 mod wire {
     use super::{LineItem, Quote, QuoteRequest};
-    use vertx_rs::{Codec, Result, VertxError};
+    use vertx_rs::{Result, VertxError};
+    use vertx_rs_codec::Codec;
 
     const VERSION: u8 = 1;
     const MAX_LINES: u8 = 16;
@@ -119,7 +120,7 @@ struct QuoteService {
 }
 
 impl QuoteService {
-    fn handle(&self, request: RequestMessage<QuoteRequest, Quote>) -> Result<()> {
+    fn handle(&self, request: Request<QuoteRequest, Quote>) -> Result<()> {
         let reply = match self.quote(request.body()) {
             Ok(quote) => request.reply(quote),
             Err(VertxError::RecipientFailure { code, message }) => request.fail(code, message),
@@ -156,10 +157,12 @@ impl QuoteService {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(Catalog).await?;
-    let adapter = RequestAdapter::builder(&vertx.event_bus(), QUOTE)
-        .request_codec(wire::RequestCodec)
-        .reply_codec(wire::ReplyCodec)
-        .build();
+    let adapter = RequestAdapter::with_codecs(
+        &vertx.event_bus(),
+        QUOTE,
+        wire::RequestCodec,
+        wire::ReplyCodec,
+    );
 
     // Two units of SKU 101 and three units of SKU 202.
     let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];
@@ -206,7 +209,6 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    support::init_tracing();
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)

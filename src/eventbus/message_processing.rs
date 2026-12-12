@@ -1,18 +1,44 @@
 use super::envelope::MessageTrace;
 use crate::context::{Context, ExceptionHandler, retire_exception_handler};
 use crate::error::{panic_error, retain_failure};
-use crate::task::TracedFuture;
+use crate::task::{TraceScope, TracedFuture};
 use crate::{ContextId, Result, VertxError};
 use futures::FutureExt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use tracing::{Dispatch, Span};
+
+struct Activity {
+    message_id: u64,
+    diagnostics: std::sync::Arc<crate::diagnostics::Diagnostics>,
+    started: std::time::Instant,
+}
+
+struct ProcessingTrace {
+    scope: TraceScope,
+    activity: Option<Activity>,
+}
+
+impl Drop for ProcessingTrace {
+    fn drop(&mut self) {
+        if let Some(activity) = &self.activity {
+            activity.diagnostics.handler_activity(-1);
+            crate::diagnostics::lifecycle_log(|| {
+                self.scope.in_scope(|| {
+                    tracing::trace!(
+                        message_id = activity.message_id,
+                        elapsed = ?activity.started.elapsed(),
+                        "message processing finished"
+                    );
+                })
+            });
+        }
+    }
+}
 
 pub(super) struct ProcessingFuture<F> {
     future: Option<TracedFuture<F>>,
     context_id: ContextId,
-    span: Span,
-    dispatch: Dispatch,
+    trace: ProcessingTrace,
     exception_handler: Option<ExceptionHandler>,
 }
 
@@ -24,24 +50,31 @@ impl<F: Future<Output = Result<()>>> ProcessingFuture<F> {
     ) -> Result<Option<Self>> {
         let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
         ctx.ensure_accepting_work()?;
-        let span = trace.processing_span(&ctx);
-        let dispatch = trace.dispatch;
-        let future = tracing::dispatcher::with_default(&dispatch, || {
-            span.in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
+        let scope = trace.processing_scope(&ctx);
+        let activity = ctx.diagnostics().options.enabled.then(|| {
+            ctx.diagnostics().handler_activity(1);
+            Activity {
+                message_id: trace.id,
+                diagnostics: ctx.diagnostics().clone(),
+                started: std::time::Instant::now(),
+            }
+        });
+        let trace = ProcessingTrace { scope, activity };
+        let future = trace
+            .scope
+            .in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
                 Ok(future) => future,
                 Err(payload) => {
                     ctx.report_error_with_handler(&panic_error(payload), exception_handler);
                     None
                 }
-            })
-        });
+            });
         // Install the drop boundary before the operation can enter the
         // in-flight set. It may be cancelled before its first poll.
         Ok(future.map(|future| Self {
-            future: Some(TracedFuture::new(future, dispatch.clone(), span.clone())),
+            future: Some(TracedFuture::new(future, trace.scope.clone())),
             context_id: ctx.id(),
-            span,
-            dispatch,
+            trace,
             exception_handler: exception_handler.cloned(),
         }))
     }
@@ -82,10 +115,8 @@ impl<F> ProcessingFuture<F> {
     }
 
     fn report_error(&self, ctx: &Context, error: &VertxError) {
-        tracing::dispatcher::with_default(&self.dispatch, || {
-            self.span.in_scope(|| {
-                ctx.report_error_with_handler(error, self.exception_handler.as_ref());
-            });
+        self.trace.scope.in_scope(|| {
+            ctx.report_error_with_handler(error, self.exception_handler.as_ref());
         });
     }
 }

@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
-use vertx_rs::{ConsumerOptions, ExecutionInfo, MessageAddress, VertxError, VertxRuntime};
+use vertx_rs::{
+    ExecutionInfo, MessageAddress, VertxError, VertxRuntime, eventbus::ConsumerOptions,
+};
 
 #[tokio::test]
 async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {

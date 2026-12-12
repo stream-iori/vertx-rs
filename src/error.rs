@@ -54,9 +54,6 @@ pub enum VertxError {
         /// Grace period that set the effective deadline.
         grace: std::time::Duration,
     },
-    /// The timer or its owning scope was cancelled before the tick.
-    #[error("timer was cancelled")]
-    TimerCancelled,
     /// An argument violated a documented configuration bound.
     #[error("invalid options: {0}")]
     InvalidOptions(String),
@@ -174,7 +171,6 @@ impl VertxError {
             Self::ContextMismatch => "context_mismatch",
             Self::WouldDeadlock => "would_deadlock",
             Self::TcpDrainTimeout { .. } => "tcp_drain_timeout",
-            Self::TimerCancelled => "timer_cancelled",
             Self::InvalidOptions(_) => "invalid_options",
             Self::TcpIo { .. } => "tcp_io",
             Self::StartFailed(_) => "start_failed",

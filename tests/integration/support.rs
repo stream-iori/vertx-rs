@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Consumer, Deployment, Envelope, ExecutionInfo, RequestAddress, Result, ShutdownOptions,
-    Subscription, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
+    Deployment, ExecutionInfo, RequestAddress, Result, ShutdownOptions, Verticle, Vertx,
+    VertxError, VertxRuntime, WorkerVerticle,
+    eventbus::{Consumer, Envelope, Subscription},
 };
 
 #[fixture]

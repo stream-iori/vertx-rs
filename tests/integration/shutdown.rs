@@ -93,7 +93,7 @@ async fn stop_can_execute_blocking_cleanup_during_global_close(runtime: VertxRun
         async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
             assert_eq!(vertx.execute_blocking(|| Ok(42)).await?, 42);
             assert!(matches!(
-                vertx.timer(Duration::ZERO),
+                vertx.spawn(async { Ok(()) }),
                 Err(VertxError::VertxClosed)
             ));
             Ok(())
@@ -177,19 +177,12 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
     let bus = vx.event_bus();
     let (external, _) =
         super::support::observe_on_instance(vx, bus.consumer(&EXTERNAL).unwrap(), None).await;
-    let timer = vx.timer(Duration::from_secs(99)).unwrap();
-    let mut periodic = vx.periodic(Duration::ZERO, Duration::from_secs(1)).unwrap();
+    let wait = vx.until_stopping(std::future::pending::<()>());
     let (a, b) = tokio::join!(runtime.close(), runtime.close());
     a.unwrap();
     b.unwrap();
     runtime.close().await.unwrap();
-    assert!(timer.is_cancelled());
-    assert!(periodic.is_cancelled());
-    assert!(matches!(timer.await, Err(VertxError::TimerCancelled)));
-    assert!(matches!(
-        periodic.tick().await,
-        Err(VertxError::TimerCancelled)
-    ));
+    assert_eq!(wait.await, None);
     assert!(matches!(
         external.closed().await,
         Err(VertxError::VertxClosed)
@@ -215,7 +208,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        vx.timer(Duration::ZERO),
+        vx.spawn(async { Ok(()) }),
         Err(VertxError::VertxClosed)
     ));
 }

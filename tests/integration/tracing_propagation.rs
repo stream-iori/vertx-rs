@@ -31,7 +31,10 @@ async fn span_creation_can_reenter_deployment_admission() {
         ) {
             if attributes.metadata().name() == "context_task" && ExecutionInfo::current().is_some()
             {
-                self.vertx.timer(Duration::ZERO).unwrap();
+                self.vertx
+                    .event_bus()
+                    .consumer(&MessageAddress::<()>::new("probe"))
+                    .unwrap();
                 self.reentries.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -197,5 +200,85 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
         tokio::time::timeout(timeout, events.recv()).await.unwrap(),
         Some(SpanEvent::Closed)
     );
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch(
+    runtime: VertxRuntime,
+) {
+    use tracing::instrument::WithSubscriber;
+    const INPUT: MessageAddress<()> = MessageAddress::new("trace.pull");
+    let vx = runtime.vertx();
+    let receiver = TraceOutput::default();
+    let sender = TraceOutput::default();
+    let (finish, done) = oneshot::channel();
+    vx.deploy(local(move |v| async move {
+        let mut inbox = v.event_bus().subscribe(&INPUT)?;
+        v.spawn(async move {
+            let (_, trace) = inbox.recv_traced().await?.unwrap();
+            let mut work = Box::pin(trace.instrument(async {
+                let _guard = std::mem::DropGuard::new((), |()| tracing::info!("pull drop"));
+                tracing::info!("pull poll");
+                std::future::pending::<()>().await;
+            }));
+            assert!(futures::poll!(&mut work).is_pending());
+            drop(work);
+            tracing::info!("outside pull");
+            finish.send(()).unwrap();
+            Ok(())
+        })?;
+        Ok(())
+    }))
+    .with_subscriber(receiver.dispatch())
+    .await
+    .unwrap();
+    vx.event_bus()
+        .send(&INPUT, ())
+        .with_subscriber(sender.dispatch())
+        .await
+        .unwrap();
+    done.await.unwrap();
+    runtime.close().await.unwrap();
+    for probe in ["pull poll", "pull drop"] {
+        assert!(sender.text().contains(probe));
+        assert!(!receiver.text().contains(probe));
+    }
+    assert!(receiver.text().contains("outside pull"));
+    assert!(!sender.text().contains("outside pull"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
+    runtime: VertxRuntime,
+) {
+    use tracing::{Instrument, instrument::WithSubscriber};
+    const INPUT: MessageAddress<Arc<()>> = MessageAddress::new("trace.rollback");
+    let vx = runtime.vertx();
+    let sender = TraceOutput::default().dispatch();
+    let receiver = TraceOutput::default().dispatch();
+    let (escape, retained) = oneshot::channel();
+    let item = Arc::new(());
+    let value = item.clone();
+    let result = vx
+        .deploy(local(move |v| async move {
+            let bus = v.event_bus();
+            assert!(escape.send(bus.subscribe(&INPUT)?).is_ok());
+            let parent =
+                tracing::dispatcher::with_default(&sender, || tracing::info_span!("sender_parent"));
+            bus.send(&INPUT, value)
+                .instrument(parent)
+                .with_subscriber(sender)
+                .await?;
+            Err(vertx_rs::VertxError::StartFailed("rollback".into()))
+        }))
+        .with_subscriber(receiver)
+        .await;
+    assert!(matches!(result, Err(vertx_rs::VertxError::StartFailed(_))));
+    assert_eq!(Arc::strong_count(&item), 1);
+    assert_eq!(vx.diagnostics().active_consumers, 0);
+    drop(retained.await.unwrap());
     runtime.close().await.unwrap();
 }

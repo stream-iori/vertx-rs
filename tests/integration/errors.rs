@@ -280,7 +280,7 @@ async fn typed_subscription_uses_its_hook_then_falls_back_when_unconfigured(runt
             reports.send(("subscription", error.clone())).unwrap();
             panic!("the exception hook itself failed");
         });
-        let handle = move |request: vertx_rs::RequestMessage<u32, u32>| {
+        let handle = move |request: vertx_rs::eventbus::Request<u32, u32>| {
             let command = *request.body();
             if command == 3 {
                 deployment.clear_exception_handler()?;
@@ -346,7 +346,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription(runti
     let mut consumer = bus
         .consumer_with(
             &DROP_PANIC,
-            vertx_rs::ConsumerOptions::new().with_max_in_flight(1),
+            vertx_rs::eventbus::ConsumerOptions::new().with_max_in_flight(1),
         )
         .unwrap();
     let (reports, mut received) = mpsc::unbounded_channel();

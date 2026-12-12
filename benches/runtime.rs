@@ -70,7 +70,7 @@ impl Verticle for Runner {
     }
 }
 
-async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
+async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 4] {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
@@ -147,11 +147,12 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
     }
     let cleanup = started.elapsed();
 
+    let started = Instant::now();
     for group in deployments {
         group.stop().await.unwrap();
     }
     runtime.close().await.unwrap();
-    [submit, snapshot, cleanup]
+    [submit, snapshot, cleanup, started.elapsed()]
 }
 
 fn main() {
@@ -163,11 +164,11 @@ fn main() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        println!("loops,diagnostics,tasks,submit_ms,snapshot_us,cleanup_ms");
+        println!("loops,diagnostics,tasks,submit_ms,snapshot_us,cleanup_ms,stop_close_ms");
         for loops in [1, 2] {
             for enabled in [false, true] {
                 for tasks in [1_000, 10_000] {
-                    let mut measurements = [[Duration::ZERO; SAMPLES]; 3];
+                    let mut measurements = [[Duration::ZERO; SAMPLES]; 4];
                     for round in 0..(WARMUPS + SAMPLES) {
                         let values = tokio::time::timeout(
                             Duration::from_secs(30),
@@ -181,15 +182,16 @@ fn main() {
                             }
                         }
                     }
-                    let [submit, snapshot, cleanup] = measurements.map(|mut values| {
+                    let [submit, snapshot, cleanup, close] = measurements.map(|mut values| {
                         values.sort_unstable();
                         values[SAMPLES / 2].as_secs_f64()
                     });
                     println!(
-                        "{loops},{enabled},{tasks},{:.3},{:.3},{:.3}",
+                        "{loops},{enabled},{tasks},{:.3},{:.3},{:.3},{:.3}",
                         submit * 1e3,
                         snapshot * 1e6,
                         cleanup * 1e3,
+                        close * 1e3,
                     );
                 }
             }

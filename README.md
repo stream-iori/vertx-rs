@@ -18,6 +18,10 @@
 
 ```sh
 cargo run --example ping_pong
+cargo run --example counter
+cargo run --example supervisor
+cargo run --example typed_service
+cargo run -p vertx-rs-codec --example tcp_framed_request
 cargo run --example graceful_shutdown
 cargo run -p vertx-rs-axum --example axum_http1
 ```
@@ -29,7 +33,7 @@ cargo run -p vertx-rs-axum --example axum_http1
 ```toml
 [dependencies]
 vertx-rs = { path = "../vertx-rs" }
-tokio = { version = "1.54", features = ["rt", "macros"] }
+tokio = { version = "1.54", features = ["rt", "macros", "time"] }
 ```
 
 把以下代码保存为 `src/main.rs`，执行 `cargo run`，预期输出 `pong`。
@@ -42,8 +46,7 @@ struct Pinger;
 
 impl Verticle for Pinger {
     async fn start(&mut self, vx: &Vertx) -> Result<()> {
-        vx.event_bus().request_consumer(&PING)?
-            .handler(|request| request.reply("pong"))?;
+        vx.event_bus().respond(&PING, |_| async { "pong" })?;
         Ok(())
     }
 }
@@ -69,6 +72,19 @@ async fn main() -> Result<()> {
     result.and(closed)
 }
 ```
+
+## 如何选 API
+
+| 需求 | 写法 |
+|---|---|
+| 任务、超时、周期工作 | 在 `vx.spawn` 或 EventLoop 上的 `vx.spawn_local` 中使用 `tokio::time`。用 `vx.until_stopping(ticks.tick()).await` 等到下一轮或停止 |
+| 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `bus.subscribe` 或 `bus.serve`，在同一 Context 的任务中循环 `recv` |
+| 每条消息独立处理 | `bus.consumer(&address)?.handler(...)` 或自动回复的 `bus.respond`。每个订阅默认串行，按需设置并发 |
+| 延后回复、返回 headers | `bus.request_consumer(&address)?.handler(...)` 或 `serve`，取出一次性的 `Reply` |
+| 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
+
+常用的 `EventBus`、`MessageAddress`、`RequestAddress` 从 crate 根导入。配置、接收器、消息和订阅类型在 `vertx_rs::eventbus`。
 
 ## 试用时注意
 

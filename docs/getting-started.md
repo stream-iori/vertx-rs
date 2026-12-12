@@ -14,15 +14,15 @@ cargo run --example ping_pong
 
 ```text
 main 构建 VertxRuntime → runtime.vertx()
-  └─ deploy → start 注册 PING 并调用 handler
-       └─ deploy 返回部署组 → 应用发 request → handler 回复 pong
+  └─ deploy → start 用 respond 注册 PING
+       └─ deploy 返回部署组 → 应用发 request → 自动回复 pong
             └─ group.stop 停止部署 → runtime.close 回收实例线程
 ```
 
 - 应用持有不可克隆的 `VertxRuntime`，负责配置实例异常回调和关闭。
 - `runtime.vertx()` 借出 `&Vertx`。框架把同样的业务句柄传给 `start` 和 `stop`。可克隆它交给任务，克隆不会延长实例的运行时间。
 - `vertx.deploy(Pinger).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
-- 服务端用 `bus.request_consumer(&PING)?.handler(...)` 注册回调。回调通过 `reply` 发出回复，应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
+- 服务端用 `bus.respond(&PING, ...)` 注册回调。回调返回回复正文，应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
 - `main` 的 Tokio runtime 驱动应用 Future，VertxRuntime 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
@@ -33,7 +33,7 @@ cargo run --example verticle_to_verticle
 
 预期输出 `Hello, VERTX!`。先看 `run` 为什么先部署 `Uppercase`，再看 `Greeter::start` 怎样用异步 `handler` 等另一个服务的回复。两个 Verticle 运行在同一个 EventLoop 上。`Greeter` 等待回复时让出线程，`Uppercase` 可以继续处理。 [示例源码](../examples/verticle_to_verticle.rs) · [消费循环](eventbus.md#消费循环)
 
-这里用 `RequestAddress<String, String>` 声明固定的请求和回复类型。试着把 `Uppercase` 处理器里的回复改成 `request.reply(42)`，看编译器在哪里报错，再恢复。 [固定请求地址](eventbus.md#固定请求地址)
+这里用 `RequestAddress<String, String>` 声明固定的请求和回复类型。试着把 `Uppercase` 处理器里的回复改成 `42`，看编译器在哪里报错，再恢复。 [固定请求地址](eventbus.md#固定请求地址)
 
 ## 3. 分清任务、部署和实例
 
@@ -54,6 +54,7 @@ cargo run --example task_lifecycle
 
 | 想做什么 | 用哪个入口 | 调用方得到什么 |
 |---|---|---|
+| 提交受管 Future | `vertx.spawn(...)` | 可等待和取消的 `TaskHandle`，或提交错误 |
 | 偶尔派发一个短回调 | `vertx.run_on_context(...)` | `()`，调用方没有入队或执行确认 |
 | 向一个订阅持续发消息 | `bus.send(...).await` | 确认入队，邮箱满时通常异步等空位 |
 | 调用 Verticle 并等回复 | `bus.request(...).await` | 业务回复或错误 |
@@ -74,19 +75,15 @@ fn install_handlers(vertx: &Vertx) -> Result<()> {
     let bus = vertx.event_bus();
     bus.request_consumer(&PING)?.handler(|request| request.reply("pong"))?;
 
-    let instance = vertx.clone();
-    bus.request_consumer(&DELAYED_PING)?.handler(move |request| {
-        let instance = instance.clone();
-        async move {
-            instance.sleep(Duration::from_millis(100)).await?;
-            request.reply("pong")
-        }
+    bus.respond(&DELAYED_PING, |_| async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        "pong"
     })?;
     Ok(())
 }
 ```
 
-在 Verticle 的 `start` 中调用 `install_handlers`。`run_on_context` 的回调返回 `()`。第一个 `handler` 直接回复，第二个 `handler` 返回 Future，等待定时器后显式回复。框架负责驱动 Future，等待时 EventLoop 可以推进其他任务。同步阻塞操作和长计算用 `execute_blocking` 交给 Worker。 [消费循环](eventbus.md#消费循环) · [执行模型](execution-model.md)
+在 Verticle 的 `start` 中调用 `install_handlers`。`run_on_context` 的回调返回 `()`。第一个 `handler` 直接回复，第二个服务在 `respond` 中等待后自动回复。框架负责驱动 Future，等待时 EventLoop 可以推进其他任务。同步阻塞操作和长计算用 `execute_blocking` 交给 Worker。 [消费循环](eventbus.md#消费循环) · [执行模型](execution-model.md)
 
 ## 5. 看操作何时开始
 
@@ -96,13 +93,13 @@ fn install_handlers(vertx: &Vertx) -> Result<()> {
 | `close` / `close_with_drain`、`stop` | 调用时发起，返回的 Future 等待清理结果。`closed` / `stopped` 可单独等待 |
 | `deploy`、`execute_blocking`、TCP 启动 | 调用时确定归属，首次 poll 时尝试准入 |
 | `send`、`request` | 首次 poll 时开始路由，并等待入队或回复 |
-| `sleep` | 调用时确定期限，通过 `.await` 获取结果 |
+| `tokio::time::sleep` | 调用时确定期限，通过 `.await` 获取结果 |
 
 ## 6. 按需要继续
 
 | 想学什么 | 从哪里开始 | 观察什么 |
 |---|---|---|
-| 定时广播 | `cargo run --example timers` | 消费者在 `start` 中注册，周期回调广播三次。两个接收端分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
+| 定时广播 | `cargo run --example timers` | 消费者在 `start` 中注册，受管循环广播三次。两个接收端分别读到 `[1, 2, 3]`。 [定时器](timers-and-config.md) |
 | 延迟回复 | `cargo run --example deferred_reply` | `sleep().await` 让出线程，等到期后在同一个 EventLoop 回复。 [定时器](timers-and-config.md) |
 | 启动 TCP 服务 | [TCP 与 HTTP 示例](examples.md#tcp-与-http-示例) | 先看 `serve_tcp` 如何处理一条连接，再在 `tcp_framed_request` 中看一条连接如何传输多帧。 |
 | 请求超时 | `cargo run --example request_timeout` | 调用方得到 `Timeout`，请求仍在队列，处理器的迟到回复得到 `ReplyClosed`。 [EventBus](eventbus.md) |

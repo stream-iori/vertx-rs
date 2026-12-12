@@ -1,29 +1,52 @@
-# Timer 与配置
+# Tokio Time 与配置
 
 [返回文档索引](index.md)
 
-在当前任务里等一次用 `sleep().await`。定时后单独运行一次回调用 `set_timer`，重复运行回调用 `set_periodic`。需要自己取消一次等待或逐次读取 tick 时，使用 `timer` 或 `periodic`。
+时间直接用 `tokio::time`。由谁轮询 Future 决定代码恢复在哪个线程，时间驱动只负责到期唤醒。
 
-| 入口 | 用途 |
+| 任务位置 | 到期后在哪里继续执行 |
 |---|---|
-| `vertx.sleep(delay).await?` | 在调用方等待一次延迟 |
-| `vertx.set_timer(delay, callback)?` | 注册一次性受管回调，返回 `TimerHandle` |
-| `vertx.set_periodic(initial_delay, period, callback)?` | 注册串行的周期回调，返回 `TimerHandle` |
-| `vertx.timer(delay)?` | 创建可单独取消的一次性 Future |
-| `vertx.periodic(initial_delay, period)?` | 用 `tick().await?` 逐次等待，调用方决定等待几次 |
+| 普通 Verticle、同一 Context 上的 `spawn` / `spawn_local` | 原 EventLoop 线程，可在本地任务里跨 await 保留 `Rc` |
+| WorkerVerticle 及其受管任务 | 共享 Worker 池，保留逻辑 Context，物理线程可以改变 |
+| 外层应用、裸 `tokio::spawn` | 由调用方或 Tokio 调度。不会自动加入部署或继承逻辑 Context |
 
-Timer 创建时记录绝对 deadline，首次 poll 再晚也不会重新计算延迟。
-Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval；错过 tick 使用 Skip 策略。
-取消检查优先于同轮到期，is_cancelled 同时反映显式取消和作用域取消。
-一次性 Timer 在 poll 得到结果时记录最终状态。正常完成后，后续关闭或取消不会改变状态。
-从本实例的部署创建的 Timer 随部署停止取消，框架外及跨实例创建的 Timer 随目标实例关闭取消。
-创建接口返回 `Result`。零周期或初始 deadline 无法表示时返回 `InvalidOptions`，关闭后返回相应生命周期错误。
-`sleep` 在调用时确定期限和作用域，创建错误和取消结果都由 `.await` 返回。
-等待 Timer/tick 需要 Tokio 时间驱动；Timer 对象不会把调用方 Future 派发到其他 Context。
+## 选择等待方式
 
-回调注册后调用方可以继续执行。定时回调接收 `Vertx`，通过 `CallbackOutput` 支持直接返回 `Result<()>` 或返回产出这个结果的 Future。闭包与 Future 都要求 `Send + 'static`。调用时继承本实例当前的 Context，框架外调用则轮选一个实例级 EventLoop。需要捕获 `Rc` 时，可用 `spawn_local` 等待 Timer 或 tick。
+| 需求 | 写法 |
+|---|---|
+| 延迟一次、等到指定时刻 | `sleep(delay)`、`sleep_until(deadline)` |
+| 限制相对时长、共享绝对截止时间 | `timeout(limit, operation)`、`timeout_at(deadline, operation)` |
+| 立即执行首轮，随后按固定节拍 | `interval(period)` 的第一次 tick 立即就绪 |
+| 首轮也延迟 | `interval_at(Instant::now() + delay, period)` |
+| 每次完成后等固定时间 | 在循环末尾 `sleep(delay).await`，业务耗时计入两次启动间隔 |
+| 业务重试 | 应用决定可重试错误、退避、次数、总截止时间与幂等性 |
 
-丢弃 `TimerHandle` 后，定时器继续受所属作用域管理。调用 `cancel()` 跳过尚未开始的触发。已开始的回调可以完成，一次性回调保留自身结果，周期回调完成后跳过下一轮。等待句柄时，跳过触发返回 `TimerCancelled`。作用域在任务首次 poll 前停止或超出排空期限时，沿用受管任务的取消结果。回调报错则结束定时器，走异常上报，等待句柄可读到原错误。
+周期必须大于零。错过多轮时，默认 `Burst` 逐次补齐，`Skip` 跳到原节拍的下一个未来时间，`Delay` 从实际观察到过期的时刻重新计时。心跳通常选 `Skip`。
+
+## 在部署里启动周期工作
+
+```rust
+use std::time::Duration;
+use tokio::time::{self, MissedTickBehavior};
+use vertx_rs::{Result, TaskHandle, Vertx};
+
+fn heartbeat(vx: &Vertx) -> Result<TaskHandle<()>> {
+    let scope = vx.clone();
+    vx.spawn(async move {
+        let mut ticks = time::interval(Duration::from_secs(5));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        while scope.until_stopping(ticks.tick()).await.is_some() {
+            // 在这里 await 本轮业务，执行完才检查下一轮。
+        }
+        Ok(())
+    })
+}
+```
+
+- `until_stopping(future)` 在调用时捕获当前部署，外部或跨实例调用捕获目标实例。它在调用方任务内直接等待，支持借用和 `!Unpin`。同轮就绪时停止优先，返回 `None`，释放未完成的 Future。正常完成返回 `Some(output)`。
+- 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`TaskHandle::cancel` 会请求中止整个任务。
+- 取消等待或超时会丢弃传入的 Future。先确认操作可安全取消。已投递的消息、已开始的 blocking 和外部副作用不会回滚。无法抢占一次同步 poll。
+- 在目标任务里创建计时器，确保已进入带时间驱动的 runtime。跨 runtime 搬运已创建的 Sleep 无法切换其时间驱动。暂停外层测试 runtime 的时钟只影响该 runtime，独立 EventLoop 继续运行。用 `start_paused`、`advance` 验证纯时间逻辑，跨线程测试用通道同步。
 
 [定时延迟回复示例](examples.md#deferred_reply定时延迟回复) · [定时广播示例](examples.md#timers定时广播)
 
@@ -32,7 +55,7 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 | EventLoop 线程数 | 2 × available_parallelism()，builder 可覆盖 |
 | Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_capacity` 配置 |
-| 消费者处理顺序 | 同步回调逐条完成，异步处理按订阅的在途上限重叠 |
+| 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_in_flight(n)` 可重叠 |
 | 请求 timeout | 30 秒 |
 
 `execute_blocking(f)` 等价于 `execute_blocking_with(f, true)`，用每个来源 Context 的公平锁保持 FIFO。`execute_blocking_with(f, false)` 跳过该锁，实际并行度受共享 Worker 池限制。独立的外部调用各有自己的来源，可以并行占用 Worker。

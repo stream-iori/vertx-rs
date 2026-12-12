@@ -153,12 +153,12 @@ impl Default for ConsumerOptions {
     fn default() -> Self {
         Self {
             capacity: 256,
-            max_in_flight: 16,
+            max_in_flight: 1,
         }
     }
 }
 impl ConsumerOptions {
-    /// Creates options with a mailbox capacity of 256 and up to 16 active handler Futures.
+    /// Creates options with a mailbox capacity of 256 and serial handler execution.
     pub fn new() -> Self {
         Self::default()
     }

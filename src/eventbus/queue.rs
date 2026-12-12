@@ -28,6 +28,10 @@ pub(super) enum QueueClosure {
 struct Admission {
     closure: Option<QueueClosure>,
     sending: usize,
+    // A pull receiver may be kept outside the deployment after it stops.
+    // The typed inbox is released by the last committed send or by close.
+    retire: Option<Box<dyn FnOnce() + Send>>,
+    reader: Option<TaskId>,
 }
 
 impl QueueState {
@@ -47,6 +51,35 @@ impl QueueState {
 
     pub(super) fn cancel(&self) {
         self.cancel.cancel();
+        let retire = {
+            let mut state = self.admission.lock().unwrap();
+            if state.sending == 0 {
+                state.retire.take()
+            } else {
+                None
+            }
+        };
+        if let Some(retire) = retire {
+            retire();
+        }
+    }
+
+    pub(super) fn on_close(&self, retire: impl FnOnce() + Send + 'static) {
+        let mut state = self.admission.lock().unwrap();
+        if state.closure.is_some() && state.sending == 0 {
+            drop(state);
+            retire();
+        } else {
+            state.retire = Some(Box::new(retire));
+        }
+    }
+
+    pub(super) fn reader(&self, task: Option<TaskId>) {
+        self.admission.lock().unwrap().reader = task;
+    }
+
+    pub(super) fn cancelled(&self) -> impl Future<Output = ()> + use<'_> {
+        self.cancel.cancelled()
     }
 
     pub(super) fn closure(&self) -> Option<QueueClosure> {
@@ -79,30 +112,55 @@ struct SendGuard<'a>(&'a QueueState);
 
 impl Drop for SendGuard<'_> {
     fn drop(&mut self) {
-        let finished = {
+        let (finished, retire) = {
             let mut admission = self.0.admission.lock().unwrap();
             admission.sending -= 1;
-            admission.sending == 0 && admission.closure.is_some()
+            let finished = admission.sending == 0 && admission.closure.is_some();
+            let retire = if finished {
+                admission.retire.take()
+            } else {
+                None
+            };
+            (finished, retire)
         };
+        if let Some(retire) = retire {
+            retire();
+        }
         if finished {
             self.0.sends_finished.notify_one();
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ConsumerTask {
+    Handler { id: TaskId, serial: bool },
+    Pull,
+}
+
 pub(super) struct QueueSender<M> {
     tx: mpsc::Sender<Queued<M>>,
     pub(super) state: Arc<QueueState>,
-    pub(super) consumer_task_id: TaskId,
+    consumer: ConsumerTask,
     address: String,
     closed: CancellationToken,
 }
 
 impl<M: Send + 'static> QueueSender<M> {
+    pub(super) fn waits_for_self(&self, request: bool) -> bool {
+        let Some(current) = crate::context::current_task_id() else {
+            return false;
+        };
+        match self.consumer {
+            ConsumerTask::Handler { id, serial } => current == id && (!request || serial),
+            ConsumerTask::Pull => self.state.admission.lock().unwrap().reader == Some(current),
+        }
+    }
+
     pub(super) fn channel(
         address: &str,
         capacity: usize,
-        consumer_task_id: TaskId,
+        consumer: ConsumerTask,
         closed: CancellationToken,
         cancel: CancellationToken,
         stats: Option<Arc<QueueStats>>,
@@ -116,7 +174,7 @@ impl<M: Send + 'static> QueueSender<M> {
                 sends_finished: Notify::new(),
                 stats,
             }),
-            consumer_task_id,
+            consumer,
             address: address.into(),
             closed,
         };
@@ -264,18 +322,25 @@ impl<M: Send + 'static> Reservation<M> {
         state
     }
 
-    pub(super) fn send(mut self, mut queued: Queued<M>) -> Result<()> {
+    pub(super) fn send(self, queued: Queued<M>) -> Result<()> {
+        self.send_recover(queued).map_err(|(error, _)| error)
+    }
+
+    pub(super) fn send_recover(
+        mut self,
+        mut queued: Queued<M>,
+    ) -> std::result::Result<(), (VertxError, M)> {
         // Tracing callbacks can reenter the bus before the final liveness check.
         let trace = queued.trace.mark_enqueued();
-        self.sender.check_open()?;
+        if let Err(error) = self.sender.check_open() {
+            return Err((error, queued.message));
+        }
         let ReservationState::Reserved(permit) = self.release() else {
-            return Err(VertxError::Other("queue reservation is not ready".into()));
+            unreachable!("only a ready reservation can be sent");
         };
-        let sending = self
-            .sender
-            .state
-            .begin_send()
-            .ok_or_else(|| self.sender.closed_error())?;
+        let Some(sending) = self.sender.state.begin_send() else {
+            return Err((self.sender.closed_error(), queued.message));
+        };
         if let Some(stats) = &self.sender.state.stats {
             // Update counts before waking a receiver which may immediately dequeue.
             stats.queued.fetch_add(1, Ordering::Relaxed);

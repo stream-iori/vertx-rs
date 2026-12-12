@@ -19,6 +19,9 @@
 | `Vertx::diagnostics()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
 | 活跃计数 | 部署、任务、就绪任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
 | 累计计数 | 任务成功/失败/取消、请求超时、广播丢弃、队列满事件；用户状态析构后才完成任务记录 |
+| `in_flight_messages` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
+| `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
+| `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `parent_id`。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
@@ -27,6 +30,7 @@
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。
+受管 Handler 结束时，trace 事件通过 `message_id` 关联处理耗时 `elapsed`。手动接收用 `recv_traced` 和 `MessageContext::instrument` 显式传播追踪。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 诊断锁内取样计数、阶段和详情元数据。耗时换算、队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
@@ -92,7 +96,7 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 - `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
 - 框架隔离部署、任务和关闭阶段日志事件的可展开 panic。自定义 tracing 订阅器仍需保证 span 创建、进入和退出等钩子安全。
 - 执行器取消当前任务、所属部署停止或实例关闭产生的预期取消直接交给任务结果。业务返回的子任务 `TaskCancelled` 按普通错误上报。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
-- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。消费任务的终止错误可从 `Subscription::closed()` 读取，定时回调错误由 `TimerHandle` 返回。
+- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。消费任务的终止错误可从 `Subscription::closed()` 读取，周期任务通过 `TaskHandle` 返回错误。
 
 | 错误 | 用途 |
 |---|---|

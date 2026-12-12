@@ -1,4 +1,5 @@
 use super::Headers;
+use crate::task::TraceScope;
 
 pub(crate) fn next_message_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -8,8 +9,7 @@ pub(crate) fn next_message_id() -> u64 {
 pub(crate) struct MessageTrace {
     pub id: u64,
     pub request_id: Option<u64>,
-    pub span: tracing::Span,
-    pub dispatch: tracing::Dispatch,
+    source: TraceScope,
     address: std::sync::Arc<str>,
     instance: u64,
     enabled: bool,
@@ -26,18 +26,20 @@ impl MessageTrace {
         Self {
             id,
             request_id,
-            span: if diagnostics.options.enabled {
-                tracing::debug_span!(
-                    "message",
-                    instance_id = diagnostics.instance,
-                    message_id = id,
-                    ?request_id,
-                    address
-                )
-            } else {
-                tracing::Span::none()
+            source: TraceScope {
+                span: if diagnostics.options.enabled {
+                    tracing::debug_span!(
+                        "message",
+                        instance_id = diagnostics.instance,
+                        message_id = id,
+                        ?request_id,
+                        address
+                    )
+                } else {
+                    tracing::Span::none()
+                },
+                dispatch: tracing::dispatcher::get_default(Clone::clone),
             },
-            dispatch: tracing::dispatcher::get_default(Clone::clone),
             address: address.into(),
             instance: diagnostics.instance,
             enabled: diagnostics.options.enabled,
@@ -45,15 +47,22 @@ impl MessageTrace {
             enqueued: None,
         }
     }
-    pub(super) fn processing_span(&self, ctx: &crate::context::Context) -> tracing::Span {
+    pub(super) fn processing_scope(&self, ctx: &crate::context::Context) -> TraceScope {
+        TraceScope {
+            span: self.processing_span(ctx),
+            dispatch: self.source.dispatch.clone(),
+        }
+    }
+
+    fn processing_span(&self, ctx: &crate::context::Context) -> tracing::Span {
         if !self.enabled {
             return tracing::Span::none();
         }
         let task_id = ctx.diagnostics().current_task_id();
-        tracing::dispatcher::with_default(&self.dispatch, || {
+        tracing::dispatcher::with_default(&self.source.dispatch, || {
             // The message's parent may describe its sender. Name the receiving
             // execution explicitly so causal ancestry cannot masquerade as CURRENT.
-            tracing::debug_span!(parent: &self.span, "message_handler", instance_id = self.instance,
+            tracing::debug_span!(parent: &self.source.span, "message_handler", instance_id = self.instance,
                 deployment_id = ctx.deployment_id().as_ref().map(tracing::field::display), context_id = %ctx.id(),
                 task_id = task_id.as_ref().map(tracing::field::display))
         })
@@ -63,24 +72,24 @@ impl MessageTrace {
         self.enabled.then(|| self.clone())
     }
     pub fn log_enqueued(&self) {
-        let _dispatch = tracing::dispatcher::set_default(&self.dispatch);
-        let _span = self.span.enter();
+        let _dispatch = tracing::dispatcher::set_default(&self.source.dispatch);
+        let _span = self.source.span.enter();
         tracing::trace!(instance_id = self.instance, message_id = self.id, request_id = ?self.request_id, address = %self.address, admission_wait = ?self.enqueued.map(|at| at.duration_since(self.created)), "message enqueued");
     }
     pub fn dequeue(&self) {
         if !self.enabled {
             return;
         }
-        let _dispatch = tracing::dispatcher::set_default(&self.dispatch);
-        let _span = self.span.enter();
+        let _dispatch = tracing::dispatcher::set_default(&self.source.dispatch);
+        let _span = self.source.span.enter();
         tracing::trace!(instance_id = self.instance, message_id = self.id, request_id = ?self.request_id, address = %self.address, queue_residence = ?self.enqueued.map(|at| at.elapsed()), "message dequeued");
     }
     pub fn reply(&self, outcome: &'static str) {
         if !self.enabled {
             return;
         }
-        let _dispatch = tracing::dispatcher::set_default(&self.dispatch);
-        let _span = self.span.enter();
+        let _dispatch = tracing::dispatcher::set_default(&self.source.dispatch);
+        let _span = self.source.span.enter();
         tracing::debug!(instance_id = self.instance, message_id = self.id, request_id = ?self.request_id, address = %self.address, outcome, "request reply");
     }
 }
@@ -134,7 +143,7 @@ impl<T> Envelope<T> {
 /// The body and headers of a completed EventBus request.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::ResponseMessage;
+/// use vertx_rs::eventbus::ResponseMessage;
 ///
 /// fn reply_again(response: ResponseMessage<u32>) {
 ///     let _ = response.reply(42);
