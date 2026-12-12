@@ -18,7 +18,7 @@ context_isolation     A 在线程 1 等待 B → B 在线程 1 执行 → A 在�
 spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在原 EventLoop 恢复
 ```
 
-[线程亲和性](../examples/event_loop_affinity.rs)检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vx.task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
+[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vx.task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
 
 ### TCP 与 HTTP 示例
 

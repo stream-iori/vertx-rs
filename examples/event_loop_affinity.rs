@@ -1,4 +1,4 @@
-//! Tokio 定时器唤醒任务后，检查 Context 和 OS 线程是否保持不变。
+//! 查看启动时的 CPU 绑定，检查 Tokio 定时器唤醒前后的 Context 和 OS 线程。
 //! cargo run --example event_loop_affinity
 
 use std::{
@@ -20,6 +20,16 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().event_loop_threads(2).build()?;
     runtime
         .run(async |vx| {
+            // Linux 默认自动绑核。其他平台也保证任务回到同一条 EventLoop 线程。
+            for placement in vx.diagnostics().event_loop_affinities.iter() {
+                println!(
+                    "{} {:?} 绑核状态 {:?}，逻辑 CPU {:?}",
+                    placement.event_loop_id,
+                    placement.thread_id,
+                    placement.status,
+                    placement.bound_cpu
+                );
+            }
             let task = vx.spawn(async {
                 let before = location();
                 tokio::time::sleep(Duration::from_millis(10)).await;

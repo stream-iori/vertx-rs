@@ -51,11 +51,37 @@ fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
 
 | 配置 | 默认 |
 |---|---|
-| EventLoop 线程数 | 2 × available_parallelism()，builder 可覆盖 |
+| EventLoop 线程数 | Linux 默认按可用并行度创建，其他平台取两倍。可用 `event_loop_threads` 覆盖 |
+| EventLoop CPU 绑定 | Linux 默认 `CpuAffinity::Auto`，其他平台默认 `CpuAffinity::Disabled` |
 | Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_capacity` 配置 |
 | 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_in_flight(n)` 可重叠 |
 | 请求 timeout | 30 秒 |
+
+## EventLoop 线程与 CPU 绑定
+
+用 `vertx_rs::runtime::CpuAffinity` 配置整组 EventLoop。显式设置的 `event_loop_threads(n)` 始终优先，`n` 必须大于零。
+
+| 平台与选项 | 未指定线程数时 | CPU 绑定 |
+|---|---|---|
+| Linux，`Auto` | P，成功读取允许的 CPU 集合时至多取集合大小 | 按允许的逻辑 CPU 编号循环分配 |
+| Linux，`Disabled` | 2 × P | 保留系统调度 |
+| 其他平台，任一选项 | 2 × P | 保留系统调度 |
+
+P 取 `std::thread::available_parallelism()` 的估算值，获取失败时取 1。容器的 CPU 时间配额会影响可用并行度，允许执行的 CPU 编号由亲和性掩码决定。例如允许 CPU 1、3 且 P 为 1 时，默认只创建一条 EventLoop 并绑定到 CPU 1。
+
+```rust
+use vertx_rs::{VertxRuntime, runtime::CpuAffinity};
+
+let runtime = VertxRuntime::builder()
+    .event_loop_cpu_affinity(CpuAffinity::Disabled)
+    .event_loop_threads(4)
+    .build()?;
+// 在这里部署服务并等待应用的停止信号。
+runtime.close().await?;
+```
+
+对比绑核前后的性能时，两组都显式指定相同的线程数。实际映射可运行 [event_loop_affinity](../examples/event_loop_affinity.rs) 查看。
 
 ## 阻塞工作
 
@@ -81,6 +107,7 @@ fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
 runtime::Builder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44。示例和测试使用 tracing-subscriber 0.3.23 的 env-filter/json，核心示例使用开发依赖 tracing-appender 0.2.5 在后台写日志。
+Linux 额外使用 rustix 1 的 thread 特性，通过安全接口读取和设置当前线程的 CPU 亲和性。
 普通依赖启用 Tokio rt/sync/macros/time/net，开发依赖启用 full/test-util。生命周期使用原生 Future trait 签名。
 测试使用 rstest 0.28.0，关闭默认特性；参数化和 fixture 只影响开发依赖，不向库引入额外计时器或执行器。
 Cargo.lock 沿用库项目的忽略策略；这里记录最低版本，不承诺后续解析始终锁定到同一组补丁版本。

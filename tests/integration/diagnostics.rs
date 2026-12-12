@@ -2,11 +2,65 @@
 
 use super::support::{call_on_context, runtime};
 use rstest::rstest;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, VertxError, VertxRuntime, diagnostics::CloseStage,
-    diagnostics::DeploymentStage, eventbus::MessageAddress,
+    Result, Verticle, VertxError, VertxRuntime,
+    diagnostics::{AffinityStatus, CloseStage, DeploymentStage, DiagnosticsOptions, ExecutionInfo},
+    eventbus::MessageAddress,
+    runtime::CpuAffinity,
 };
+
+#[rstest]
+#[case::auto(CpuAffinity::Auto)]
+#[case::disabled(CpuAffinity::Disabled)]
+#[tokio::test]
+async fn event_loop_placement_matches_managed_tasks_and_survives_close(
+    #[case] policy: CpuAffinity,
+) {
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(2)
+        .event_loop_cpu_affinity(policy)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = runtime.vertx();
+    let records = vx.diagnostics().event_loop_affinities;
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].thread_id, records[1].thread_id);
+    for record in records.iter() {
+        let location = vx
+            .spawn(async {
+                let info = ExecutionInfo::current().unwrap();
+                (info.event_loop_id.unwrap(), std::thread::current().id())
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(location, (record.event_loop_id, record.thread_id));
+        match policy {
+            CpuAffinity::Disabled => assert_eq!(record.status, AffinityStatus::Disabled),
+            CpuAffinity::Auto if cfg!(target_os = "linux") => {
+                assert!(matches!(
+                    record.status,
+                    AffinityStatus::Bound | AffinityStatus::Fallback
+                ));
+            }
+            CpuAffinity::Auto => assert_eq!(record.status, AffinityStatus::Unsupported),
+        }
+        if record.status == AffinityStatus::Bound {
+            assert!(record.bound_cpu.is_some());
+            assert_eq!(record.requested_cpu, record.bound_cpu);
+        } else {
+            assert_eq!(record.bound_cpu, None);
+        }
+    }
+    runtime.close().await.unwrap();
+    assert!(Arc::ptr_eq(
+        &records,
+        &vx.diagnostics().event_loop_affinities
+    ));
+}
 
 #[rstest]
 #[tokio::test]
@@ -63,7 +117,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions {
+        .diagnostics(DiagnosticsOptions {
             enabled,
             queue_details: true,
             max_queue_details: 1,
@@ -82,6 +136,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     .await
     .unwrap();
     assert_eq!(snapshot.enabled, enabled);
+    assert_eq!(snapshot.event_loop_affinities.len(), usize::from(enabled));
     assert_eq!(snapshot.active_consumers, 2 * usize::from(enabled));
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);

@@ -25,9 +25,19 @@
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
+| `event_loop_affinities` | 按 EventLoop 顺序共享启动时的绑定记录，包含空闲线程，关闭实例后仍可读取。诊断关闭时为空 |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `parent_id`。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
 
 用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
+
+`EventLoopAffinity` 记录 `event_loop_id`、`thread_id`、目标逻辑 CPU `requested_cpu`、成功绑定的 `bound_cpu` 及 `AffinityStatus`。快照不查询线程此刻正在运行的 CPU。
+
+| `status` | 含义 |
+|---|---|
+| `Bound` | Linux 接受了绑定请求，两个 CPU 字段相同 |
+| `Fallback` | 读取 CPU 集合失败时两个 CPU 字段都为空。单线程绑定失败时仅保留目标 CPU |
+| `Disabled` | 策略关闭，保留继承的 CPU 集合 |
+| `Unsupported` | 非 Linux 平台显式选择了 `Auto` |
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。

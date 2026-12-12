@@ -10,8 +10,7 @@
 | spawn_blocking | 与 Worker Future 共用固定线程池；保留来源逻辑 Context | 闭包和结果要求 Send |
 | 裸 tokio::spawn/spawn_local | 遵循 Tokio 自身规则，不继承逻辑 Context | 不受部署任务管理 |
 
-亲和性指 **OS 线程**，不绑定 CPU 核心。线程可以由操作系统调度到不同 CPU。
-每个 EventLoop 固定一个 OS 线程。每个实例默认创建 `2 × available_parallelism()` 个 EventLoop，可用 builder 覆盖。
+每个 EventLoop 固定一个 OS 线程。普通 Verticle 的 Context 始终回到这条线程，包括关闭 CPU 绑定或绑定失败时。
 单线程上的多个 async 任务仍会在 await 处交替执行，`RefCell` 借用不能跨 await。
 跨 Verticle 的默认通信方式是 EventBus。Rust 也允许 Arc、原子变量及锁，框架不会强制禁止共享状态。
 
@@ -27,6 +26,22 @@ VertxRuntime
  ├─ 内部清理池：关闭时启动一个线程回收 Worker
  └─ EventBus：进程内共享地址路由，每个消费者一个有界队列
 ```
+
+## Linux CPU 亲和性
+
+Linux 默认启用 `CpuAffinity::Auto`。创建实例时，框架读取调用线程允许使用的逻辑 CPU，按编号升序分配。每条 EventLoop 线程在创建 Tokio runtime 之前只绑定一次。假设允许使用 CPU 1 和 3，显式创建四条 EventLoop 时分配如下。
+
+```text
+EventLoop 0 → OS 线程 A → CPU 1
+EventLoop 1 → OS 线程 B → CPU 3
+EventLoop 2 → OS 线程 C → CPU 1
+EventLoop 3 → OS 线程 D → CPU 3
+```
+
+- 读取 CPU 集合失败时，整个实例跳过绑核。单条线程绑定失败时，仅该线程保留继承的 CPU 集合。两种情况都会记录启动告警。
+- 调用线程、框架 Worker 和 blocking 线程的亲和性保持原样。Linux 新线程会继承创建者的 CPU 集合，在已绑核的 EventLoop 中自行创建线程或另一个 Runtime 时要留意这一点。
+- 逻辑 CPU 可能共享物理核心。不同实例独立分配，其他进程也能使用这些 CPU。绑核不提供独占，耗时同步工作仍应移到 Worker 池。
+- 启动后不跟踪 CPU 热插拔或容器限制变化。通过 [诊断快照](diagnostics.md) 查看启动结果。默认线程数和开关见 [配置说明](timers-and-config.md#eventloop-线程与-cpu-绑定)。
 
 ## 业务入口和资源归属
 

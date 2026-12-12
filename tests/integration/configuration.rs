@@ -5,14 +5,28 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use vertx_rs::{VertxError, VertxRuntime, diagnostics::CloseStage, runtime::ShutdownOptions};
+use vertx_rs::{
+    VertxError, VertxRuntime,
+    diagnostics::CloseStage,
+    runtime::{CpuAffinity, ShutdownOptions},
+};
 
 fn parallelism() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
+fn default_event_loops() -> usize {
+    if cfg!(target_os = "linux") {
+        parallelism()
+    } else {
+        2 * parallelism()
+    }
+}
+
 #[rstest]
-#[case::default(VertxRuntime::builder(), if cfg!(target_os = "linux") { parallelism() } else { 2 * parallelism() }, 20)]
+#[case::default(VertxRuntime::builder(), default_event_loops(), 20)]
+#[case::unbound(VertxRuntime::builder().event_loop_cpu_affinity(CpuAffinity::Disabled), 2 * parallelism(), 20)]
+#[case::auto(VertxRuntime::builder().event_loop_cpu_affinity(CpuAffinity::Auto), default_event_loops(), 20)]
 #[case::explicit(VertxRuntime::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(

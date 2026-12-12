@@ -35,7 +35,7 @@ runtime.run
 
 | 示例 | 想弄清的问题 | 预期结果 |
 |---|---|---|
-| [event_loop_affinity](event_loop_affinity.rs) · 单文件 | Tokio `sleep` 唤醒后在哪继续 | 前后 `ContextId` 和 `ThreadId` 都相同 |
+| [event_loop_affinity](event_loop_affinity.rs) · 单文件 | 查看 CPU 绑定，观察 Tokio `sleep` 唤醒后在哪继续 | 输出每条 EventLoop 的绑定状态，等待前后 `ContextId` 和 `ThreadId` 相同 |
 | [context_isolation](context_isolation.rs) · 单文件 | 同一个线程是否等于同一个 Context | 线程相同，Context 按 A → B → A 切换 |
 | [worker](worker.rs) · 单文件 | 普通任务和 Worker 服务分别在哪执行 | 分别显示 `EventLoop` 和 `Worker` |
 | [spawn_blocking](spawn_blocking.rs) · 单文件 | 同步库调用放在哪里 | 同一个 Context，执行位置为 EventLoop → Worker → EventLoop |
