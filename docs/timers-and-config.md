@@ -47,7 +47,7 @@ fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
 - 取消等待或超时会丢弃传入的 Future。先确认操作可安全取消。已投递的消息、已开始的 blocking 和外部副作用不会回滚。无法抢占一次同步 poll。
 - 在目标任务里创建计时器，确保已进入带时间驱动的 runtime。跨 runtime 搬运已创建的 Sleep 无法切换其时间驱动。暂停外层测试 runtime 的时钟只影响该 runtime，独立 EventLoop 继续运行。用 `start_paused`、`advance` 验证纯时间逻辑，跨线程测试用通道同步。
 
-[定时延迟回复示例](examples.md#deferred_reply定时延迟回复) · [定时广播示例](examples.md#timers定时广播)
+[Tokio 定时器与线程亲和性](../examples/event_loop_affinity.rs) · [停止周期任务](../examples/periodic_task.rs) · [定时延迟回复示例](examples.md#deferred_reply定时延迟回复) · [定时广播示例](examples.md#timers定时广播)
 
 | 配置 | 默认 |
 |---|---|

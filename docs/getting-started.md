@@ -2,12 +2,15 @@
 
 [返回索引](index.md) · [依赖与可编译示例](../README.md)
 
+初次使用先运行 [hello_world](../examples/hello_world.rs) 和 [spawn](../examples/spawn.rs)。下面三个例子依次展示服务就绪、本地状态和外部回派。
+
 ```sh
 cargo run --example ping_pong
-cargo run --example counter
-cargo run --example external_dispatch
-cargo run --example graceful_shutdown
+cargo run --example local_state
+cargo run --example task_scope
 ```
+
+[全部示例和预期输出](../examples/README.md) · [复制到新项目](../examples/README.md#复制到新项目)
 
 ## 1. 等服务就绪
 
@@ -53,8 +56,10 @@ async fn compute(ctx: &LocalContext) -> Result<u32> {
 
 提交可能因关闭被拒绝。等待的 `JoinError` 表示取消、panic、自等待或执行器失败。若任务本身返回 `Result`，等待后仍能区分业务错误。丢弃句柄会分离等待者，后台任务需要自行处理业务错误。
 
+[任务取消](../examples/spawn.rs) · [任务错误与消息异常](../examples/error_handling.rs) · [Context 和实例异常回调](../examples/exception_handler.rs)
+
 ## 4. 正常关闭
 
-普通应用用 `runtime.run(async |vx| { ... })`。退出由应用决定，业务可以通过 `oneshot` 通知应用。需要排空指定 TCP 服务时，应用自己保留所有者并等待 `runtime.close_with_drain(&[server], grace)`。
+普通应用用 `runtime.run(async |vx| { ... }).await`。退出由应用决定，业务可以通过 `oneshot` [通知应用关闭](../examples/graceful_shutdown.rs)。需要排空指定 TCP 服务时，应用自己保留所有者并等待 `runtime.close_with_drain(&[server], grace)`。
 
 [线程模型](execution-model.md) · [消息](eventbus.md) · [生命周期](lifecycle.md) · [示例](examples.md)

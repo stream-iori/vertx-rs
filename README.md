@@ -13,19 +13,15 @@ VertxRuntime  应用持有，负责创建、排空与关闭
 
 ## 运行示例
 
-在仓库根目录运行。示例自带客户端，无需外部服务。
+在仓库根目录运行，三个程序都会自行退出。
 
 ```sh
-cargo run --example ping_pong
-cargo run --example counter
-cargo run --example supervisor
-cargo run --example typed_service
-cargo run --example message_traces
-cargo run --example error_handling
-cargo run -p vertx-rs-codec --example tcp_framed_request
-cargo run --example graceful_shutdown
-cargo run -p vertx-rs-axum --example axum_http1
+cargo run --example hello_world   # 在 EventLoop 上执行第一个任务
+cargo run --example spawn         # 取得返回值，取消另一个任务
+cargo run --example ping_pong     # 部署服务并收到 pong
 ```
+
+[按学习顺序选择示例](examples/README.md) · [运行过程与预期结果](docs/examples.md)
 
 ## 接入应用
 
@@ -46,20 +42,17 @@ const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(2)
-        .build()?;
+    let mut runtime = VertxRuntime::try_new()?;
 
     runtime.run(async |vx| {
-        let service = vx.deploy_fn(async |ctx| {
+        let deployment = vx.deploy_fn(async |ctx| {
             ctx.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
 
         let reply = vx.event_bus().request(&PING, ()).await?;
         println!("{reply}");
-        service.stop().await
+        deployment.stop().await
     }).await
 }
 ```
