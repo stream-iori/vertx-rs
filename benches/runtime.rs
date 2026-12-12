@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
 use vertx_rs::{
     DiagnosticsOptions, RequestAddress, Result, ShutdownOptions, TaskHandle, Verticle, Vertx,
+    VertxRuntime,
 };
 
 const WARMUPS: usize = 2;
@@ -70,7 +71,7 @@ impl Verticle for Runner {
 }
 
 async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
@@ -82,6 +83,7 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
         })
         .build()
         .unwrap();
+    let vertx = runtime.vertx();
     let ready = Arc::new(Semaphore::new(0));
     let (release, wait) = watch::channel(false);
     let sampling = Arc::new(Semaphore::new(0));
@@ -148,7 +150,7 @@ async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 3] {
     for group in deployments {
         group.stop().await.unwrap();
     }
-    vertx.close().await.unwrap();
+    runtime.close().await.unwrap();
     [submit, snapshot, cleanup]
 }
 

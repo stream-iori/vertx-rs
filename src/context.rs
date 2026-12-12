@@ -42,7 +42,7 @@ enum Target {
 #[derive(Clone)]
 pub(crate) struct Context {
     data: Arc<ContextData>,
-    stopping: bool,
+    stop_order: Option<Arc<Mutex<()>>>,
 }
 /// Stable process-unique logical execution identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,7 +75,7 @@ impl Context {
                 blocking_order_lock: Arc::new(Mutex::new(())),
                 exception_handler: ExceptionSlot::default(),
             }),
-            stopping: false,
+            stop_order: None,
         }
     }
     pub(crate) fn new_event_loop(
@@ -114,7 +114,7 @@ impl Context {
     pub(crate) fn from_data(data: Arc<ContextData>) -> Self {
         Self {
             data,
-            stopping: false,
+            stop_order: None,
         }
     }
     pub(crate) fn downgrade(&self) -> Weak<ContextData> {
@@ -140,7 +140,9 @@ impl Context {
     }
     pub(crate) fn for_stop(&self) -> Self {
         let mut c = self.clone();
-        c.stopping = true;
+        // An abandoned ordinary waiter can still own the next FIFO slot.
+        // Cleanup starts only after all submitted ordinary jobs have exited.
+        c.stop_order = Some(Arc::new(Mutex::new(())));
         c
     }
     pub(crate) fn event_loop_id(&self) -> Option<EventLoopId> {
@@ -168,8 +170,9 @@ impl Context {
         self.scope().ensure_open()
     }
     pub(crate) fn is_expected_cancellation(&self, error: &VertxError) -> bool {
-        matches!(error, VertxError::TaskCancelled)
-            || matches!(error, VertxError::DeploymentTerminated(id) if Some(*id) == self.deployment_id() && self.scope().cancel.is_cancelled())
+        // A TaskCancelled returned by user code can belong to a child.
+        // Executor aborts bypass the callback's Result entirely.
+        matches!(error, VertxError::DeploymentTerminated(id) if Some(*id) == self.deployment_id() && self.scope().cancel.is_cancelled())
             || matches!(error, VertxError::VertxClosed if self.instance_admission_closed())
     }
 }

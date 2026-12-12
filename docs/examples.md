@@ -36,7 +36,7 @@
 | [deployment_rollback](../examples/deployment_rollback.rs) | 启动失败时回滚并定位清理失败的成员 | `deploy_many`、`DeploymentFailed`、`DeploymentCleanupFailed` |
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | Vertx::deploy_worker、DeploymentGroup::stop |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部线程派发两次回调，通过 EventBus 请求 Verticle 并采样在途 Worker 操作 | `run_on_context`、`EventBus::request`、`diagnostics` |
-| [graceful_shutdown](../examples/graceful_shutdown.rs) | 内部发起关闭，外部超时后继续等清理 | `run_on_context`、`close`、`closed`、`execute_blocking` |
+| [graceful_shutdown](../examples/graceful_shutdown.rs) | 业务发信号，应用发起关闭，超时后继续等待清理 | `run_on_context`、`close`、`closed`、`execute_blocking` |
 | [error_handling](../examples/error_handling.rs) | 业务拒绝和逐消息异常路由 | `fail`、`handler`、`set_exception_handler` |
 
 ### TCP 与 HTTP 示例
@@ -65,7 +65,7 @@ let server = vertx
 |---|---|---|
 | [tcp_framed_request](../examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn_local` |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`Vertx::close_with_drain` |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`VertxRuntime::close_with_drain` |
 
 ## 运行方式
 
@@ -182,11 +182,11 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。部署完成后调�
 ## graceful_shutdown：超时停止等待，不停止清理
 
 ```text
-派发回调 → drop(vertx.close()) → 任务收到停止信号 → stop → Worker 等待放行
-外部 timeout(..., vertx.closed()) → 等待超时 → 放行清理 → vertx.closed().await
+业务回调 → oneshot 通知应用 → drop(runtime.close()) → 任务收到停止信号 → stop → Worker 等待放行
+外部 timeout(..., runtime.closed()) → 等待超时 → 放行清理 → runtime.closed().await
 ```
 
-调用方先通过 EventBus 取得 `TaskHandle` 并确认任务就绪，再用 `run_on_context` 提交发起关闭的回调，用 `stopping().await` 观察实例收到停止信号，并最终用 `closed().await` 确认关闭完成。
+调用方先通过 EventBus 取得 `TaskHandle` 并确认任务就绪，再用 `run_on_context` 派发回调通知应用。应用调用 `runtime.close()`，用 `stopping().await` 观察实例收到停止信号，并最终用 `closed().await` 确认关闭完成。
 `stop` 中的 blocking 闭包通过 channel 等待放行。外部等待 `TaskHandle` 完成，并通过独立信号确认 blocking 已启动，再用 `tokio::time::timeout` 限制本次关闭等待，并确认实例拒绝新业务。
 随后放行 gate，确认清理结果为 42、`stop` 执行一次，并用 `closed()` 确认全部执行器线程退出。
 
@@ -241,9 +241,9 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 ## axum_http1：在受管任务中运行 Axum Router
 
-应用用 `serve_axum_with_options(&vertx, ...)` 启动第一个服务并配置连接异常回调。Verticle 用 `start` 收到的实例调用 `serve_axum(vertx, ...)`，加入同一地址。内置客户端发起 HTTP/1.1 请求，
+应用用 `serve_axum_with_options(vertx, ...)` 启动第一个服务并配置连接异常回调。Verticle 用 `start` 收到的实例调用 `serve_axum(vertx, ...)`，加入同一地址。内置客户端发起 HTTP/1.1 请求，
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
-预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
+预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `VertxRuntime::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
 
 应用和 Verticle 可通过 `TcpServerOptions` 设置连接上限和服务异常回调。
 
@@ -251,7 +251,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 let options = TcpServerOptions::default()
     .with_max_connections_per_address(std::num::NonZeroUsize::new(256).unwrap())
     .with_exception_handler(|error| eprintln!("{error}"));
-let server = vertx_rs_axum::serve_axum_with_options(&vertx, addr, router, options).await?;
+let server = vertx_rs_axum::serve_axum_with_options(vertx, addr, router, options).await?;
 ```
 
 共享地址的服务使用相同的连接上限，各自可以设置异常回调。可将 `TcpServer` 交给部署外的任务等待关闭。

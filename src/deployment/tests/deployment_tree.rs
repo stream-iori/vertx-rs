@@ -1,17 +1,20 @@
 //! Ownership of direct child deployments and multi-instance batches.
 
-use super::support::{capture, local, vx, worker};
+use super::support::{capture, local, runtime, worker};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{Deployment, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    Deployment, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx, VertxError, VertxRuntime,
+};
 
 #[rstest]
 #[tokio::test]
-async fn child_cannot_submit_deployments_even_when_polled_outside(vx: Vertx) {
-    let (parent, _) = capture(&vx).await;
+async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (parent, _) = capture(vx).await;
     let vertx = vx.clone();
     let group = parent
         .context()
@@ -70,13 +73,14 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(vx: Vertx) {
     assert!(!invoked.load(Ordering::Relaxed));
     assert_eq!(vx.diagnostics().active_deployments, 2);
     parent.stop().await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(vx: Vertx) {
-    let (parent, _) = capture(&vx).await;
+async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (parent, _) = capture(vx).await;
     let vertx = vx.clone();
     let pending = parent
         .context()
@@ -94,13 +98,14 @@ async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(vx: Vertx) {
         matches!(pending.await, Err(VertxError::DeploymentTerminated(id)) if id == parent.id())
     );
     assert_eq!(vx.diagnostics().active_deployments, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn a_child_can_deploy_a_root_on_a_different_instance(vx: Vertx) {
-    let (parent, _) = capture(&vx).await;
+async fn a_child_can_deploy_a_root_on_a_different_instance(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (parent, _) = capture(vx).await;
     let vertx = vx.clone();
     let child = parent
         .context()
@@ -109,11 +114,12 @@ async fn a_child_can_deploy_a_root_on_a_different_instance(vx: Vertx) {
         .unwrap()
         .await
         .unwrap();
-    let other = Vertx::builder()
+    let other_runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let other = other_runtime.vertx().clone();
     let target = other.clone();
     let independent = child
         .single_member()
@@ -133,14 +139,15 @@ async fn a_child_can_deploy_a_root_on_a_different_instance(vx: Vertx) {
         .unwrap()
         .await
         .unwrap();
-    vx.close().await.unwrap();
-    other.close().await.unwrap();
+    runtime.close().await.unwrap();
+    other_runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
-    let (parent, _) = capture(&vx).await;
+async fn stopping_parent_cancels_a_child_still_starting(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (parent, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
     let vertx = vx.clone();
     let pending = parent
@@ -162,13 +169,14 @@ async fn stopping_parent_cancels_a_child_still_starting(vx: Vertx) {
         matches!(startup.await.unwrap(), Err(VertxError::DeploymentTerminated(id)) if id == child.id())
     );
     child.stopped().await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn worker_group_shares_config_and_rejects_member_waits(vx: Vertx) {
-    let (parent, _) = capture(&vx).await;
+async fn worker_group_shares_config_and_rejects_member_waits(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (parent, _) = capture(vx).await;
     let (ready, mut members) = mpsc::unbounded_channel();
     let vertx = vx.clone();
     let config = Arc::new(42);
@@ -221,7 +229,7 @@ async fn worker_group_shares_config_and_rejects_member_waits(vx: Vertx) {
         .unwrap();
     group.stop().await.unwrap();
     parent.stop().await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -242,11 +250,12 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     }
 
     let grace = Duration::from_secs(1);
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (entering, mut stopping) = mpsc::unbounded_channel();
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();
@@ -286,5 +295,5 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
                     && matches!(cause.as_ref(), VertxError::Other(message) if message == "member cleanup failed")
         ));
     }
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

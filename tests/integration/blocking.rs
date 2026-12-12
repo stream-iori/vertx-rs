@@ -1,6 +1,6 @@
 //! Shared fixed pool, ordered admission and non-preemptible work.
 
-use super::support::{in_test_subprocess, local, vx};
+use super::support::{in_test_subprocess, local, runtime};
 use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,7 +8,8 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Vertx, VertxError,
+    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, VertxError,
+    VertxRuntime,
 };
 
 #[tokio::test]
@@ -18,7 +19,8 @@ async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
     ) {
         return;
     }
-    let vertx = vx();
+    let runtime = runtime();
+    let vertx = runtime.vertx();
     let instance = vertx.clone();
     let result: Result<()> = vertx
         .execute_blocking(move || {
@@ -26,16 +28,17 @@ async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
         })
         .await;
     assert!(matches!(result, Err(VertxError::WouldDeadlock)));
-    vertx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vertx = runtime.vertx();
     for ordered_outer in [true, false] {
         let instance = vertx.clone();
         // A separately created future also targets the occupied pool.
@@ -60,12 +63,13 @@ async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
             .await
             .unwrap();
     }
-    vertx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn ordered_blocking_created_in_a_closure_can_be_polled_later(vx: Vertx) {
+async fn ordered_blocking_created_in_a_closure_can_be_polled_later(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let vertx = vx.clone();
     let (context_id, deferred) = vx
         .execute_blocking(move || {
@@ -77,12 +81,13 @@ async fn ordered_blocking_created_in_a_closure_can_be_polled_later(vx: Vertx) {
         .await
         .unwrap();
     assert_eq!(deferred.await.unwrap(), context_id);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn execute_blocking_from_event_loop_verticle(vx: Vertx) {
+async fn execute_blocking_from_event_loop_verticle(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     vx.deploy(local(|vertx| async move {
         let thread = std::thread::current().id();
         let id = ExecutionInfo::current().unwrap().deployment_id;
@@ -107,13 +112,14 @@ async fn execute_blocking_from_event_loop_verticle(vx: Vertx) {
     }))
     .await
     .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn execute_blocking_after_undeploy_returns_terminated(vx: Vertx) {
-    let (deployment, blocking) = super::support::start_local(&vx, |vertx| async move {
+async fn execute_blocking_after_undeploy_returns_terminated(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (deployment, blocking) = super::support::start_local(vx, |vertx| async move {
         Ok(vertx.execute_blocking(|| -> Result<()> { panic!("stopped work ran") }))
     })
     .await;
@@ -122,12 +128,13 @@ async fn execute_blocking_after_undeploy_returns_terminated(vx: Vertx) {
         blocking.await,
         Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn execute_blocking_is_fifo_by_default(vx: Vertx) {
+async fn execute_blocking_is_fifo_by_default(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let order = Arc::new(Mutex::new(Vec::new()));
     let o = order.clone();
     vx.deploy(local(move |vertx| async move {
@@ -155,12 +162,13 @@ async fn execute_blocking_is_fifo_by_default(vx: Vertx) {
     .await
     .unwrap();
     assert_eq!(*order.lock().unwrap(), vec![0, 1, 2]);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn unordered_blocking_obeys_configured_limit_and_can_overlap(vx: Vertx) {
+async fn unordered_blocking_obeys_configured_limit_and_can_overlap(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
     let m = maximum.clone();
@@ -194,12 +202,12 @@ async fn unordered_blocking_obeys_configured_limit_and_can_overlap(vx: Vertx) {
     .await
     .unwrap();
     assert_eq!(maximum.load(Ordering::SeqCst), 2);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn started_blocking_task_is_not_reported_as_aborted() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
@@ -207,6 +215,7 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
         })
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let id = vx
@@ -233,5 +242,66 @@ async fn started_blocking_task_is_not_reported_as_aborted() {
             .is_err()
     );
     release_tx.send(()).unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[case::stop(false)]
+#[case::close(true)]
+#[tokio::test]
+async fn retained_fifo_waiter_does_not_delay_cleanup(runtime: VertxRuntime, #[case] close: bool) {
+    use std::{future::Future, pin::Pin};
+    use vertx_rs::{Verticle, Vertx};
+    type Job = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+    struct Ordered(Option<oneshot::Sender<Job>>);
+
+    impl Verticle for Ordered {
+        async fn start(&mut self, v: &Vertx) -> Result<()> {
+            let (release, go) = std::sync::mpsc::channel();
+            let (entered, wait) = oneshot::channel();
+            let mut first = Box::pin(v.execute_blocking(move || {
+                entered.send(()).unwrap();
+                go.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            }));
+            tokio::select! { biased;
+               res = &mut first => panic!("first finished early {res:?}"),
+               res = wait => res.unwrap(),
+            }
+            // 第二项只轮询一次，此时第一项还持有顺序锁。
+            let mut second: Job = Box::pin(v.execute_blocking(|| panic!("unsubmitted job ran")));
+            assert!(futures::poll!(&mut second).is_pending());
+            release.send(()).unwrap();
+            first.await?;
+            self.0.take().unwrap().send(second).ok().unwrap();
+            Ok(())
+        }
+
+        async fn stop(&mut self, v: &Vertx) -> Result<()> {
+            v.execute_blocking(|| Ok(())).await
+        }
+    }
+    let v = runtime.vertx();
+    let (tx, rx) = oneshot::channel();
+    let group = v.deploy(Ordered(Some(tx))).await.unwrap();
+    let waiting = rx.await.unwrap();
+    let before = v.diagnostics();
+    assert_eq!(before.blocking_running, 0);
+    assert_eq!(before.blocking_waiting, 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        if !close {
+            group.stop().await.unwrap();
+        }
+        runtime.close().await.unwrap();
+        group.stopped().await.unwrap();
+    })
+    .await
+    .expect("a caller-held FIFO waiter blocked shutdown");
+    let after = v.diagnostics();
+    assert_eq!(after.blocking_waiting, 0);
+    assert_eq!(after.active_tasks, 0);
+    assert!(matches!(
+        waiting.await,
+        Err(VertxError::DeploymentTerminated(_))
+    ));
 }

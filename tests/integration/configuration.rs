@@ -1,31 +1,33 @@
 //! Builder defaults and explicit overrides.
 
-use super::support::{local, vx, worker};
+use super::support::{local, runtime, worker};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use vertx_rs::{CloseStage, ShutdownOptions, Vertx, VertxError};
+use vertx_rs::{CloseStage, ShutdownOptions, VertxError, VertxRuntime};
 
 #[rstest]
-#[case::default(Vertx::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
-#[case::explicit(Vertx::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
+#[case::default(VertxRuntime::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
+#[case::explicit(VertxRuntime::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(
-    #[case] builder: vertx_rs::VertxBuilder,
+    #[case] builder: vertx_rs::VertxRuntimeBuilder,
     #[case] event_loops: usize,
     #[case] workers: usize,
 ) {
-    let vx = builder.build().unwrap();
+    let runtime = builder.build().unwrap();
+    let vx = runtime.vertx();
     assert_eq!(vx.event_loop_count(), event_loops);
     assert_eq!(vx.worker_thread_count(), workers);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Closed);
 }
 
 #[rstest]
 #[tokio::test]
-async fn each_deploy_entry_can_start_one_member(vx: Vertx) {
+async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let local_factory = || local(|_| async { Ok(()) });
     let worker_factory = || worker(|_| async { Ok(()) });
     let groups = [
@@ -41,12 +43,13 @@ async fn each_deploy_entry_can_start_one_member(vx: Vertx) {
         assert_eq!(group.single_member().unwrap().id(), group.members()[0].id());
         group.stop().await.unwrap();
     }
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn empty_batches_are_rejected_before_constructing_members(vx: Vertx) {
+async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
     let local_result = vx
@@ -67,14 +70,14 @@ async fn empty_batches_are_rejected_before_constructing_members(vx: Vertx) {
     }
     assert!(!invoked.load(Ordering::Relaxed));
     assert_eq!(vx.diagnostics().active_deployments, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn shutdown_defaults_allow_zero_task_drain_grace() {
     let options = ShutdownOptions::default();
     assert_eq!(options.task_drain_grace, Duration::from_millis(500));
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
@@ -82,5 +85,5 @@ async fn shutdown_defaults_allow_zero_task_drain_grace() {
         })
         .build()
         .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

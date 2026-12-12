@@ -4,7 +4,9 @@ mod support;
 
 use axum::{Router, extract::ConnectInfo, routing::get};
 use std::{collections::HashSet, net::SocketAddr, time::Duration};
-use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Vertx, VertxError};
+use vertx_rs::{
+    ExecutionInfo, Result, TcpServer, TcpServerOptions, Vertx, VertxError, VertxRuntime,
+};
 
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
@@ -79,23 +81,23 @@ async fn run(vertx: &Vertx) -> Result<[TcpServer; 2]> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    // let scenario = run(&vertx);
+    // let scenario = run(runtime.vertx());
     // let outcome = scenario.await;
-    let outcome = run(&vertx).await;
+    let outcome = run(runtime.vertx()).await;
     match outcome {
         Ok(services) => {
-            // let draining = vertx.close_with_drain(&services, DRAIN_GRACE);
+            // let draining = runtime.close_with_drain(&services, DRAIN_GRACE);
             // draining.await
-            vertx.close_with_drain(&services, DRAIN_GRACE).await
+            runtime.close_with_drain(&services, DRAIN_GRACE).await
         }
         Err(cause) => {
-            // let closing = vertx.close();
+            // let closing = runtime.close();
             // let close_result = closing.await;
-            let close_result = vertx.close().await;
+            let close_result = runtime.close().await;
             match close_result {
                 Ok(()) => Err(cause),
                 Err(cleanup) => Err(VertxError::LifecycleFailed {

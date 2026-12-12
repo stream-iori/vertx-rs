@@ -6,7 +6,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use vertx_rs::{
     ConsumerOptions, EventBus, ExecutionInfo, RequestAddress, RequestMessage, Result, Verticle,
-    Vertx, VertxError,
+    Vertx, VertxError, VertxRuntime,
 };
 
 const SERVICE: RequestAddress<Command, String> = RequestAddress::new("service");
@@ -71,10 +71,11 @@ async fn check_exception(
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
+async fn run(runtime: &VertxRuntime) -> Result<()> {
+    let vertx = runtime.vertx();
     let events = ExceptionReports::default();
     let instance_reports = events.clone();
-    vertx.set_exception_handler(move |error| {
+    runtime.set_exception_handler(move |error| {
         report_exception(&instance_reports, "instance", error)
     })?;
     let group = vertx
@@ -140,9 +141,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(&runtime)).await
 }

@@ -1,6 +1,6 @@
 //! Backpressure cancellation, context isolation and pipe ending policies.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vx};
+use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, runtime};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
-use vertx_rs::{ConsumerOptions, ExecutionInfo, MessageAddress, Vertx, VertxError};
+use vertx_rs::{ConsumerOptions, ExecutionInfo, MessageAddress, VertxError, VertxRuntime};
 
 #[tokio::test]
 async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
@@ -17,13 +17,14 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let a = capture(&vx).with_subscriber(dispatch.clone()).await;
-    let b = capture(&vx).with_subscriber(dispatch.clone()).await;
+    let vx = runtime.vertx();
+    let a = capture(vx).with_subscriber(dispatch.clone()).await;
+    let b = capture(vx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let mut tasks = Vec::new();
     for (ctx, execution) in [a, b] {
@@ -82,7 +83,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
     for task in tasks {
         task.await.unwrap();
     }
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     let text = output.text();
     let lines: Vec<_> = text
         .lines()
@@ -97,7 +98,8 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
 
 #[rstest]
 #[tokio::test]
-async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
+async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const BLOCKED_SEND: MessageAddress<u32> = MessageAddress::new("blocked-send");
     struct DropContext {
         expected: vertx_rs::ContextId,
@@ -109,11 +111,11 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let (ctx, execution) = capture(&vx).await;
+    let (ctx, execution) = capture(vx).await;
     let bus = vx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
-        &vx,
+        vx,
         bus.consumer_with(
             &BLOCKED_SEND,
             ConsumerOptions::new()
@@ -168,7 +170,7 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     assert_eq!(vx.diagnostics().queued_messages, 0);
     gate.add_permits(1);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
@@ -177,13 +179,14 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vx: Vertx) {
 #[tokio::test]
 async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     #[case] same_scope: bool,
-    vx: Vertx,
+    runtime: VertxRuntime,
 ) {
-    let (owner, _) = capture(&vx).await;
+    let vx = runtime.vertx();
+    let (owner, _) = capture(vx).await;
     let source = if same_scope {
         owner.clone()
     } else {
-        capture(&vx).await.0
+        capture(vx).await.0
     };
     let instance = vx.clone();
     let stopping = source
@@ -227,5 +230,5 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     let after = vx.diagnostics();
     assert_eq!(after.failed - before.failed, u64::from(!same_scope));
     assert_eq!(after.cancelled - before.cancelled, u64::from(same_scope));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

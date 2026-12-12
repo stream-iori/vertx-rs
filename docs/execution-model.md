@@ -16,7 +16,7 @@
 跨 Verticle 的默认通信方式是 EventBus。Rust 也允许 Arc、原子变量及锁，框架不会强制禁止共享状态。
 
 ```text
-Vertx
+VertxRuntime
  ├─ EventLoop #0: OS T0 + current-thread runtime + LocalSet
  │    ├─ Verticle A / Context A
  │    └─ Verticle B / Context B
@@ -30,7 +30,7 @@ Vertx
 
 ## 业务入口和资源归属
 
-应用通过 `Vertx` 构建、部署、调用服务和等待关闭。框架把所属实例的 `&Vertx` 传给 Verticle 的 `start` 和 `stop`，把 `Vertx` 传给 `run_on_context` 的闭包。
+应用通过 `VertxRuntime` 构建和关闭实例，通过 `runtime.vertx()` 部署和调用服务。框架把所属实例的 `&Vertx` 传给 Verticle 的 `start` 和 `stop`，把 `Vertx` 传给 `run_on_context` 的闭包。
 
 | 调用位置 | 执行目标 | 资源随谁停止 |
 |---|---|---|
@@ -92,10 +92,10 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 早到的取消请求不会丢失；取消、未首次 poll 的 Future 析构和 panic 清理都在目标线程完成。
 - 命令每处理最多 64 条主动让出执行权。外部 `run_on_context` 走无界命令队列，适合偶发的短回调。持续发送业务消息时用有界 EventBus 邮箱。
 - 创建实例等待全部 EventLoop 就绪，记录实际 ThreadId 和 runtime Handle；部分启动失败时回收已创建线程。
-- `VertxBuilder::build() -> Result<Vertx>` 检查线程数和启用时的阻塞检查间隔。每个池在启动自己的线程前预留存储，配置无效或预留失败返回 `InvalidOptions`。
+- `VertxRuntimeBuilder::build() -> Result<VertxRuntime>` 检查线程数和启用时的阻塞检查间隔。每个池在启动自己的线程前预留存储，配置无效或预留失败返回 `InvalidOptions`。
   线程或 runtime 创建失败时，`Other` 保留失败阶段和底层错误。回收也失败时，`LifecycleFailed` 保留原始错误和清理错误。
   EventLoop 部分启动失败或 Worker 初始化失败时，框架在返回错误前停止并 join 已创建的线程。
-  `Vertx::try_new() -> Result<Vertx>` 使用默认配置构建实例。
+  `VertxRuntime::try_new() -> Result<VertxRuntime>` 使用默认配置构建实例。
 - 普通依赖不启用 Tokio rt-multi-thread；tokio-util 继续用于 CancellationToken、TaskTracker 等工具。
 - 本轮只验证派发结构与执行语义，不提供未经测量的性能提升数字。
 

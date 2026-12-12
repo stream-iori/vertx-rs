@@ -4,7 +4,9 @@ mod support;
 
 use std::sync::Arc;
 use support::batch::Batch;
-use vertx_rs::{ConsumerOptions, MessageAddress, RequestAddress, Result, Verticle, Vertx};
+use vertx_rs::{
+    ConsumerOptions, MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
+};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 const WAIT_FOR_RELEASE: RequestAddress<(), Vec<()>> = RequestAddress::new("mailbox.wait");
@@ -82,12 +84,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

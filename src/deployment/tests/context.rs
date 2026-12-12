@@ -1,16 +1,17 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{call_on_context, capture, capture_worker, vx};
+use super::support::{call_on_context, capture, capture_worker, runtime};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, VertxError, VertxRuntime};
 
 #[rstest]
 #[tokio::test]
-async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
-    let (ctx, execution) = capture(&vx).await;
+async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let (ctx, execution) = capture(vx).await;
     let target = ctx.clone();
     let vertx = vx.clone();
     ctx.context()
@@ -52,18 +53,19 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vx: Vertx) {
         .unwrap()
         .await
         .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (first, _) = capture(&vx).await;
-    let (second, _) = capture(&vx).await;
+    let vx = runtime.vertx();
+    let (first, _) = capture(vx).await;
+    let (second, _) = capture(vx).await;
     let first_id = Some(first.id());
     let second_id = Some(second.id());
     let ran = Arc::new(AtomicUsize::new(0));
@@ -92,7 +94,7 @@ async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
         .unwrap()
         .await
         .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -114,12 +116,13 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (ctx, _) = capture(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let blocker = ctx
@@ -155,7 +158,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     blocker.await.unwrap();
     assert!(ExecutionInfo::current().is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[derive(Clone, Copy)]
@@ -175,8 +178,9 @@ async fn cancel_during_poll_preserves_ready_result(
     #[values(Some(Ok(42)), Some(Err(VertxError::Other("task error".into()))), None)] output: Option<
         Result<u32>,
     >,
-    vx: Vertx,
+    runtime: VertxRuntime,
 ) {
+    let vx = runtime.vertx();
     use std::future::poll_fn;
     use std::task::Poll;
     use std::time::Duration;
@@ -201,11 +205,11 @@ async fn cancel_during_poll_preserves_ready_result(
         }
     });
     let handle = match submission {
-        Submission::Local => call_on_context(&vx, move |vertx| vertx.spawn_local(task))
+        Submission::Local => call_on_context(vx, move |vertx| vertx.spawn_local(task))
             .await
             .unwrap(),
-        Submission::CrossThread => capture(&vx).await.0.context().unwrap().spawn(task).unwrap(),
-        Submission::Worker => capture_worker(&vx)
+        Submission::CrossThread => capture(vx).await.0.context().unwrap().spawn(task).unwrap(),
+        Submission::Worker => capture_worker(vx)
             .await
             .0
             .context()
@@ -223,5 +227,5 @@ async fn cancel_during_poll_preserves_ready_result(
         None => assert!(matches!(result, Err(VertxError::TaskCancelled))),
     }
     dropped.try_recv().unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

@@ -1,6 +1,8 @@
 //! Typed routing, delivery, request/reply and bounded queue admission.
 
-use super::support::{call_on_context, echo, local, observe, observe_on_instance, start_local, vx};
+use super::support::{
+    call_on_context, echo, local, observe, observe_on_instance, runtime, start_local,
+};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Consumer, ConsumerOptions, DeliveryOptions, DiagnosticsOptions, Envelope, ExecutionInfo,
-    MessageAddress, PublishReport, RequestAddress, Subscription, Vertx, VertxError,
+    MessageAddress, PublishReport, RequestAddress, Subscription, Vertx, VertxError, VertxRuntime,
 };
 
 #[tokio::test]
@@ -18,7 +20,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-reading");
     const OTHER_TYPE: MessageAddress<u32> = MessageAddress::new("typed-reading");
     const REQUEST: RequestAddress<Reading, u32> = RequestAddress::new("typed-reading");
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions {
@@ -27,10 +29,11 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
         })
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let bus = vx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (task, mut observed) = observe_on_instance(
-        &vx,
+        vx,
         bus.consumer_with(
             &ADDRESS,
             ConsumerOptions::new()
@@ -43,7 +46,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     .await;
     bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         assert!(
             matches!(bus.consumer(&OTHER_TYPE)?.handler(|_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
@@ -99,13 +102,14 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     gate.add_permits(1);
     task.unregister().await.unwrap();
     assert!(vx.diagnostics().queues.is_empty());
-    let _replacement = observe_on_instance(&vx, bus.consumer(&OTHER_TYPE).unwrap(), None).await;
-    vx.close().await.unwrap();
+    let _replacement = observe_on_instance(vx, bus.consumer(&OTHER_TYPE).unwrap(), None).await;
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn send_to_the_current_subscription_requires_an_available_slot(vx: Vertx) {
+async fn send_to_the_current_subscription_requires_an_available_slot(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const ADDRESS: MessageAddress<u32> = MessageAddress::new("self-send");
     const CHECK_FULL: u32 = 0;
     const CHECK_AVAILABLE: u32 = 1;
@@ -117,7 +121,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(vx: Vertx) 
     let check_full = Arc::new(Notify::new());
     let (report_full, mut full_result) = mpsc::channel(1);
     let (report_message, mut messages) = mpsc::unbounded_channel();
-    let _subscription = call_on_context(&vx, {
+    let _subscription = call_on_context(vx, {
         let started = started.clone();
         let check_full = check_full.clone();
         move |vertx| {
@@ -182,20 +186,21 @@ async fn send_to_the_current_subscription_requires_an_available_slot(vx: Vertx) 
         .unwrap();
     assert_eq!(*follow_up.body(), FOLLOW_UP);
     assert_eq!(follow_up.headers().get("path"), Some("self-send"));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert!(messages.recv().await.is_none());
 }
 
 #[rstest]
 #[tokio::test]
-async fn send_can_wait_for_another_subscription_in_the_same_context(vx: Vertx) {
+async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const TARGET: MessageAddress<u32> = MessageAddress::new("target");
     const FORWARD: MessageAddress<u32> = MessageAddress::new("forward");
 
     let gate = Arc::new(Semaphore::new(0));
     let waiting = Arc::new(Notify::new());
     let (report, mut forwarded) = mpsc::channel(1);
-    let ((_target, mut received), _forwarder) = call_on_context(&vx, {
+    let ((_target, mut received), _forwarder) = call_on_context(vx, {
         let gate = gate.clone();
         let waiting = waiting.clone();
         move |vertx| {
@@ -245,12 +250,13 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(vx: Vertx) {
     assert_eq!(vx.diagnostics().waiting_senders, 0);
     gate.add_permits(2);
     assert_eq!(received.recv().await.unwrap().into_body(), 2);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn message_consumer_owns_its_runtime_address(vx: Vertx) {
+async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let bus = vx.event_bus();
     let consumer = {
         let name = String::from("reading.runtime");
@@ -259,7 +265,7 @@ async fn message_consumer_owns_its_runtime_address(vx: Vertx) {
     };
     let name = String::from("reading.runtime");
     assert_eq!(consumer.address(), name);
-    let (_task, mut observed) = observe_on_instance(&vx, consumer, None).await;
+    let (_task, mut observed) = observe_on_instance(vx, consumer, None).await;
     let address = MessageAddress::new(&name);
     let report = bus.publish(&address, 1u32).unwrap();
     assert_eq!(report.enqueued, 1);
@@ -267,12 +273,13 @@ async fn message_consumer_owns_its_runtime_address(vx: Vertx) {
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     bus.send(&address, 2).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 2);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn broadcast_and_round_robin_use_the_same_subscribers(vx: Vertx) {
+async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     struct Reading {
         value: u32,
         clones: Arc<AtomicUsize>,
@@ -291,7 +298,7 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vx: Vertx) {
     let bus = vx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_full, mut full) = observe_on_instance(
-        &vx,
+        vx,
         bus.consumer_with(
             &ADDRESS,
             ConsumerOptions::new()
@@ -313,7 +320,7 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vx: Vertx) {
     .unwrap();
     assert_eq!(full.recv().await.unwrap().body().value, 0);
     clones.store(0, Ordering::SeqCst);
-    let (_ready, mut ready) = observe_on_instance(&vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    let (_ready, mut ready) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
     let reading = |value| Reading {
         value,
         clones: clones.clone(),
@@ -359,13 +366,13 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vx: Vertx) {
     sending.await.unwrap();
     gate.add_permits(1);
     assert_eq!(full.recv().await.unwrap().body().value, 3);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn publish_reports_admission_with_diagnostics_disabled() {
     const BROADCAST: MessageAddress<u32> = MessageAddress::new("broadcast");
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions {
@@ -374,12 +381,13 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         })
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let bus = vx.event_bus();
     assert_eq!(
         bus.publish(&BROADCAST, 1).unwrap(),
         PublishReport::default()
     );
-    let (enqueued, dropped, mut observed) = call_on_context(&vx, |vertx| {
+    let (enqueued, dropped, mut observed) = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         let (_task, observed) = observe(
             bus.consumer_with(
@@ -415,15 +423,16 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
     );
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     assert_eq!(vx.diagnostics().broadcast_dropped, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
+async fn verticles_communicate_through_their_bound_buses(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const UPSTREAM: RequestAddress<String, String> = RequestAddress::new("upstream");
     const CALLER: RequestAddress<String, String> = RequestAddress::new("caller");
-    echo(&vx, &UPSTREAM).await;
+    echo(vx, &UPSTREAM).await;
     vx.deploy(local(|vertx| async move {
         let bus = vertx.event_bus();
         bus.request_consumer(&CALLER)?.handler(move |env| {
@@ -444,12 +453,13 @@ async fn verticles_communicate_through_their_bound_buses(vx: Vertx) {
             .unwrap(),
         "hello"
     );
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
+async fn registration_in_stopping_deployment_is_rejected(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const LATE: MessageAddress<()> = MessageAddress::new("late");
     struct LateConsumer(Option<Consumer<Envelope<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
@@ -473,20 +483,21 @@ async fn registration_in_stopping_deployment_is_rejected(vx: Vertx) {
     let deployment = vx.deploy(LateConsumer(None)).await.unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn undeploy_removes_only_its_own_subscribers(vx: Vertx) {
+async fn undeploy_removes_only_its_own_subscribers(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const SHARED: MessageAddress<u32> = MessageAddress::new("shared");
     let register =
         |vertx: Vertx| async move { observe(vertx.event_bus().consumer(&SHARED)?, None) };
-    let (first, (removed, _)) = super::support::start_local(&vx, register).await;
-    let (_second, (_retained, mut retained)) = super::support::start_local(&vx, register).await;
+    let (first, (removed, _)) = super::support::start_local(vx, register).await;
+    let (_second, (_retained, mut retained)) = super::support::start_local(vx, register).await;
     let bus = vx.event_bus();
     let (_instance, mut instance) =
-        observe_on_instance(&vx, bus.consumer(&SHARED).unwrap(), None).await;
+        observe_on_instance(vx, bus.consumer(&SHARED).unwrap(), None).await;
 
     first.stop().await.unwrap();
 
@@ -498,19 +509,21 @@ async fn undeploy_removes_only_its_own_subscribers(vx: Vertx) {
         removed.closed().await,
         Err(VertxError::DeploymentTerminated(id)) if id == first.id()
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
+async fn instance_bus_only_binds_to_contexts_in_the_same_instance(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const OWNED: MessageAddress<u32> = MessageAddress::new("owned");
     const FOREIGN: MessageAddress<u32> = MessageAddress::new("foreign");
-    let other = Vertx::builder()
+    let other_runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let other = other_runtime.vertx().clone();
     let own_bus = vx.event_bus();
     let other_bus = other.event_bus();
     let candidate = other_bus.consumer(&FOREIGN).unwrap();
@@ -538,13 +551,14 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vx: Vertx) {
     other.event_bus().send(&FOREIGN, 42).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 42);
 
-    other.close().await.unwrap();
-    vx.close().await.unwrap();
+    other_runtime.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
+async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let bus = vx.event_bus();
     let consumer = bus.consumer(&DROP).unwrap();
@@ -559,7 +573,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
         Err(VertxError::ContextMismatch)
     ));
     assert_eq!(vx.diagnostics().active_consumers, 0);
-    let (task, mut observed) = observe_on_instance(&vx, consumer, None).await;
+    let (task, mut observed) = observe_on_instance(vx, consumer, None).await;
     bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
     task.unregister().await.unwrap();
@@ -568,16 +582,17 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vx: Vertx) {
         bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
+async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const SELF: MessageAddress<()> = MessageAddress::new("self-unregister");
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
-    let (subscription, same_context_waiter) = call_on_context(&vx, move |vertx| {
+    let (subscription, same_context_waiter) = call_on_context(vx, move |vertx| {
         let execution = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         let local = Rc::new(());
@@ -617,12 +632,13 @@ async fn local_callback_can_start_its_own_unregister(vx: Vertx) {
         bus.send(&SELF, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn message_passing_between_consumer_tasks(vx: Vertx) {
+async fn message_passing_between_consumer_tasks(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vx.deploy(local(|vertx| async move {
@@ -643,17 +659,18 @@ async fn message_passing_between_consumer_tasks(vx: Vertx) {
     .await
     .unwrap();
     assert_eq!(vx.event_bus().request(&FORWARD, 21).await.unwrap(), 42);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn deployment_stop_releases_a_send_waiting_for_capacity(vx: Vertx) {
+async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const FULL: MessageAddress<u32> = MessageAddress::new("deployment-full");
     let bus = vx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
-    let (deployment, (handler, mut observed)) = start_local(&vx, move |vertx| async move {
+    let (deployment, (handler, mut observed)) = start_local(vx, move |vertx| async move {
         let consumer = vertx.event_bus().consumer_with(
             &FULL,
             ConsumerOptions::new()
@@ -686,16 +703,17 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(vx: Vertx) {
     let snapshot = vx.diagnostics();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
     assert!(observed.recv().await.is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn closing_unblocks_a_send_waiting_for_capacity(vx: Vertx) {
+async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const FULL: MessageAddress<()> = MessageAddress::new("full");
     let bus = vx.event_bus();
     let (_task, mut observed) = observe_on_instance(
-        &vx,
+        vx,
         bus.consumer_with(
             &FULL,
             ConsumerOptions::new()
@@ -718,7 +736,7 @@ async fn closing_unblocks_a_send_waiting_for_capacity(vx: Vertx) {
         sending.await
     });
     started.await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert!(matches!(
         sender.await.unwrap(),
         Err(VertxError::VertxClosed)
@@ -729,7 +747,10 @@ async fn closing_unblocks_a_send_waiting_for_capacity(vx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx: Vertx) {
+async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
+    runtime: VertxRuntime,
+) {
+    let vx = runtime.vertx();
     struct PinnedMessage {
         value: u32,
         _pin: std::marker::PhantomPinned,
@@ -737,7 +758,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx:
     const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
     let bus = vx.event_bus();
     let (sent, mut seen) = mpsc::unbounded_channel();
-    let handler = call_on_context(&vx, move |vertx| {
+    let handler = call_on_context(vx, move |vertx| {
         let mut stopping = Some(vertx.stopping());
         vertx
             .event_bus()
@@ -774,7 +795,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx:
     )
     .await
     .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert!(matches!(
         handler.closed().await,
         Err(VertxError::VertxClosed)
@@ -784,7 +805,8 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vx:
 
 #[rstest]
 #[tokio::test]
-async fn handler_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx) {
+async fn handler_with_limit_one_finishes_before_dequeueing_the_next(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
@@ -841,7 +863,7 @@ async fn handler_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx) {
     gate.add_permits(1);
     assert_eq!(next.await.unwrap(), 2);
     assert_eq!(vx.diagnostics().queued_messages, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
@@ -849,18 +871,23 @@ async fn handler_with_limit_one_finishes_before_dequeueing_the_next(vx: Vertx) {
 #[case::above_semaphore_limit(ConsumerOptions::new().with_capacity(usize::MAX))]
 #[case::zero_in_flight_limit(ConsumerOptions::new().with_max_in_flight(0))]
 #[tokio::test]
-async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions, vx: Vertx) {
+async fn invalid_consumer_options_are_rejected(
+    #[case] options: ConsumerOptions,
+    runtime: VertxRuntime,
+) {
+    let vx = runtime.vertx();
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
         vx.event_bus().consumer_with(&INVALID, options),
         Err(VertxError::InvalidOptions(_))
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
+async fn publish_transforms_only_when_a_slot_is_available(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     use vertx_rs::LocalTransform;
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -882,7 +909,7 @@ async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (report, mut observed) = mpsc::unbounded_channel();
-    call_on_context(&vx, move |vertx| {
+    call_on_context(vx, move |vertx| {
         let mut signals = Some((entered, gate));
         vertx
             .event_bus()
@@ -927,22 +954,23 @@ async fn publish_transforms_only_when_a_slot_is_available(vx: Vertx) {
     assert_eq!(observed.recv().await, Some(2));
 
     let (_subscription, mut other) =
-        observe_on_instance(&vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+        observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
     assert_eq!(bus.publish(&ADDRESS, "3".into()).unwrap().enqueued, 2);
     assert_eq!(CALLS.load(Ordering::Relaxed), 5);
     assert_eq!(observed.recv().await, Some(3));
     assert_eq!(other.recv().await.unwrap().into_body(), 3);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn handlers_overlap_until_the_in_flight_limit(vx: Vertx) {
+async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("overlapping-work");
     let (report, mut started) = mpsc::unbounded_channel();
     let (release_first, first_gate) = oneshot::channel();
     let (release_second, second_gate) = oneshot::channel();
-    let subscription = call_on_context(&vx, move |vertx| {
+    let subscription = call_on_context(vx, move |vertx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
         vertx
@@ -1018,5 +1046,5 @@ async fn handlers_overlap_until_the_in_flight_limit(vx: Vertx) {
     release_first.send(()).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), 1);
     closed.await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

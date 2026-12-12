@@ -13,16 +13,17 @@ cargo run --example ping_pong
 预期输出 `ping -> pong`。沿着这条链读 [ping_pong.rs](../examples/ping_pong.rs)。
 
 ```text
-main 构建 Vertx
+main 构建 VertxRuntime → runtime.vertx()
   └─ deploy → start 注册 PING 并调用 handler
        └─ deploy 返回部署组 → 应用发 request → handler 回复 pong
-            └─ group.stop 停止部署 → close 回收实例线程
+            └─ group.stop 停止部署 → runtime.close 回收实例线程
 ```
 
-- `Vertx` 是实例句柄。应用创建它，框架把所属实例的 `&Vertx` 传给 `start` 和 `stop`。
+- 应用持有不可克隆的 `VertxRuntime`，负责配置实例异常回调和关闭。
+- `runtime.vertx()` 借出 `&Vertx`。框架把同样的业务句柄传给 `start` 和 `stop`。可克隆它交给任务，克隆不会延长实例的运行时间。
 - `vertx.deploy(Pinger).await?` 返回一个包含单个成员的 `DeploymentGroup`，此时 `start` 已返回，订阅已就绪。
 - 服务端用 `bus.request_consumer(&PING)?.handler(...)` 注册回调。回调通过 `reply` 发出回复，应用用 `bus.request(&PING, ())` 等回复。`PING` 同时声明两端的类型。
-- `main` 的 Tokio runtime 驱动应用 Future，Vertx 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
+- `main` 的 Tokio runtime 驱动应用 Future，VertxRuntime 创建自己的 EventLoop 和 Worker。`support::run_and_close` 限时运行示例流程，再调用 `close().await`，并保留业务和关闭错误。 [生命周期](lifecycle.md) · [示例辅助函数](../examples/support/mod.rs)
 
 ## 2. 串起两个部署
 
@@ -45,7 +46,7 @@ cargo run --example task_lifecycle
 | `drop(task)` | 调用方放下结果句柄，任务仍能完成 |
 | `subscription.unregister().await` | 注销订阅并确认清理完成，再请求得到 `NoConsumer` |
 | `group.stop().await` | 停止部署组 |
-| `vertx.close().await` | 清理实例并等待所有执行器线程退出 |
+| `runtime.close().await` | 清理实例并等待所有执行器线程退出 |
 
 `Counter` 的处理器在两次请求之间保留计数，应用用 `handler` 返回的句柄注销订阅。注销计数订阅后，应用用另一个地址验证部署仍能应答。 [示例源码](../examples/task_lifecycle.rs) · [受管任务](lifecycle.md#受管任务)
 

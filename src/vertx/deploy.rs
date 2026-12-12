@@ -21,8 +21,8 @@ impl Vertx {
     /// A child calling this method on the same instance gets
     /// [`VertxError::DeploymentDepthExceeded`] at submission. Calls without
     /// a deployment in the target instance create roots.
-    /// Parent ownership is captured at the call. Submission occurs on first poll. Keep a
-    /// `Vertx` owner alive while waiting for startup.
+    /// Parent ownership is captured at the call. Submission occurs on first poll. Keep the
+    /// `VertxRuntime` owner alive while waiting for startup.
     /// Dropping the waiter after submission requests cleanup.
     pub fn deploy<V>(
         &self,
@@ -178,7 +178,9 @@ impl VertxInner {
             let ctx = Context::new_event_loop(loop_id, self, Some(scope));
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
-            let vertx = Vertx::for_execution(self.clone());
+            let vertx = Vertx {
+                inner: self.clone(),
+            };
             loops.spawn_pinned(loop_id, task_id, move || {
                 ctx.wrap(task_id, drive_local(ctx.clone(), vertx, factory, ready))
             })?;
@@ -199,7 +201,9 @@ impl VertxInner {
             let ctx = Context::new_worker(self, scope);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
-            let vertx = Vertx::for_execution(self.clone());
+            let vertx = Vertx {
+                inner: self.clone(),
+            };
             let future = ctx.wrap(task_id, drive_worker(ctx.clone(), vertx, factory, ready));
             ctx.spawn_worker(task_id, future)?;
             Ok(deployment)
@@ -318,11 +322,12 @@ mod tests {
 
     #[tokio::test]
     async fn close_waits_for_a_registered_submission_to_fail() {
-        let vertx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vertx = runtime.vertx();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
@@ -334,7 +339,7 @@ mod tests {
             })
         });
         ready.await.unwrap();
-        let closed = vertx.close();
+        let closed = runtime.close();
         tokio::pin!(closed);
         assert!(futures::poll!(&mut closed).is_pending());
         assert_eq!(vertx.diagnostics().active_deployments, 1);
@@ -360,11 +365,12 @@ mod tests {
             }
         }
 
-        let vertx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vertx = runtime.vertx();
         let parent = vertx.deploy(Parent).await.unwrap();
         let id = parent.members()[0].id();
         let (registered, ready) = oneshot::channel();
@@ -390,6 +396,6 @@ mod tests {
             matches!(stopped.await, Err(VertxError::Other(reason)) if reason == "child submission failed")
         );
         assert_eq!(vertx.diagnostics().active_deployments, 0);
-        vertx.close().await.unwrap();
+        runtime.close().await.unwrap();
     }
 }

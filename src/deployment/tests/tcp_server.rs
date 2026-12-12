@@ -21,10 +21,11 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
         }
     }
 
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let dropped = Arc::new(AtomicBool::new(false));
     let ready = Arc::new(Semaphore::new(0));
-    let (ctx, server) = start(&vx, ephemeral(), options(1), {
+    let (ctx, server) = start(vx, ephemeral(), options(1), {
         let dropped = dropped.clone();
         let ready = ready.clone();
         move || {
@@ -67,16 +68,17 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace));
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let entered = Arc::new(Semaphore::new(0));
     let draining = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));
-    let (deployment, server) = start(&vx, ephemeral(), options(1), {
+    let (deployment, server) = start(vx, ephemeral(), options(1), {
         let entered = entered.clone();
         let draining = draining.clone();
         let release = release.clone();
@@ -145,14 +147,15 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
     .await
     .unwrap()
     .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let entered = Arc::new(Semaphore::new(0));
-    let (deployment, server) = start(&vx, ephemeral(), options(1), {
+    let (deployment, server) = start(vx, ephemeral(), options(1), {
         let entered = entered.clone();
         move || {
             async move |_: TcpConnection<'_>| {
@@ -202,16 +205,17 @@ async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
         0
     );
     drop(std::net::TcpListener::bind(server.local_addr()).unwrap());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let reserve = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = reserve.local_addr().unwrap();
     let opts = options(2);
-    let result = start(&vx, addr, opts.clone(), || {
+    let result = start(vx, addr, opts.clone(), || {
         async |_: TcpConnection<'_>| Ok(())
     })
     .await;
@@ -225,7 +229,7 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     ));
     drop(reserve);
 
-    let (id, server) = start(&vx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
+    let (id, server) = start(vx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
         .await
         .unwrap();
     let vertx = vx.clone();
@@ -245,13 +249,15 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     server.closed().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance() {
-    let origin = instance();
-    let poller = instance();
+    let origin_runtime = instance();
+    let origin = origin_runtime.vertx().clone();
+    let poller_runtime = instance();
+    let poller = poller_runtime.vertx().clone();
     let (deployment, execution) = capture(&origin).await;
     let vertx = origin.clone();
     let startup = deployment
@@ -287,6 +293,6 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
 
     deployment.stop().await.unwrap();
     server.closed().await.unwrap();
-    origin.close().await.unwrap();
-    poller.close().await.unwrap();
+    origin_runtime.close().await.unwrap();
+    poller_runtime.close().await.unwrap();
 }

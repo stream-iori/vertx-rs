@@ -1,0 +1,138 @@
+//! External application check. Uses public interfaces and loopback sockets only.
+use axum::{Router, extract::State, routing::get};
+use std::{net::SocketAddr, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::oneshot,
+    time::timeout,
+};
+use vertx_rs::{
+    CloseStage, ConsumerOptions, EventBus, RequestAddress, RequestOptions, Result, Verticle, Vertx,
+    VertxError, VertxRuntime,
+};
+
+const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
+const LIMIT: Duration = Duration::from_secs(5);
+
+struct Calculator {
+    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+impl Verticle for Calculator {
+    async fn start(&mut self, vx: &Vertx) -> Result<()> {
+        let services = vx.clone();
+        let mut gate = self.gate.take();
+        let options = ConsumerOptions::new()
+            .with_capacity(1)
+            .with_max_in_flight(1);
+        vx.event_bus()
+            .request_consumer_with(&DOUBLE, options)?
+            .handler(move |request| {
+                let services = services.clone();
+                let n = *request.body();
+                let pause = if n == 21 { gate.take() } else { None };
+                async move {
+                    if let Some((started, resume)) = pause {
+                        started.send(()).unwrap();
+                        resume.await.unwrap();
+                    }
+                    match services
+                        .execute_blocking(move || Ok(n.checked_mul(2)))
+                        .await?
+                    {
+                        Some(value) => request.reply(value),
+                        None => request.fail(422, "overflow"),
+                    }
+                }
+            })?;
+        Ok(())
+    }
+}
+
+async fn answer(State(bus): State<EventBus>) -> String {
+    bus.request(&DOUBLE, 21).await.unwrap().to_string()
+}
+
+async fn http(addr: SocketAddr) {
+    let mut socket = TcpStream::connect(addr).await.unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "));
+    assert!(response.ends_with("\r\n\r\n42"), "{response}");
+}
+
+async fn cycle() -> Result<()> {
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(2)
+        .worker_threads(2)
+        .build()?;
+    let vx = runtime.vertx();
+    let (started, ready) = oneshot::channel();
+    let (resume, gate) = oneshot::channel();
+    vx.deploy(Calculator {
+        gate: Some((started, gate)),
+    })
+    .await?;
+    let bus = vx.event_bus();
+    assert!(matches!(
+        bus.request(&DOUBLE, u32::MAX).await,
+        Err(VertxError::RecipientFailure { code: 422, .. })
+    ));
+    let router = Router::new()
+        .route("/", get(answer))
+        .with_state(bus.clone());
+    let server = vertx_rs_axum::serve_axum(vx, "127.0.0.1:0".parse().unwrap(), router).await?;
+    let addr = server.local_addr();
+    let first = tokio::spawn(http(addr));
+
+    // Hold the first handler, fill its one-slot mailbox, then time out at admission.
+    ready.await.unwrap();
+    let queued = tokio::spawn(http(addr));
+    while vx.diagnostics().queued_messages != 1 {
+        tokio::task::yield_now().await;
+    }
+    let options = RequestOptions::new().with_timeout(Duration::from_millis(25));
+    assert!(matches!(
+        bus.request_with(&DOUBLE, 9, options).await,
+        Err(VertxError::Timeout(_))
+    ));
+    assert_eq!(vx.diagnostics().waiting_senders, 0);
+    let (notify, request_shutdown) = oneshot::channel();
+    vx.run_on_context(move |_| notify.send(()).unwrap());
+    request_shutdown.await.unwrap();
+    let closing = runtime.close_with_drain(&[server], LIMIT);
+    // Both HTTP requests were accepted before drain and still need the Worker pool.
+    resume.send(()).unwrap();
+    closing.await?;
+    first.await.unwrap();
+    queued.await.unwrap();
+    let snapshot = vx.diagnostics();
+    assert_eq!(snapshot.close_stage, CloseStage::Closed);
+    assert_eq!(
+        snapshot.active_deployments + snapshot.active_tasks + snapshot.active_consumers,
+        0
+    );
+    assert_eq!(
+        snapshot.queued_messages + snapshot.waiting_senders + snapshot.reserved_slots,
+        0
+    );
+    assert!(snapshot.threads.is_empty());
+    std::net::TcpListener::bind(addr).unwrap();
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    for _ in 0..10 {
+        timeout(Duration::from_secs(15), cycle())
+            .await
+            .expect("application stalled")?;
+    }
+    println!("10 HTTP / EventBus / Worker cycles completed");
+    Ok(())
+}

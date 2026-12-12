@@ -1,19 +1,23 @@
 //! Business errors, panic recovery, hooks and retained cleanup failures.
 
-use super::support::{capture, capture_worker, vx};
+use super::support::{capture, capture_worker, runtime};
 use rstest::rstest;
 use tokio::sync::mpsc;
-use vertx_rs::{ExecutionInfo, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, Result, VertxError, VertxRuntime};
 
 #[rstest]
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[case] worker: bool) {
+async fn task_handle_and_deployment_hook_observe_the_same_failure(
+    runtime: VertxRuntime,
+    #[case] worker: bool,
+) {
+    let vx = runtime.vertx();
     let (deployment, execution) = if worker {
-        capture_worker(&vx).await
+        capture_worker(vx).await
     } else {
-        capture(&vx).await
+        capture(vx).await
     };
     let (reports, mut received) = mpsc::unbounded_channel();
     deployment
@@ -45,5 +49,5 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(vx: Vertx, #[c
         received.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

@@ -1,17 +1,18 @@
 use super::{Context, ContextId, TaskResult, ThreadIdentity, enter_thread, thread_identity};
 use crate::deployment::DeploymentScope;
-use crate::{DeploymentId, EventLoopId, Result, TaskId, Vertx, VertxError};
+use crate::{DeploymentId, EventLoopId, Result, TaskId, VertxError};
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
 #[tokio::test]
 async fn deployment_rejects_hook_updates_after_sealing_with_live_context() {
-    let vertx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vertx = runtime.vertx();
     let id = DeploymentId::next();
     let scope = Arc::new(DeploymentScope::new(id, &vertx.inner.lifetime.scope));
     let ctx = Context::new_worker(&vertx.inner, scope);
@@ -27,16 +28,17 @@ async fn deployment_rejects_hook_updates_after_sealing_with_live_context() {
         deployment.clear_exception_handler(),
         Err(VertxError::DeploymentTerminated(owner)) if owner == id
     ));
-    vertx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn context_restored_when_send_future_moves_between_os_threads() {
-    let vx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,
@@ -76,18 +78,19 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
     assert_ne!(threads[0], threads[1]);
     drop(future);
     assert!(Context::current().is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 #[rstest::rstest]
 #[case::normal_return(false)]
 #[case::unwind(true)]
 #[tokio::test]
 async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool) {
-    let vx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let make = || {
         Context::new_worker(
             &vx.inner,
@@ -130,7 +133,7 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
     }
     assert!(Context::current().is_none());
     assert!(thread_identity().is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 #[rstest::rstest]
 #[case::event_loop(false)]
@@ -151,11 +154,12 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
             panic!("injected user destructor panic");
         }
     }
-    let vx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,
@@ -199,18 +203,19 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     .await
     .unwrap();
     assert!(Context::current().is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert_eq!(vx.diagnostics().active_tasks, 0);
 }
 
 #[tokio::test]
 async fn registration_and_stop_share_one_admission_transaction() {
     const RACE: crate::MessageAddress<()> = crate::MessageAddress::new("race");
-    let vx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     for _ in 0..50 {
         let scope = Arc::new(DeploymentScope::new(
             DeploymentId::next(),
@@ -248,16 +253,17 @@ async fn registration_and_stop_share_one_admission_transaction() {
             _ => panic!("unexpected registration outcome"),
         }
     }
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn rejected_dispatch_releases_its_task_registration() {
-    let vx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,

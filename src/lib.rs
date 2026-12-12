@@ -1,6 +1,4 @@
-//! vertx-rs 0.3: thread-affine deployments with asynchronous start/stop.
-//!
-//! See `docs/index.md` in the repository for the design rationale.
+#![doc = include_str!("../README.md")]
 
 #[cfg(test)]
 extern crate self as vertx_rs;
@@ -47,4 +45,4 @@ pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
 pub use threading_model::ThreadingModel;
 pub use timer::{Periodic, Timer, TimerHandle};
 pub use verticle::{Verticle, WorkerVerticle};
-pub use vertx::{ShutdownOptions, Vertx, VertxBuilder};
+pub use vertx::{ShutdownOptions, Vertx, VertxRuntime, VertxRuntimeBuilder};

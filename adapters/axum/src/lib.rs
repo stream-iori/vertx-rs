@@ -1,4 +1,4 @@
-//! Axum routing on vertx-rs managed HTTP/1.1 connections.
+#![doc = include_str!("../README.md")]
 
 use axum::{Router, extract::ConnectInfo};
 use hyper::server::conn::http1;
@@ -36,9 +36,9 @@ pub fn serve_axum(
 /// the listener and HTTP/1.1 connection tasks. Startup errors are returned by
 /// the future. An HTTP response status belongs to the router's response.
 ///
-/// Await the returned server's shutdown before closing Vertx to keep application
-/// services available while in-flight HTTP requests finish. The server reports
-/// a drain timeout after its connections have been cleaned up.
+/// Pass the server to [`vertx_rs::VertxRuntime::close_with_drain`] or await
+/// [`TcpServer::shutdown`] before closing the runtime. In-flight requests can
+/// continue using application services while draining.
 pub fn serve_axum_with_options(
     vertx: &Vertx,
     addr: SocketAddr,

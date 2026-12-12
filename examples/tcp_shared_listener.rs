@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use vertx_rs::{
     EventLoopId, ExecutionInfo, RequestAddress, Result, TaskHandle, TcpIncoming, Verticle, Vertx,
-    VertxError,
+    VertxError, VertxRuntime,
 };
 
 struct BoundEcho {
@@ -121,12 +121,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

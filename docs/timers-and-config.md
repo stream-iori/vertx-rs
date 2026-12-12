@@ -37,14 +37,15 @@ Periodic 创建时同样记录起点，首次 tick 才初始化 Tokio interval�
 
 `execute_blocking(f)` 等价于 `execute_blocking_with(f, true)`，用每个来源 Context 的公平锁保持 FIFO。`execute_blocking_with(f, false)` 跳过该锁，实际并行度受共享 Worker 池限制。独立的外部调用各有自己的来源，可以并行占用 Worker。
 如果有序闭包首次 poll 同一 Context 的另一个有序 blocking Future，框架会在排队前返回 `WouldDeadlock`。占用同池唯一 Worker 的 blocking 闭包首次 poll 任一 blocking 入口时，也会得到该错误。可以在闭包内构造 Future，等外层闭包结束后再 poll。
-跟踪记录覆盖排队、实际执行及调用方取消。
-blocking 闭包使用独立的有序准入。作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。
+等待 FIFO 时只登记诊断记录，取得执行顺序后再次检查准入，再登记关闭需要等待的操作。
+作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。
+普通工作结束后，`stop` 使用独立的 FIFO 锁执行清理。调用方保留且不再轮询的普通等待 Future 不会挡住清理或线程回收。
 阻塞任务提交后，等待方取消不撤回操作；跟踪记录保持到实际闭包结束。
 池内线程被同步操作占满时，其他 Worker 工作等待；关闭超时检测在 EventLoop/调用方上继续工作。
 
 ## 关闭选项
 
-用 `Vertx::builder().shutdown_options(options)` 设置关闭选项。
+用 `VertxRuntime::builder().shutdown_options(options)` 设置关闭选项。
 
 | `ShutdownOptions` 字段 | 默认 | 控制范围 |
 |---|---|---|
@@ -55,7 +56,7 @@ blocking 闭包使用独立的有序准入。作用域关闭后，等待有序�
 ## 工具链与依赖
 
 项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
-VertxBuilder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
+VertxRuntimeBuilder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44；示例/测试使用 tracing-subscriber 0.3.23 的 env-filter/json。
 普通依赖启用 Tokio rt/sync/macros/time/net，开发依赖启用 full/test-util。生命周期使用原生 Future trait 签名。

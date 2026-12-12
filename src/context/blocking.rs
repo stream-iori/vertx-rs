@@ -1,5 +1,5 @@
 use super::Context;
-use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation};
+use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
 use crate::error::panic_error;
 use crate::{ContextId, Result, TaskId, VertxError};
 use std::cell::Cell;
@@ -20,6 +20,45 @@ thread_local! {
 }
 
 impl Context {
+    fn check_stop_callback(&self) -> Result<()> {
+        if Self::with_current(|current| {
+            current.is_some_and(|ctx| ctx.stop_order.is_some() && ctx.same(self))
+        }) {
+            Ok(())
+        } else {
+            Err(self.scope().terminated())
+        }
+    }
+
+    async fn wait_blocking_order(
+        &self,
+        record: TaskRecord,
+    ) -> Result<(TaskRecord, OwnedMutexGuard<()>)> {
+        let lock = self
+            .stop_order
+            .as_ref()
+            .unwrap_or(&self.data.blocking_order_lock);
+        if let Ok(guard) = lock.clone().try_lock_owned() {
+            return Ok((record, guard));
+        }
+
+        // Shutdown can retire the diagnostic record even if the caller never
+        // polls this future again. Only submitted jobs hold a tracker token.
+        let cleanup = self.stop_order.is_some();
+        let scope = self.scope();
+        let id = record.id;
+        scope.register_blocking_wait(record, cleanup)?;
+        let pending = DropGuard::new(id, |id| drop(scope.take_blocking_wait(id)));
+        let guard = tokio::select! { biased;
+            _ = scope.cancel.cancelled(), if !cleanup => return Err(scope.terminated()),
+            guard = lock.clone().lock_owned() => guard,
+        };
+        let record = scope
+            .take_blocking_wait(DropGuard::dismiss(pending))
+            .ok_or_else(|| scope.terminated())?;
+        Ok((record, guard))
+    }
+
     /// Runs a Send closure on the shared Worker pool, optionally FIFO per source Context.
     /// The logical Context is retained. Queued work is skipped after cancellation;
     /// started work finishes even if the waiter is dropped. Cleanup blocking is
@@ -36,8 +75,7 @@ impl Context {
         }) {
             return Err(VertxError::WouldDeadlock);
         }
-        let mut task = BlockingTask::admit(self)?;
-        let order = task.wait_for_order(ordered).await?;
+        let (mut task, order) = BlockingTask::prepare(self, ordered).await?;
         task.record.stage(TaskStage::BlockingQueued);
         let queued_at = Instant::now();
         let result = self
@@ -60,13 +98,13 @@ struct BlockingTask {
 }
 
 impl BlockingTask {
-    fn admit(ctx: &Context) -> Result<Self> {
-        let in_stop_callback = ctx.stopping
-            && Context::with_current(|current| {
-                current.is_some_and(|current| current.stopping && current.same(ctx))
-            });
-        // Track queued work before the first await.
-        let scope_token = ctx.scope().admit_blocking(in_stop_callback)?;
+    async fn prepare(ctx: &Context, ordered: bool) -> Result<(Self, Option<OwnedMutexGuard<()>>)> {
+        let cleanup = ctx.stop_order.is_some();
+        if cleanup {
+            ctx.check_stop_callback()?;
+        } else {
+            ctx.ensure_accepting_work()?;
+        }
         let diagnostics = ctx.diagnostics();
         let record = diagnostics.task(
             TaskId::next(),
@@ -83,35 +121,33 @@ impl BlockingTask {
         } else {
             tracing::Span::none()
         };
-        Ok(Self {
-            ctx: ctx.clone(),
-            record,
-            dispatch,
-            span,
-            scope_token,
-        })
-    }
-
-    async fn wait_for_order(&self, ordered: bool) -> Result<Option<OwnedMutexGuard<()>>> {
-        let ctx = &self.ctx;
         let started = Instant::now();
-        let order = if ordered {
-            Some(tokio::select! { biased;
-                _ = ctx.scope().cancel.cancelled(), if !ctx.stopping => {
-                    return Err(ctx.scope().terminated());
-                }
-                guard = ctx.data.blocking_order_lock.clone().lock_owned() => guard,
-            })
+        let (record, order) = if ordered {
+            let (record, guard) = ctx.wait_blocking_order(record).await?;
+            (record, Some(guard))
         } else {
-            None
+            (record, None)
         };
-        if ctx.diagnostics().options.enabled {
-            tracing::debug!(
-                task_id = %self.record.id, ordered, ordered_wait = ?started.elapsed(),
-                "blocking order admitted"
+        if diagnostics.options.enabled {
+            lifecycle_log(
+                || tracing::debug!(task_id = %record.id, ordered, ordered_wait = ?started.elapsed(), "blocking order admitted"),
             );
         }
-        Ok(order)
+        // Recheck after waiting, including a future moved outside stop.
+        if cleanup {
+            ctx.check_stop_callback()?;
+        }
+        let scope_token = ctx.scope().admit_blocking(cleanup)?;
+        Ok((
+            Self {
+                ctx: ctx.clone(),
+                record,
+                dispatch,
+                span,
+                scope_token,
+            },
+            order,
+        ))
     }
 
     fn run<R>(
@@ -131,7 +167,9 @@ impl BlockingTask {
         let _span = span.enter();
         let diagnostics = ctx.diagnostics();
         if diagnostics.options.enabled {
-            tracing::debug!(task_id = %record.id, worker_queue_wait = ?queued_at.elapsed(), "blocking dequeued");
+            lifecycle_log(
+                || tracing::debug!(task_id = %record.id, worker_queue_wait = ?queued_at.elapsed(), "blocking dequeued"),
+            );
         }
         record.stage(TaskStage::BlockingRunning);
         let operation = diagnostics.operation(
@@ -149,7 +187,7 @@ impl BlockingTask {
         let _blocking = DropGuard::new(previous, |previous| ACTIVE_BLOCKING.set(previous));
         let _tracking_and_order = (scope_token, order);
         let mut blocking_context = ctx.clone();
-        blocking_context.stopping = false;
+        blocking_context.stop_order = None;
         let _context = blocking_context.enter();
         let result = call_blocking(&ctx, f);
         let cancelled = result
@@ -164,7 +202,7 @@ impl BlockingTask {
 
 fn call_blocking<R>(ctx: &Context, f: impl FnOnce() -> Result<R>) -> Result<R> {
     catch_unwind(AssertUnwindSafe(|| {
-        if !ctx.stopping && ctx.scope().cancel.is_cancelled() {
+        if ctx.stop_order.is_none() && ctx.scope().cancel.is_cancelled() {
             // Drop skipped work under the same Context and panic boundary.
             drop(f);
             Err(ctx.scope().terminated())

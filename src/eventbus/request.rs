@@ -12,7 +12,7 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 /// Independent declarations are checked at runtime.
 ///
 /// ```
-/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
+/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
@@ -31,10 +31,11 @@ type RequestTypes<Req, Resp, In, Out> = PhantomData<fn(Req, Resp, In, Out) -> (R
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
-/// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
+/// let runtime = VertxRuntime::builder().event_loop_threads(1).worker_threads(1).build()?;
+/// let vertx = runtime.vertx();
 /// vertx.deploy(LengthService).await?;
 /// assert_eq!(vertx.event_bus().request(&LENGTH, String::from("rust")).await?, 4);
-/// vertx.close().await
+/// runtime.close().await
 /// # }
 /// ```
 ///

@@ -90,11 +90,12 @@ mod dispatch {
             }
         }
 
-        let vertx = crate::Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vertx = runtime.vertx();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
         let sender = admission.lock().unwrap().take();
         let levels = Arc::new(Mutex::new(Vec::new()));
@@ -114,7 +115,7 @@ mod dispatch {
         assert!(!vertx.is_admission_closed());
         submit();
         *admission.lock().unwrap() = sender;
-        vertx.close().await.unwrap();
+        runtime.close().await.unwrap();
         submit();
         assert_eq!(*levels.lock().unwrap(), [Level::ERROR, Level::DEBUG]);
         assert_eq!(vertx.diagnostics().active_tasks, 0);

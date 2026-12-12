@@ -155,11 +155,12 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
             Ok(())
         }
     }
-    let vertx = Vertx::builder()
+    let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vertx = runtime.vertx();
     vertx.deploy(Rebind).await.unwrap();
-    vertx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

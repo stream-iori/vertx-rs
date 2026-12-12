@@ -4,6 +4,8 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.100.0"
 license = "Apache-2.0"
+repository = "https://github.com/stream-iori/vertx-rs"
+readme = "README.md"
 description = "Axum HTTP/1.1 adapter for vertx-rs managed TCP"
 
 [dependencies]

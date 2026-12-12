@@ -1,6 +1,6 @@
 //! Type-safe request routing, backpressure and subscription lifecycle.
 
-use super::support::{call_on_context, local, vx, worker};
+use super::support::{call_on_context, local, runtime, worker};
 use rstest::rstest;
 use std::cell::Cell;
 use std::future::{Future, poll_fn, ready};
@@ -10,12 +10,13 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress, RequestMessage,
-    RequestOptions, Result, Vertx, VertxError,
+    RequestOptions, Result, Vertx, VertxError, VertxRuntime,
 };
 
 #[rstest]
 #[tokio::test]
-async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
+async fn a_live_address_rejects_conflicting_protocols(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
     const WRONG_BODY: RequestAddress<u16, String> = RequestAddress::new("lookup");
     const WRONG_REPLY: RequestAddress<u32, bool> = RequestAddress::new("lookup");
@@ -28,7 +29,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let subscription = call_on_context(&vx, move |vertx| {
+    let subscription = call_on_context(vx, move |vertx| {
         let task = subscription.handler(|request| request.reply("ok".to_owned()))?;
         let bus = vertx.event_bus();
         assert!(matches!(
@@ -71,7 +72,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         bus.request(&LOOKUP, 1).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let replacement = call_on_context(&vx, |vertx| {
+    let replacement = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         let task = bus.consumer(&MESSAGE)?.handler(|_| Ok(()))?;
         assert!(matches!(
@@ -87,7 +88,7 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
         Err(VertxError::TypeMismatch(_))
     ));
     replacement.unregister().await.unwrap();
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         vertx
             .event_bus()
             .request_consumer(&WRONG_REPLY)?
@@ -97,14 +98,15 @@ async fn a_live_address_rejects_conflicting_protocols(vx: Vertx) {
     .await
     .unwrap();
     assert!(bus.request(&WRONG_REPLY, 1).await.unwrap());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn synchronous_and_asynchronous_handlers_share_an_address(vx: Vertx) {
+async fn synchronous_and_asynchronous_handlers_share_an_address(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("mixed-handlers");
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         bus.request_consumer(&ADDRESS)?.handler(|request| {
             let value = *request.body();
@@ -125,14 +127,15 @@ async fn synchronous_and_asynchronous_handlers_share_an_address(vx: Vertx) {
     for expected in [41, 42, 41] {
         assert_eq!(bus.request(&ADDRESS, 40).await.unwrap(), expected);
     }
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn request_and_reply_can_carry_send_only_bodies(vx: Vertx) {
+async fn request_and_reply_can_carry_send_only_bodies(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const COUNTER: RequestAddress<Cell<u32>, Cell<u32>> = RequestAddress::new("counter");
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         vertx
             .event_bus()
             .request_consumer(&COUNTER)?
@@ -152,12 +155,13 @@ async fn request_and_reply_can_carry_send_only_bodies(vx: Vertx) {
         .await
         .unwrap();
     assert_eq!(reply.into_inner(), 42);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
+async fn request_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let bus = vx.event_bus();
     let consumer = {
         let name = String::from("lookup.runtime");
@@ -167,7 +171,7 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     let name = String::from("lookup.runtime");
     assert_eq!(consumer.address(), name);
     let lookup = RequestAddress::<u32, String>::new(&name);
-    call_on_context(&vx, move |_| {
+    call_on_context(vx, move |_| {
         consumer.handler(|request| {
             let answer = request.body().to_string();
             request.reply(answer)
@@ -178,15 +182,16 @@ async fn request_consumer_owns_its_runtime_address(vx: Vertx) {
     .unwrap();
     let reply = bus.request(&lookup, 42).await.unwrap();
     assert_eq!(reply, "42");
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
+async fn typed_subscribers_round_robin_through_replies_and_failure(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let bus = vx.event_bus();
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         bus.request_consumer(&FIND)?.handler(|request| {
             if *request.body() == 44 {
@@ -239,18 +244,19 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vx: Vertx) {
         ));
     };
     caller.await;
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
+async fn typed_timeout_covers_admission_and_late_replies(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const FULL: RequestAddress<u32, ()> = RequestAddress::new("full");
     let bus = vx.event_bus();
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();
-    call_on_context(&vx, move |vertx| {
+    call_on_context(vx, move |vertx| {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
         vertx
@@ -289,7 +295,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     .await
     .unwrap();
     // Use the EventLoop clock for the warmup, independently of paused sender time.
-    let warmup = call_on_context(&vx, |vertx| {
+    let warmup = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         vertx.spawn_local(async move { bus.request(&FULL, 0).await })
     })
@@ -326,7 +332,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vx: Vertx) {
     ));
     assert_eq!(vx.diagnostics().queued_messages, 0);
     bus.request(&FULL, 3).await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 struct DropNotice(Option<oneshot::Sender<()>>);
@@ -347,7 +353,8 @@ fn echo(request: RequestMessage<u32, u32>) -> Result<()> {
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Vertx) {
+async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const CANCEL: RequestAddress<(), ()> = RequestAddress::new("cancel");
     const KEEP: RequestAddress<u32, u32> = RequestAddress::new("keep");
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -421,12 +428,13 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vx: Ve
     destruction.try_recv().unwrap();
     client.await.unwrap().unwrap();
     assert_eq!(bus.request(&KEEP, 2).await.unwrap(), 2);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
+async fn address_transforms_owned_values_in_both_directions(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     use vertx_rs::LocalTransform;
 
     struct Input(String);
@@ -473,7 +481,7 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
     const ADDRESS: RequestAddress<Name, Greeting, Normalize, AsBytes> = BASE
         .with_request_transform::<Normalize>()
         .with_reply_transform::<AsBytes>();
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         vertx
             .event_bus()
             .request_consumer(&ADDRESS)?
@@ -506,16 +514,17 @@ async fn address_transforms_owned_values_in_both_directions(vx: Vertx) {
     assert_eq!(reply.body().as_ptr(), allocation);
     assert_eq!(reply.body(), b"VERTX");
     assert_eq!(reply.headers().get("correlation"), Some("example"));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
+async fn default_codecs_validate_input_and_return_encoded_reply(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     use vertx_rs::{Codec, RequestAdapter};
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    call_on_context(&vx, |vertx| {
+    call_on_context(vx, |vertx| {
         vertx
             .event_bus()
             .request_consumer(&ADDRESS)?
@@ -567,17 +576,18 @@ async fn default_codecs_validate_input_and_return_encoded_reply(vx: Vertx) {
         .await
         .unwrap();
     assert_eq!(reply, b"OLLEH");
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn explicit_late_reply_leaves_the_subscription_running(vx: Vertx) {
+async fn explicit_late_reply_leaves_the_subscription_running(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("late-automatic-reply");
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (report, mut errors) = tokio::sync::mpsc::unbounded_channel();
-    call_on_context(&vx, move |vertx| {
+    call_on_context(vx, move |vertx| {
         let mut consumer = vertx.event_bus().request_consumer(&ADDRESS)?;
         consumer.set_exception_handler(move |error| report.send(error.clone()).unwrap());
         let mut signals = Some((entered, gate));
@@ -613,5 +623,5 @@ async fn explicit_late_reply_leaves_the_subscription_running(vx: Vertx) {
     release.send(()).unwrap();
     assert_eq!(bus.request(&ADDRESS, 2).await.unwrap(), 2);
     assert!(errors.try_recv().is_err());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

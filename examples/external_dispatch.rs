@@ -10,7 +10,7 @@ use std::thread::{ThreadId, current};
 use support::batch::Batch;
 use vertx_rs::{
     ContextId, EventBus, ExecutionInfo, RequestAddress, Result, ThreadOperation, Verticle, Vertx,
-    VertxError,
+    VertxError, VertxRuntime,
 };
 
 type CallbackExecution = (ContextId, ThreadId);
@@ -182,12 +182,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

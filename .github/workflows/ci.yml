@@ -1,0 +1,51 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust: 1.100.0
+          - os: ubuntu-latest
+            rust: stable
+          - os: macos-latest
+            rust: stable
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Format and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path tests/downstream/Cargo.toml -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path tests/downstream/Cargo.toml --all-targets -- -D warnings
+      - name: Build and test
+        run: |
+          cargo build --workspace --lib
+          cargo test --workspace --tests
+          cargo test --workspace --doc
+      - name: Check public documentation
+        run: |
+          RUSTFLAGS="-D missing-docs" cargo check --workspace --lib
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+      - name: Run examples
+        run: |
+          for example in examples/*.rs; do
+            cargo run --example "$(basename "$example" .rs)"
+          done
+          cargo run -p vertx-rs-axum --example axum_http1
+      - name: Test standalone application
+        run: cargo run --manifest-path tests/downstream/Cargo.toml

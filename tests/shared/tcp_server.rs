@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     Deployment, Result, ShutdownOptions, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError,
+    VertxError, VertxRuntime,
 };
 
 pub(super) const GRACE: Duration = Duration::from_secs(2);
@@ -20,8 +20,8 @@ pub(super) fn options(max: usize) -> TcpServerOptions {
     TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(max).unwrap())
 }
 
-pub(super) fn instance() -> Vertx {
-    Vertx::builder()
+pub(super) fn instance() -> VertxRuntime {
+    VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {

@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
     CloseStage, ExecutionInfo, ShutdownOptions, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError,
+    VertxError, VertxRuntime,
 };
 
 #[path = "../shared/tcp_server.rs"]
@@ -37,10 +37,11 @@ async fn pending_server(vx: &Vertx) -> (TcpServer, TcpStream) {
 
 #[tokio::test]
 async fn instance_drains_only_the_selected_service_on_a_shared_port() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let entered = Arc::new(Semaphore::new(0));
     let stopping = Arc::new(Semaphore::new(0));
-    let (_, first) = start(&vx, ephemeral(), options(2), {
+    let (_, first) = start(vx, ephemeral(), options(2), {
         let entered = entered.clone();
         let stopping = stopping.clone();
         move || {
@@ -63,7 +64,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         .unwrap()
         .unwrap()
         .forget();
-    let (_, second) = start(&vx, addr, options(2), || {
+    let (_, second) = start(vx, addr, options(2), || {
         async |mut connection: TcpConnection<'_>| {
             connection.write_u8(99).await.unwrap();
             Ok(())
@@ -73,17 +74,17 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
     .unwrap();
 
     let services = [first.clone(), first.clone()];
-    let drained = vx.close_with_drain(&services, GRACE);
+    let drained = runtime.close_with_drain(&services, GRACE);
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     assert!(!vx.is_admission_closed());
-    drop(vx.close());
-    drop(vx.close_with_drain(std::slice::from_ref(&second), Duration::ZERO));
+    drop(runtime.close());
+    drop(runtime.close_with_drain(std::slice::from_ref(&second), Duration::ZERO));
     tokio::time::timeout(DEADLINE, stopping.acquire())
         .await
         .unwrap()
         .unwrap()
         .forget();
-    let closing = vx.close();
+    let closing = runtime.close();
     tokio::pin!(closing);
     assert!(futures::poll!(&mut closing).is_pending());
 
@@ -96,7 +97,7 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
         vx.serve_tcp(ephemeral(), opts, async |_| Ok(())).await,
         Err(VertxError::VertxDraining)
     ));
-    let local_startup = call_on_context(&vx, |vertx| {
+    let local_startup = call_on_context(vx, |vertx| {
         let listen = vertx.listen_tcp(ephemeral());
         vertx.spawn_local(async move {
             assert!(matches!(listen.await, Err(VertxError::VertxDraining)));
@@ -133,17 +134,20 @@ async fn instance_drains_only_the_selected_service_on_a_shared_port() {
 
 #[tokio::test]
 async fn empty_instance_drain_ignores_grace_and_closes_at_the_call() {
-    let vx = instance();
-    let closing = vx.close_with_drain(&[], Duration::MAX);
+    let runtime = instance();
+    let vx = runtime.vertx();
+    let closing = runtime.close_with_drain(&[], Duration::MAX);
     assert!(vx.is_admission_closed());
     closing.await.unwrap();
 }
 
 #[tokio::test]
 async fn invalid_instance_drain_leaves_all_services_running() {
-    let vx = instance();
-    let other = instance();
-    let (_, server) = start(&vx, ephemeral(), options(1), || {
+    let runtime = instance();
+    let vx = runtime.vertx();
+    let other_runtime = instance();
+    let other = other_runtime.vertx().clone();
+    let (_, server) = start(vx, ephemeral(), options(1), || {
         async |mut connection: TcpConnection<'_>| {
             connection.write_u8(42).await.unwrap();
             Ok(())
@@ -155,16 +159,20 @@ async fn invalid_instance_drain_leaves_all_services_running() {
         .await
         .unwrap();
     assert!(matches!(
-        vx.close_with_drain(std::slice::from_ref(&foreign), Duration::ZERO)
+        runtime
+            .close_with_drain(std::slice::from_ref(&foreign), Duration::ZERO)
             .await,
         Err(VertxError::InvalidOptions(_))
     ));
     assert!(matches!(
-        vx.close_with_drain(&[server.clone(), foreign], GRACE).await,
+        runtime
+            .close_with_drain(&[server.clone(), foreign], GRACE)
+            .await,
         Err(VertxError::InvalidOptions(_))
     ));
     assert!(matches!(
-        vx.close_with_drain(std::slice::from_ref(&server), Duration::MAX)
+        runtime
+            .close_with_drain(std::slice::from_ref(&server), Duration::MAX)
             .await,
         Err(VertxError::InvalidOptions(_))
     ));
@@ -177,8 +185,8 @@ async fn invalid_instance_drain_leaves_all_services_running() {
             .unwrap(),
         42
     );
-    vx.close().await.unwrap();
-    other.close().await.unwrap();
+    runtime.close().await.unwrap();
+    other_runtime.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -190,10 +198,11 @@ async fn instance_drain_deadline_cancels_connections_and_records_timeout_after_c
         }
     }
 
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let entered = Arc::new(Semaphore::new(0));
     let dropped = Arc::new(AtomicBool::new(false));
-    let (_, server) = start(&vx, ephemeral(), options(1), {
+    let (_, server) = start(vx, ephemeral(), options(1), {
         let entered = entered.clone();
         let dropped = dropped.clone();
         move || {
@@ -214,10 +223,10 @@ async fn instance_drain_deadline_cancels_connections_and_records_timeout_after_c
         .unwrap()
         .forget();
     let grace = Duration::from_millis(30);
-    drop(vx.close_with_drain(std::slice::from_ref(&server), grace));
+    drop(runtime.close_with_drain(std::slice::from_ref(&server), grace));
     for _ in 0..2 {
         assert!(
-            matches!(tokio::time::timeout(DEADLINE, vx.closed()).await.unwrap(),
+            matches!(tokio::time::timeout(DEADLINE, runtime.closed()).await.unwrap(),
             Err(VertxError::CleanupFailed(errors)) if matches!(errors.as_slice(),
                 [VertxError::TcpDrainTimeout { addr: bound, grace: actual, .. }]
                     if *bound == addr && *actual == grace))
@@ -237,8 +246,9 @@ async fn instance_drain_deadline_cancels_connections_and_records_timeout_after_c
 
 #[tokio::test]
 async fn tcp_drain_deadline_uses_the_service_clock() {
-    let vx = instance();
-    let (server, mut client) = pending_server(&vx).await;
+    let runtime = instance();
+    let vx = runtime.vertx();
+    let (server, mut client) = pending_server(vx).await;
     let grace = Duration::from_millis(20);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(3600)).await;
@@ -250,7 +260,7 @@ async fn tcp_drain_deadline_uses_the_service_clock() {
         Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
     ));
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest::rstest]
@@ -261,7 +271,7 @@ async fn overlapping_tcp_drains_record_the_earliest_deadline_once(
     #[case] service_grace: Duration,
     #[case] instance_grace: Duration,
 ) {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
@@ -269,9 +279,10 @@ async fn overlapping_tcp_drains_record_the_earliest_deadline_once(
         })
         .build()
         .unwrap();
-    let (server, mut client) = pending_server(&vx).await;
+    let vx = runtime.vertx();
+    let (server, mut client) = pending_server(vx).await;
     drop(server.shutdown(service_grace));
-    let closing = vx.close_with_drain(&[server.clone(), server.clone()], instance_grace);
+    let closing = runtime.close_with_drain(&[server.clone(), server.clone()], instance_grace);
 
     let close = tokio::time::timeout(DEADLINE, closing).await.unwrap();
     let Err(VertxError::CleanupFailed(errors)) = close else {
@@ -300,28 +311,30 @@ async fn overlapping_tcp_drains_record_the_earliest_deadline_once(
 
 #[tokio::test]
 async fn oversized_connection_limit_is_rejected_before_binding() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let occupied = std::net::TcpListener::bind(ephemeral()).unwrap();
     let result = start(
-        &vx,
+        vx,
         occupied.local_addr().unwrap(),
         options(Semaphore::MAX_PERMITS + 1),
         || async |_: TcpConnection<'_>| Ok(()),
     )
     .await;
     assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn one_capacity_budget_covers_all_registrations_and_replacement() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let (entered, mut connections) = mpsc::unbounded_channel();
     let (reported, mut failures) = mpsc::unbounded_channel();
     let (first_reports, second_reports) = (reported.clone(), reported.clone());
     let release = Arc::new(Semaphore::new(0));
     let first_options = options(1).with_exception_handler(move |_| first_reports.send(1).unwrap());
-    let (_, first) = start(&vx, ephemeral(), first_options, {
+    let (_, first) = start(vx, ephemeral(), first_options, {
         let entered = entered.clone();
         let release = release.clone();
         move || {
@@ -353,17 +366,11 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     })
     .await;
 
-    let conflict = start(
-        &vx,
-        addr,
-        options(2),
-        || async |_: TcpConnection<'_>| Ok(()),
-    )
-    .await;
+    let conflict = start(vx, addr, options(2), || async |_: TcpConnection<'_>| Ok(())).await;
     assert!(matches!(conflict, Err(VertxError::InvalidOptions(_))));
     let second_options =
         options(1).with_exception_handler(move |_| second_reports.send(2).unwrap());
-    let (_, second) = start(&vx, addr, second_options, {
+    let (_, second) = start(vx, addr, second_options, {
         let entered = entered.clone();
         move || {
             async move |mut connection: TcpConnection<'_>| {
@@ -376,7 +383,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     .await
     .unwrap();
     let third_options = options(1).with_exception_handler(move |_| reported.send(3).unwrap());
-    let (_, third) = start(&vx, addr, third_options, move || {
+    let (_, third) = start(vx, addr, third_options, move || {
         async move |mut connection: TcpConnection<'_>| {
             entered.send(3).unwrap();
             connection.write_u8(42).await.unwrap();
@@ -411,22 +418,24 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     assert_eq!(reports, [1, serving]);
     drop(client);
     tokio::try_join!(second.shutdown(GRACE), third.shutdown(GRACE)).unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn connection_panic_is_reported_to_its_service_and_later_connections_continue() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let (reported, mut failures) = mpsc::unbounded_channel();
     let (instance_reports, deployment_reports) = (reported.clone(), reported.clone());
-    vx.set_exception_handler(move |_| instance_reports.send(("instance", None, "")).unwrap())
+    runtime
+        .set_exception_handler(move |_| instance_reports.send(("instance", None, "")).unwrap())
         .unwrap();
     let opts = options(1).with_exception_handler(move |error| {
         reported
             .send(("service", ExecutionInfo::current(), error.kind()))
             .unwrap();
     });
-    let (deployment, server) = start(&vx, ephemeral(), opts, || {
+    let (deployment, server) = start(vx, ephemeral(), opts, || {
         async |mut connection: TcpConnection<'_>| {
             let command = connection.read_u8().await.unwrap();
             assert_ne!(command, 0, "connection failed");
@@ -467,17 +476,19 @@ async fn connection_panic_is_reported_to_its_service_and_later_connections_conti
         failures.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn connection_failures_use_deployment_then_instance_fallback_without_a_service_hook() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let (reported, mut failures) = mpsc::unbounded_channel();
     let instance_reports = reported.clone();
-    vx.set_exception_handler(move |_| instance_reports.send("instance").unwrap())
+    runtime
+        .set_exception_handler(move |_| instance_reports.send("instance").unwrap())
         .unwrap();
-    let (deployment, server) = start(&vx, ephemeral(), options(1), || {
+    let (deployment, server) = start(vx, ephemeral(), options(1), || {
         async |_: TcpConnection<'_>| Err(VertxError::Other("connection failed".into()))
     })
     .await
@@ -507,17 +518,19 @@ async fn connection_failures_use_deployment_then_instance_fallback_without_a_ser
         Err(mpsc::error::TryRecvError::Empty)
     ));
     server.shutdown(GRACE).await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn tcp_bind_error_is_returned_to_the_caller_without_reporting() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let occupied = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = occupied.local_addr().unwrap();
     let (reported, mut failures) = mpsc::unbounded_channel();
     let instance_reports = reported.clone();
-    vx.set_exception_handler(move |_| instance_reports.send("instance").unwrap())
+    runtime
+        .set_exception_handler(move |_| instance_reports.send("instance").unwrap())
         .unwrap();
     let opts = options(1).with_exception_handler(move |_| reported.send("service").unwrap());
     let result = vx
@@ -530,12 +543,13 @@ async fn tcp_bind_error_is_returned_to_the_caller_without_reporting() {
         failures.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn external_server_runs_a_local_connection_future_and_closes_with_vertx() {
-    let vx = instance();
+    let runtime = instance();
+    let vx = runtime.vertx();
     let started = vx.serve_tcp(
         ephemeral(),
         options(1),
@@ -561,7 +575,7 @@ async fn external_server_runs_a_local_connection_future_and_closes_with_vertx() 
         42
     );
 
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     server.closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());
 }

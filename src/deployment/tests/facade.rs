@@ -5,14 +5,14 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Verticle, Vertx,
-    WorkerVerticle,
+    VertxRuntime, WorkerVerticle,
 };
 
 #[rstest]
 #[case::event_loop(ThreadingModel::EventLoop)]
 #[case::worker(ThreadingModel::Worker)]
 #[tokio::test]
-async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
+async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
     #[case] model: ThreadingModel,
 ) {
     struct Service {
@@ -77,7 +77,7 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         }
     }
 
-    let owner = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
@@ -85,7 +85,8 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         })
         .build()
         .unwrap();
-    let last_owner = owner.clone();
+    let owner = runtime.vertx().clone();
+
     let (ready, started) = oneshot::channel();
     let (stopped, mut cleaned) = oneshot::channel();
     let (destroyed, mut drop_notice) = oneshot::channel();
@@ -107,10 +108,10 @@ async fn last_owner_drop_stops_deployments_and_tasks_holding_injected_handles(
         .await
         .unwrap()
         .unwrap();
-    drop(owner);
+
     assert!(!observer.is_admission_closed());
-    let closed = last_owner.closed();
-    drop(last_owner);
+    let closed = runtime.closed();
+    drop(runtime);
     assert!(observer.is_admission_closed());
     tokio::time::timeout(timeout, closed)
         .await

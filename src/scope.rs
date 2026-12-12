@@ -1,4 +1,5 @@
 use crate::deployment::DeploymentScope;
+use crate::diagnostics::TaskRecord;
 use crate::eventbus::SubscriptionRegistration;
 use crate::task::{ActiveTasks, TaskAbortHandle};
 use crate::tcp::ListenerRegistration;
@@ -120,6 +121,7 @@ enum Phase {
 struct ScopeState {
     phase: Phase,
     tasks: ActiveTasks,
+    blocking_waiters: HashMap<TaskId, TaskRecord>,
     resources: HashMap<ResourceId, ResourceRegistration>,
     children: HashMap<DeploymentId, Arc<DeploymentScope>>,
 }
@@ -182,6 +184,7 @@ impl WorkScope {
             state: Mutex::new(ScopeState {
                 phase,
                 tasks: ActiveTasks::default(),
+                blocking_waiters: HashMap::new(),
                 resources: HashMap::new(),
                 children: HashMap::new(),
             }),
@@ -304,11 +307,28 @@ impl WorkScope {
         }
     }
 
-    pub fn admit_blocking(&self, in_stop_callback: bool) -> Result<TaskTrackerToken> {
+    // A caller can retain an unpolled waiter indefinitely. Only admitted jobs
+    // may hold the tracker that shutdown joins.
+    fn blocking_state(&self, cleanup: bool) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
         let state = self.state.lock().unwrap();
-        if !(in_stop_callback && state.phase == Phase::Stopping) {
+        if !(cleanup && state.phase == Phase::Stopping) {
             self.ensure_admitted(state.phase)?;
         }
+        Ok(state)
+    }
+
+    pub fn register_blocking_wait(&self, record: TaskRecord, cleanup: bool) -> Result<()> {
+        let mut state = self.blocking_state(cleanup)?;
+        assert!(state.blocking_waiters.insert(record.id, record).is_none());
+        Ok(())
+    }
+
+    pub fn take_blocking_wait(&self, id: TaskId) -> Option<TaskRecord> {
+        self.state.lock().unwrap().blocking_waiters.remove(&id)
+    }
+
+    pub fn admit_blocking(&self, cleanup: bool) -> Result<TaskTrackerToken> {
+        let _state = self.blocking_state(cleanup)?;
         Ok(self.blocking.token())
     }
 
@@ -348,6 +368,10 @@ impl WorkScope {
     }
 
     pub async fn wait_blocking(&self) {
+        // Ordinary admission is closed. Retire diagnostics outside the lock,
+        // both before invoking stop and after its cleanup window ends.
+        let waiting = std::mem::take(&mut self.state.lock().unwrap().blocking_waiters);
+        drop(waiting);
         self.blocking.wait().await;
     }
 }

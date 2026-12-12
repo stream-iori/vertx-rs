@@ -13,7 +13,7 @@
 | 入口 / 数据 | 保证 |
 |---|---|
 | `ExecutionInfo::context_id` / `TaskHandle::id()` | 进程内唯一；任务句柄与对应诊断记录使用相同 TaskId |
-| `VertxBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
+| `VertxRuntimeBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
 | `task_details` / `max_task_details` | 详情默认关闭；开启后默认最多 1024 个活跃记录，截断有标记；不保留历史 |
 | `queue_details` / `max_queue_details` | 队列详情默认关闭；开启后快照默认最多 1024 条，queue_details_truncated 标记截断 |
 | `Vertx::diagnostics()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
@@ -46,9 +46,9 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 
 ```rust
 use std::time::Duration;
-use vertx_rs::{DiagnosticsOptions, Vertx};
+use vertx_rs::{DiagnosticsOptions, VertxRuntime};
 
-let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
+let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
     blocked_thread_check_interval: Some(Duration::from_millis(250)),
     ..Default::default()
 });
@@ -83,14 +83,15 @@ let builder = Vertx::builder().diagnostics(DiagnosticsOptions {
 | 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |
 | TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
 | 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
-| 关闭时 Worker / EventLoop join | `Vertx::closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
+| 关闭时 Worker / EventLoop join | `VertxRuntime::closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
 
-每次报告只调用优先级最高的已配置回调。注册订阅前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `Vertx::set_exception_handler` 设置实例回退。
+每次报告只调用优先级最高的已配置回调。注册订阅前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `VertxRuntime::set_exception_handler` 设置实例回退。
 
 - EventLoop 和 Worker 都按当前逻辑 Context 查找回调。回调同步执行，可用 `ExecutionInfo::current()` 查看所属部署和物理线程。单个 EventLoop 的回调执行期间同线程的任务也在等待。
 - 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。
 - `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
-- 显式取消、所属部署停止或实例关闭产生的预期取消直接交给任务结果。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
+- 框架隔离部署、任务和关闭阶段日志事件的可展开 panic。自定义 tracing 订阅器仍需保证 span 创建、进入和退出等钩子安全。
+- 执行器取消当前任务、所属部署停止或实例关闭产生的预期取消直接交给任务结果。业务返回的子任务 `TaskCancelled` 按普通错误上报。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
 - 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。消费任务的终止错误可从 `Subscription::closed()` 读取，定时回调错误由 `TimerHandle` 返回。
 
 | 错误 | 用途 |

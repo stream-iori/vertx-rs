@@ -1,14 +1,15 @@
 //! Absolute deadlines, paused time, cancellation and periodic Skip.
 
-use super::support::{call_on_context, vx};
+use super::support::{call_on_context, runtime};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{ExecutionInfo, Result, ShutdownOptions, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, Result, ShutdownOptions, Vertx, VertxError, VertxRuntime};
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn delayed_timer_stays_completed_after_close(vx: Vertx) {
+async fn delayed_timer_stays_completed_after_close(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let mut timer = vx.timer(Duration::from_millis(100)).unwrap();
     let initial_poll = std::pin::Pin::new(&mut timer);
     assert!(futures::poll!(initial_poll).is_pending());
@@ -18,20 +19,21 @@ async fn delayed_timer_stays_completed_after_close(vx: Vertx) {
         .unwrap()
         .unwrap();
     tokio::time::resume();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     timer.cancel();
     assert!(!timer.is_cancelled());
 }
 
 #[tokio::test]
 async fn timers_follow_their_deployment_on_a_shared_event_loop() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (first, (first_execution, timer, mut periodic, sleep)) =
-        super::support::start_local(&vx, |vertx| async move {
+        super::support::start_local(vx, |vertx| async move {
             Ok((
                 ExecutionInfo::current().unwrap(),
                 vertx.timer(Duration::from_secs(99))?,
@@ -41,7 +43,7 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
         })
         .await;
     let (_second, (second_execution, other)) =
-        super::support::start_local(&vx, |vertx| async move {
+        super::support::start_local(vx, |vertx| async move {
             Ok((
                 ExecutionInfo::current().unwrap(),
                 vertx.timer(Duration::from_secs(99))?,
@@ -62,14 +64,15 @@ async fn timers_follow_their_deployment_on_a_shared_event_loop() {
         periodic.tick().await,
         Err(VertxError::TimerCancelled)
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert!(other.is_cancelled());
 }
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
-    let sleep = call_on_context(&vx, |vertx| Ok(vertx.sleep(Duration::from_secs(60))))
+async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let sleep = call_on_context(vx, |vertx| Ok(vertx.sleep(Duration::from_secs(60))))
         .await
         .unwrap();
     tokio::time::advance(Duration::from_secs(61)).await;
@@ -78,12 +81,13 @@ async fn managed_sleep_keeps_its_deadline_when_first_polled_outside(vx: Vertx) {
         .unwrap()
         .unwrap();
     tokio::time::resume();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test(start_paused = true)]
-async fn periodic_ticks_at_intervals_and_skips_missed_ticks(vx: Vertx) {
+async fn periodic_ticks_at_intervals_and_skips_missed_ticks(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let period = Duration::from_millis(10);
     let start = tokio::time::Instant::now();
     let mut periodic = vx.periodic(period, period).unwrap();
@@ -103,16 +107,17 @@ async fn periodic_ticks_at_intervals_and_skips_missed_ticks(vx: Vertx) {
         Err(VertxError::TimerCancelled)
     ));
     tokio::time::resume();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[test]
 fn timers_created_and_cancelled_without_a_runtime_stay_cancelled_when_due() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     assert!(matches!(
         vx.periodic(Duration::ZERO, Duration::ZERO),
         Err(VertxError::InvalidOptions(_))
@@ -133,13 +138,14 @@ fn timers_created_and_cancelled_without_a_runtime_stay_cancelled_when_due() {
                 periodic.tick().await,
                 Err(VertxError::TimerCancelled)
             ));
-            vx.close().await.unwrap();
+            runtime.close().await.unwrap();
         });
 }
 
 #[rstest]
 #[tokio::test]
-async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
+async fn out_of_range_deadlines_leave_the_scope_usable(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let check = |vertx: Vertx| async move {
         assert!(matches!(
             vertx.timer(Duration::MAX),
@@ -160,21 +166,22 @@ async fn out_of_range_deadlines_leave_the_scope_usable(vx: Vertx) {
         vx.timer(Duration::MAX),
         Err(VertxError::InvalidOptions(_))
     ));
-    let (deployment, ()) = super::support::start_local(&vx, check).await;
+    let (deployment, ()) = super::support::start_local(vx, check).await;
     deployment.stop().await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callback_running() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let occupy_loop = call_on_context(&vx, move |vertx| {
+    let occupy_loop = call_on_context(vx, move |vertx| {
         vertx.spawn_local(async move {
             entered.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -225,14 +232,16 @@ async fn timer_cancel_wins_before_the_first_trigger_but_leaves_an_active_callbac
         .await
         .unwrap()
         .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn periodic_callbacks_drain_serially_and_report_errors(vx: Vertx) {
+async fn periodic_callbacks_drain_serially_and_report_errors(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let (reports, mut errors) = mpsc::unbounded_channel();
-    vx.set_exception_handler(move |error| reports.send(error.clone()).unwrap())
+    runtime
+        .set_exception_handler(move |error| reports.send(error.clone()).unwrap())
         .unwrap();
     let period = Duration::from_millis(5);
     let (entered, mut started) = mpsc::unbounded_channel();
@@ -289,12 +298,12 @@ async fn periodic_callbacks_drain_serially_and_report_errors(vx: Vertx) {
         errors.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn close_waits_for_an_active_timer_callback_to_be_dropped() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
@@ -302,6 +311,7 @@ async fn close_waits_for_an_active_timer_callback_to_be_dropped() {
         })
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
     let timer = vx
@@ -318,7 +328,7 @@ async fn close_waits_for_an_active_timer_callback_to_be_dropped() {
         })
         .unwrap();
     running.await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     dropped.try_recv().unwrap();
     assert!(matches!(timer.await, Err(VertxError::TaskCancelled)));
 }

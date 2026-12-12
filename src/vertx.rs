@@ -4,7 +4,7 @@ mod lifecycle;
 mod services;
 mod shutdown;
 
-pub use builder::{ShutdownOptions, VertxBuilder};
+pub use builder::{ShutdownOptions, VertxRuntimeBuilder};
 
 use crate::context::{Context, ExceptionSlot};
 use crate::deployment::DeploymentScope;
@@ -43,62 +43,101 @@ pub(crate) struct VertxInner {
     close_result: watch::Sender<Option<Result<()>>>,
     blocked_thread_checker: Mutex<Option<BlockedThreadChecker>>,
 }
+
 impl VertxInner {
     pub(crate) fn forget_deployment(&self, id: DeploymentId) {
         let removed = self.deployments.lock().unwrap().remove(&id);
         drop(removed);
     }
 }
-struct InstanceOwner(Arc<VertxInner>);
 
-impl Drop for InstanceOwner {
-    fn drop(&mut self) {
-        // Submission failures are recorded for Vertx::closed().
-        let _ = self.0.request_close();
-    }
-}
-
-/// Shared handle to the instance's deployments, executors and local services.
+/// Application owner of a single instance and its executor threads.
 ///
-/// The last clone of a handle created by the builder requests shutdown when
-/// dropped. This shutdown ownership belongs to builder handles and their clones.
-/// The framework passes service handles to Verticles and to closures submitted
-/// through [`Self::run_on_context`]. Use [`Self::close`]
-/// or [`Self::closed`] to observe cleanup and thread joins.
-#[derive(Clone)]
-pub struct Vertx {
-    _owner: Option<Arc<InstanceOwner>>,
-    pub(crate) inner: Arc<VertxInner>,
+/// Keep the runtime alive for the full application lifetime. Dropping it
+/// requests shutdown even if services retain handles. Await [`Self::close`]
+/// to observe errors and wait for thread joins.
+///
+/// ```compile_fail,E0277
+/// use vertx_rs::VertxRuntime;
+/// fn require_clone<T: Clone>() {}
+/// require_clone::<VertxRuntime>();
+/// ```
+#[must_use = "dropping the runtime requests shutdown"]
+pub struct VertxRuntime {
+    vertx: Vertx,
 }
 
-impl Vertx {
-    fn owned(inner: Arc<VertxInner>) -> Self {
-        Self {
-            _owner: Some(Arc::new(InstanceOwner(inner.clone()))),
-            inner,
-        }
+impl Drop for VertxRuntime {
+    fn drop(&mut self) {
+        // Submission failures are observable through a previously created closed() future.
+        let _ = self.vertx.inner.request_close();
     }
+}
 
-    fn for_execution(inner: Arc<VertxInner>) -> Self {
-        Self {
-            _owner: None,
-            inner,
-        }
-    }
-
-    fn with_current_context<T>(&self, inspect: impl FnOnce(Option<&Context>) -> T) -> T {
-        Context::with_current(|current| inspect(current.filter(|ctx| ctx.belongs_to(&self.inner))))
-    }
-
+impl VertxRuntime {
     /// Creates an instance using default pool sizes and shutdown options.
     /// Returns a construction error after joining any threads created during startup.
     pub fn try_new() -> Result<Self> {
         Self::builder().build()
     }
+
     /// Starts configuration without creating threads.
-    pub fn builder() -> VertxBuilder {
-        VertxBuilder::default()
+    pub fn builder() -> VertxRuntimeBuilder {
+        VertxRuntimeBuilder::default()
     }
+
+    /// Borrows the service handle. Clone it to move it into a task.
+    pub fn vertx(&self) -> &Vertx {
+        &self.vertx
+    }
+
+    /// Sets the fallback exception hook for this instance's managed work.
+    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
+    pub fn set_exception_handler<F>(&self, handler: F) -> Result<()>
+    where
+        F: Fn(&VertxError) + Send + Sync + 'static,
+    {
+        self.vertx
+            .inner
+            .services
+            .exception_handler
+            .set(handler)
+            .then_some(())
+            .ok_or(VertxError::VertxClosed)
+    }
+
+    /// Removes the instance-wide fallback exception hook.
+    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
+    pub fn clear_exception_handler(&self) -> Result<()> {
+        self.vertx
+            .inner
+            .services
+            .exception_handler
+            .clear()
+            .then_some(())
+            .ok_or(VertxError::VertxClosed)
+    }
+}
+
+/// Cloneable services for deployments and tasks. Holding a handle does not
+/// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
+///
+/// ```compile_fail,E0599
+/// use vertx_rs::Vertx;
+/// fn stop_instance(services: &Vertx) {
+///     drop(services.close());
+/// }
+/// ```
+#[derive(Clone)]
+pub struct Vertx {
+    pub(crate) inner: Arc<VertxInner>,
+}
+
+impl Vertx {
+    fn with_current_context<T>(&self, inspect: impl FnOnce(Option<&Context>) -> T) -> T {
+        Context::with_current(|current| inspect(current.filter(|ctx| ctx.belongs_to(&self.inner))))
+    }
+
     /// Samples counters and current operations without dispatching work.
     /// The result is not a globally atomic snapshot.
     pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
@@ -114,41 +153,21 @@ impl Vertx {
         }
         snapshot
     }
+
     /// Returns the configured number of EventLoops, each with one OS thread.
     pub fn event_loop_count(&self) -> usize {
         self.inner.executors.event_loops.size()
     }
+
     /// Returns the number of OS threads shared by Worker futures and blocking jobs.
     pub fn worker_thread_count(&self) -> usize {
         self.inner.executors.workers.threads()
     }
+
     /// Returns whether business admission has closed.
-    /// Cleanup and thread joins may still be in progress. Await [`Self::closed`]
+    /// Cleanup and thread joins may still be in progress. Await [`VertxRuntime::closed`]
     /// to confirm that all executor threads have exited.
     pub fn is_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()
-    }
-    /// Sets the fallback exception hook for this instance's managed work.
-    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
-    pub fn set_exception_handler<F>(&self, handler: F) -> Result<()>
-    where
-        F: Fn(&VertxError) + Send + Sync + 'static,
-    {
-        self.inner
-            .services
-            .exception_handler
-            .set(handler)
-            .then_some(())
-            .ok_or(VertxError::VertxClosed)
-    }
-    /// Removes the instance-wide fallback exception hook.
-    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
-    pub fn clear_exception_handler(&self) -> Result<()> {
-        self.inner
-            .services
-            .exception_handler
-            .clear()
-            .then_some(())
-            .ok_or(VertxError::VertxClosed)
     }
 }

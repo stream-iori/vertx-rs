@@ -112,7 +112,7 @@ impl Verticle for Service {
 }
 ```
 
-处理完成与发送回复是两个事件。请求方等待显式回复。处理器返回的错误和 unwind panic 走订阅、部署或实例的异常回调，随后继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
+处理完成与发送回复是两个事件。请求方等待显式回复。处理器返回的错误和 unwind panic 走订阅、部署或实例的异常回调，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
 
 ### 邮箱与在途处理
 

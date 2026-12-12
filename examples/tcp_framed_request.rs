@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
     Codec, EventBus, RequestAdapter, RequestAddress, Result, TcpConnection, TcpServerOptions,
-    U32BeCodec, Verticle, Vertx, VertxError,
+    U32BeCodec, Verticle, Vertx, VertxError, VertxRuntime,
 };
 
 const NUMBER_BYTES: usize = size_of::<u32>();
@@ -138,12 +138,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

@@ -69,9 +69,9 @@ impl Vertx {
     /// ```
     /// use vertx_rs::Vertx;
     ///
-    /// fn request_shutdown(vertx: &Vertx) {
-    ///     vertx.run_on_context(|vertx| {
-    ///         drop(vertx.close());
+    /// fn notify_app(vertx: &Vertx, stop: tokio::sync::oneshot::Sender<()>) {
+    ///     vertx.run_on_context(move |_| {
+    ///         let _ = stop.send(());
     ///     })
     /// }
     /// ```
@@ -93,7 +93,7 @@ impl Vertx {
     /// ```
     pub fn run_on_context(&self, callback: impl FnOnce(Vertx) + Send + 'static) {
         let ctx = self.execution_context(EventLoopPool::pick_for_callback);
-        let vertx = Self::for_execution(self.inner.clone());
+        let vertx = self.clone();
         let submission = ctx.spawn(async move {
             callback(vertx);
             Ok(())
@@ -123,7 +123,7 @@ impl Vertx {
         T: Send + 'static,
     {
         let ctx = self.execution_context(EventLoopPool::pick);
-        let vertx = Self::for_execution(self.inner.clone());
+        let vertx = self.clone();
         ctx.spawn(async move { callback(vertx).await })
     }
 
@@ -358,16 +358,17 @@ fn startup_ticket(server: TcpServer) -> DropGuard<TcpServer, impl FnOnce(TcpServ
 
 #[cfg(test)]
 mod tests {
-    use super::{TcpConnection, TcpServerOptions, Vertx, startup_ticket};
+    use super::{TcpConnection, TcpServerOptions, startup_ticket};
     use std::time::Duration;
 
     #[tokio::test]
     async fn dropping_an_unclaimed_startup_result_releases_the_bound_listener() {
-        let vertx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vertx = runtime.vertx();
         let (ticket, server) = vertx
             .spawn_managed(|vertx| async move {
                 let server = vertx
@@ -391,6 +392,6 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(std::net::TcpListener::bind(addr).unwrap());
-        vertx.close().await.unwrap();
+        runtime.close().await.unwrap();
     }
 }

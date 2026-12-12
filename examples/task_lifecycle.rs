@@ -2,7 +2,7 @@
 //! cargo run --example task_lifecycle
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
@@ -71,12 +71,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

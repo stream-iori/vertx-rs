@@ -1,4 +1,4 @@
-use super::{Executors, Vertx, VertxInner};
+use super::{Executors, Vertx, VertxInner, VertxRuntime};
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
@@ -11,7 +11,7 @@ use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-impl Vertx {
+impl VertxRuntime {
     /// Starts ordinary shutdown at the call and returns the completion future.
     /// If an earlier request chose a drain, this call shares that shutdown.
     /// Dropping the future leaves cleanup running. The future follows the waiting
@@ -35,7 +35,7 @@ impl Vertx {
         services: &[TcpServer],
         grace: Duration,
     ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let submitted = self.inner.request_shutdown(services, grace);
+        let submitted = self.vertx.inner.request_shutdown(services, grace);
         let closed = self.closed();
         async move {
             submitted?;
@@ -48,7 +48,7 @@ impl Vertx {
     /// Waiting in this instance's Context or on its EventLoop or checker threads
     /// returns [`VertxError::WouldDeadlock`].
     pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let observer = Self::for_execution(self.inner.clone());
+        let observer = self.vertx.clone();
         async move {
             wait_with_context_check(
                 || observer.check_close_waiter(),
@@ -57,7 +57,9 @@ impl Vertx {
             .await
         }
     }
+}
 
+impl Vertx {
     fn check_close_waiter(&self) -> Result<()> {
         if self.inner.executors.event_loops.owns_current_thread()
             || self.with_current_context(|current| current.is_some())
@@ -306,7 +308,7 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 #[cfg(test)]
 mod tests {
     use super::shutdown_workers;
-    use crate::{DiagnosticsOptions, MessageAddress, Vertx, VertxError};
+    use crate::{DiagnosticsOptions, MessageAddress, VertxError};
     use std::cell::RefCell;
     use std::time::Duration;
     use tokio::sync::{oneshot, watch};
@@ -316,11 +318,12 @@ mod tests {
         thread_local! {
             static EXIT: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
         }
-        let vx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vx = runtime.vertx();
         let executors = &vx.inner.executors;
         let (exit, mut ended) = oneshot::channel();
         executors
@@ -343,13 +346,13 @@ mod tests {
             ended.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
-        vx.close().await.unwrap();
+        runtime.close().await.unwrap();
     }
 
     #[tokio::test]
     async fn request_close_records_dispatch_failure_and_clears_routes() {
         const ADDRESS: MessageAddress<()> = MessageAddress::new("close-dispatch-failure");
-        let vx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .diagnostics(DiagnosticsOptions {
@@ -358,6 +361,7 @@ mod tests {
             })
             .build()
             .unwrap();
+        let vx = runtime.vertx();
         vx.spawn_managed(|vertx| async move {
             vertx.event_bus().consumer(&ADDRESS)?.handler(|_| Ok(()))?;
             Ok(())
@@ -372,7 +376,7 @@ mod tests {
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
-        let failed = vx.close();
+        let failed = runtime.close();
         assert!(vx.is_admission_closed());
         assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
@@ -384,7 +388,7 @@ mod tests {
 
         assert!(matches!(failed.await, Err(VertxError::VertxClosed)));
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(vx.close(), vx.closed())
+            tokio::join!(runtime.close(), runtime.closed())
         })
         .await
         .unwrap();

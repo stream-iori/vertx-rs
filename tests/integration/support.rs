@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
     Consumer, Deployment, Envelope, ExecutionInfo, RequestAddress, Result, ShutdownOptions,
-    Subscription, Verticle, Vertx, VertxError, WorkerVerticle,
+    Subscription, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
 };
 
 #[fixture]
-pub(super) fn vx() -> Vertx {
-    Vertx::builder()
+pub(super) fn runtime() -> VertxRuntime {
+    VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {

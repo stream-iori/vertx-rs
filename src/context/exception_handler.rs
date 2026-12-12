@@ -60,7 +60,9 @@ fn drop_handler(handler: Option<ExceptionHandler>) -> Result<()> {
 
 pub(crate) fn retire_exception_handler(handler: Option<ExceptionHandler>) {
     if let Err(error) = drop_handler(handler) {
-        tracing::error!(error_kind = error.kind(), %error, "exception handler destructor panicked");
+        crate::diagnostics::lifecycle_log(
+            || tracing::error!(error_kind = error.kind(), %error, "exception handler destructor panicked"),
+        );
     }
 }
 
@@ -98,24 +100,30 @@ impl Context {
         let deployment_id = self.deployment_id();
         let context_id = self.id();
         if diagnostics.options.enabled {
-            tracing::error!(
-                instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
-                error_kind = err.kind(), error = %err, "framework operation failed"
-            );
+            crate::diagnostics::lifecycle_log(|| {
+                tracing::error!(
+                    instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
+                    error_kind = err.kind(), error = %err, "framework operation failed"
+                )
+            });
         }
         if let Some(handler) = handler {
             if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler(err))) {
                 let error = panic_error(payload);
-                tracing::error!(
-                    instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
-                    error_kind = error.kind(), %error, "exception handler panicked"
-                );
+                crate::diagnostics::lifecycle_log(|| {
+                    tracing::error!(
+                        instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
+                        error_kind = error.kind(), %error, "exception handler panicked"
+                    )
+                });
             }
             if let Err(error) = drop_handler(Some(handler)) {
-                tracing::error!(
-                    instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
-                    error_kind = error.kind(), %error, "exception handler destructor panicked"
-                );
+                crate::diagnostics::lifecycle_log(|| {
+                    tracing::error!(
+                        instance_id, deployment_id = deployment_id.as_ref().map(tracing::field::display), context_id = %context_id,
+                        error_kind = error.kind(), %error, "exception handler destructor panicked"
+                    )
+                });
             }
         }
     }

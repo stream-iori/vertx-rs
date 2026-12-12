@@ -16,9 +16,15 @@ pub(crate) use task::{OperationGuard, TaskRecord};
 use crate::{DeploymentId, TaskId};
 use std::collections::HashMap;
 use std::fmt;
-use std::panic::catch_unwind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
+
+// Lifecycle events must never prevent stop, error delivery or thread joins.
+// Run only the log emission here, after updating state and releasing locks.
+pub(crate) fn lifecycle_log(emit: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(emit));
+}
 
 /// Lifecycle phase of a deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +265,9 @@ impl Diagnostics {
         stage: DeploymentStage,
     ) {
         if self.options.enabled {
-            tracing::debug!(instance_id = self.instance, deployment_id = %id, parent_id = parent_id.as_ref().map(tracing::field::display), stage = stage.as_str(), "deployment stage");
+            lifecycle_log(
+                || tracing::debug!(instance_id = self.instance, deployment_id = %id, parent_id = parent_id.as_ref().map(tracing::field::display), stage = stage.as_str(), "deployment stage"),
+            );
         }
     }
     pub fn close_stage(&self, stage: CloseStage) {
@@ -267,8 +275,7 @@ impl Diagnostics {
             return;
         }
         self.state.lock().unwrap().close_stage = stage;
-        // Keep cleanup running if a tracing subscriber panics.
-        let _ = catch_unwind(|| {
+        lifecycle_log(|| {
             tracing::debug!(
                 instance_id = self.instance,
                 stage = stage.as_str(),

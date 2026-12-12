@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.100.0"
 description = "Rust + Tokio port of Vert.x core: EventLoop-affine Verticle + WorkerVerticle + EventBus"
 license = "Apache-2.0"
+repository = "https://github.com/stream-iori/vertx-rs"
+readme = "README.md"
 
 [workspace]
 resolver = "3"

@@ -566,7 +566,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Context, Instant, TcpConnection, TcpServerOptions, VertxError};
-    use crate::Vertx;
     use std::future::pending;
     use std::net::Ipv4Addr;
     use std::time::Duration;
@@ -575,11 +574,12 @@ mod tests {
 
     #[tokio::test]
     async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
-        let vx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vx = runtime.vertx();
         let (events, mut connection) = mpsc::unbounded_channel();
         let server = vx
             .serve_tcp(
@@ -613,7 +613,7 @@ mod tests {
             tokio::time::timeout(limit, server.closed()).await.unwrap(),
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
         ));
-        vx.close().await.unwrap();
+        runtime.close().await.unwrap();
     }
 
     #[test]
@@ -642,17 +642,19 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup() {
-        let vx = Vertx::builder()
+        let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
+        let vx = runtime.vertx();
         let (reported, mut errors) = mpsc::unbounded_channel();
         let instance_reports = reported.clone();
-        vx.set_exception_handler(move |error| {
-            instance_reports.send(("instance", error.clone())).unwrap();
-        })
-        .unwrap();
+        runtime
+            .set_exception_handler(move |error| {
+                instance_reports.send(("instance", error.clone())).unwrap();
+            })
+            .unwrap();
         let options = TcpServerOptions::default().with_exception_handler(move |error| {
             reported.send(("service", error.clone())).unwrap();
         });
@@ -680,7 +682,7 @@ mod tests {
             Some(("service", VertxError::TcpIo { operation: "accept", addr: failed_addr, .. })) if failed_addr == addr)
         );
         drop(std::net::TcpListener::bind(addr).unwrap());
-        let closing = vx.close_with_drain(&[server.clone(), server], deadline);
+        let closing = runtime.close_with_drain(&[server.clone(), server], deadline);
         assert!(
             matches!(closing.await, Err(VertxError::CleanupFailed(failures))
             if matches!(failures.as_slice(), [VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }] if *failed_addr == addr))

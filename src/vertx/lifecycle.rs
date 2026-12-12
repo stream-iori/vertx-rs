@@ -271,7 +271,9 @@ impl<'a> Lifecycle<'a> {
             ctx.report_error(error);
         }
         if let Err(error) = ctx.seal_exception_handler() {
-            tracing::error!(deployment = %id, error_kind = error.kind(), %error, "exception handler destructor panicked");
+            crate::diagnostics::lifecycle_log(
+                || tracing::error!(deployment = %id, error_kind = error.kind(), %error, "exception handler destructor panicked"),
+            );
             retain_failure(&mut outcome, error);
         }
         for error in child_failures {

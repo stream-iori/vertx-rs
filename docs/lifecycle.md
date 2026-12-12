@@ -104,30 +104,30 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - 连接处理器可用 `connection.stopping()` 等待服务排空信号，并继续使用该连接完成在途工作。
 - `TcpServer::closed()` 观察同一份清理结果，也能读取终止接收引发的清理结果。到截止时间时若服务仍未清理，框架请求中止，等监听登记和连接都清理后返回 `TcpDrainTimeout`。终止接收错误和排空超时并存时，终止接收错误作为主因。
 - 服务所属 Context 可以调用 `shutdown(grace)` 发起排空，然后把 Future 交给外部或丢弃。该 Context 中等待 `shutdown(grace)` 或 `closed()` 的结果会返回 `WouldDeadlock`。
-- `vertx.close_with_drain(&services, grace)` 在调用时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
+- `runtime.close_with_drain(&services, grace)` 在调用时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
 - 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
-- `vertx.close()` 在调用时发起普通关闭，可从实例自己的 EventLoop 或 Worker 调用。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
-- `Vertx::closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
+- `runtime.close()` 在调用时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
+- `VertxRuntime::closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
-- 在本实例的受管执行、EventLoop 线程或阻塞检查线程中 poll 关闭 Future 会返回 `WouldDeadlock`。这些调用方可发起关闭，然后把 Future 交给外部等待。
+- 在本实例的受管执行、EventLoop 线程或阻塞检查线程中 poll 关闭 Future 会返回 `WouldDeadlock`。业务任务可通过应用提供的通道通知外层，由外层发起并等待关闭。
 - `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
-### 最后一个所有者释放时
+### 应用所有权和停止信号
 
-正常退出时用 `close().await?` 确认清理结果。提前退出时，最后一个应用所有者的析构发起关闭。
+`VertxRuntime::builder().build()` 或 `VertxRuntime::try_new()` 返回唯一的所有者。
+`runtime.vertx()` 借出业务句柄。传入 Verticle 或回调的 `Vertx` 和应用取得的句柄权限相同，可以克隆，均无实例关闭入口。
 
 ```text
-Last app-owned Vertx is dropped
-               |
-               v
-InstanceOwner::drop -> request_close -> background cleanup and thread join
-                                                    |
-                                                    v
-                                         closed().await returns the result
+业务任务 ── 应用提供的 oneshot ──→ 应用持有的 VertxRuntime
+   ↑                                  │ runtime.close()
+   └── vertx.stopping().await ←── 关闭准入
+                                      ↓
+                               清理资源 → join → 返回关闭结果
 ```
 
-`build()` 或 `try_new()` 创建的 `Vertx` 及其克隆共享 `Arc<InstanceOwner>`。生命周期方法和 `run_on_context` 收到的服务句柄及其克隆可以继续访问实例状态，并从外部等关闭。需要把 `Vertx` 移入常驻任务时，克隆框架传入的句柄。
+正常退出时显式等待 `runtime.close().await`。提前释放 `VertxRuntime` 会请求后台关闭，
+即使任务仍持有 `Vertx` 克隆也会清理。析构不等待线程退出，也无法返回错误。
+需要跨所有者生命周期观察结果时，先取得 `runtime.closed()` 返回的 Future，再在外部等待。
 
-框架隔离关闭阶段日志订阅器的 panic，继续执行后台清理。
-
-[执行模型](execution-model.md) · [错误与诊断](diagnostics.md)
+框架隔离部署和关闭阶段日志事件的可展开 panic，继续执行清理。
+[关闭示例](../examples/graceful_shutdown.rs) · [执行模型](execution-model.md) · [错误与诊断](diagnostics.md)

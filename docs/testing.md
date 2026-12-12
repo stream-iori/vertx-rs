@@ -22,7 +22,7 @@
 - 在单个 EventLoop 上停止一个部署，验证当前作用域的定时器取消且其他部署的定时器继续有效。将睡眠 Future 移出部署后，核对原期限和取消结果。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
-- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。最后一个外部所有者释放时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
+- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Timer`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
 - 父子部署验证调用时归属、四个入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、调用即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。
@@ -52,7 +52,7 @@
 |---|---|
 | 参数化、方法提供测试数据 | `#[rstest]` + `#[case::场景名(...)]`，每例独立创建资源 |
 | 多维组合 | 用显式 case 覆盖影响结果的分支。维度之间的交互会改变结果时，再用 `#[values(...)]` 展开组合 |
-| 每例初始化 | `#[fixture]` 提供独立 Vertx；有特殊线程数、诊断或关闭配置时在测试里显式 builder |
+| 每例初始化 | `#[fixture]` 提供独立 `VertxRuntime`，有特殊线程数、诊断或关闭配置时在测试里显式 builder |
 | 每例清理 | 成功路径显式 `close().await` / 池 shutdown；Drop 只能尽力清理，不能替代异步等待 |
 | 职责分组 | 通过外部 `mod` 按文件拆分，保留单一 integration target 和测试名称 |
 | 动态测试工厂 | 暂无运行时扫描文件或协议数据生成用例的需求；未来需要时单独评估自定义 harness |
@@ -117,6 +117,19 @@ cargo test --lib eventloop::tests::cancellation::
 网络示例分别用 `cargo run --example tcp_shared_listener` 和
 `cargo run -p vertx-rs-axum --example axum_http1` 实际验证。
 [示例说明](examples.md#tcp-与-http-示例)
+
+## 独立项目与 CI
+
+```sh
+cargo run --manifest-path tests/downstream/Cargo.toml
+```
+
+[独立项目](../tests/downstream/src/main.rs) 使用自己的 Cargo workspace，仅通过公开 API 接入。
+每轮启动 HTTP 服务，验证业务错误、并发请求、满队列超时、在途请求排空、资源计数归零和端口复用，连续执行 10 轮。
+
+[CI](../.github/workflows/ci.yml) 在 Linux 上检查 MSRV 和 stable，在 macOS 上检查 stable。
+每个组合运行格式、Clippy、构建、测试、文档检查、全部示例和独立项目。
+回归测试覆盖有序 blocking 等待方被外部保留、子任务取消后继续消费、部署日志 panic 后继续清理。全局日志订阅器测试用子进程隔离。
 
 ## 性能基准
 

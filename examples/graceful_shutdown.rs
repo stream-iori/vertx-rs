@@ -1,4 +1,4 @@
-//! 受管任务发起关闭，外部限时等待，然后放行 Worker 清理并确认关闭。
+//! 受管任务通知应用关闭，外部限时等待，然后放行 Worker 清理并确认关闭。
 //! cargo run --example graceful_shutdown
 mod support;
 
@@ -9,7 +9,7 @@ use support::batch::Batch;
 use tokio::sync::oneshot;
 use vertx_rs::{
     CloseStage, ExecutionInfo, ExecutorThread, RequestAddress, Result, ShutdownOptions, TaskHandle,
-    Verticle, Vertx,
+    Verticle, Vertx, VertxRuntime,
 };
 
 const CALLER_WAIT: Duration = Duration::from_millis(250);
@@ -77,7 +77,8 @@ impl Verticle for Service {
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
+async fn run(runtime: &VertxRuntime) -> Result<()> {
+    let vertx = runtime.vertx();
     let (notify_cleanup_start, cleanup_started) = oneshot::channel();
     let (resume_cleanup, wait_for_resume) = mpsc::channel();
     let stop_count = Arc::new(AtomicUsize::new(0));
@@ -99,11 +100,15 @@ async fn run(vertx: &Vertx) -> Result<()> {
     bus.request(&TASK_STARTED, ()).await?;
 
     let instance_stopping = vertx.stopping();
-    // 提交一个发起关闭的回调。调用方在外部等待关闭完成。
-    vertx.run_on_context(|vertx| {
-        drop(vertx.close());
-        println!("instance callback requested shutdown");
+    // 业务只发送信号，应用决定何时关闭实例。
+    let (request, requested) = oneshot::channel();
+    vertx.run_on_context(move |_| {
+        let _ = request.send(());
     });
+    requested
+        .await
+        .map_err(|_| support::channel_closed("shutdown request"))?;
+    drop(runtime.close());
 
     instance_stopping.await;
     task.await?;
@@ -115,12 +120,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .await
         .map_err(|_| support::channel_closed("cleanup startup"))?;
 
-    // let closing = vertx.closed();
+    // let closing = runtime.closed();
     // let limited_wait = tokio::time::timeout(CALLER_WAIT, closing);
     // let wait_result = limited_wait.await;
     // assert!(wait_result.is_err());
     assert!(
-        tokio::time::timeout(CALLER_WAIT, vertx.closed())
+        tokio::time::timeout(CALLER_WAIT, runtime.closed())
             .await
             .is_err()
     );
@@ -130,12 +135,15 @@ async fn run(vertx: &Vertx) -> Result<()> {
     resume_cleanup
         .send(())
         .map_err(|_| support::channel_closed("cleanup resume"))?;
-    // let closing = vertx.closed();
+    // let closing = runtime.closed();
     // let close_result = closing.await;
     // close_result?;
-    vertx.closed().await?;
+    runtime.closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(vertx.diagnostics().close_stage, CloseStage::Closed);
+    assert_eq!(
+        runtime.vertx().diagnostics().close_stage,
+        CloseStage::Closed
+    );
     println!("cleanup ran once and closed confirmed all executor threads exited");
     Ok(())
 }
@@ -143,15 +151,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
             task_drain_grace: Duration::from_millis(125),
         })
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(&runtime)).await
 }

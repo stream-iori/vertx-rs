@@ -1,12 +1,12 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
-use super::support::{TraceOutput, local, vx};
+use super::support::{TraceOutput, local, runtime};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, MessageAddress, Vertx};
+use vertx_rs::{ExecutionInfo, MessageAddress, Vertx, VertxRuntime};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -37,11 +37,12 @@ async fn span_creation_can_reenter_deployment_admission() {
         }
     }
 
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let reentries = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Probe {
         reentries: reentries.clone(),
@@ -54,14 +55,15 @@ async fn span_creation_can_reenter_deployment_admission() {
     .await
     .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_receiver_dispatch(
-    vx: Vertx,
+    runtime: VertxRuntime,
 ) {
+    let vx = runtime.vertx();
     use tracing::instrument::WithSubscriber;
     const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
     struct DropProbe(vertx_rs::ContextId);
@@ -99,7 +101,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         .await
         .unwrap();
     ready.await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     for probe in ["message callback probe", "message destructor probe"] {
         assert!(sender.text().contains(probe));
         assert!(!receiver.text().contains(probe));
@@ -150,11 +152,12 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
     }
 
     const ADDRESS: MessageAddress<()> = MessageAddress::new("handler-trace");
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     vx.deploy(local(move |vertx| async move {
@@ -194,5 +197,5 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
         tokio::time::timeout(timeout, events.recv()).await.unwrap(),
         Some(SpanEvent::Closed)
     );
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

@@ -1,0 +1,15 @@
+[package]
+name = "vertx-consumer-check"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+# Resolve independently, without the framework's dev-dependencies.
+[workspace]
+
+[dependencies]
+vertx-rs = { path = "../.." }
+vertx-rs-axum = { path = "../../adapters/axum" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1.54.0", features = ["rt", "macros", "time", "io-util", "net", "sync"] }

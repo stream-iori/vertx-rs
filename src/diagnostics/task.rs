@@ -183,7 +183,9 @@ impl TaskRecord {
         drop(state);
         drop(current);
         if let Some(ready_queue_wait) = ready_wait {
-            tracing::trace!(task_id = %self.id, ?ready_queue_wait, "task dequeued for poll");
+            crate::diagnostics::lifecycle_log(
+                || tracing::trace!(task_id = %self.id, ?ready_queue_wait, "task dequeued for poll"),
+            );
         }
     }
     pub fn result<T>(&mut self, result: &crate::Result<T>, cancelled: bool) {
@@ -235,12 +237,14 @@ impl TaskRecord {
         }
         drop(state);
         drop(current);
-        tracing::debug!(
-            instance_id = self.diagnostics.instance, deployment_id = self.deployment_id.as_ref().map(tracing::field::display),
-            context_id = %self.context_id, task_id = %self.id, outcome = outcome.as_str(),
-            error_kind = self.error_kind, total_elapsed = ?self.started.elapsed(),
-            "task finished after user drop"
-        );
+        crate::diagnostics::lifecycle_log(|| {
+            tracing::debug!(
+                instance_id = self.diagnostics.instance, deployment_id = self.deployment_id.as_ref().map(tracing::field::display),
+                context_id = %self.context_id, task_id = %self.id, outcome = outcome.as_str(),
+                error_kind = self.error_kind, total_elapsed = ?self.started.elapsed(),
+                "task finished after user drop"
+            )
+        });
     }
 }
 impl Drop for TaskRecord {
@@ -302,12 +306,14 @@ impl Drop for OperationGuard {
         drop(state);
         let elapsed = self.current.started_at.elapsed();
         if elapsed >= self.threshold {
-            tracing::warn!(
-                instance_id = self.diagnostics.instance, context_id = %self.current.context_id,
-                task_id = %self.current.task_id, thread_id = ?self.current.thread_id,
-                event_loop_id = ?self.current.event_loop_id, operation = self.current.operation.as_str(),
-                synchronous_elapsed = ?elapsed, "slow synchronous operation returned"
-            );
+            crate::diagnostics::lifecycle_log(|| {
+                tracing::warn!(
+                    instance_id = self.diagnostics.instance, context_id = %self.current.context_id,
+                    task_id = %self.current.task_id, thread_id = ?self.current.thread_id,
+                    event_loop_id = ?self.current.event_loop_id, operation = self.current.operation.as_str(),
+                    synchronous_elapsed = ?elapsed, "slow synchronous operation returned"
+                )
+            });
         }
     }
 }

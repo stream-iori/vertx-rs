@@ -1,22 +1,23 @@
 //! Absolute deadlines, paused time, cancellation and periodic Skip.
 
-use super::support::{capture, capture_worker, vx};
+use super::support::{capture, capture_worker, runtime};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, VertxError, VertxRuntime};
 
 #[rstest]
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn scheduled_callbacks_follow_their_scope(#[case] on_worker: bool, vx: Vertx) {
+async fn scheduled_callbacks_follow_their_scope(#[case] on_worker: bool, runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     let (owner, execution) = if on_worker {
-        capture_worker(&vx).await
+        capture_worker(vx).await
     } else {
-        capture(&vx).await
+        capture(vx).await
     };
-    let (other, _) = capture(&vx).await;
+    let (other, _) = capture(vx).await;
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
     let vertx = vx.clone();
@@ -77,7 +78,7 @@ async fn scheduled_callbacks_follow_their_scope(#[case] on_worker: bool, vx: Ver
         vx.set_timer(Duration::MAX, never),
         Err(VertxError::InvalidOptions(_))
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert!(matches!(
         vx.set_timer(Duration::ZERO, never),
         Err(VertxError::VertxClosed)

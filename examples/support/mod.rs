@@ -4,7 +4,7 @@ pub mod batch;
 
 use std::future::Future;
 use std::time::Duration;
-use vertx_rs::{Result, Vertx, VertxError};
+use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
 
 pub fn init_tracing() {
     let filter =
@@ -18,7 +18,7 @@ pub fn init_tracing() {
 }
 
 pub async fn run_and_close(
-    vertx: &Vertx,
+    runtime: &VertxRuntime,
     scenario: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
@@ -29,12 +29,12 @@ pub async fn run_and_close(
         .await
         .unwrap_or(Err(VertxError::Timeout(limit)));
 
-    // let closing = vertx.close();
+    // let closing = runtime.close();
     // let close = closing.await;
-    let close = vertx.close().await;
+    let close = runtime.close().await;
     match (outcome, close) {
         (Ok(()), Ok(())) => {
-            assert_closed(vertx);
+            assert_closed(runtime.vertx());
             Ok(())
         }
         (Ok(()), Err(error)) | (Err(error), Ok(())) => Err(error),

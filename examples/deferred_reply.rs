@@ -5,7 +5,7 @@ mod support;
 use std::time::Duration;
 use vertx_rs::{
     DeliveryOptions, EventBus, RequestAddress, RequestMessage, RequestOptions, ResponseMessage,
-    Result, Verticle, Vertx,
+    Result, Verticle, Vertx, VertxRuntime,
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
@@ -80,12 +80,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let vertx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    // let scenario = run(&vertx);
-    // let run_and_close = support::run_and_close(&vertx, scenario);
-    // run_and_close.await
-    support::run_and_close(&vertx, run(&vertx)).await
+    support::run_and_close(&runtime, run(runtime.vertx())).await
 }

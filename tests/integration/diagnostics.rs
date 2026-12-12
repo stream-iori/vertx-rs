@@ -1,13 +1,16 @@
 //! Read-only snapshots, bounded details and lifecycle accounting.
 
-use super::support::{call_on_context, vx};
+use super::support::{call_on_context, runtime};
 use rstest::rstest;
 use tokio::sync::oneshot;
-use vertx_rs::{CloseStage, DeploymentStage, MessageAddress, Result, Verticle, Vertx, VertxError};
+use vertx_rs::{
+    CloseStage, DeploymentStage, MessageAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+};
 
 #[rstest]
 #[tokio::test]
-async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
+async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     struct StopGate {
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
@@ -34,8 +37,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
         })
         .await
         .unwrap();
-    let owner = vx.clone();
-    let close = tokio::spawn(async move { owner.close().await });
+    let close = tokio::spawn(runtime.close());
     ready.await.unwrap();
     let snapshot = vx.diagnostics();
     release.send(()).unwrap();
@@ -56,7 +58,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vx: Vertx) {
 async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bool) {
     const A: MessageAddress<()> = MessageAddress::new("a");
     const B: MessageAddress<()> = MessageAddress::new("b");
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(vertx_rs::DiagnosticsOptions {
@@ -67,7 +69,8 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         })
         .build()
         .unwrap();
-    let snapshot = call_on_context(&vx, |vertx| {
+    let vx = runtime.vertx();
+    let snapshot = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         bus.consumer(&A)?.handler(|_| Ok(()))?;
         bus.consumer(&B)?.handler(|_| Ok(()))?;
@@ -81,7 +84,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(

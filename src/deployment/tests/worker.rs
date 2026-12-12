@@ -6,15 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, Vertx, VertxError};
+use vertx_rs::{ExecutionInfo, ExecutorThread, Result, VertxError, VertxRuntime};
 
 #[tokio::test]
 async fn worker_context_serializes_all_ordinary_executions() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(4)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = oneshot::channel();
@@ -53,17 +54,18 @@ async fn worker_context_serializes_all_ordinary_executions() {
         .unwrap()
         .unwrap();
     assert_eq!(maximum.load(Ordering::SeqCst), 1);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let id = Some(ctx.id());
@@ -112,17 +114,18 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
     .await
     .unwrap()
     .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let blocker = tokio::spawn(vx.execute_blocking(move || {
@@ -153,17 +156,18 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     blocker.await.unwrap().unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture_worker(vx).await;
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
         id: ctx.id(),
@@ -194,18 +198,19 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
         .await
         .unwrap();
     assert!(ExecutionInfo::current().is_none());
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_independent() {
     use futures::{FutureExt, future};
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture_worker(vx).await;
     let owner = ctx.clone();
     ctx.context()
         .unwrap()
@@ -269,7 +274,7 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
         .unwrap()
         .await
         .unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -292,13 +297,14 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
             self.active.store(0, Ordering::SeqCst);
         }
     }
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vx).await;
-    let (other, _) = capture_worker(&vx).await;
+    let vx = runtime.vertx();
+    let (ctx, _) = capture_worker(vx).await;
+    let (other, _) = capture_worker(vx).await;
     let active = Arc::new(AtomicUsize::new(0));
     let (entered, dropping) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -343,5 +349,5 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
     result.unwrap().unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     peer.await.unwrap();
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

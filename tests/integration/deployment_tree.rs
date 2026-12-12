@@ -1,6 +1,6 @@
 //! Ownership of direct child deployments and multi-instance batches.
 
-use super::support::{local, vx};
+use super::support::{local, runtime};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,7 +8,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Deployment, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx, VertxError, WorkerVerticle,
+    Deployment, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx, VertxError, VertxRuntime,
+    WorkerVerticle,
 };
 
 #[tokio::test]
@@ -92,11 +93,12 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         }
     }
 
-    let vx = Vertx::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
+    let vx = runtime.vertx();
     let (events, mut observed) = mpsc::unbounded_channel();
     let root = tokio::time::timeout(Duration::from_secs(2), vx.deploy(Parent(events)))
         .await
@@ -126,14 +128,15 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
     assert_eq!(child_events, ["child stop", "child dropped"]);
     assert_eq!(observed.try_recv().unwrap(), "parent stop");
     assert_eq!(vx.diagnostics().active_deployments, 0);
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[case::failed_start(false)]
 #[case::cancelled_start(true)]
 #[tokio::test]
-async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
+async fn parent_start_rollback_stops_children(runtime: VertxRuntime, #[case] cancel: bool) {
+    let vx = runtime.vertx();
     let (ready, child) = oneshot::channel();
     let deployment = vx.deploy(local(move |vertx| async move {
         let child = vertx.deploy(local(|_| async { Ok(()) })).await?;
@@ -161,13 +164,14 @@ async fn parent_start_rollback_stops_children(vx: Vertx, #[case] cancel: bool) {
         child.members()[0].set_exception_handler(|_| {}),
         Err(VertxError::DeploymentTerminated(_))
     ));
-    vx.close().await.unwrap();
+    runtime.close().await.unwrap();
     assert_eq!(vx.diagnostics().active_deployments, 0);
 }
 
 #[rstest]
 #[tokio::test]
-async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
+async fn instance_close_collects_child_cleanup_once(runtime: VertxRuntime) {
+    let vx = runtime.vertx();
     struct BadChild;
     impl Verticle for BadChild {
         async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
@@ -179,7 +183,8 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
     }
 
     let (report, mut reports) = mpsc::unbounded_channel();
-    vx.set_exception_handler(move |error| report.send(error.to_string()).unwrap())
+    runtime
+        .set_exception_handler(move |error| report.send(error.to_string()).unwrap())
         .unwrap();
     let root = vx
         .deploy(local(|vertx| async move {
@@ -189,7 +194,7 @@ async fn instance_close_collects_child_cleanup_once(vx: Vertx) {
         .await
         .unwrap();
     assert!(
-        matches!(vx.close().await, Err(VertxError::CleanupFailed(errors))
+        matches!(runtime.close().await, Err(VertxError::CleanupFailed(errors))
         if matches!(errors.as_slice(), [VertxError::Other(reason)] if reason == "child cleanup failed"))
     );
     assert!(
