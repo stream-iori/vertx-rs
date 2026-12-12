@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::{RequestAddress, VertxRuntime};
+use vertx_rs::{VertxRuntime, eventbus::RequestAddress};
 
 #[rstest]
 #[tokio::test]
@@ -17,12 +17,11 @@ async fn rc_refcell_shared_state_across_tasks(runtime: VertxRuntime) {
     vx.deploy(local(|vertx| async move {
         let values = Rc::new(RefCell::new(Vec::<u32>::new()));
         let writer = values.clone();
-        let bus = vertx.event_bus();
-        bus.request_consumer(&PUT)?.handler_local(move |env| {
+        vertx.request_consumer(&PUT)?.handler(move |env| {
             writer.borrow_mut().push(*env.body());
             env.reply(())
         })?;
-        bus.request_consumer(&GET)?.handler_local(move |request| {
+        vertx.request_consumer(&GET)?.handler(move |request| {
             let n = values.borrow().len();
             request.reply(n)
         })?;
@@ -44,13 +43,13 @@ async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
     vx.deploy(local(|vertx| async move {
         let value = Rc::new(Cell::new(0u32));
         let writer = value.clone();
-        let bus = vertx.event_bus();
-        bus.request_consumer(&PUT)?.handler_local(move |env| {
+        vertx.request_consumer(&PUT)?.handler(move |env| {
             writer.set(*env.body());
             env.reply(())
         })?;
-        bus.request_consumer(&GET)?
-            .handler_local(move |request| request.reply(value.get()))?;
+        vertx
+            .request_consumer(&GET)?
+            .handler(move |request| request.reply(value.get()))?;
         Ok(())
     }))
     .await
@@ -69,13 +68,10 @@ async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
     for _ in 0..3 {
         let count = count.clone();
         vx.deploy(local(move |vertx| async move {
-            vertx
-                .event_bus()
-                .request_consumer(&COUNT)?
-                .handler(move |request| {
-                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                    request.reply(n)
-                })?;
+            vertx.request_consumer(&COUNT)?.handler(move |request| {
+                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                request.reply(n)
+            })?;
             Ok(())
         }))
         .await
@@ -96,13 +92,10 @@ async fn arc_immutable_snapshot_shared_across_verticles(runtime: VertxRuntime) {
     for _ in 0..2 {
         let snapshot = snapshot.clone();
         vx.deploy(local(move |vertx| async move {
-            vertx
-                .event_bus()
-                .request_consumer(&SNAPSHOT)?
-                .handler(move |request| {
-                    let values = (*snapshot).clone();
-                    request.reply(values)
-                })?;
+            vertx.request_consumer(&SNAPSHOT)?.handler(move |request| {
+                let values = (*snapshot).clone();
+                request.reply(values)
+            })?;
             Ok(())
         }))
         .await

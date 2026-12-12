@@ -8,7 +8,8 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use vertx_rs::{
-    DiagnosticsOptions, MessageAddress, RequestAddress, VertxRuntime, eventbus::ConsumerOptions,
+    VertxRuntime, diagnostics::DiagnosticsOptions, eventbus::ConsumerOptions,
+    eventbus::MessageAddress, eventbus::RequestAddress,
 };
 
 const N: usize = 20_000;
@@ -37,26 +38,25 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let release = Arc::new(Notify::new());
     let gate = release.clone();
     let blocked = entered.clone();
-    vx.run_on_context(move |v| {
-        let router = v.event_bus();
+    vx.spawn(async move {
+        let v = vertx_rs::LocalContext::try_current().unwrap();
+        let router = &v;
         let complete = finish.clone();
-        v.spawn_local(async move {
+        v.spawn(async move {
             for i in 0..N {
                 assert_eq!(rx.recv().await, Some(i));
             }
             complete.send(()).unwrap();
-            Ok(())
         })
         .unwrap();
         // Pull consumer
         let mut inbox = router.subscribe(&PULL).unwrap();
         let complete = finish.clone();
-        v.spawn_local(async move {
+        v.spawn(async move {
             for i in 0..N {
-                assert_eq!(inbox.recv().await?.unwrap().into_body(), i);
+                assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
             }
             complete.send(()).unwrap();
-            Ok(())
         })
         .unwrap();
         // Managed consumer
@@ -98,7 +98,8 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
         ready.send(()).unwrap();
-    });
+    })
+    .unwrap();
     start.await.unwrap();
     let started = Instant::now();
     for i in 0..N {

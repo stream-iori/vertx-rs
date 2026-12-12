@@ -5,8 +5,8 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
-    eventbus::ConsumerOptions,
+    Result, Verticle, Vertx, VertxRuntime, eventbus::ConsumerOptions, eventbus::MessageAddress,
+    eventbus::RequestAddress,
 };
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
@@ -17,39 +17,42 @@ const OBSERVED: RequestAddress<(), Vec<u32>> = RequestAddress::new("mailbox.obse
 struct Mailbox;
 
 impl Verticle for Mailbox {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let bus = vertx.event_bus();
         let gate = Arc::new(Batch::new(1));
         let waiting = gate.clone();
-        bus.request_consumer(&WAIT_FOR_RELEASE)?
+        vertx
+            .request_consumer(&WAIT_FOR_RELEASE)?
             .handler(move |request| waiting.collect(request.into_parts().2))?;
-        bus.request_consumer(&RELEASE)?.handler(move |request| {
+        vertx.request_consumer(&RELEASE)?.handler(move |request| {
             gate.record(())?;
             support::ignore_late_reply(request.reply(()))
         })?;
 
         let observed = Arc::new(Batch::new(3));
         let messages = observed.clone();
-        bus.request_consumer(&OBSERVED)?
+        vertx
+            .request_consumer(&OBSERVED)?
             .handler(move |request| messages.collect(request.into_parts().2))?;
-        bus.consumer_with(
-            &MAILBOX,
-            ConsumerOptions::new()
-                .with_capacity(1)
-                .with_max_in_flight(1),
-        )?
-        .handler(move |message| {
-            let bus = bus.clone();
-            let observed = observed.clone();
-            async move {
-                let value = message.into_body();
-                observed.record(value)?;
-                if value == 0 {
-                    bus.request(&WAIT_FOR_RELEASE, ()).await?;
+        vertx
+            .consumer_with(
+                &MAILBOX,
+                ConsumerOptions::new()
+                    .with_capacity(1)
+                    .with_max_in_flight(1),
+            )?
+            .handler(move |message| {
+                let bus = bus.clone();
+                let observed = observed.clone();
+                async move {
+                    let value = message.into_body();
+                    observed.record(value)?;
+                    if value == 0 {
+                        bus.request(&WAIT_FOR_RELEASE, ()).await?;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-        })?;
+            })?;
         Ok(())
     }
 }
@@ -85,9 +88,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

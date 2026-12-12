@@ -1,6 +1,6 @@
 use super::task::LocalTaskControl;
 use super::{EventLoopId, EventLoopPool};
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -48,7 +48,7 @@ async fn finish(pool: &EventLoopPool) {
     .await
     .unwrap();
 }
-async fn occupy(pool: &EventLoopPool) -> (std::sync::mpsc::Sender<()>, TaskHandle<()>) {
+async fn occupy(pool: &EventLoopPool) -> (std::sync::mpsc::Sender<()>, ManagedTask<()>) {
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let task = pool
@@ -74,22 +74,6 @@ mod dispatch {
 
     #[tokio::test]
     async fn callback_submission_distinguishes_a_closed_scope_from_an_executor_failure() {
-        use tracing::Level;
-        use tracing_subscriber::{Layer, layer::SubscriberExt};
-
-        struct SubmissionLevels(Arc<Mutex<Vec<Level>>>);
-        impl<S: tracing::Subscriber> Layer<S> for SubmissionLevels {
-            fn on_event(
-                &self,
-                event: &tracing::Event<'_>,
-                _: tracing_subscriber::layer::Context<'_, S>,
-            ) {
-                if event.metadata().target() == "vertx_rs::vertx::services" {
-                    self.0.lock().unwrap().push(*event.metadata().level());
-                }
-            }
-        }
-
         let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
@@ -98,26 +82,14 @@ mod dispatch {
         let vertx = runtime.vertx();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
         let sender = admission.lock().unwrap().take();
-        let levels = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(SubmissionLevels(levels.clone()));
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let submit = || {
-            let (notify, mut called) = oneshot::channel();
-            tracing::dispatcher::with_default(&dispatch, || {
-                vertx.run_on_context(move |_| notify.send(()).unwrap());
-            });
-            assert!(matches!(
-                called.try_recv(),
-                Err(oneshot::error::TryRecvError::Closed)
-            ));
-        };
-
         assert!(!vertx.is_admission_closed());
-        submit();
+        assert!(vertx.spawn(async {}).is_err());
         *admission.lock().unwrap() = sender;
         runtime.close().await.unwrap();
-        submit();
-        assert_eq!(*levels.lock().unwrap(), [Level::ERROR, Level::DEBUG]);
+        assert!(matches!(
+            vertx.spawn(async {}),
+            Err(VertxError::VertxClosed)
+        ));
         assert_eq!(vertx.diagnostics().active_tasks, 0);
     }
 
@@ -209,7 +181,7 @@ mod cancellation {
             })
             .unwrap();
         started.await.unwrap();
-        task.cancel();
+        task.abort();
         assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
         assert!(dropped.load(Ordering::Acquire));
         finish(&pool).await;
@@ -424,7 +396,7 @@ mod panic_recovery {
                     })
                     .unwrap();
                 started.await.unwrap();
-                task.cancel();
+                task.abort();
                 task
             }
         };

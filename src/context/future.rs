@@ -1,4 +1,4 @@
-use super::{Context, ExceptionHandler, Target, retire_exception_handler};
+use super::{Context, Target};
 use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
 use crate::error::{panic_error, panic_error_ref};
 use crate::scope::TaskRegistration;
@@ -32,7 +32,7 @@ impl Context {
             record,
             dispatch: tracing::dispatcher::get_default(Clone::clone),
             span,
-            exception_handler: None,
+            source: None,
         }
     }
 
@@ -49,13 +49,9 @@ impl Context {
     where
         F: Future<Output = Result<T>>,
     {
-        let exception_handler = frame.exception_handler.clone();
+        let source = frame.source;
         Tracked {
-            future: ContextFuture::new(
-                self.clone(),
-                frame,
-                run_managed(self, future, exception_handler),
-            ),
+            future: ContextFuture::new(self.clone(), frame, run_managed(self, future, source)),
             _registration: registration,
         }
     }
@@ -69,7 +65,7 @@ pub(crate) enum TaskResult<T> {
 async fn run_managed<T>(
     ctx: Context,
     future: impl Future<Output = Result<T>>,
-    exception_handler: Option<ExceptionHandler>,
+    source: Option<crate::diagnostics::ErrorSource>,
 ) -> TaskResult<T> {
     if ctx.scope().cancel.is_cancelled() {
         return TaskResult::Cancelled(ctx.scope().terminated());
@@ -87,7 +83,10 @@ async fn run_managed<T>(
             };
             return TaskResult::Cancelled(error);
         }
-        ctx.report_error_with_handler(&error, exception_handler.as_ref());
+        ctx.report_error(
+            &error,
+            source.unwrap_or(crate::diagnostics::ErrorSource::Task),
+        );
         return TaskResult::Finished(Err(error));
     }
     TaskResult::Finished(result)
@@ -97,7 +96,7 @@ pub(super) struct TaskFrame {
     record: TaskRecord,
     dispatch: Dispatch,
     span: Span,
-    pub(super) exception_handler: Option<ExceptionHandler>,
+    pub(super) source: Option<crate::diagnostics::ErrorSource>,
 }
 
 pub(crate) struct ContextFuture<F> {
@@ -128,7 +127,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
                     record,
                     dispatch,
                     span,
-                    exception_handler,
+                    source,
                 },
         } = self.get_mut();
         with_execution(ctx, dispatch, span, || {
@@ -151,7 +150,10 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
             .unwrap_or_else(|payload| {
                 // Poll can also drop an awaited future that has just completed.
                 let error = panic_error(payload);
-                ctx.report_error_with_handler(&error, exception_handler.as_ref());
+                ctx.report_error(
+                    &error,
+                    source.unwrap_or(crate::diagnostics::ErrorSource::Task),
+                );
                 Poll::Ready(TaskResult::Finished(Err(error)))
             });
             match result {
@@ -182,7 +184,7 @@ impl<F> Drop for ContextFuture<F> {
                     record,
                     dispatch,
                     span,
-                    exception_handler,
+                    source,
                 },
         } = self;
         let result = with_execution(ctx, dispatch, span, || {
@@ -190,13 +192,13 @@ impl<F> Drop for ContextFuture<F> {
             let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
             let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
             if let Err(payload) = &result {
-                ctx.report_error_with_handler(
+                ctx.report_error(
                     &panic_error_ref(payload.as_ref()),
-                    exception_handler.as_ref(),
+                    source.unwrap_or(crate::diagnostics::ErrorSource::Task),
                 );
                 record.failed();
             }
-            retire_exception_handler(exception_handler.take());
+
             record.finish();
             result
         });

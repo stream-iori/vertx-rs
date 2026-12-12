@@ -4,8 +4,8 @@ use std::future::pending;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, Verticle, Vertx,
-    VertxRuntime, WorkerVerticle,
+    Result, Verticle, Vertx, VertxRuntime, WorkerVerticle, diagnostics::ExecutionInfo,
+    diagnostics::ExecutorThread, diagnostics::ThreadingModel, runtime::ShutdownOptions,
 };
 
 #[rstest]
@@ -23,11 +23,11 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         exited: Option<oneshot::Sender<()>>,
     }
     impl Service {
-        fn start_task(&mut self, vertx: &Vertx) -> Result<()> {
+        fn start_task(&mut self, vertx: &Vertx, deployment: crate::Deployment) -> Result<()> {
             self.retained = Some(vertx.clone());
             report_on_thread_exit(self.exited.take().unwrap());
             let ready = self.ready.take().unwrap();
-            let deployment = vertx.current_deployment().unwrap();
+
             let instance = vertx.clone();
             deployment.context().unwrap().spawn(async move {
                 ready.send(instance.clone()).ok();
@@ -38,36 +38,35 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
             Ok(())
         }
 
-        async fn cleanup(&mut self, vertx: &Vertx) -> Result<()> {
+        async fn cleanup(&mut self, vertx: &crate::StopContext) -> Result<()> {
             assert!(self.retained.as_ref().unwrap().is_admission_closed());
-            let deployment = vertx.current_deployment().unwrap().id();
+            let deployment = vertx.deployment_id();
             vertx
-                .execute_blocking(move || {
+                .spawn_blocking(move || {
                     let execution = ExecutionInfo::current().unwrap();
                     assert_eq!(execution.deployment_id, Some(deployment));
                     assert_eq!(execution.thread, ExecutorThread::Worker);
-                    Ok(())
-                })
+                })?
                 .await?;
             self.stopped.take().unwrap().send(()).ok();
             Ok(())
         }
     }
     impl Verticle for Service {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            self.start_task(vertx)
+        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+            self.start_task(vertx.vertx(), vertx.deployment().unwrap())
         }
 
-        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+        async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
             self.cleanup(vertx).await
         }
     }
     impl WorkerVerticle for Service {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-            self.start_task(vertx)
+        async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
+            self.start_task(vertx.vertx(), vertx.deployment().unwrap())
         }
 
-        async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+        async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
             self.cleanup(vertx).await
         }
     }

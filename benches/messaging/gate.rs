@@ -1,6 +1,6 @@
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{MessageAddress, VertxRuntime};
+use vertx_rs::{VertxRuntime, eventbus::MessageAddress};
 
 const N: usize = 150_000;
 const INPUT: MessageAddress<usize> = MessageAddress::new("input");
@@ -23,27 +23,26 @@ async fn throughput(path: Path) -> f64 {
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, done) = oneshot::channel();
-    vx.run_on_context(move |v| {
-        let router = v.event_bus();
+    vx.spawn(async move {
+        let v = vertx_rs::LocalContext::try_current().unwrap();
+        let router = &v;
         match path {
             Path::Tokio => {
-                v.spawn_local(async move {
+                v.spawn(async move {
                     for i in 0..N {
                         assert_eq!(rx.recv().await, Some(i));
                     }
                     finish.send(()).unwrap();
-                    Ok(())
                 })
                 .unwrap();
             }
             Path::Receiver => {
                 let mut inbox = router.subscribe(&INPUT).unwrap();
-                v.spawn_local(async move {
+                v.spawn(async move {
                     for i in 0..N {
-                        assert_eq!(inbox.recv().await?.unwrap().into_body(), i);
+                        assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
                     }
                     finish.send(()).unwrap();
-                    Ok(())
                 })
                 .unwrap();
             }
@@ -65,7 +64,8 @@ async fn throughput(path: Path) -> f64 {
             }
         }
         ready.send(()).unwrap();
-    });
+    })
+    .unwrap();
     start.await.unwrap();
     let now = Instant::now();
     match path {

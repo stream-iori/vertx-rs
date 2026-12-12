@@ -2,7 +2,9 @@
 //! cargo run --example typed_service
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime, eventbus::ConsumerOptions};
+use vertx_rs::{
+    Result, Verticle, Vertx, VertxRuntime, eventbus::ConsumerOptions, eventbus::RequestAddress,
+};
 
 #[derive(Debug, PartialEq)]
 struct Overflow;
@@ -12,12 +14,11 @@ const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 struct Calculator;
 
 impl Verticle for Calculator {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
         let options = ConsumerOptions::new().with_max_in_flight(4);
-        vx.event_bus()
-            .respond_with(&DOUBLE, options, |n| async move {
-                n.checked_mul(2).ok_or(Overflow)
-            })?;
+        vx.respond_with(&DOUBLE, options, |n| async move {
+            n.checked_mul(2).ok_or(Overflow)
+        })?;
         Ok(())
     }
 }
@@ -35,9 +36,9 @@ async fn run(vx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

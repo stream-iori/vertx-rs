@@ -3,11 +3,12 @@
 use super::support::{TraceOutput, capture, capture_worker, runtime};
 use rstest::rstest;
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{CloseStage, DiagnosticsOptions, Result, ThreadOperation, VertxError, VertxRuntime};
+use vertx_rs::{
+    Result, VertxError, VertxRuntime, diagnostics::CloseStage, diagnostics::DiagnosticsOptions,
+    diagnostics::ThreadOperation,
+};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -56,7 +57,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     assert_eq!(snapshot.tasks.len(), 2);
     assert!(snapshot.task_details_truncated);
     for handle in handles {
-        handle.cancel();
+        handle.abort();
         assert!(matches!(handle.await, Err(VertxError::TaskCancelled)));
     }
     let snapshot = vx.diagnostics();
@@ -125,10 +126,12 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     // A second warning proves the checker sampled again while the first poll
     // was still blocked. Both managed executors are busy during this scan.
     let (release_worker, worker_gate) = std::sync::mpsc::channel();
-    let worker = tokio::spawn(vx.execute_blocking(move || {
-        worker_gate.recv().unwrap();
-        Ok(())
-    }));
+    let worker = vx
+        .spawn_blocking(move || {
+            worker_gate.recv().unwrap();
+        })
+        .unwrap();
+
     let blocking_reported = wait_for_warning(&output, |line| {
         line.contains(running) && line.contains("operation=\"blocking\"")
     })
@@ -136,7 +139,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     let while_running = output.text();
     release_worker.send(()).unwrap();
     release.send(()).unwrap();
-    worker.await.unwrap().unwrap();
+    worker.await.unwrap();
     task.await.unwrap();
 
     let operation = snapshot
@@ -212,14 +215,13 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     let handle = match submission {
         TaskSubmission::Local | TaskSubmission::SameEventLoop => {
             let (send, recv) = oneshot::channel();
-            let vertx = vx.clone();
             let target = deployment.clone();
             deployment
                 .context()
                 .unwrap()
                 .spawn(async move {
                     let handle = match submission {
-                        TaskSubmission::Local => vertx.spawn_local(task),
+                        TaskSubmission::Local => target.context().unwrap().spawn_local(task),
                         _ => target.context().unwrap().spawn(task),
                     }?;
                     send.send(handle).map_err(|_| VertxError::ReplyClosed)?;
@@ -259,7 +261,7 @@ enum TaskSubmission {
 #[tokio::test]
 async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     use tracing::instrument::WithSubscriber;
-    use vertx_rs::{DiagnosticsOptions, TaskStage};
+    use vertx_rs::{diagnostics::DiagnosticsOptions, diagnostics::TaskStage};
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
@@ -277,50 +279,20 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let (ctx, _) = capture(vx).await;
         let (entered, ready) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
-        let vertx = vx.clone();
-        let first = ctx
-            .context()
-            .unwrap()
-            .spawn(async move {
-                vertx
-                    .execute_blocking(move || {
-                        entered.send(()).ok();
-                        gate.recv().unwrap();
-                        Ok(())
-                    })
-                    .await
-            })
+        let context = ctx.context().unwrap();
+        let first = context
+            .submit_blocking(
+                move || {
+                    entered.send(()).ok();
+                    gate.recv().unwrap();
+                },
+                true,
+            )
             .unwrap();
         ready.await.unwrap();
-        let (submitted, observed) = oneshot::channel();
-        let vertx = vx.clone();
-        let second = ctx
-            .context()
-            .unwrap()
-            .spawn(async move {
-                submitted.send(()).ok();
-                vertx.execute_blocking(|| Ok(())).await
-            })
-            .unwrap();
-        observed.await.unwrap();
-        let (submitted, observed) = oneshot::channel();
-        let vertx = vx.clone();
-        let third = ctx
-            .context()
-            .unwrap()
-            .spawn(async move {
-                submitted.send(()).ok();
-                vertx.execute_blocking_with(|| Ok(()), false).await
-            })
-            .unwrap();
-        observed.await.unwrap();
-        // A round trip on this EventLoop follows the submitters' synchronous polls.
-        ctx.context()
-            .unwrap()
-            .spawn(async { Ok(()) })
-            .unwrap()
-            .await
-            .unwrap();
+        let second = context.submit_blocking(|| (), true).unwrap();
+        let third = context.submit_blocking(|| (), false).unwrap();
+
         let snapshot = vx.diagnostics();
         release.send(()).unwrap();
         first.await.unwrap();
@@ -370,16 +342,16 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
         .unwrap()
         .spawn(async move {
             vertx
-                .execute_blocking(move || {
+                .spawn_blocking(move || {
                     send.send(()).ok();
                     wait.recv().unwrap();
-                    Ok(())
-                })
+                })?
                 .await
+                .map_err(Into::into)
         })
         .unwrap();
     ready.await.unwrap();
-    task.cancel();
+    task.abort();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     let snapshot = vx.diagnostics();
     release.send(()).unwrap();
@@ -390,7 +362,7 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
 
 #[rstest]
 #[tokio::test]
-async fn diagnostics_mark_destructor_panics_failed_and_invoke_hook_once(runtime: VertxRuntime) {
+async fn diagnostics_mark_destructor_panics_failed_and_report_once(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     struct DropPanic;
     impl Future for DropPanic {
@@ -409,15 +381,15 @@ async fn diagnostics_mark_destructor_panics_failed_and_invoke_hook_once(runtime:
     }
     let (ctx, _) = capture(vx).await;
     let before = vx.diagnostics().failed;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let hook = calls.clone();
-    ctx.set_exception_handler(move |_| {
-        hook.fetch_add(1, Ordering::SeqCst);
-    })
-    .unwrap();
+    let mut events = runtime.take_error_events().unwrap();
+
     let result = ctx.context().unwrap().spawn(DropPanic).unwrap().await;
     assert!(matches!(result, Err(VertxError::Panic(_))));
     assert_eq!(vx.diagnostics().failed, before + 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        events.try_recv().unwrap().error,
+        VertxError::Panic(_)
+    ));
+    assert!(events.try_recv().is_err());
     runtime.close().await.unwrap();
 }

@@ -5,8 +5,8 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    MessageAddress, RequestAddress, Result, Verticle, Vertx, VertxRuntime, WorkerVerticle,
-    eventbus::ConsumerOptions,
+    Result, Verticle, Vertx, VertxRuntime, WorkerVerticle, eventbus::ConsumerOptions,
+    eventbus::MessageAddress, eventbus::RequestAddress,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,16 +23,15 @@ const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 struct Source;
 
 impl Verticle for Source {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let bus = vertx.event_bus();
-        vertx.spawn_local(async move {
+        vertx.spawn(async move {
             for seed in SEEDS {
-                // let sending = bus.send(&HASH, seed);
-                // let send_result = sending.await;
-                // send_result?;
-                bus.send(&HASH, seed).await?;
+                if let Err(error) = bus.send(&HASH, seed).await {
+                    eprintln!("{error}");
+                    break;
+                }
             }
-            Ok(())
         })?;
         Ok(())
     }
@@ -43,42 +42,42 @@ struct Hasher {
 }
 
 impl Verticle for Hasher {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let salt = self.salt;
+
+        let instance = vertx.scope();
         let bus = vertx.event_bus();
-        let instance = vertx.clone();
-        bus.consumer_with(
-            &HASH,
-            ConsumerOptions::new()
-                .with_capacity(1)
-                .with_max_in_flight(1),
-        )?
-        .handler(move |message| {
-            let instance = instance.clone();
-            async move {
-                let seed = message.into_body();
-                // let processing = hash_seed(&instance, seed, salt);
-                // processing.await
-                hash_seed(&instance, seed, salt).await
-            }
-        })?;
+        vertx
+            .consumer_with(
+                &HASH,
+                ConsumerOptions::new()
+                    .with_capacity(1)
+                    .with_max_in_flight(1),
+            )?
+            .handler(move |message| {
+                let instance = instance.clone();
+                let bus = bus.clone();
+                async move {
+                    let seed = message.into_body();
+
+                    hash_seed(&instance, &bus, seed, salt).await
+                }
+            })?;
         Ok(())
     }
 }
 
-async fn hash_seed(vertx: &Vertx, seed: u64, salt: u64) -> Result<()> {
-    // let work = vertx.execute_blocking(move || Ok(checksum(seed ^ salt)));
-    // let work_result = work.await;
-    // let checksum = work_result?;
-    let checksum = vertx
-        .execute_blocking(move || Ok(checksum(seed ^ salt)))
-        .await?;
+async fn hash_seed(
+    vertx: &vertx_rs::task::TaskScope,
+    bus: &vertx_rs::eventbus::EventBus,
+    seed: u64,
+    salt: u64,
+) -> Result<()> {
+    let checksum = vertx.spawn_blocking(move || checksum(seed ^ salt))?.await?;
 
     // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
-    let bus = vertx.event_bus();
     let result = HashResult { seed, checksum };
-    // let sending = bus.send(&RESULTS, result);
-    // sending.await
+
     bus.send(&RESULTS, result).await
 }
 
@@ -92,13 +91,15 @@ fn checksum(seed: u64) -> u64 {
 struct Collector;
 
 impl WorkerVerticle for Collector {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
         let batch = Arc::new(Batch::new(SEEDS.len()));
-        let bus = vertx.event_bus();
+
         let results = batch.clone();
-        bus.consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
+        vertx
+            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
             .handler(move |message| results.record(message.into_body()))?;
-        bus.request_consumer(&COLLECT)?
+        vertx
+            .request_consumer(&COLLECT)?
             .handler(move |request| batch.collect(request.into_parts().2))?;
         Ok(())
     }
@@ -109,18 +110,14 @@ async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy_worker(Collector).await?;
 
     let salt = 0x5a5a;
-    // let hasher_deployment = vertx.deploy_many(2, move |_| Hasher { salt });
-    // let hasher_result = hasher_deployment.await;
-    // let hashers = hasher_result?;
+
     let hashers = vertx.deploy_many(2, move |_| Hasher { salt }).await?;
     assert_eq!(hashers.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
         hashers.members().len()
     );
-    // let source_deployment = vertx.deploy(Source);
-    // let source_result = source_deployment.await;
-    // source_result?;
+
     vertx.deploy(Source).await?;
 
     let mut results = vertx.event_bus().request(&COLLECT, ()).await?;
@@ -131,23 +128,19 @@ async fn run(vertx: &Vertx) -> Result<()> {
     });
     assert_eq!(results, expected);
     println!("collected: {results:?}");
-    // let stopping = hashers.stop();
-    // stopping.await
+
     hashers.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    // let scenario = run(runtime.vertx());
-    // let run_and_close = support::run_and_close(&runtime, scenario);
-    // let outcome = run_and_close.await;
-    // outcome?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await?;
+
+    support::run_and_close(&mut runtime, run).await?;
     println!("close={}", runtime.vertx().diagnostics().close_stage);
     Ok(())
 }

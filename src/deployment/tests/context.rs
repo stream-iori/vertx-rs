@@ -5,7 +5,9 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, VertxError, VertxRuntime};
+use vertx_rs::{
+    Result, VertxError, VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
+};
 
 #[rstest]
 #[tokio::test]
@@ -21,10 +23,8 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
             let id = execution.context_id;
             tokio::spawn(async move {
                 assert!(ExecutionInfo::current().is_none());
-                assert!(matches!(
-                    vertx.spawn_local(async { Ok(()) }),
-                    Err(VertxError::ContextMismatch)
-                ));
+                assert!(crate::LocalContext::try_current().is_err());
+
                 assert_eq!(std::thread::current().id(), thread);
                 target
                     .context()
@@ -36,11 +36,10 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
                     })?
                     .await?;
                 call_on_context(&vertx, move |vertx| {
-                    assert!(vertx.current_deployment().is_none());
+                    assert!(vertx.deployment().is_none());
                     let execution = ExecutionInfo::current().unwrap();
                     assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
                     assert_ne!(execution.context_id, id);
-                    assert_eq!(std::thread::current().id(), thread);
                     Ok(())
                 })
                 .await?;
@@ -100,7 +99,7 @@ async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
 #[tokio::test]
 async fn queued_cross_thread_abort_preserves_target_context_during_destruction() {
     struct DropCheck {
-        id: vertx_rs::DeploymentId,
+        id: vertx_rs::deployment::DeploymentId,
         dropped: Arc<AtomicUsize>,
     }
     impl Drop for DropCheck {
@@ -150,7 +149,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
             Ok(())
         })
         .unwrap();
-    task.cancel();
+    task.abort();
     assert!(!task.is_finished());
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
     release.send(()).unwrap();
@@ -205,7 +204,7 @@ async fn cancel_during_poll_preserves_ready_result(
         }
     });
     let handle = match submission {
-        Submission::Local => call_on_context(vx, move |vertx| vertx.spawn_local(task))
+        Submission::Local => call_on_context(vx, move |vertx| vertx.ctx.spawn_local(task))
             .await
             .unwrap(),
         Submission::CrossThread => capture(vx).await.0.context().unwrap().spawn(task).unwrap(),
@@ -218,7 +217,7 @@ async fn cancel_during_poll_preserves_ready_result(
             .unwrap(),
     };
     started.await.unwrap();
-    handle.cancel();
+    handle.abort();
     assert!(!handle.is_finished());
     release.send(()).unwrap();
     let result = handle.await;

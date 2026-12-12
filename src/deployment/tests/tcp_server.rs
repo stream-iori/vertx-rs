@@ -1,4 +1,4 @@
-use super::support::{call_on_context, capture};
+use super::support::capture;
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, oneshot};
-use vertx_rs::{ExecutionInfo, TcpConnection, VertxError};
+use vertx_rs::{VertxError, diagnostics::ExecutionInfo, net::TcpConnection};
 
 #[path = "../../../tests/shared/tcp_server.rs"]
 mod fixture;
@@ -58,8 +58,8 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
         .unwrap()
         .forget();
     let grace = Duration::from_millis(50);
-    drop(server.shutdown(grace));
-    drop(server.shutdown(GRACE));
+    server.request_shutdown(grace).unwrap();
+    server.request_shutdown(GRACE).unwrap();
     assert!(
         matches!(tokio::time::timeout(DEADLINE, server.closed()).await.unwrap(),
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace)
@@ -112,7 +112,8 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
         .context()
         .unwrap()
         .spawn(async move {
-            let shutdown = owned.shutdown(GRACE);
+            owned.request_shutdown(GRACE).unwrap();
+            let shutdown = owned.closed();
             assert!(matches!(
                 owned.closed().await,
                 Err(VertxError::WouldDeadlock)
@@ -232,14 +233,12 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let (id, server) = start(vx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
         .await
         .unwrap();
-    let vertx = vx.clone();
     id.context()
         .unwrap()
         .spawn(async move {
-            assert!(matches!(
-                vertx.listen_tcp(addr).await,
-                Err(VertxError::InvalidOptions(_))
-            ));
+            let listener = crate::LocalContext::try_current()?.listen_tcp(addr);
+            assert!(matches!(listener.await, Err(VertxError::InvalidOptions(_))));
+
             Ok(())
         })
         .unwrap()
@@ -253,34 +252,26 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
 }
 
 #[tokio::test]
-async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance() {
+async fn instance_server_is_independent_of_foreign_deployment() {
     let origin_runtime = instance();
     let origin = origin_runtime.vertx().clone();
     let poller_runtime = instance();
     let poller = poller_runtime.vertx().clone();
     let (deployment, execution) = capture(&origin).await;
-    let vertx = origin.clone();
-    let startup = deployment
-        .context()
-        .unwrap()
-        .spawn(async move {
-            Ok(vertx.serve_tcp(
-                ephemeral(),
-                options(1),
-                async move |mut connection: TcpConnection<'_>| {
-                    assert_eq!(ExecutionInfo::current(), Some(execution));
-                    connection.write_u8(42).await.unwrap();
-                    Ok(())
-                },
-            ))
-        })
-        .unwrap()
+    let server = poller
+        .serve_tcp(
+            ephemeral(),
+            async move |mut connection: TcpConnection<'_>| {
+                let info = ExecutionInfo::current().unwrap();
+                assert!(info.deployment_id.is_none());
+                assert_ne!(info.context_id, execution.context_id);
+                connection.write_u8(42).await.unwrap();
+                Ok(())
+            },
+        )
         .await
         .unwrap();
-    let startup_task = call_on_context(&poller, move |vertx| vertx.spawn_local(startup))
-        .await
-        .unwrap();
-    let server = startup_task.await.unwrap();
+
     let addr = server.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(
@@ -292,7 +283,7 @@ async fn managed_server_uses_its_creation_scope_when_polled_in_another_instance(
     );
 
     deployment.stop().await.unwrap();
-    server.closed().await.unwrap();
+    server.shutdown(DEADLINE).await.unwrap();
     origin_runtime.close().await.unwrap();
     poller_runtime.close().await.unwrap();
 }

@@ -1,9 +1,9 @@
-use super::{Context, ExceptionHandler, Target};
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use super::{Context, Target};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
 
 impl Context {
-    pub(crate) fn spawn_local<F, T>(&self, future: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn_local<F, T>(&self, future: F) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
@@ -14,9 +14,9 @@ impl Context {
     pub(crate) fn spawn_local_with_id<F, T>(
         &self,
         id: TaskId,
-        exception_handler: Option<ExceptionHandler>,
+        source: Option<crate::diagnostics::ErrorSource>,
         future: F,
-    ) -> Result<TaskHandle<T>>
+    ) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
@@ -24,14 +24,14 @@ impl Context {
         self.ensure_current_event_loop_context()?;
         let registration = self.scope().register_task(id)?;
         let mut frame = self.frame(id);
-        frame.exception_handler = exception_handler;
+        frame.source = source;
         let task = self.clone().track_future(frame, registration, future);
-        let handle = TaskHandle::from_tokio(id, tokio::task::spawn_local(task));
+        let handle = ManagedTask::from_tokio(id, tokio::task::spawn_local(task));
         self.scope().attach_task(id, handle.abort_handle());
         Ok(handle)
     }
 
-    pub(crate) fn spawn<F, T>(&self, future: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn<F, T>(&self, future: F) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
@@ -48,14 +48,14 @@ impl Context {
             .clone()
             .track_future(self.frame(id), registration, future);
         let handle = match self.data.target {
-            Target::EventLoop(_) => TaskHandle::from_tokio(id, tokio::task::spawn_local(task)),
+            Target::EventLoop(_) => ManagedTask::from_tokio(id, tokio::task::spawn_local(task)),
             Target::Worker { .. } => self.spawn_worker(id, task)?,
         };
         self.scope().attach_task(id, handle.abort_handle());
         Ok(handle)
     }
 
-    pub(crate) fn spawn_pinned<F, Fut, T>(&self, factory: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn_pinned<F, Fut, T>(&self, factory: F) -> Result<ManagedTask<T>>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + 'static,
@@ -77,7 +77,7 @@ impl Context {
         Ok(handle)
     }
 
-    pub(crate) fn spawn_worker<F, T>(&self, id: TaskId, task: F) -> Result<TaskHandle<T>>
+    pub(crate) fn spawn_worker<F, T>(&self, id: TaskId, task: F) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,

@@ -13,17 +13,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use vertx_rs::{
-    CloseStage, ExecutionInfo, ExecutorThread, RequestAddress, Result, TcpServerOptions, Verticle,
-    Vertx, VertxError, VertxRuntime,
+    Result, Verticle, VertxError, VertxRuntime, diagnostics::CloseStage,
+    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::RequestAddress,
+    net::TcpServerOptions,
 };
 
 const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         vertx
-            .event_bus()
             .request_consumer(&WORK)?
             .handler(|request| request.reply("pong".to_owned()))?;
         Ok(())
@@ -152,15 +152,16 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                     state.entered.add_permits(1);
                     state.finish.acquire().await.unwrap().forget();
                     let text = vertx.event_bus().request(&WORK, ()).await.unwrap();
-                    let response = vertx
-                        .execute_blocking(move || {
+                    let work = vertx_rs::LocalContext::try_current()
+                        .unwrap()
+                        .spawn_blocking(move || {
                             let execution = ExecutionInfo::current().unwrap();
                             assert_eq!(execution.context_id, origin.context_id);
                             assert_eq!(execution.thread, ExecutorThread::Worker);
-                            Ok(text.to_uppercase())
+                            text.to_uppercase()
                         })
-                        .await
                         .unwrap();
+                    let response = work.await.unwrap();
                     assert_eq!(ExecutionInfo::current(), Some(origin));
                     response
                 }
@@ -178,7 +179,10 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .unwrap()
         .unwrap()
         .forget();
-    let closing = runtime.close_with_drain(std::slice::from_ref(&server), deadline);
+    runtime
+        .request_close_with_drain(std::slice::from_ref(&server), deadline)
+        .unwrap();
+    let closing = runtime.closed();
     assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
     state.finish.add_permits(1);
     assert_eq!(response.await.unwrap().unwrap(), "PONG");
@@ -235,7 +239,7 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
 }
 
 #[tokio::test]
-async fn http_connection_panic_uses_tcp_service_hook_and_router_keeps_serving() {
+async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
     async fn broken() -> &'static str {
         panic!("route failed");
     }
@@ -246,10 +250,8 @@ async fn http_connection_panic_uses_tcp_service_hook_and_router_keeps_serving() 
         .build()
         .unwrap();
     let vx = runtime.vertx();
-    let (reported, mut errors) = mpsc::unbounded_channel();
-    let opts = TcpServerOptions::default().with_exception_handler(move |error| {
-        reported.send(error.clone()).unwrap();
-    });
+    let mut errors = runtime.take_error_events().unwrap();
+    let opts = TcpServerOptions::default();
     let router = Router::new()
         .route("/broken", get(broken))
         .route("/", get(|| async { "healthy" }));
@@ -262,10 +264,12 @@ async fn http_connection_panic_uses_tcp_service_hook_and_router_keeps_serving() 
         .write_all(b"GET /broken HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .await
         .unwrap();
-    assert!(
-        matches!(tokio::time::timeout(Duration::from_secs(2), errors.recv()).await.unwrap(),
-        Some(VertxError::Panic(message)) if message == "route failed")
-    );
+    let event = tokio::time::timeout(Duration::from_secs(2), errors.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.source, vertx_rs::diagnostics::ErrorSource::Tcp);
+    assert!(matches!(event.error,VertxError::Panic(message) if message=="route failed"));
     assert_eq!(support::request(addr).await.unwrap(), "healthy");
     server.shutdown(Duration::from_secs(2)).await.unwrap();
     runtime.close().await.unwrap();

@@ -2,7 +2,7 @@
 //! cargo run --example task_lifecycle
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime};
+use vertx_rs::{Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::RequestAddress};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
@@ -12,29 +12,34 @@ const UNREGISTER_COUNT: RequestAddress<(), ()> = RequestAddress::new("counter.un
 struct Counter;
 
 impl Verticle for Counter {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus();
-        let instance = vertx.clone();
-        bus.request_consumer(&DETACH_TASK)?
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        let scope = vertx.scope();
+        vertx
+            .request_consumer(&DETACH_TASK)?
             .handler(move |request| {
                 let (_, _, reply) = request.into_parts();
-                let task = instance
-                    .spawn_local(async move { support::ignore_late_reply(reply.reply(())) })?;
+                let task = scope.spawn(async move {
+                    if let Err(error) = support::ignore_late_reply(reply.reply(())) {
+                        eprintln!("{error}");
+                    }
+                })?;
                 // 子任务和这个同步 handler 在同一条 EventLoop 上，等 handler 返回后才能执行。
                 drop(task);
                 Ok(())
             })?;
 
-        bus.request_consumer(&HEALTH)?
+        vertx
+            .request_consumer(&HEALTH)?
             .handler(|request| support::ignore_late_reply(request.reply("ready")))?;
 
         let mut count = 0;
-        let subscription = bus.request_consumer(&COUNT)?.handler(move |request| {
+        let subscription = vertx.request_consumer(&COUNT)?.handler(move |request| {
             count += 1;
             support::ignore_late_reply(request.reply(count))
         })?;
 
-        bus.request_consumer(&UNREGISTER_COUNT)?
+        vertx
+            .request_consumer(&UNREGISTER_COUNT)?
             .handler(move |request| {
                 let cleanup = subscription.unregister();
                 async move {
@@ -71,9 +76,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

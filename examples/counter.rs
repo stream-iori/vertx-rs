@@ -2,7 +2,7 @@
 //! cargo run --example counter
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
+use vertx_rs::{Result, Verticle, Vertx, VertxRuntime, eventbus::RequestAddress};
 
 enum Command {
     Add(u64),
@@ -13,17 +13,23 @@ const COUNT: RequestAddress<Command, u64> = RequestAddress::new("count");
 struct Counter;
 
 impl Verticle for Counter {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
-        let mut inbox = vx.event_bus().serve(&COUNT)?;
-        vx.spawn_local(async move {
-            let mut count = 0;
-            while let Some(request) = inbox.recv().await? {
-                if let Command::Add(n) = request.body() {
-                    count += n;
+    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
+        let mut inbox = vx.serve(&COUNT)?;
+        vx.spawn(async move {
+            let result: Result<()> = async {
+                let mut count = 0;
+                while let Some(request) = inbox.recv().await? {
+                    if let Command::Add(n) = request.body() {
+                        count += n;
+                    }
+                    support::ignore_late_reply(request.reply(count))?;
                 }
-                support::ignore_late_reply(request.reply(count))?;
+                Ok(())
             }
-            Ok(())
+            .await;
+            if let Err(error) = result {
+                eprintln!("{error}");
+            }
         })?;
         Ok(())
     }
@@ -41,9 +47,9 @@ async fn run(vx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

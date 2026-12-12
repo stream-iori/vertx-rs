@@ -1,6 +1,6 @@
 use super::{BoundListener, ListenerRegistration, Member, OpenListener, Slot, TcpListeners};
 use crate::scope::{ResourceId, ResourceRegistration, WorkScope};
-use crate::{DeploymentId, Result, Vertx};
+use crate::{DeploymentId, Result};
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::io::{Read, Write};
@@ -141,7 +141,7 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
 async fn stale_registration_from_same_deployment_does_not_close_the_new_listener() {
     struct Rebind;
     impl crate::Verticle for Rebind {
-        async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
             let old = vertx.listen_tcp("127.0.0.1:0".parse().unwrap()).await?;
             let addr = old.local_addr();
             let registration = old.registration.clone();

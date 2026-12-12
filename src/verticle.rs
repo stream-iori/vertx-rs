@@ -1,35 +1,14 @@
-use crate::{Result, Vertx};
+use crate::{LocalContext, Result, StopContext, WorkerContext};
 use std::future::{Future, ready};
 
-/// A deployment whose construction, lifecycle, tasks and destruction stay on
-/// one OS thread. EventBus callbacks that hold non-Send state use
-/// `handler_local`.
-///
-/// ```
-/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx};
-/// const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
-/// struct Service(std::rc::Rc<String>);
-/// impl Verticle for Service {
-///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-///         let prefix = self.0.clone();
-///         vertx.event_bus().request_consumer(&GREET)?.handler_local(move |message| {
-///             let prefix = prefix.clone();
-///             async move {
-///                 tokio::task::yield_now().await;
-///                 let greeting = format!("{prefix} {}", message.body());
-///                 message.reply(greeting)
-///             }
-///         })?;
-///         Ok(())
-///     }
-/// }
-/// ```
+/// An EventLoop deployment. Construction on the loop and all subsequent
+/// lifecycle polls and destruction use the same OS thread.
 pub trait Verticle: 'static {
     /// Initializes the deployment with its instance. Successful return makes it ready.
-    fn start(&mut self, vertx: &Vertx) -> impl Future<Output = Result<()>>;
+    fn start(&mut self, ctx: &LocalContext) -> impl Future<Output = Result<()>>;
 
     /// Releases application resources after managed work has drained.
-    fn stop(&mut self, _vertx: &Vertx) -> impl Future<Output = Result<()>> {
+    fn stop(&mut self, _ctx: &StopContext) -> impl Future<Output = Result<()>> {
         ready(Ok(()))
     }
 }
@@ -37,10 +16,10 @@ pub trait Verticle: 'static {
 /// logical context are serialized. Blocking closures are separately ordered.
 ///
 /// ```compile_fail,E0277
-/// use vertx_rs::{Result, Vertx, WorkerVerticle};
+/// use vertx_rs::{Result, WorkerContext, WorkerVerticle};
 /// struct Service;
 /// impl WorkerVerticle for Service {
-///     async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+///     async fn start(&mut self, _ctx: &WorkerContext) -> Result<()> {
 ///         let local = std::rc::Rc::new(1);
 ///         tokio::task::yield_now().await;
 ///         assert_eq!(*local, 1);
@@ -50,10 +29,10 @@ pub trait Verticle: 'static {
 /// ```
 pub trait WorkerVerticle: Send + 'static {
     /// Initializes the deployment with its instance on the Worker pool.
-    fn start(&mut self, vertx: &Vertx) -> impl Future<Output = Result<()>> + Send;
+    fn start(&mut self, ctx: &WorkerContext) -> impl Future<Output = Result<()>> + Send;
 
     /// Releases application resources after managed work has drained.
-    fn stop(&mut self, _vertx: &Vertx) -> impl Future<Output = Result<()>> + Send {
+    fn stop(&mut self, _ctx: &StopContext) -> impl Future<Output = Result<()>> + Send {
         ready(Ok(()))
     }
 }

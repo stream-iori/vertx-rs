@@ -1,8 +1,7 @@
 use crate::deployment::DeploymentScope;
-use crate::diagnostics::TaskRecord;
 use crate::eventbus::SubscriptionRegistration;
-use crate::task::{ActiveTasks, TaskAbortHandle};
-use crate::tcp::ListenerRegistration;
+use crate::net::ListenerRegistration;
+use crate::task::{AbortHandle, ActiveTasks};
 use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -122,7 +121,6 @@ enum Phase {
 struct ScopeState {
     phase: Phase,
     tasks: ActiveTasks,
-    blocking_waiters: HashMap<TaskId, TaskRecord>,
     resources: HashMap<ResourceId, ResourceRegistration>,
     children: HashMap<DeploymentId, Arc<DeploymentScope>>,
 }
@@ -187,7 +185,6 @@ impl WorkScope {
             state: Mutex::new(ScopeState {
                 phase,
                 tasks: ActiveTasks::default(),
-                blocking_waiters: HashMap::new(),
                 resources: HashMap::new(),
                 children: HashMap::new(),
             }),
@@ -256,7 +253,7 @@ impl WorkScope {
         })
     }
 
-    pub fn attach_task(&self, id: TaskId, handle: TaskAbortHandle) {
+    pub fn attach_task(&self, id: TaskId, handle: AbortHandle) {
         let abort = self.state.lock().unwrap().tasks.attach(id, &handle);
         if abort {
             handle.abort();
@@ -310,24 +307,12 @@ impl WorkScope {
         }
     }
 
-    // A caller can retain an unpolled waiter indefinitely. Only admitted jobs
-    // may hold the tracker that shutdown joins.
     fn blocking_state(&self, cleanup: bool) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
         let state = self.state.lock().unwrap();
         if !(cleanup && state.phase == Phase::Stopping) {
             self.ensure_admitted(state.phase)?;
         }
         Ok(state)
-    }
-
-    pub fn register_blocking_wait(&self, record: TaskRecord, cleanup: bool) -> Result<()> {
-        let mut state = self.blocking_state(cleanup)?;
-        assert!(state.blocking_waiters.insert(record.id, record).is_none());
-        Ok(())
-    }
-
-    pub fn take_blocking_wait(&self, id: TaskId) -> Option<TaskRecord> {
-        self.state.lock().unwrap().blocking_waiters.remove(&id)
     }
 
     pub fn admit_blocking(&self, cleanup: bool) -> Result<TaskTrackerToken> {
@@ -375,10 +360,6 @@ impl WorkScope {
     }
 
     pub async fn wait_blocking(&self) {
-        // Ordinary admission is closed. Retire diagnostics outside the lock,
-        // both before invoking stop and after its cleanup window ends.
-        let waiting = std::mem::take(&mut self.state.lock().unwrap().blocking_waiters);
-        drop(waiting);
         self.blocking.wait().await;
     }
 }
@@ -401,7 +382,7 @@ impl Drop for TaskRegistration {
 #[cfg(test)]
 mod tests {
     use super::{DeploymentId, TaskId, WorkScope};
-    use crate::TaskHandle;
+    use crate::ManagedTask;
     use crate::task::TaskControl;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -430,7 +411,7 @@ mod tests {
         let id = TaskId::next();
         let registration = scope.register_task(id).unwrap();
         let probe = Arc::new(AbortProbe::default());
-        let task = TaskHandle::<()>::from_channel(id, oneshot::channel().1, probe.clone());
+        let task = ManagedTask::<()>::from_channel(id, oneshot::channel().1, probe.clone());
         scope.attach_task(id, task.abort_handle());
         scope.request_stop();
 
@@ -491,13 +472,13 @@ mod tests {
 
         let pending_probe = Arc::new(AbortProbe::default());
         let pending_handle =
-            TaskHandle::<()>::from_channel(pending, oneshot::channel().1, pending_probe.clone());
+            ManagedTask::<()>::from_channel(pending, oneshot::channel().1, pending_probe.clone());
         scope.attach_task(pending, pending_handle.abort_handle());
         assert!(pending_probe.0.load(Ordering::Relaxed));
 
         let finished_probe = Arc::new(AbortProbe::default());
         let finished_handle =
-            TaskHandle::<()>::from_channel(finished, oneshot::channel().1, finished_probe.clone());
+            ManagedTask::<()>::from_channel(finished, oneshot::channel().1, finished_probe.clone());
         scope.attach_task(finished, finished_handle.abort_handle());
         assert!(!finished_probe.0.load(Ordering::Relaxed));
         drop(registration);

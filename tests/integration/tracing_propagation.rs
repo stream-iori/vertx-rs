@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, MessageAddress, Vertx, VertxRuntime};
+use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo, eventbus::MessageAddress};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -20,7 +20,6 @@ async fn span_creation_can_reenter_deployment_admission() {
 
     struct Probe {
         reentries: Arc<AtomicUsize>,
-        vertx: Vertx,
     }
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Probe {
         fn on_new_span(
@@ -31,8 +30,8 @@ async fn span_creation_can_reenter_deployment_admission() {
         ) {
             if attributes.metadata().name() == "context_task" && ExecutionInfo::current().is_some()
             {
-                self.vertx
-                    .event_bus()
+                vertx_rs::LocalContext::try_current()
+                    .unwrap()
                     .consumer(&MessageAddress::<()>::new("probe"))
                     .unwrap();
                 self.reentries.fetch_add(1, Ordering::Relaxed);
@@ -49,11 +48,11 @@ async fn span_creation_can_reenter_deployment_admission() {
     let reentries = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Probe {
         reentries: reentries.clone(),
-        vertx: vx.clone(),
     }))
     .unwrap();
     vx.deploy(local(|vertx| async move {
-        vertx.spawn_local(async { Ok(()) })?.await
+        vertx.spawn(async {})?.await?;
+        Ok(())
     }))
     .await
     .unwrap();
@@ -69,7 +68,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     let vx = runtime.vertx();
     use tracing::instrument::WithSubscriber;
     const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
-    struct DropProbe(vertx_rs::ContextId);
+    struct DropProbe(vertx_rs::diagnostics::ContextId);
     impl Drop for DropProbe {
         fn drop(&mut self) {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, self.0);
@@ -82,7 +81,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     vx.deploy(local(move |vertx| async move {
         let id = ExecutionInfo::current().unwrap().context_id;
         let mut send = Some(send);
-        vertx.event_bus().consumer(&DROP_TRACE)?.handler(move |_| {
+        vertx.consumer(&DROP_TRACE)?.handler(move |_| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
             tracing::info!("message callback probe");
             let send = send.take().unwrap();
@@ -165,7 +164,7 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
     let (release, gate) = oneshot::channel();
     vx.deploy(local(move |vertx| async move {
         let mut signals = Some((entered, gate));
-        vertx.event_bus().consumer(&ADDRESS)?.handler(move |_| {
+        vertx.consumer(&ADDRESS)?.handler(move |_| {
             let (entered, gate) = signals.take().unwrap();
             async move {
                 entered.send(()).unwrap();
@@ -215,7 +214,7 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
     let sender = TraceOutput::default();
     let (finish, done) = oneshot::channel();
     vx.deploy(local(move |v| async move {
-        let mut inbox = v.event_bus().subscribe(&INPUT)?;
+        let mut inbox = v.subscribe(&INPUT)?;
         v.spawn(async move {
             let (_, trace) = inbox.recv_traced().await?.unwrap();
             let mut work = Box::pin(trace.instrument(async {
@@ -227,7 +226,7 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
             drop(work);
             tracing::info!("outside pull");
             finish.send(()).unwrap();
-            Ok(())
+            Ok::<_, vertx_rs::VertxError>(())
         })?;
         Ok(())
     }))
@@ -265,7 +264,7 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
     let result = vx
         .deploy(local(move |v| async move {
             let bus = v.event_bus();
-            assert!(escape.send(bus.subscribe(&INPUT)?).is_ok());
+            assert!(escape.send(v.subscribe(&INPUT)?).is_ok());
             let parent =
                 tracing::dispatcher::with_default(&sender, || tracing::info_span!("sender_parent"));
             bus.send(&INPUT, value)

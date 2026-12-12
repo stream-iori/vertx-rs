@@ -1,22 +1,21 @@
-use thiserror::Error;
+use std::{error::Error, fmt, io, sync::Arc};
 
 /// Runtime, lifecycle and local messaging errors with stable categories.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum VertxError {
+    /// Unmodified I/O failure from user or application code.
+    Io(Arc<io::Error>),
+
     /// No consumer was registered when the address was resolved.
-    #[error("no consumer registered for address: {0}")]
     NoConsumer(String),
     /// The address protocol, message body, or reply type differs from the expected one.
-    #[error("message type mismatch on address: {0}")]
     TypeMismatch(String),
     /// The total request budget elapsed during admission or reply waiting.
-    #[error("request timed out after {0:?}")]
     Timeout(std::time::Duration),
     /// The other end of a one-shot reply channel has gone away.
-    #[error("reply channel closed before response arrived")]
     ReplyClosed,
     /// A consumer explicitly rejected the request with an application error.
-    #[error("recipient failed ({code}): {message}")]
     RecipientFailure {
         /// Application-defined failure code.
         code: i32,
@@ -24,28 +23,20 @@ pub enum VertxError {
         message: String,
     },
     /// The selected consumer queue or a channel used for transfer has closed.
-    #[error("channel closed: {0}")]
     ChannelClosed(String),
     /// The owning deployment is stopping or has already finished.
-    #[error("deployment {0} has been terminated")]
     DeploymentTerminated(crate::DeploymentId),
     /// The specified child deployment attempted to create a child of its own.
-    #[error("child deployment {0} cannot create another child deployment")]
     DeploymentDepthExceeded(crate::DeploymentId),
     /// The instance no longer accepts ordinary work.
-    #[error("Vertx has been closed")]
     VertxClosed,
     /// The instance is draining selected services and rejects new deployments and listeners.
-    #[error("Vertx is draining TCP services")]
     VertxDraining,
     /// The operation requires a different logical Context or physical thread.
-    #[error("operation requires the owning Context and execution thread")]
     ContextMismatch,
     /// The caller would wait for execution or cleanup that depends on itself.
-    #[error("waiting for this operation would deadlock")]
     WouldDeadlock,
     /// A TCP service reached its drain deadline before cleanup completed.
-    #[error("TCP service {task_id} on {addr} reached its drain deadline after {grace:?}")]
     TcpDrainTimeout {
         /// Bound address of the service.
         addr: std::net::SocketAddr,
@@ -55,66 +46,126 @@ pub enum VertxError {
         grace: std::time::Duration,
     },
     /// An argument violated a documented configuration bound.
-    #[error("invalid options: {0}")]
     InvalidOptions(String),
     /// A socket operation failed on a managed TCP address.
-    #[error("TCP {operation} on {addr} failed: {message}")]
     TcpIo {
         /// Socket operation, such as `bind` or `accept`.
         operation: &'static str,
         /// Local address associated with the operation.
         addr: std::net::SocketAddr,
         /// OS I/O error category for programmatic handling.
-        kind: std::io::ErrorKind,
-        /// Underlying error text for diagnosis.
-        message: String,
+        kind: io::ErrorKind,
+        /// Original operating system error.
+        source: Arc<io::Error>,
     },
     /// Startup ended without a readiness result from the lifecycle driver.
-    #[error("verticle start failed: {0}")]
     StartFailed(String),
     /// A user callback or task unwound at a framework boundary.
-    #[error("task panicked: {0}")]
     Panic(String),
     /// A managed task was aborted before producing a result.
-    #[error("task was cancelled")]
     TaskCancelled,
     /// An executor result could not be joined or received.
-    #[error("join error: {0}")]
     Join(String),
     /// A batch deployment failed and rollback ran for its earlier instances.
-    #[error("deployment failed: {cause}; rollback failures: {rollback:?}")]
     DeploymentFailed {
         /// Error that stopped the batch.
-        #[source]
         cause: Box<VertxError>,
         /// Errors encountered while rolling back earlier instances.
         rollback: Vec<VertxError>,
     },
     /// A member failed to clean up during group stop or rollback.
-    #[error("{deployment_id} cleanup failed: {cause}")]
     DeploymentCleanupFailed {
         /// Member that reported the cleanup failure.
         deployment_id: crate::DeploymentId,
         /// Original failure reported by the member.
-        #[source]
         cause: Box<VertxError>,
     },
     /// An operation failed and its cleanup produced additional errors.
-    #[error("lifecycle failed: {cause}; cleanup failures: {cleanup:?}")]
     LifecycleFailed {
         /// First failure observed by the operation.
-        #[source]
         cause: Box<VertxError>,
         /// Subsequent failures in cleanup order.
         cleanup: Vec<VertxError>,
     },
     /// Collected failures from instance shutdown and executor cleanup.
-    #[error("cleanup failures: {0:?}")]
     CleanupFailed(Vec<VertxError>),
     /// An application or runtime failure with a textual explanation.
-    #[error("other: {0}")]
     Other(String),
 }
+
+// Keep shared I/O errors cloneable without exposing Arc or Box as the cause.
+impl Error for VertxError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(source) | Self::TcpIo { source, .. } => Some(source.as_ref()),
+            Self::DeploymentFailed { cause, .. }
+            | Self::DeploymentCleanupFailed { cause, .. }
+            | Self::LifecycleFailed { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for VertxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "I/O error: {error}"),
+            Self::NoConsumer(address) => write!(f, "no consumer registered for address: {address}"),
+            Self::TypeMismatch(address) => write!(f, "message type mismatch on address: {address}"),
+            Self::Timeout(duration) => write!(f, "request timed out after {duration:?}"),
+            Self::ReplyClosed => f.write_str("reply channel closed before response arrived"),
+            Self::RecipientFailure { code, message } => {
+                write!(f, "recipient failed ({code}): {message}")
+            }
+            Self::ChannelClosed(address) => write!(f, "channel closed: {address}"),
+            Self::DeploymentTerminated(id) => write!(f, "deployment {id} has been terminated"),
+            Self::DeploymentDepthExceeded(id) => write!(
+                f,
+                "child deployment {id} cannot create another child deployment"
+            ),
+            Self::VertxClosed => f.write_str("Vertx has been closed"),
+            Self::VertxDraining => f.write_str("Vertx is draining TCP services"),
+            Self::ContextMismatch => {
+                f.write_str("operation requires the owning Context and execution thread")
+            }
+            Self::WouldDeadlock => f.write_str("waiting for this operation would deadlock"),
+            Self::TcpDrainTimeout {
+                task_id,
+                addr,
+                grace,
+            } => write!(
+                f,
+                "TCP service {task_id} on {addr} reached its drain deadline after {grace:?}"
+            ),
+            Self::InvalidOptions(message) => write!(f, "invalid options: {message}"),
+            Self::TcpIo {
+                operation,
+                addr,
+                source,
+                ..
+            } => write!(f, "TCP {operation} on {addr} failed: {source}"),
+            Self::StartFailed(message) => write!(f, "verticle start failed: {message}"),
+            Self::Panic(message) => write!(f, "task panicked: {message}"),
+            Self::TaskCancelled => f.write_str("task was cancelled"),
+            Self::Join(message) => write!(f, "join error: {message}"),
+            Self::DeploymentFailed { cause, rollback } => write!(
+                f,
+                "deployment failed: {cause}; rollback failures: {rollback:?}"
+            ),
+            Self::DeploymentCleanupFailed {
+                deployment_id,
+                cause,
+            } => write!(f, "{deployment_id} cleanup failed: {cause}"),
+            Self::LifecycleFailed { cause, cleanup } => write!(
+                f,
+                "lifecycle failed: {cause}; cleanup failures: {cleanup:?}"
+            ),
+            Self::CleanupFailed(errors) => write!(f, "cleanup failures: {errors:?}"),
+            Self::Other(message) => write!(f, "other: {message}"),
+        }
+    }
+}
+
 impl From<tokio::task::JoinError> for VertxError {
     fn from(e: tokio::task::JoinError) -> Self {
         if e.is_cancelled() {
@@ -172,6 +223,7 @@ impl VertxError {
             Self::WouldDeadlock => "would_deadlock",
             Self::TcpDrainTimeout { .. } => "tcp_drain_timeout",
             Self::InvalidOptions(_) => "invalid_options",
+            Self::Io(_) => "io",
             Self::TcpIo { .. } => "tcp_io",
             Self::StartFailed(_) => "start_failed",
             Self::Panic(_) => "panic",
@@ -183,5 +235,11 @@ impl VertxError {
             Self::CleanupFailed(_) => "cleanup_failed",
             Self::Other(_) => "other",
         }
+    }
+}
+
+impl From<io::Error> for VertxError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.into())
     }
 }

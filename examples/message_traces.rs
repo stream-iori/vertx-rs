@@ -4,7 +4,9 @@ mod support;
 
 use std::num::NonZeroU32;
 use tokio::sync::oneshot;
-use vertx_rs::{MessageAddress, Result, Verticle, Vertx, VertxRuntime, eventbus::MessageTracing};
+use vertx_rs::{
+    Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress, eventbus::MessageTracing,
+};
 
 const INPUT: MessageAddress<usize> = MessageAddress::new("readings");
 const COUNT: usize = 4096;
@@ -12,10 +14,10 @@ const COUNT: usize = 4096;
 struct Readings(Option<oneshot::Sender<()>>);
 
 impl Verticle for Readings {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
         let mut done = self.0.take();
         let mut next = 0;
-        vx.event_bus().consumer(&INPUT)?.handler(move |message| {
+        vx.consumer(&INPUT)?.handler(move |message| {
             assert_eq!(message.into_body(), next);
             next += 1;
             if next == COUNT {
@@ -42,7 +44,7 @@ async fn run(vx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .message_tracing(MessageTracing::Sampled {
@@ -64,7 +66,7 @@ async fn main() -> Result<()> {
         count
     });
 
-    let result = support::run_and_close(&runtime, run(runtime.vertx())).await;
+    let result = support::run_and_close(&mut runtime, run).await;
     let exported = exporter.await.expect("trace reader failed");
     println!(
         "exported={exported} lost={}",

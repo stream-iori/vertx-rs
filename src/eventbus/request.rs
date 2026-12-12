@@ -11,20 +11,19 @@ use tokio::sync::oneshot;
 type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// An address shared by requesters and consumers, with one request and reply
-/// type. Pass it to [`super::EventBus::request`] and [`super::EventBus::request_consumer`].
+/// type. Pass it to [`super::EventBus::request`] and [`crate::LocalContext::request_consumer`].
 /// Independent declarations are checked at runtime.
 ///
 /// ```
-/// use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
+/// use vertx_rs::{eventbus::RequestAddress, Result, Verticle, LocalContext, VertxRuntime};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
 /// struct LengthService;
 ///
 /// impl Verticle for LengthService {
-///     async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-///         let bus = vertx.event_bus();
-///         bus.request_consumer(&LENGTH)?.handler(|request| {
+///     async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+///         ctx.request_consumer(&LENGTH)?.handler(|request| {
 ///             let length = request.body().len();
 ///             request.reply(length)
 ///         })?;
@@ -43,7 +42,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, RequestAddress};
+/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
@@ -53,7 +52,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, RequestAddress, Result};
+/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// async fn wrong_expected_reply(bus: &EventBus) -> Result<()> {
@@ -63,25 +62,25 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, RequestAddress, Result};
+/// use vertx_rs::{LocalContext, eventbus::RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn wrong_reply(bus: &EventBus) -> Result<()> {
+/// fn wrong_reply(bus: &LocalContext) -> Result<()> {
 ///     bus.request_consumer(&LENGTH)?.handler(|request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use vertx_rs::{eventbus::Consumer, EventBus, RequestAddress};
+/// use vertx_rs::{eventbus::Consumer, LocalContext, eventbus::RequestAddress};
 ///
-/// fn wrong_consumer(bus: &EventBus, address: &RequestAddress<'_, String, usize>) {
+/// fn wrong_consumer(bus: &LocalContext, address: &RequestAddress<'_, String, usize>) {
 ///     let _ = bus.consumer::<Consumer<String>>(address);
 /// }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, RequestAddress};
+/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn publish_to_request_address(bus: &EventBus) {

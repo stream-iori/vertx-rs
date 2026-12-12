@@ -8,14 +8,16 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use std::{future::Future, net::SocketAddr, pin::pin, time::Duration};
-use vertx_rs::{Result, TcpConnection, TcpServer, TcpServerOptions, Vertx, VertxError};
+use vertx_rs::{
+    Result, Vertx, VertxError, net::TcpConnection, net::TcpServer, net::TcpServerOptions,
+};
 
 /// Serve a router on the owning EventLoop with the default TCP options.
 ///
 /// ```
 /// use axum::{Router, routing::get};
 /// use std::net::SocketAddr;
-/// use vertx_rs::{Result, TcpServer, Vertx};
+/// use vertx_rs::{Result, net::TcpServer, Vertx};
 ///
 /// async fn start(vertx: &Vertx, addr: SocketAddr) -> Result<TcpServer> {
 ///     let router = Router::new().route("/", get(|| async { "hello" }));
@@ -32,10 +34,6 @@ pub fn serve_axum(
 
 /// Serve HTTP/1.1 with explicit TCP service options.
 ///
-/// Use [`TcpServerOptions::with_exception_handler`] to observe failures from
-/// the listener and HTTP/1.1 connection tasks. Startup errors are returned by
-/// the future. An HTTP response status belongs to the router's response.
-///
 /// Pass the server to [`vertx_rs::VertxRuntime::close_with_drain`] or await
 /// [`TcpServer::shutdown`] before closing the runtime. In-flight requests can
 /// continue using application services while draining.
@@ -45,7 +43,18 @@ pub fn serve_axum_with_options(
     router: Router,
     options: TcpServerOptions,
 ) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<> {
-    vertx.serve_tcp(addr, options, connection_handler(router))
+    vertx.serve_tcp_with(addr, options, connection_handler(router))
+}
+
+/// Serves the router inside the current local deployment.
+pub async fn serve_axum_local(
+    ctx: &vertx_rs::LocalContext,
+    addr: SocketAddr,
+    router: Router,
+    options: TcpServerOptions,
+) -> Result<TcpServer> {
+    ctx.serve_tcp_with(addr, options, connection_handler(router))
+        .await
 }
 
 fn connection_handler(

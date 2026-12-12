@@ -5,38 +5,44 @@ extern crate self as vertx_rs;
 
 mod callback;
 mod context;
-mod deployment;
+/// Deployment handles and lifetime observation.
+pub mod deployment;
 mod deployment_group;
-mod diagnostics;
+pub mod diagnostics;
 mod error;
 /// Typed, bounded, in-process routing and scoped receivers.
 pub mod eventbus;
 mod eventloop;
 mod execution_info;
+pub mod net;
 mod scope;
-mod streams;
-mod task;
-mod tcp;
+pub mod stream;
+/// Managed tasks and cancellation.
+pub mod task;
 mod threading_model;
 mod verticle;
 mod vertx;
 mod worker_pool;
 
-pub use callback::CallbackOutput;
-pub use context::ContextId;
-pub use deployment::{Deployment, DeploymentId};
-pub use deployment_group::DeploymentGroup;
-pub use diagnostics::{
-    CloseStage, DeploymentSnapshot, DeploymentStage, DiagnosticsOptions, DiagnosticsSnapshot,
-    QueueSnapshot, TaskSnapshot, TaskStage, ThreadOperation, ThreadSnapshot,
-};
+/// Runtime construction and shutdown settings.
+pub mod runtime {
+    pub use crate::vertx::{Builder, ShutdownOptions};
+}
+pub(crate) use callback::CallbackOutput;
+pub(crate) use context::ContextId;
+pub use context::{LocalContext, StopContext, WorkerContext};
+pub(crate) use deployment::{Deployment, DeploymentId};
+pub(crate) use deployment_group::DeploymentGroup;
+pub(crate) use diagnostics::{DiagnosticsOptions, DiagnosticsSnapshot};
 pub use error::{Result, VertxError};
-pub use eventbus::{EventBus, MessageAddress, RequestAddress};
-pub use eventloop::EventLoopId;
-pub use execution_info::{ExecutionInfo, ExecutorThread};
-pub use streams::{PipeOptions, pipe_to, pipe_to_with};
-pub use task::{TaskHandle, TaskId};
-pub use tcp::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
-pub use threading_model::ThreadingModel;
+pub(crate) use eventbus::EventBus;
+pub(crate) use eventloop::EventLoopId;
+pub(crate) use execution_info::{ExecutionInfo, ExecutorThread};
+pub(crate) use net::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
+pub(crate) use task::{ManagedTask, TaskId};
+pub(crate) use threading_model::ThreadingModel;
 pub use verticle::{Verticle, WorkerVerticle};
-pub use vertx::{ShutdownOptions, Vertx, VertxRuntime, VertxRuntimeBuilder};
+pub(crate) use vertx::ShutdownOptions;
+pub use vertx::{Vertx, VertxRuntime};
+#[cfg(test)]
+pub(crate) use {diagnostics::CloseStage, eventbus::MessageAddress};

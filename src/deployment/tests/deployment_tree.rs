@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Deployment, ExecutionInfo, Result, ThreadingModel, Verticle, Vertx, VertxError, VertxRuntime,
+    Result, Verticle, VertxError, VertxRuntime, deployment::Deployment, diagnostics::ExecutionInfo,
+    diagnostics::ThreadingModel,
 };
 
 #[rstest]
@@ -15,20 +16,23 @@ use vertx_rs::{
 async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     let (parent, _) = capture(vx).await;
-    let vertx = vx.clone();
+
     let group = parent
         .context()
         .unwrap()
-        .spawn(async move { vertx.deploy(local(|_| async { Ok(()) })).await })
+        .spawn(async move {
+            let pending = crate::LocalContext::try_current()?.deploy(local(|_| async { Ok(()) }));
+            pending.await
+        })
         .unwrap()
         .await
         .unwrap();
-    let child = group.single_member().unwrap();
+    let child = group;
     let child_id = child.id();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
     let worker_invoked = invoked.clone();
-    let vertx = vx.clone();
+
     let (pending, local_pending, worker_pending, local_batch, worker_batch) = child
         .context()
         .unwrap()
@@ -42,11 +46,14 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: Vertx
                 worker(|_| async { Ok(()) })
             };
             Ok((
-                vertx.deploy(local(|_| async { panic!("unexpected child start") })),
-                vertx.deploy_local(local_factory.clone()),
-                vertx.deploy_worker(worker(|_| async { panic!("unexpected child start") })),
-                vertx.deploy_many(2, move |_| local_factory()),
-                vertx.deploy_worker_many(2, move |_| worker_factory()),
+                crate::LocalContext::try_current()?
+                    .deploy(local(|_| async { panic!("unexpected child start") })),
+                crate::LocalContext::try_current()?.deploy_local(local_factory.clone()),
+                crate::LocalContext::try_current()?
+                    .deploy_worker(worker(|_| async { panic!("unexpected child start") })),
+                crate::LocalContext::try_current()?.deploy_many(2, move |_| local_factory()),
+                crate::LocalContext::try_current()?
+                    .deploy_worker_many(2, move |_| worker_factory()),
             ))
         })
         .unwrap()
@@ -81,12 +88,12 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: Vertx
 async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     let (parent, _) = capture(vx).await;
-    let vertx = vx.clone();
+
     let pending = parent
         .context()
         .unwrap()
         .spawn(async move {
-            Ok(vertx.deploy(local(|_| async {
+            Ok(crate::LocalContext::try_current()?.deploy(local(|_| async {
                 panic!("child started after parent stopped")
             })))
         })
@@ -106,11 +113,14 @@ async fn an_unpolled_deployment_keeps_its_parent_when_moved_outside(runtime: Ver
 async fn a_child_can_deploy_a_root_on_a_different_instance(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     let (parent, _) = capture(vx).await;
-    let vertx = vx.clone();
+
     let child = parent
         .context()
         .unwrap()
-        .spawn(async move { vertx.deploy(local(|_| async { Ok(()) })).await })
+        .spawn(async move {
+            let pending = crate::LocalContext::try_current()?.deploy(local(|_| async { Ok(()) }));
+            pending.await
+        })
         .unwrap()
         .await
         .unwrap();
@@ -122,8 +132,6 @@ async fn a_child_can_deploy_a_root_on_a_different_instance(runtime: VertxRuntime
     let other = other_runtime.vertx().clone();
     let target = other.clone();
     let independent = child
-        .single_member()
-        .unwrap()
         .context()
         .unwrap()
         .spawn(async move { target.deploy(local(|_| async { Ok(()) })).await })
@@ -132,7 +140,7 @@ async fn a_child_can_deploy_a_root_on_a_different_instance(runtime: VertxRuntime
         .unwrap();
     parent.stop().await.unwrap();
     assert_eq!(other.diagnostics().deployments[0].parent_id, None);
-    independent.members()[0]
+    independent
         .context()
         .unwrap()
         .spawn(async { Ok(()) })
@@ -149,15 +157,17 @@ async fn stopping_parent_cancels_a_child_still_starting(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     let (parent, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
-    let vertx = vx.clone();
+
     let pending = parent
         .context()
         .unwrap()
         .spawn(async move {
-            Ok(vertx.deploy(local(move |vertx| async move {
-                entered.send(vertx.current_deployment().unwrap()).unwrap();
-                std::future::pending::<Result<()>>().await
-            })))
+            Ok(
+                crate::LocalContext::try_current()?.deploy(local(move |vertx| async move {
+                    entered.send(vertx.deployment().unwrap()).unwrap();
+                    std::future::pending::<Result<()>>().await
+                })),
+            )
         })
         .unwrap()
         .await
@@ -178,23 +188,22 @@ async fn worker_group_shares_config_and_rejects_member_waits(runtime: VertxRunti
     let vx = runtime.vertx();
     let (parent, _) = capture(vx).await;
     let (ready, mut members) = mpsc::unbounded_channel();
-    let vertx = vx.clone();
+
     let config = Arc::new(42);
     let group = parent
         .context()
         .unwrap()
         .spawn(async move {
-            vertx
-                .deploy_worker_many(2, move |index| {
-                    let config = config.clone();
-                    let ready = ready.clone();
-                    worker(move |_| async move {
-                        let execution = ExecutionInfo::current().unwrap();
-                        ready.send((index, config, execution)).unwrap();
-                        Ok(())
-                    })
+            let pending = crate::LocalContext::try_current()?.deploy_worker_many(2, move |index| {
+                let config = config.clone();
+                let ready = ready.clone();
+                worker(move |_| async move {
+                    let execution = ExecutionInfo::current().unwrap();
+                    ready.send((index, config, execution)).unwrap();
+                    Ok(())
                 })
-                .await
+            });
+            pending.await
         })
         .unwrap()
         .await
@@ -239,10 +248,10 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
         exit: Arc<tokio::sync::Semaphore>,
     }
     impl Verticle for Member {
-        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
+        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
             self.entering.send(()).unwrap();
             self.exit.acquire().await.unwrap().forget();
             Err(VertxError::Other("member cleanup failed".into()))
@@ -266,9 +275,10 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
         })
         .await
         .unwrap();
-    assert!(group.single_member().is_none());
+    assert!(group.len() > 1);
     let member_ids: Vec<_> = group.members().iter().map(Deployment::id).collect();
-    let stop = group.stop();
+    group.request_stop();
+    let stop = group.stopped();
     for member in group.members() {
         assert!(
             matches!(member.context().and_then(|context| context.spawn(async { Ok(()) })),

@@ -2,7 +2,7 @@ mod scheduler;
 mod task;
 
 use crate::error::{panic_error, retain_failure};
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use scheduler::Scheduler;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -64,7 +64,7 @@ impl WorkerPool {
         lane: u64,
         driver: Handle,
         future: F,
-    ) -> Result<TaskHandle<T>>
+    ) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
@@ -72,6 +72,10 @@ impl WorkerPool {
         let (task, receiver) = Task::new(id, lane, driver, &self.scheduler, future);
         self.scheduler.submit(task.clone())?;
         Ok(task.handle(receiver))
+    }
+
+    pub(crate) fn submit_job(&self, job: impl FnOnce() + Send + 'static) -> Result<()> {
+        self.scheduler.submit_blocking(job)
     }
 
     pub fn spawn_blocking<F, T>(&self, f: F) -> Result<oneshot::Receiver<Result<T>>>

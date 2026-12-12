@@ -2,18 +2,17 @@
 //! cargo run --example tcp_shared_listener
 mod support;
 
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use vertx_rs::{
-    EventLoopId, ExecutionInfo, RequestAddress, Result, TaskHandle, TcpIncoming, Verticle, Vertx,
-    VertxError, VertxRuntime,
+    Result, Verticle, Vertx, VertxRuntime, diagnostics::EventLoopId, diagnostics::ExecutionInfo,
+    eventbus::RequestAddress, net::TcpIncoming, task::JoinHandle,
 };
 
 struct BoundEcho {
     addr: SocketAddr,
-    exchange: TaskHandle<EventLoopId>,
+    exchange: JoinHandle<Result<EventLoopId>>,
 }
 
 struct Echo {
@@ -22,13 +21,12 @@ struct Echo {
 }
 
 impl Verticle for Echo {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let incoming = vertx.listen_tcp(self.addr).await?;
         let addr = incoming.local_addr();
-        let exchange = vertx.spawn_local(echo_once(incoming))?;
+        let exchange = vertx.spawn(echo_once(incoming))?;
         let mut bound = Some(BoundEcho { addr, exchange });
         vertx
-            .event_bus()
             .request_consumer(&RequestAddress::<(), BoundEcho>::new(self.bound_at))?
             .handler(move |request| match bound.take() {
                 Some(bound) => support::ignore_late_reply(request.reply(bound)),
@@ -40,21 +38,14 @@ impl Verticle for Echo {
 
 async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
     let addr = incoming.local_addr();
-    // let accepting = incoming.accept();
-    // let accept_result = accepting.await;
-    // let (mut socket, peer) = accept_result?;
+
     let (mut socket, peer) = incoming.accept().await?;
 
     let mut byte = [0];
-    // let reading = socket.read_exact(&mut byte);
-    // let read_result = reading.await;
-    // read_result.map_err(io_error)?;
-    socket.read_exact(&mut byte).await.map_err(io_error)?;
 
-    // let writing = socket.write_all(&byte);
-    // let write_result = writing.await;
-    // write_result.map_err(io_error)?;
-    socket.write_all(&byte).await.map_err(io_error)?;
+    socket.read_exact(&mut byte).await?;
+
+    socket.write_all(&byte).await?;
     let event_loop = ExecutionInfo::current()
         .and_then(|execution| execution.event_loop_id)
         .expect("local task runs on an EventLoop");
@@ -71,28 +62,17 @@ async fn start_echo(vertx: &Vertx, addr: SocketAddr, bound_at: &'static str) -> 
 }
 
 async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
-    // let connecting = TcpStream::connect(addr);
-    // let connect_result = connecting.await;
-    // let mut socket = connect_result.map_err(io_error)?;
-    let mut socket = TcpStream::connect(addr).await.map_err(io_error)?;
+    let mut socket = TcpStream::connect(addr).await?;
 
     let bytes = [byte];
-    // let writing = socket.write_all(&bytes);
-    // let write_result = writing.await;
-    // write_result.map_err(io_error)?;
-    socket.write_all(&bytes).await.map_err(io_error)?;
+
+    socket.write_all(&bytes).await?;
 
     let mut echoed = [0];
-    // let reading = socket.read_exact(&mut echoed);
-    // let read_result = reading.await;
-    // read_result.map_err(io_error)?;
-    socket.read_exact(&mut echoed).await.map_err(io_error)?;
+
+    socket.read_exact(&mut echoed).await?;
     assert_eq!(echoed, bytes);
     Ok(())
-}
-
-fn io_error(error: io::Error) -> VertxError {
-    VertxError::Other(format!("TCP echo: {error}"))
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
@@ -101,29 +81,21 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let second = start_echo(vertx, first.addr, "echo.second.bound").await?;
     assert_eq!(first.addr, second.addr);
 
-    // let first_check = check_echo(first.addr, 41);
-    // let first_check_result = first_check.await;
-    // first_check_result?;
     check_echo(first.addr, 41).await?;
 
-    // let second_check = check_echo(first.addr, 42);
-    // let second_check_result = second_check.await;
-    // second_check_result?;
     check_echo(first.addr, 42).await?;
 
-    // let exchange_result = tokio::try_join!(first.exchange, second.exchange);
-    // let (first_loop, second_loop) = exchange_result?;
     let (first_loop, second_loop) = tokio::try_join!(first.exchange, second.exchange)?;
-    assert_ne!(first_loop, second_loop);
+    assert_ne!(first_loop?, second_loop?);
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

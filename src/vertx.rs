@@ -4,14 +4,14 @@ mod lifecycle;
 mod services;
 mod shutdown;
 
-pub use builder::{ShutdownOptions, VertxRuntimeBuilder};
+pub use builder::{Builder, ShutdownOptions};
 
-use crate::context::{Context, ExceptionSlot};
+use crate::context::Context;
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::{BlockedThreadChecker, CloseStage, Diagnostics};
 use crate::eventloop::EventLoopPool;
+use crate::net::TcpListeners;
 use crate::scope::WorkScope;
-use crate::tcp::TcpListeners;
 use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, EventBus, Result, VertxError};
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ pub(crate) struct InstanceServices {
     pub diagnostics: Arc<Diagnostics>,
     pub event_bus: EventBus,
     pub tcp: TcpListeners,
-    pub exception_handler: ExceptionSlot,
+    pub errors: crate::diagnostics::ErrorEvents,
 }
 
 pub(crate) struct InstanceLifetime {
@@ -82,8 +82,8 @@ impl VertxRuntime {
     }
 
     /// Starts configuration without creating threads.
-    pub fn builder() -> VertxRuntimeBuilder {
-        VertxRuntimeBuilder::default()
+    pub fn builder() -> Builder {
+        Builder::default()
     }
 
     /// Takes the only application reader of message observation batches.
@@ -97,35 +97,15 @@ impl VertxRuntime {
         &self.vertx
     }
 
-    /// Sets the fallback exception hook for this instance's managed work.
-    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
-    pub fn set_exception_handler<F>(&self, handler: F) -> Result<()>
-    where
-        F: Fn(&VertxError) + Send + Sync + 'static,
-    {
-        self.vertx
-            .inner
-            .services
-            .exception_handler
-            .set(handler)
-            .then_some(())
-            .ok_or(VertxError::VertxClosed)
-    }
-
-    /// Removes the instance-wide fallback exception hook.
-    /// Returns [`VertxError::VertxClosed`] once shutdown seals the hook.
-    pub fn clear_exception_handler(&self) -> Result<()> {
-        self.vertx
-            .inner
-            .services
-            .exception_handler
-            .clear()
-            .then_some(())
-            .ok_or(VertxError::VertxClosed)
+    /// Takes the single bounded error stream. None if disabled or already taken.
+    pub fn take_error_events(&self) -> Option<crate::diagnostics::ErrorEventReceiver> {
+        self.vertx.inner.services.errors.take()
     }
 }
 
-/// Cloneable services for deployments and tasks. Holding a handle does not
+/// Cloneable instance services. A task spawned here belongs to the instance,
+/// even from a deployment. Use the deployment's context for work that should
+/// end when that deployment stops. Holding a handle does not
 /// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
 ///
 /// ```compile_fail,E0599
@@ -148,6 +128,7 @@ impl Vertx {
     /// The result is not a globally atomic snapshot.
     pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
         let mut snapshot = self.inner.services.diagnostics.snapshot();
+        snapshot.dropped_error_events = self.inner.services.errors.lost();
         if snapshot.enabled
             && let Some(result) = self.inner.close_result.borrow().as_ref()
         {
@@ -175,5 +156,46 @@ impl Vertx {
     /// to confirm that all executor threads have exited.
     pub fn is_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()
+    }
+}
+
+impl VertxRuntime {
+    /// Drives an application on the caller's executor and awaits ordinary shutdown.
+    /// Dropping the started future requests shutdown. Use closed() to wait again.
+    /// For a selected TCP drain use close_with_drain directly instead.
+    pub async fn run<T>(
+        &mut self,
+        app: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<T>,
+    ) -> Result<T> {
+        use futures::FutureExt;
+        use std::{
+            mem::DropGuard,
+            panic::{AssertUnwindSafe, resume_unwind},
+        };
+        self.vertx.inner.lifetime.scope.ensure_open()?;
+        let cancel = DropGuard::new(&*self, |runtime| {
+            let _ = runtime.request_close();
+        });
+        let outcome = AssertUnwindSafe(async { app(&self.vertx).await })
+            .catch_unwind()
+            .await;
+        let closed = self.close().await;
+        DropGuard::dismiss(cancel);
+        match (outcome, closed) {
+            (Ok(Ok(value)), Ok(())) => Ok(value),
+            (Ok(Err(cause)), Err(error)) => Err(VertxError::LifecycleFailed {
+                cause: Box::new(cause),
+                cleanup: vec![error],
+            }),
+            (Ok(Err(error)), Ok(())) | (Ok(Ok(_)), Err(error)) => Err(error),
+            (Err(panic), result) => {
+                if let Err(error) = result {
+                    crate::diagnostics::lifecycle_log(
+                        || tracing::error!(%error,"shutdown failed during unwind"),
+                    );
+                }
+                resume_unwind(panic)
+            }
+        }
     }
 }

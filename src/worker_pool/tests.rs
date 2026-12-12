@@ -91,7 +91,7 @@ mod scheduling {
             .unwrap();
         let wake = first_poll.await.unwrap();
         wake.wake_by_ref();
-        task.cancel();
+        task.abort();
         wake.wake_by_ref();
         assert!(!task.is_finished());
         release.send(()).unwrap();

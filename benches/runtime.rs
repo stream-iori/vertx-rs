@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
 use vertx_rs::{
-    DiagnosticsOptions, RequestAddress, Result, ShutdownOptions, TaskHandle, Verticle, Vertx,
-    VertxRuntime,
+    Result, Verticle, VertxRuntime, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
+    runtime::ShutdownOptions, task::JoinHandle,
 };
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;
 const SNAPSHOTS: u32 = 128;
 
-type ControlAddress<'a> = RequestAddress<'a, Command, Vec<TaskHandle<()>>>;
+type ControlAddress<'a> = RequestAddress<'a, Command, Vec<JoinHandle<()>>>;
 
 enum Command {
     StartTasks(usize),
@@ -30,42 +30,38 @@ struct Runner {
 }
 
 impl Verticle for Runner {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let address = ControlAddress::new(&self.address);
-        let instance = vertx.clone();
+
         let (ready, wait) = (self.ready.clone(), self.wait.clone());
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
-        vertx
-            .event_bus()
-            .request_consumer(&address)?
-            .handler(move |request| {
-                let handles = match *request.body() {
-                    Command::StartTasks(count) => (0..count)
-                        .map(|_| {
-                            let mut wait = wait.clone();
-                            let ready = ready.clone();
-                            instance.spawn_local(async move {
-                                ready.add_permits(1);
-                                wait.wait_for(|released| *released).await.unwrap();
-                                Ok(())
-                            })
+        vertx.request_consumer(&address)?.handler(move |request| {
+            let ctx = vertx_rs::LocalContext::try_current()?;
+            let handles = match *request.body() {
+                Command::StartTasks(count) => (0..count)
+                    .map(|_| {
+                        let mut wait = wait.clone();
+                        let ready = ready.clone();
+                        ctx.spawn(async move {
+                            ready.add_permits(1);
+                            wait.wait_for(|released| *released).await.unwrap();
                         })
-                        .collect::<Result<Vec<_>>>()?,
-                    Command::StartSampling => {
-                        let sampling = sampling.clone();
-                        let churn = churn.clone();
-                        let task = instance.spawn_local(async move {
-                            sampling.add_permits(1);
-                            while churn.load(Ordering::Relaxed) {
-                                tokio::task::yield_now().await;
-                            }
-                            Ok(())
-                        })?;
-                        vec![task]
-                    }
-                };
-                request.reply(handles)
-            })?;
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+                Command::StartSampling => {
+                    let sampling = sampling.clone();
+                    let churn = churn.clone();
+                    let task = ctx.spawn(async move {
+                        sampling.add_permits(1);
+                        while churn.load(Ordering::Relaxed) {
+                            tokio::task::yield_now().await;
+                        }
+                    })?;
+                    vec![task]
+                }
+            };
+            request.reply(handles)
+        })?;
         Ok(())
     }
 }

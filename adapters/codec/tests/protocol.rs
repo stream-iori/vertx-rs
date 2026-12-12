@@ -1,4 +1,6 @@
-use vertx_rs::{RequestAddress, Result, VertxError, VertxRuntime, eventbus::RequestOptions};
+use vertx_rs::{
+    Result, VertxError, VertxRuntime, eventbus::RequestAddress, eventbus::RequestOptions,
+};
 use vertx_rs_codec::{Codec, RequestAdapter, Utf8Codec};
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply() {
@@ -10,19 +12,14 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     let vx = runtime.vertx();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    let vertx = vx.clone();
-    vx.spawn(async move {
-        vertx
-            .event_bus()
-            .request_consumer(&ADDRESS)?
-            .handler(|message| {
-                assert_eq!(message.headers().get("source"), Some("adapter"));
-                let reply = message.body().to_uppercase().into_bytes();
-                message.reply(reply)
-            })?;
+    vx.deploy_fn(async |vertx| {
+        vertx.request_consumer(&ADDRESS)?.handler(|message| {
+            assert_eq!(message.headers().get("source"), Some("adapter"));
+            let reply = message.body().to_uppercase().into_bytes();
+            message.reply(reply)
+        })?;
         Ok(())
     })
-    .unwrap()
     .await
     .unwrap();
 

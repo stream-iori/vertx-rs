@@ -3,7 +3,9 @@ use super::support::{call_on_context, start_local};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use vertx_rs::{
-    MessageAddress, RequestAddress, VertxRuntime,
+    VertxRuntime,
+    eventbus::MessageAddress,
+    eventbus::RequestAddress,
     eventbus::{MessageStage, MessageTracing, ReplyOutcome},
 };
 
@@ -25,7 +27,7 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
     let mut reader = rt.take_message_traces().unwrap();
     assert!(rt.take_message_traces().is_none());
     let vx = rt.vertx();
-    let (_, _inbox) = start_local(vx, |v| async move { v.event_bus().subscribe(&IN) }).await;
+    let (_, _inbox) = start_local(vx, |v| async move { v.subscribe(&IN) }).await;
     vx.event_bus().send(&IN, 1).await.unwrap();
     assert!(futures::poll!(std::pin::pin!(reader.recv())).is_pending());
     tokio::time::advance(Duration::from_millis(99)).await;
@@ -52,7 +54,7 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
     });
     let mut reader = rt.take_message_traces().unwrap();
     let vx = rt.vertx();
-    let service = call_on_context(vx, |v| v.event_bus().respond(&ECHO, |i| async move { i }))
+    let service = call_on_context(vx, |v| v.respond(&ECHO, |i| async move { i }))
         .await
         .unwrap();
     for i in 0..7 {
@@ -101,10 +103,7 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
     let rt = observed(MessageTracing::Full);
     let mut reader = rt.take_message_traces().unwrap();
     let vx = rt.vertx();
-    let (_, inbox) = start_local(vx, |v| async move {
-        v.event_bus().subscribe_with(&IN, COUNT + 1)
-    })
-    .await;
+    let (_, inbox) = start_local(vx, |v| async move { v.subscribe_with(&IN, COUNT + 1) }).await;
     let sender = vx.event_bus().sender(&IN);
     for i in 0..COUNT {
         sender.try_send(i).unwrap();
@@ -128,11 +127,7 @@ async fn a_full_trace_channel_cannot_hold_shutdown_open() {
     let rt = observed(MessageTracing::Full);
     let mut reader = rt.take_message_traces().unwrap();
     let vx = rt.vertx();
-    let (_, inbox) = start_local(
-        vx,
-        |v| async move { v.event_bus().subscribe_with(&IN, 5000) },
-    )
-    .await;
+    let (_, inbox) = start_local(vx, |v| async move { v.subscribe_with(&IN, 5000) }).await;
     for i in 0..5000 {
         vx.event_bus().send(&IN, i).await.unwrap();
     }

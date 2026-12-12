@@ -1,7 +1,16 @@
 //! Read-only sampling diagnostics. No executor locks, user futures or Contexts
 //! are retained here; snapshots are not globally transactional.
 
+pub use crate::{
+    context::ContextId,
+    eventloop::EventLoopId,
+    execution_info::{ExecutionInfo, ExecutorThread},
+    threading_model::ThreadingModel,
+};
 mod blocked_thread_checker;
+mod errors;
+pub(crate) use errors::ErrorEvents;
+pub use errors::{ErrorEvent, ErrorEventReceiver, ErrorSource};
 mod queue;
 mod snapshot;
 mod task;

@@ -4,7 +4,8 @@ use super::support::{call_on_context, runtime};
 use rstest::rstest;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    CloseStage, DeploymentStage, MessageAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    Result, Verticle, VertxError, VertxRuntime, diagnostics::CloseStage,
+    diagnostics::DeploymentStage, eventbus::MessageAddress,
 };
 
 #[rstest]
@@ -16,10 +17,10 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for StopGate {
-        async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, _vertx: &Vertx) -> Result<()> {
+        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
             self.entered.take().unwrap().send(()).ok();
             self.release
                 .take()
@@ -44,9 +45,10 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
     close.await.unwrap().unwrap();
     assert_eq!(snapshot.close_stage, CloseStage::Deployments);
     assert!(
-        snapshot.deployments.iter().any(
-            |d| d.deployment_id == id.members()[0].id() && d.stage == DeploymentStage::Stopping
-        )
+        snapshot
+            .deployments
+            .iter()
+            .any(|d| d.deployment_id == id.id() && d.stage == DeploymentStage::Stopping)
     );
     assert!(vx.diagnostics().deployments.is_empty());
 }
@@ -61,7 +63,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(vertx_rs::DiagnosticsOptions {
+        .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions {
             enabled,
             queue_details: true,
             max_queue_details: 1,
@@ -72,10 +74,10 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     let vx = runtime.vertx();
     let snapshot = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
-        bus.consumer(&A)?.handler(|_| Ok(()))?;
-        bus.consumer(&B)?.handler(|_| Ok(()))?;
+        vertx.consumer(&A)?.handler(|_| Ok(()))?;
+        vertx.consumer(&B)?.handler(|_| Ok(()))?;
         bus.publish(&A, ())?;
-        Ok(vertx.diagnostics())
+        Ok(vertx.vertx().diagnostics())
     })
     .await
     .unwrap();

@@ -21,7 +21,7 @@ async fn pipe_applies_backpressure_and_waits_for_flush_and_close() {
     let (close, closed) = oneshot::channel();
     sink.flush_gate = Some(flushed);
     sink.close_gate = Some(closed);
-    let mut pipe = Box::pin(vertx_rs::pipe_to(source, sink));
+    let mut pipe = Box::pin(vertx_rs::stream::pipe_to(source, sink));
     for _ in 0..3 {
         assert!(futures::poll!(pipe.as_mut()).is_pending());
     }
@@ -61,7 +61,9 @@ async fn pipe_preserves_primary_and_cleanup_failures(
     } else {
         Ok(1)
     };
-    let result = vertx_rs::pipe_to(futures::stream::iter([item]), sink).await;
+    let result = vertx_rs::stream::pipe_to(futures::stream::iter([item]), sink)
+        .await
+        .map_err(VertxError::from);
     match (failure, close_failure, result) {
         (None, true, Err(VertxError::Other(error))) => assert_eq!(error, "close"),
         (Some(stage), false, Err(VertxError::Other(error))) => assert_eq!(error, stage),
@@ -82,8 +84,8 @@ async fn pipe_preserves_primary_and_cleanup_failures(
 #[tokio::test]
 async fn pipe_ending_policy(
     #[case] read_error: bool,
-    #[case] end_on_success: bool,
-    #[case] end_on_failure: bool,
+    #[case] close_on_success: bool,
+    #[case] close_on_failure: bool,
 ) {
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
@@ -92,20 +94,20 @@ async fn pipe_ending_policy(
     } else {
         Ok(1)
     };
-    let result = vertx_rs::pipe_to_with(
+    let result = vertx_rs::stream::pipe_to_with(
         futures::stream::iter([item]),
         ProbeSink::new(probe.clone()),
-        vertx_rs::PipeOptions {
-            end_on_success,
-            end_on_failure,
+        vertx_rs::stream::PipeOptions {
+            close_on_success,
+            close_on_failure,
         },
     )
     .await;
     assert_eq!(result.is_err(), read_error);
     let should_close = if read_error {
-        end_on_failure
+        close_on_failure
     } else {
-        end_on_success
+        close_on_success
     };
     let calls = probe.calls.lock().unwrap();
     assert_eq!(calls.contains(&"flush"), !read_error);
@@ -118,16 +120,16 @@ async fn pipe_can_reuse_sink_when_automatic_ending_is_disabled() {
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
     let mut sink = ProbeSink::new(probe.clone());
-    let options = vertx_rs::PipeOptions {
-        end_on_success: false,
-        end_on_failure: false,
+    let options = vertx_rs::stream::PipeOptions {
+        close_on_success: false,
+        close_on_failure: false,
     };
-    vertx_rs::pipe_to_with(futures::stream::empty(), &mut sink, options)
+    vertx_rs::stream::pipe_to_with(futures::stream::empty(), &mut sink, options)
         .await
         .unwrap();
     assert_eq!(*probe.calls.lock().unwrap(), vec!["flush"]);
     sink.send(2).await.unwrap();
-    let result = vertx_rs::pipe_to_with(
+    let result = vertx_rs::stream::pipe_to_with(
         futures::stream::iter([Err(VertxError::Other("read".into()))]),
         &mut sink,
         options,
@@ -142,9 +144,23 @@ async fn pipe_yields_for_always_ready_streams_and_sinks() {
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
     let source = futures::stream::iter((0..130u32).map(Ok));
-    let mut pipe = Box::pin(vertx_rs::pipe_to(source, ProbeSink::new(probe.clone())));
+    let mut pipe = Box::pin(vertx_rs::stream::pipe_to(
+        source,
+        ProbeSink::new(probe.clone()),
+    ));
     assert!(futures::poll!(pipe.as_mut()).is_pending());
     assert_eq!(probe.values.lock().unwrap().len(), 64);
     pipe.await.unwrap();
     assert_eq!(probe.values.lock().unwrap().len(), 130);
+}
+
+#[tokio::test]
+async fn pipe_keeps_non_framework_errors() {
+    use vertx_rs::stream::{PipeError, pipe_to};
+    let source = futures::stream::iter([Ok(1), Err("invalid input")]);
+    let sink = futures::sink::unfold((), |(), _: u32| async { Ok::<_, &'static str>(()) });
+    assert!(matches!(
+        pipe_to(source, sink).await,
+        Err(PipeError::Transfer("invalid input"))
+    ));
 }

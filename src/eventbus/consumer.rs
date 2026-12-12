@@ -4,15 +4,14 @@ use super::message_processing::Handler;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
 use super::{ConsumerOptions, EventBus};
-use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
+use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
-use crate::{CallbackOutput, Result, TaskHandle, TaskId, VertxError};
+use crate::{CallbackOutput, ManagedTask, Result, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
 use std::any::TypeId;
 use std::future::Future;
 
-use std::sync::Arc;
 use tokio::sync::oneshot;
 
 /// A running EventBus subscription with shared cleanup results.
@@ -22,14 +21,24 @@ pub struct Subscription {
     registration: SubscriptionRegistration,
     owner: ResourceOwner,
     task_id: TaskId,
-    done: Shared<TaskHandle<()>>,
+    done: Shared<ManagedTask<()>>,
 }
 
 impl Subscription {
-    /// Removes the route immediately and waits for cleanup. Buffered messages
-    /// are discarded and callbacks that already started can finish.
-    /// Dropping the returned future leaves cleanup running.
+    /// Removes the route on first poll and waits for callbacks already running.
     pub fn unregister(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let subscription = self.clone();
+        async move {
+            if current_task_id() == Some(subscription.task_id) {
+                return Err(VertxError::WouldDeadlock);
+            }
+            subscription.request_unregister();
+            subscription.closed().await
+        }
+    }
+
+    /// Immediately removes the route and discards buffered messages.
+    pub fn request_unregister(&self) {
         let closure = if self
             .owner
             .scope()
@@ -41,7 +50,6 @@ impl Subscription {
             QueueClosure::Closed
         };
         self.registration.remove(closure);
-        self.closed()
     }
 
     /// Waits for the consumer task's cleanup and returns its recorded outcome.
@@ -64,32 +72,36 @@ impl Subscription {
 
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Register the route with `handler` or `handler_local`.
-pub struct Consumer<M> {
+/// Register the route with `handler` on the creating context.
+pub struct Consumer<M, C = crate::LocalContext> {
+    owner: crate::ContextId,
+    _kind: std::marker::PhantomData<fn() -> C>,
     bus: EventBus,
     address: String,
     protocol: TypeId,
     options: ConsumerOptions,
-    exception_handler: Option<ExceptionHandler>,
     extract: Extract<M>,
 }
 
-impl<M: Send + 'static> Consumer<M> {
+impl<M: Send + 'static, C> Consumer<M, C> {
     pub(super) fn new(
-        bus: &EventBus,
+        ctx: &Context,
         address: &str,
         protocol: TypeId,
         options: ConsumerOptions,
         extract: Extract<M>,
     ) -> Result<Self> {
         options.validate()?;
+        ctx.check_current()?;
+        let bus = ctx.instance_event_bus();
         bus.ensure_open()?;
         Ok(Self {
+            owner: ctx.id(),
+            _kind: std::marker::PhantomData,
             bus: bus.clone(),
             address: address.into(),
             protocol,
             options,
-            exception_handler: None,
             extract,
         })
     }
@@ -99,26 +111,56 @@ impl<M: Send + 'static> Consumer<M> {
         &self.address
     }
 
-    /// Sets the hook used to report individual message failures after startup.
-    pub fn set_exception_handler(&mut self, handler: impl Fn(&VertxError) + Send + Sync + 'static) {
-        let retired = self.exception_handler.replace(Arc::new(handler));
-        retire_exception_handler(retired);
+    fn context(&self) -> Result<Context> {
+        let ctx = Context::current()
+            .filter(|ctx| ctx.id() == self.owner)
+            .ok_or(VertxError::ContextMismatch)?;
+        ctx.check_current()?;
+        Ok(ctx)
     }
-
-    /// Restores the deployment and instance fallback before startup.
-    pub fn clear_exception_handler(&mut self) {
-        retire_exception_handler(self.exception_handler.take());
+    fn activate(
+        self,
+        context: &Context,
+        ready: oneshot::Sender<Receiver<M>>,
+        task: ManagedTask<()>,
+    ) -> Result<Subscription> {
+        // Publish only after task admission. On a registration error, closing
+        // the handoff lets the task exit without a subscription or a second error.
+        let task_id = task.id();
+        let inbox = self.bus.register_consumer(
+            context,
+            ConsumerTask::Handler {
+                id: task_id,
+                serial: self.options.max_in_flight() == 1,
+            },
+            &self.address,
+            self.protocol,
+            self.options.capacity(),
+            self.extract,
+        )?;
+        let subscription = Subscription {
+            registration: inbox.registration.clone(),
+            owner: inbox.owner.clone(),
+            task_id,
+            done: task.shared(),
+        };
+        ready
+            .send(inbox)
+            .map_err(|_| context.scope().terminated())?;
+        Ok(subscription)
     }
+}
 
+impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
     /// Registers a callback on the current managed Context.
     ///
     /// The callback can return a result directly or through a Future. Messages
     /// start in mailbox order and can overlap up to the subscription's limit.
     ///
     /// ```
-    /// use vertx_rs::{EventBus, MessageAddress, Result};
+    /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(bus: &EventBus) -> Result<()> {
+    /// fn register(bus: &WorkerContext) -> Result<()> {
     ///     bus.consumer(&NEWS)?.handler(|message| {
     ///         println!("{}", message.into_body());
     ///         Ok(())
@@ -133,9 +175,9 @@ impl<M: Send + 'static> Consumer<M> {
     /// ```
     ///
     /// ```compile_fail,E0277
-    /// use vertx_rs::{EventBus, MessageAddress, Result};
+    /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(bus: &EventBus) -> Result<()> {
+    /// fn register(bus: &WorkerContext) -> Result<()> {
     ///     bus.consumer(&NEWS)?.handler(|message| message.into_body())?;
     ///     Ok(())
     /// }
@@ -148,7 +190,7 @@ impl<M: Send + 'static> Consumer<M> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: Send + 'static,
     {
-        let context = self.bus.handler_context()?;
+        let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn(run_subscription(
@@ -159,11 +201,12 @@ impl<M: Send + 'static> Consumer<M> {
         ))?;
         self.activate(&context, ready, task)
     }
-
+}
+impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
     /// Registers a callback on the current EventLoop.
     ///
-    /// The callback and its Future can hold thread-local state. See [`Self::handler`].
-    pub fn handler_local<Output, Mode>(
+    /// The callback and its Future can hold thread-local state.
+    pub fn handler<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
@@ -171,7 +214,7 @@ impl<M: Send + 'static> Consumer<M> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
-        let context = self.bus.handler_context()?;
+        let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn_local(run_subscription(
@@ -182,47 +225,7 @@ impl<M: Send + 'static> Consumer<M> {
         ))?;
         self.activate(&context, ready, task)
     }
-
-    fn activate(
-        mut self,
-        context: &Context,
-        ready: oneshot::Sender<Receiver<M>>,
-        task: TaskHandle<()>,
-    ) -> Result<Subscription> {
-        // Publish only after task admission. On a registration error, closing
-        // the handoff lets the task exit without a subscription or a second error.
-        let task_id = task.id();
-        let mut inbox = self.bus.register_consumer(
-            context,
-            ConsumerTask::Handler {
-                id: task_id,
-                serial: self.options.max_in_flight() == 1,
-            },
-            &self.address,
-            self.protocol,
-            self.options.capacity(),
-            self.extract,
-        )?;
-        inbox.exception_handler = self.exception_handler.take();
-        let subscription = Subscription {
-            registration: inbox.registration.clone(),
-            owner: inbox.owner.clone(),
-            task_id,
-            done: task.shared(),
-        };
-        ready
-            .send(inbox)
-            .map_err(|_| context.scope().terminated())?;
-        Ok(subscription)
-    }
 }
-
-impl<M> Drop for Consumer<M> {
-    fn drop(&mut self) {
-        retire_exception_handler(self.exception_handler.take());
-    }
-}
-
 async fn run_subscription<M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
     mut callback: impl FnMut(M) -> F,
@@ -236,10 +239,8 @@ where
         return Ok(());
     };
     let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
-    let hook = std::mem::DropGuard::new(inbox.exception_handler.take(), retire_exception_handler);
     let handler = Handler {
         context: &ctx,
-        hook: hook.as_ref(),
         has_dispatch: super::trace::has_dispatch(),
     };
     let queue = inbox.queue.clone();

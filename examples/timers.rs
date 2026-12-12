@@ -5,8 +5,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    EventBus, MessageAddress, RequestAddress, Result, TaskHandle, Verticle, Vertx, VertxRuntime,
-    eventbus::PublishReport,
+    Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress, eventbus::PublishReport,
+    eventbus::RequestAddress, task::JoinHandle,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -18,14 +18,16 @@ const PERIOD: Duration = Duration::from_millis(10);
 struct HeartbeatSubscribers;
 
 impl Verticle for HeartbeatSubscribers {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let bus = vertx.event_bus();
-        subscribe(&bus, &MONITOR)?;
-        subscribe(&bus, &AUDIT)
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        subscribe(vertx, &MONITOR)?;
+        subscribe(vertx, &AUDIT)
     }
 }
 
-fn subscribe(bus: &EventBus, observations: &RequestAddress<'_, (), Vec<u32>>) -> Result<()> {
+fn subscribe(
+    bus: &vertx_rs::LocalContext,
+    observations: &RequestAddress<'_, (), Vec<u32>>,
+) -> Result<()> {
     let batch = Arc::new(Batch::new(SEQUENCES.len()));
     let beats = batch.clone();
     bus.consumer(&HEARTBEAT)?
@@ -35,7 +37,7 @@ fn subscribe(bus: &EventBus, observations: &RequestAddress<'_, (), Vec<u32>>) ->
     Ok(())
 }
 
-fn start_broadcast(vertx: &Vertx) -> Result<TaskHandle<()>> {
+fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
     let vx = vertx.clone();
     vertx.spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
@@ -65,7 +67,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     assert_eq!(bus.request(&MONITOR, ()).await?, SEQUENCES);
     assert_eq!(bus.request(&AUDIT, ()).await?, SEQUENCES);
 
-    heartbeat.await?;
+    heartbeat.await??;
     println!("monitor and audit received [1, 2, 3]");
     Ok(())
 }
@@ -73,9 +75,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

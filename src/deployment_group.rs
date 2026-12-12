@@ -20,21 +20,36 @@ impl DeploymentGroup {
         &self.members
     }
 
-    /// Borrows the member when the group contains exactly one deployment.
-    pub fn single_member(&self) -> Option<&Deployment> {
-        match self.members.as_slice() {
-            [member] => Some(member),
-            _ => None,
-        }
+    /// Number of deployments.
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+    /// True when no deployments were started.
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+    /// Visits members in startup order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Deployment> {
+        self.members.iter()
     }
 
-    /// Requests stopping every member at the call and returns the cleanup future.
-    /// Dropping the future leaves cleanup running.
-    /// Waiting from a member or one of its direct children returns
-    /// [`VertxError::WouldDeadlock`] after stopping has already been requested.
-    pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    /// Requests stop of all members immediately.
+    pub fn request_stop(&self) {
         request_stop_all(&self.members);
-        self.stopped()
+    }
+
+    /// Starts stopping the group on first poll and observes cleanup.
+    pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let group = self.clone();
+        async move {
+            group
+                .members
+                .iter()
+                .map(Deployment::id)
+                .try_for_each(Deployment::check_waiter)?;
+            group.request_stop();
+            group.stopped().await
+        }
     }
 
     /// Observes each member's cleanup without requesting stop. Returns a single member's error directly,
@@ -58,7 +73,7 @@ impl DeploymentGroup {
     }
 
     async fn wait(&self) -> Result<()> {
-        if let Some(member) = self.single_member() {
+        if let [member] = self.members.as_slice() {
             return member.wait().await;
         }
         let errors = cleanup_failures(&self.members).await;
@@ -90,4 +105,19 @@ pub(crate) async fn cleanup_failures(deployments: &[Deployment]) -> Vec<VertxErr
     .into_iter()
     .filter_map(Result::err)
     .collect()
+}
+
+impl IntoIterator for DeploymentGroup {
+    type Item = Deployment;
+    type IntoIter = std::vec::IntoIter<Deployment>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.members.into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a DeploymentGroup {
+    type Item = &'a Deployment;
+    type IntoIter = std::slice::Iter<'a, Deployment>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }

@@ -1,7 +1,7 @@
 use super::scheduler::Scheduler;
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::error::panic_error;
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use futures::task::{ArcWake, waker_ref};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -174,12 +174,12 @@ impl Task {
     pub(super) fn handle<T>(
         self: &Arc<Self>,
         receiver: oneshot::Receiver<Result<T>>,
-    ) -> TaskHandle<T> {
+    ) -> ManagedTask<T> {
         let control = Arc::new(WorkerControl {
             task: Arc::downgrade(self),
             finished: self.finished.clone(),
         });
-        TaskHandle::from_channel(self.id, receiver, control)
+        ManagedTask::from_channel(self.id, receiver, control)
     }
 
     pub(super) fn schedule(self: &Arc<Self>) {

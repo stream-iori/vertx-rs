@@ -2,26 +2,24 @@
 use super::support::{runtime, start_local};
 use rstest::rstest;
 use std::{cell::Cell, rc::Rc, time::Duration};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
-use vertx_rs::{ExecutionInfo, VertxError, VertxRuntime};
+use vertx_rs::{VertxError, VertxRuntime, diagnostics::ExecutionInfo};
 
 #[rstest]
 #[tokio::test]
 async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors(
     runtime: VertxRuntime,
 ) {
-    let (report, mut errors) = mpsc::unbounded_channel();
-    runtime
-        .set_exception_handler(move |e| report.send(e.clone()).unwrap())
-        .unwrap();
+    let mut errors = runtime.take_error_events().unwrap();
+
     let (notify, started) = oneshot::channel();
     let (owner, handle) = start_local(runtime.vertx(), move |vx| async move {
         let state = Rc::new(Cell::new(0));
         let thread = std::thread::current().id();
         let context = ExecutionInfo::current();
-        let scope = vx.clone();
-        vx.spawn_local(async move {
+        let scope = vx.scope();
+        vx.spawn(async move {
             let mut ticks = time::interval(Duration::from_secs(60));
             let mut notify = Some(notify);
             while scope.until_stopping(ticks.tick()).await.is_some() {
@@ -30,7 +28,7 @@ async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors(
                 assert_eq!(context, ExecutionInfo::current());
                 notify.take().unwrap().send(()).unwrap();
             }
-            Ok(state.get())
+            state.get()
         })
     })
     .await;
@@ -105,18 +103,16 @@ async fn external_spawn_is_managed_and_can_finish_the_current_iteration(runtime:
             resume.await.unwrap();
             assert_eq!(ExecutionInfo::current(), Some(ctx));
             assert_eq!(services.until_stopping(ticks.tick()).await, None);
-            Ok(42)
+            42
         })
         .unwrap();
     ready.await.unwrap();
-    let close = runtime.close();
+    runtime.request_close().unwrap();
+    let close = runtime.closed();
     release.send(()).unwrap();
     close.await.unwrap();
     assert_eq!(task.await.unwrap(), 42);
-    assert!(matches!(
-        vx.spawn(async { Ok(()) }),
-        Err(VertxError::VertxClosed)
-    ));
+    assert!(matches!(vx.spawn(async {}), Err(VertxError::VertxClosed)));
 }
 
 #[rstest]
@@ -154,7 +150,7 @@ async fn cross_instance_spawn_tracks_the_target_and_a_private_signal_finishes_th
                     }
                 }
             }
-            Ok(count)
+            count
         })
     })
     .await;
@@ -188,12 +184,14 @@ async fn cancelling_a_timed_task_drops_user_state_before_completion(runtime: Ver
             });
             entered.send(()).unwrap();
             time::sleep(Duration::from_secs(60)).await;
-            Ok(())
         })
         .unwrap();
     ready.await.unwrap();
-    task.cancel();
-    assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+    task.abort();
+    assert!(matches!(
+        task.await,
+        Err(vertx_rs::task::JoinError::Cancelled)
+    ));
     dropped.try_recv().unwrap();
     runtime.close().await.unwrap();
 }

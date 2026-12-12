@@ -1,23 +1,26 @@
 mod blocking;
+mod public;
+pub(crate) use public::until_stop;
+pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};
 mod current;
-mod exception_handler;
+
 mod future;
 mod spawn;
 
 pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_identity};
-pub(crate) use exception_handler::{ExceptionHandler, ExceptionSlot, retire_exception_handler};
+
 pub(crate) use future::TaskResult;
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;
 use crate::eventloop::EventLoopId;
+use crate::net::TcpListeners;
 use crate::scope::WorkScope;
-use crate::tcp::TcpListeners;
 use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
 use crate::{Deployment, DeploymentId, EventBus, Result, ShutdownOptions, VertxError};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use tokio::sync::Mutex;
 
 pub(crate) struct ContextData {
     id: ContextId,
@@ -27,8 +30,7 @@ pub(crate) struct ContextData {
     lifetime: Arc<InstanceLifetime>,
     deployment: Option<Arc<DeploymentScope>>,
     vertx: Weak<VertxInner>,
-    blocking_order_lock: Arc<Mutex<()>>,
-    exception_handler: ExceptionSlot,
+    blocking: Mutex<blocking::Lane>,
 }
 enum Target {
     EventLoop(EventLoopId),
@@ -38,11 +40,11 @@ enum Target {
     },
 }
 /// Logical execution context. Its kind is independent of the physical thread
-/// used by `execute_blocking`. Framework tasks restore it for each poll.
+/// used by `spawn_blocking`. Framework tasks restore it for each poll.
 #[derive(Clone)]
 pub(crate) struct Context {
     data: Arc<ContextData>,
-    stop_order: Option<Arc<Mutex<()>>>,
+    cleanup: bool,
 }
 /// Stable process-unique logical execution identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,10 +74,9 @@ impl Context {
                 lifetime: vertx.lifetime.clone(),
                 deployment,
                 vertx: Arc::downgrade(vertx),
-                blocking_order_lock: Arc::new(Mutex::new(())),
-                exception_handler: ExceptionSlot::default(),
+                blocking: Mutex::default(),
             }),
-            stop_order: None,
+            cleanup: false,
         }
     }
     pub(crate) fn new_event_loop(
@@ -114,7 +115,7 @@ impl Context {
     pub(crate) fn from_data(data: Arc<ContextData>) -> Self {
         Self {
             data,
-            stop_order: None,
+            cleanup: false,
         }
     }
     pub(crate) fn downgrade(&self) -> Weak<ContextData> {
@@ -140,9 +141,7 @@ impl Context {
     }
     pub(crate) fn for_stop(&self) -> Self {
         let mut c = self.clone();
-        // An abandoned ordinary waiter can still own the next FIFO slot.
-        // Cleanup starts only after all submitted ordinary jobs have exited.
-        c.stop_order = Some(Arc::new(Mutex::new(())));
+        c.cleanup = true;
         c
     }
     pub(crate) fn event_loop_id(&self) -> Option<EventLoopId> {
@@ -168,6 +167,29 @@ impl Context {
     }
     pub(crate) fn ensure_accepting_work(&self) -> Result<()> {
         self.scope().ensure_open()
+    }
+
+    pub(crate) fn report_error(&self, error: &VertxError, source: crate::diagnostics::ErrorSource) {
+        let instance_id = self.diagnostics().instance;
+        let context_id = self.id();
+        let deployment_id = self.deployment_id();
+        self.data
+            .services
+            .errors
+            .emit(|| crate::diagnostics::ErrorEvent {
+                at: std::time::Instant::now(),
+                instance_id,
+                context_id,
+                deployment_id,
+                task_id: current_task_id(),
+                source,
+                error: error.clone(),
+            });
+        if self.diagnostics().options.enabled {
+            crate::diagnostics::lifecycle_log(
+                || tracing::error!(instance_id,deployment_id=deployment_id.as_ref().map(tracing::field::display),%context_id,error_kind=error.kind(),%error,"framework operation failed"),
+            );
+        }
     }
     pub(crate) fn is_expected_cancellation(&self, error: &VertxError) -> bool {
         // A TaskCancelled returned by user code can belong to a child.

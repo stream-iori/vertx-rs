@@ -5,13 +5,13 @@ use super::support::{
     runtime, worker,
 };
 use rstest::rstest;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{
-    ExecutionInfo, MessageAddress, RequestAddress, VertxError, VertxRuntime,
-    eventbus::RequestOptions,
+    VertxError, VertxRuntime, diagnostics::ExecutionInfo, eventbus::MessageAddress,
+    eventbus::RequestAddress, eventbus::RequestOptions,
 };
 
 #[tokio::test]
@@ -87,7 +87,7 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
 }
 
 #[tokio::test]
-async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
+async fn diagnostic_logs_separate_admission_queue_timeout_and_error_events() {
     use tracing::instrument::WithSubscriber;
     const STAGES: MessageAddress<()> = MessageAddress::new("stages");
     const TIMED: RequestAddress<(), ()> = RequestAddress::new("stages.request");
@@ -107,26 +107,20 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
             vx,
-            bus.consumer_with(
-                &STAGES,
-                crate::eventbus::ConsumerOptions::new().with_max_in_flight(1),
-            )
-            .unwrap(),
+            &STAGES,
+            crate::eventbus::ConsumerOptions::new().with_max_in_flight(1),
             Some(gate.clone()),
         )
         .await;
         call_on_context(vx, |vertx| {
-            vertx
-                .event_bus()
-                .request_consumer(&TIMED)?
-                .handler(move |request| {
-                    let stopping = vertx.stopping();
-                    async move {
-                        stopping.await;
-                        drop(request);
-                        Ok(())
-                    }
-                })?;
+            vertx.request_consumer(&TIMED)?.handler(move |request| {
+                let stopping = vertx.stopping();
+                async move {
+                    stopping.await;
+                    drop(request);
+                    Ok(())
+                }
+            })?;
             Ok(())
         })
         .await
@@ -151,21 +145,17 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         observed.recv().await.unwrap();
         bus.send(&STAGES, ()).await.unwrap();
         let (ctx, _) = capture(vx).await;
-        let hook = Arc::new(AtomicUsize::new(0));
-        let calls = hook.clone();
-        ctx.set_exception_handler(move |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-        })
-        .unwrap();
+        let mut events = runtime.take_error_events().unwrap();
+
         assert!(
             ctx.context()
                 .unwrap()
-                .spawn(async { Err::<(), _>(VertxError::Other("diagnostic-hook-error".into())) })
+                .spawn(async { Err::<(), _>(VertxError::Other("diagnostic-task-error".into())) })
                 .unwrap()
                 .await
                 .is_err()
         );
-        assert_eq!(hook.load(Ordering::SeqCst), 1);
+        assert!(events.try_recv().is_ok());
         runtime.close().await.unwrap();
         let mut stages = Vec::new();
         while let Some(batch) = records.recv().await {
@@ -197,7 +187,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
     assert_eq!(
         text.lines()
             .filter(|line| line.contains("framework operation failed")
-                && line.contains("diagnostic-hook-error"))
+                && line.contains("diagnostic-task-error"))
             .count(),
         1
     );
@@ -228,7 +218,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
     let context_id = execution.context_id;
     let span = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("worker_probe"));
     let task = async {
-        ctx.members()[0].context().unwrap().spawn(vertx_rs::pipe_to(
+        ctx.context().unwrap().submit(vertx_rs::stream::pipe_to(
             futures::stream::poll_fn(move |cx| {
                 if delivered {
                     return std::task::Poll::Ready(None);
@@ -269,25 +259,24 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
     let mut jobs = Vec::new();
     for _ in 0..2 {
         let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
-        jobs.push(tokio::spawn(vx.execute_blocking_with(
-            move || {
+        jobs.push(
+            vx.spawn_blocking(move || {
                 barrier.wait();
                 if std::thread::current().id() == first {
                     blocked.lock().unwrap().take().unwrap().send(()).ok();
                     wait.lock().unwrap().recv().unwrap();
                 }
-                Ok(())
-            },
-            false,
-        )));
+            })
+            .unwrap(),
+        );
     }
     blocking.await.unwrap();
     wake.wake();
     let result = tokio::time::timeout(Duration::from_secs(2), task).await;
     release.send(()).unwrap();
-    result.unwrap().unwrap();
+    result.unwrap().unwrap().unwrap();
     for job in jobs {
-        job.await.unwrap().unwrap();
+        job.await.unwrap();
     }
     runtime.close().await.unwrap();
     let text = output.text();
@@ -320,7 +309,6 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(
         let id = ExecutionInfo::current().unwrap().context_id;
         send.send(id).ok();
         vertx
-            .event_bus()
             .request_consumer(&TRACE_HOP)?
             .handler(move |request| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);

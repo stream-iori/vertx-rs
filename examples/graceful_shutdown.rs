@@ -8,13 +8,15 @@ use std::time::Duration;
 use support::batch::Batch;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    CloseStage, ExecutionInfo, ExecutorThread, RequestAddress, Result, ShutdownOptions, TaskHandle,
-    Verticle, Vertx, VertxRuntime,
+    Result, Verticle, VertxRuntime, diagnostics::CloseStage, diagnostics::ExecutionInfo,
+    diagnostics::ExecutorThread, eventbus::RequestAddress, runtime::ShutdownOptions,
+    task::JoinHandle,
 };
 
 const CALLER_WAIT: Duration = Duration::from_millis(250);
 
-const STOP_TASK: RequestAddress<(), TaskHandle<()>> = RequestAddress::new("shutdown.stop_task");
+const STOP_TASK: RequestAddress<(), JoinHandle<Result<()>>> =
+    RequestAddress::new("shutdown.stop_task");
 const TASK_STARTED: RequestAddress<(), Vec<()>> = RequestAddress::new("shutdown.task_started");
 
 struct BlockingCleanup {
@@ -43,21 +45,23 @@ struct Service {
 }
 
 impl Verticle for Service {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let started = Arc::new(Batch::new(1));
         let observed = started.clone();
-        let bus = vertx.event_bus();
-        bus.request_consumer(&TASK_STARTED)?
+
+        vertx
+            .request_consumer(&TASK_STARTED)?
             .handler(move |request| observed.collect(request.into_parts().2))?;
 
         let stopping = vertx.stopping();
-        let task = vertx.spawn_local(async move {
+        let task = vertx.spawn(async move {
             started.record(())?;
             stopping.await;
             Ok(())
         })?;
         let mut task = Some(task);
-        bus.request_consumer(&STOP_TASK)?
+        vertx
+            .request_consumer(&STOP_TASK)?
             .handler(move |request| match task.take() {
                 Some(task) => support::ignore_late_reply(request.reply(task)),
                 None => support::ignore_late_reply(request.fail(409, "task already claimed")),
@@ -65,13 +69,11 @@ impl Verticle for Service {
         Ok(())
     }
 
-    async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let cleanup = self.cleanup.take().expect("stop called once");
-        // let work = vertx.execute_blocking(move || cleanup.run());
-        // let cleanup_result = work.await;
-        // let value = cleanup_result?;
-        let value = vertx.execute_blocking(move || cleanup.run()).await?;
+
+        let value = vertx.spawn_blocking(move || cleanup.run())?.await??;
         assert_eq!(value, 42);
         Ok(())
     }
@@ -90,9 +92,7 @@ async fn run(runtime: &VertxRuntime) -> Result<()> {
         }),
         stop_count: stop_count.clone(),
     };
-    // let deployment = vertx.deploy(service);
-    // let deployment_result = deployment.await;
-    // deployment_result?;
+
     vertx.deploy(service).await?;
 
     let bus = vertx.event_bus();
@@ -102,28 +102,23 @@ async fn run(runtime: &VertxRuntime) -> Result<()> {
     let instance_stopping = vertx.stopping();
     // 业务只发送信号，应用决定何时关闭实例。
     let (request, requested) = oneshot::channel();
-    vertx.run_on_context(move |_| {
+    vertx.spawn(async move {
         let _ = request.send(());
-    });
+    })?;
     requested
         .await
         .map_err(|_| support::channel_closed("shutdown request"))?;
-    drop(runtime.close());
+    runtime.request_close()?;
 
     instance_stopping.await;
-    task.await?;
+    task.await??;
 
     // 关闭已经开始，用独立信号确认 Worker 进入清理，再限制等待关闭的时间。
-    // let cleanup_start_result = cleanup_started.await;
-    // cleanup_start_result.map_err(|_| support::channel_closed("cleanup startup"))?;
+
     cleanup_started
         .await
         .map_err(|_| support::channel_closed("cleanup startup"))?;
 
-    // let closing = runtime.closed();
-    // let limited_wait = tokio::time::timeout(CALLER_WAIT, closing);
-    // let wait_result = limited_wait.await;
-    // assert!(wait_result.is_err());
     assert!(
         tokio::time::timeout(CALLER_WAIT, runtime.closed())
             .await
@@ -135,9 +130,7 @@ async fn run(runtime: &VertxRuntime) -> Result<()> {
     resume_cleanup
         .send(())
         .map_err(|_| support::channel_closed("cleanup resume"))?;
-    // let closing = runtime.closed();
-    // let close_result = closing.await;
-    // close_result?;
+
     runtime.closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -158,5 +151,10 @@ async fn main() -> Result<()> {
             task_drain_grace: Duration::from_millis(125),
         })
         .build()?;
-    support::run_and_close(&runtime, run(&runtime)).await
+    let limit = Duration::from_secs(5);
+    let outcome = tokio::time::timeout(limit, run(&runtime))
+        .await
+        .unwrap_or(Err(vertx_rs::VertxError::Timeout(limit)));
+    let closed = runtime.close().await;
+    outcome.and(closed)
 }

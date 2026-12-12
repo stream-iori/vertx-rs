@@ -4,39 +4,45 @@ mod support;
 
 use std::time::Duration;
 use tokio::{sync::oneshot, time};
-use vertx_rs::{MessageAddress, Result, Verticle, Vertx, VertxRuntime};
+use vertx_rs::{Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress};
 
 const REPORT: MessageAddress<oneshot::Sender<u32>> = MessageAddress::new("report");
 
 struct Supervisor;
 
 impl Verticle for Supervisor {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
-        let mut requests = vx.event_bus().subscribe(&REPORT)?;
+    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
+        let mut requests = vx.subscribe(&REPORT)?;
         let stop = vx.stopping();
         vx.spawn(async move {
-            tokio::pin!(stop);
-            let mut ticks = time::interval(Duration::from_millis(10));
-            ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-            let mut count = 0;
-            let mut pending = None;
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = &mut stop => break,
-                    msg = requests.recv(), if pending.is_none() => match msg? {
-                        Some(msg) => pending = Some(msg.into_body()),
-                        None => break,
-                    },
-                    _ = ticks.tick() => {
-                        count += 1;
-                        if let Some(reply) = pending.take() {
-                            let _ = reply.send(count);
+            let result: Result<()> = async {
+                tokio::pin!(stop);
+                let mut ticks = time::interval(Duration::from_millis(10));
+                ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+                let mut count = 0;
+                let mut pending = None;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop => break,
+                        msg = requests.recv(), if pending.is_none() => match msg? {
+                            Some(msg) => pending = Some(msg.into_body()),
+                            None => break,
+                        },
+                        _ = ticks.tick() => {
+                            count += 1;
+                            if let Some(reply) = pending.take() {
+                                let _ = reply.send(count);
+                            }
                         }
                     }
                 }
+                Ok(())
             }
-            Ok(())
+            .await;
+            if let Err(error) = result {
+                eprintln!("{error}");
+            }
         })?;
         Ok(())
     }
@@ -58,9 +64,9 @@ async fn run(vx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

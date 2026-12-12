@@ -1,7 +1,7 @@
 use super::MessageStage;
 use super::trace::{MessageTrace, Trace, empty_scope};
 use crate::Result;
-use crate::context::{Context, ExceptionHandler};
+use crate::context::Context;
 use crate::error::{panic_error, retain_failure};
 use crate::task::TraceScope;
 use futures::FutureExt;
@@ -15,7 +15,6 @@ use std::time::Instant;
 /// enters the same logical Context and Dispatch, including after migration.
 pub(super) struct Handler<'a> {
     pub context: &'a Context,
-    pub hook: Option<&'a ExceptionHandler>,
     pub has_dispatch: bool,
 }
 
@@ -42,12 +41,15 @@ impl Handler<'_> {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) if self.context.is_expected_cancellation(&error) => Err(error),
             Ok(Err(error)) => {
-                self.context.report_error_with_handler(&error, self.hook);
+                self.context
+                    .report_error(&error, crate::diagnostics::ErrorSource::Message);
                 Ok(())
             }
             Err(payload) => {
-                self.context
-                    .report_error_with_handler(&panic_error(payload), self.hook);
+                self.context.report_error(
+                    &panic_error(payload),
+                    crate::diagnostics::ErrorSource::Message,
+                );
                 Ok(())
             }
         }
@@ -62,8 +64,10 @@ impl Handler<'_> {
         let future = activity.in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
             Ok(future) => future,
             Err(payload) => {
-                self.context
-                    .report_error_with_handler(&panic_error(payload), self.hook);
+                self.context.report_error(
+                    &panic_error(payload),
+                    crate::diagnostics::ErrorSource::Message,
+                );
                 None
             }
         })?;
@@ -106,7 +110,7 @@ impl<'a> Activity<'a> {
         self.in_scope(|| {
             self.handler
                 .context
-                .report_error_with_handler(error, self.handler.hook)
+                .report_error(error, crate::diagnostics::ErrorSource::Message)
         });
     }
 

@@ -2,7 +2,7 @@
 //! cargo run --example verticle_to_verticle
 mod support;
 
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
+use vertx_rs::{Result, Verticle, Vertx, VertxRuntime, eventbus::RequestAddress};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
@@ -10,10 +10,8 @@ const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase
 struct Uppercase;
 
 impl Verticle for Uppercase {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        vertx
-            .event_bus()
-            .respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        vertx.respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
         Ok(())
     }
 }
@@ -21,16 +19,14 @@ impl Verticle for Uppercase {
 struct Greeter;
 
 impl Verticle for Greeter {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let bus = vertx.event_bus();
-        bus.request_consumer(&GREET)?.handler(move |request| {
+        vertx.request_consumer(&GREET)?.handler(move |request| {
             let bus = bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
                 let (name, _, reply) = request.into_parts();
-                // let request = bus.request(&UPPERCASE, name.trim().to_owned());
-                // let reply_result = request.await;
-                // let uppercase = reply_result?;
+
                 let uppercase = bus.request(&UPPERCASE, name.trim().to_owned()).await?;
                 support::ignore_late_reply(reply.reply(format!("Hello, {uppercase}!")))
             }
@@ -40,19 +36,11 @@ impl Verticle for Greeter {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let uppercase_deployment = vertx.deploy(Uppercase);
-    // let uppercase_result = uppercase_deployment.await;
-    // uppercase_result?;
     vertx.deploy(Uppercase).await?;
 
-    // let greeter_deployment = vertx.deploy(Greeter);
-    // let greeter_result = greeter_deployment.await;
-    // greeter_result?;
     vertx.deploy(Greeter).await?;
     let bus = vertx.event_bus();
-    // let request = bus.request(&GREET, "  vertx  ".to_owned());
-    // let reply_result = request.await;
-    // let greeting = reply_result?;
+
     let greeting = bus.request(&GREET, "  vertx  ".to_owned()).await?;
     assert_eq!(greeting, "Hello, VERTX!");
     println!("{greeting}");
@@ -62,9 +50,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

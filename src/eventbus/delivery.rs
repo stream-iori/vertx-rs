@@ -245,7 +245,7 @@ impl EventBus {
     /// before enqueue. Cycles across subscriptions still require a timeout.
     ///
     /// ```compile_fail,E0308
-    /// use vertx_rs::{EventBus, Result};
+    /// use vertx_rs::{eventbus::EventBus, Result};
     ///
     /// async fn request_without_address_type(bus: &EventBus) {
     ///     let _: Result<u32> = bus.request("numbers", ()).await;

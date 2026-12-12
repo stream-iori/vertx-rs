@@ -12,91 +12,130 @@ use std::mem::DropGuard;
 use std::sync::{Arc, Weak};
 use tokio::sync::oneshot;
 
+macro_rules! deployment_methods {
+    ($ty:ty) => {
+        impl $ty {
+            /// Starts an existing Verticle on an EventLoop and returns its deployment.
+            /// The Verticle is Send, and its lifecycle futures may be local.
+            /// Use [`Self::deploy_local`] to construct a Verticle on the EventLoop.
+            ///
+            /// Parent ownership is captured at the call. Submission occurs on first poll. Keep the
+            /// `VertxRuntime` owner alive while waiting for startup.
+            /// Dropping the waiter after submission requests cleanup.
+            pub fn deploy<V>(
+                &self,
+                verticle: V,
+            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V>
+            where
+                V: Verticle + Send,
+            {
+                self.deploy_local(move || verticle)
+            }
+
+            /// Constructs and starts a Verticle on its target EventLoop.
+            /// The closure is Send, and the Verticle and its lifecycle futures may be local.
+            /// Parent ownership and submission follow [`Self::deploy`].
+            pub fn deploy_local<F, V>(
+                &self,
+                factory: F,
+            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+            where
+                F: FnOnce() -> V + Send + 'static,
+                V: Verticle,
+            {
+                self.deployment_target().deploy_local(factory)
+            }
+
+            /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
+            pub fn deploy_worker<V>(
+                &self,
+                verticle: V,
+            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V>
+            where
+                V: WorkerVerticle,
+            {
+                self.deployment_target().deploy_worker(verticle)
+            }
+
+            /// Constructs and starts Verticles in order on their target EventLoops.
+            /// The closure receives the zero-based index and can capture shared configuration.
+            /// A zero count returns [`VertxError::InvalidOptions`].
+            /// All members use the parent captured at the call, as in [`Self::deploy`].
+            /// For multiple members, an invalid parent is returned as the cause of
+            /// [`VertxError::DeploymentFailed`].
+            /// Startup failure waits for rollback and retains cleanup errors. With one
+            /// instance, the error is returned directly, as in [`Self::deploy`].
+            pub fn deploy_many<F, V>(
+                &self,
+                count: usize,
+                factory: F,
+            ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
+            where
+                F: Fn(usize) -> V + Send + Sync + 'static,
+                V: Verticle,
+            {
+                self.deployment_target().deploy_many(count, factory)
+            }
+
+            /// Worker version of [`Self::deploy_many`]. Each member has its own execution.
+            pub fn deploy_worker_many<F, V>(
+                &self,
+                count: usize,
+                factory: F,
+            ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
+            where
+                F: Fn(usize) -> V + Send + Sync + 'static,
+                V: WorkerVerticle,
+            {
+                self.deployment_target().deploy_worker_many(count, factory)
+            }
+
+            /// Initializes an EventLoop deployment with an async closure.
+            pub fn deploy_fn<F>(
+                &self,
+                start: F,
+            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F>
+            where
+                F: for<'a> AsyncFnOnce(&'a crate::LocalContext) -> Result<()> + Send + 'static,
+            {
+                self.deploy(Initializer(Some(start)))
+            }
+        }
+    };
+}
 impl Vertx {
-    /// Starts an existing Verticle on an EventLoop and returns its deployment group.
-    /// The Verticle is Send, and its lifecycle futures may be local.
-    /// Use [`Self::deploy_local`] to construct a Verticle on the EventLoop.
-    ///
-    /// Calls from this instance's root deployments create direct children.
-    /// A child calling this method on the same instance gets
-    /// [`VertxError::DeploymentDepthExceeded`] at submission. Calls without
-    /// a deployment in the target instance create roots.
-    /// Parent ownership is captured at the call. Submission occurs on first poll. Keep the
-    /// `VertxRuntime` owner alive while waiting for startup.
-    /// Dropping the waiter after submission requests cleanup.
-    pub fn deploy<V>(
-        &self,
-        verticle: V,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<V>
-    where
-        V: Verticle + Send,
-    {
-        self.deploy_local(move || verticle)
-    }
-
-    /// Constructs and starts a Verticle on its target EventLoop.
-    /// The closure is Send, and the Verticle and its lifecycle futures may be local.
-    /// Parent ownership and submission follow [`Self::deploy`].
-    pub fn deploy_local<F, V>(
-        &self,
-        factory: F,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
-    where
-        F: FnOnce() -> V + Send + 'static,
-        V: Verticle,
-    {
-        self.deployment_target().deploy_local(factory)
-    }
-
-    /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
-    pub fn deploy_worker<V>(
-        &self,
-        verticle: V,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<V>
-    where
-        V: WorkerVerticle,
-    {
-        self.deployment_target().deploy_worker(verticle)
-    }
-
-    /// Constructs and starts Verticles in order on their target EventLoops.
-    /// The closure receives the zero-based index and can capture shared configuration.
-    /// A zero count returns [`VertxError::InvalidOptions`].
-    /// All members use the parent captured at the call, as in [`Self::deploy`].
-    /// For multiple members, an invalid parent is returned as the cause of
-    /// [`VertxError::DeploymentFailed`].
-    /// Startup failure waits for rollback and retains cleanup errors. With one
-    /// instance, the error is returned directly, as in [`Self::deploy`].
-    pub fn deploy_many<F, V>(
-        &self,
-        count: usize,
-        factory: F,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
-    where
-        F: Fn(usize) -> V + Send + Sync + 'static,
-        V: Verticle,
-    {
-        self.deployment_target().deploy_many(count, factory)
-    }
-
-    /// Worker version of [`Self::deploy_many`]. Each member has its own execution.
-    pub fn deploy_worker_many<F, V>(
-        &self,
-        count: usize,
-        factory: F,
-    ) -> impl Future<Output = Result<DeploymentGroup>> + Send + 'static + use<F, V>
-    where
-        F: Fn(usize) -> V + Send + Sync + 'static,
-        V: WorkerVerticle,
-    {
-        self.deployment_target().deploy_worker_many(count, factory)
-    }
-
     fn deployment_target(&self) -> DeploymentTarget {
         DeploymentTarget {
             instance: Arc::downgrade(&self.inner),
-            parent: self.with_current_context(|current| current.and_then(Context::deployment_id)),
+            parent: None,
         }
+    }
+}
+macro_rules! child_target {
+    ($ty:ty) => {
+        impl $ty {
+            fn deployment_target(&self) -> DeploymentTarget {
+                DeploymentTarget {
+                    instance: Arc::downgrade(&self.vertx().inner),
+                    parent: self.deployment_id(),
+                }
+            }
+        }
+    };
+}
+child_target!(crate::LocalContext);
+child_target!(crate::WorkerContext);
+deployment_methods!(Vertx);
+deployment_methods!(crate::LocalContext);
+deployment_methods!(crate::WorkerContext);
+
+struct Initializer<F>(Option<F>);
+impl<F> Verticle for Initializer<F>
+where
+    F: for<'a> AsyncFnOnce(&'a crate::LocalContext) -> Result<()> + 'static,
+{
+    async fn start(&mut self, ctx: &crate::LocalContext) -> Result<()> {
+        self.0.take().expect("initialized once")(ctx).await
     }
 }
 
@@ -110,25 +149,25 @@ impl DeploymentTarget {
         self.instance.upgrade().ok_or(VertxError::VertxClosed)
     }
 
-    async fn deploy_local<F, V>(self, factory: F) -> Result<DeploymentGroup>
+    async fn deploy_local<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        let submissions =
-            std::iter::once_with(move || self.instance()?.submit_local(self.parent, factory));
-        deploy_group(submissions).await
+        self.instance()?
+            .submit_local(self.parent, factory)?
+            .wait_ready()
+            .await
     }
 
-    async fn deploy_worker<V>(self, verticle: V) -> Result<DeploymentGroup>
+    async fn deploy_worker<V>(self, verticle: V) -> Result<Deployment>
     where
         V: WorkerVerticle,
     {
-        let submissions = std::iter::once_with(move || {
-            self.instance()?
-                .submit_worker(self.parent, move || verticle)
-        });
-        deploy_group(submissions).await
+        self.instance()?
+            .submit_worker(self.parent, move || verticle)?
+            .wait_ready()
+            .await
     }
 
     async fn deploy_many<F, V>(self, count: usize, factory: F) -> Result<DeploymentGroup>
@@ -317,7 +356,7 @@ async fn deploy_group(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Result, Verticle, Vertx, VertxError};
+    use crate::{Result, Verticle, VertxError};
     use tokio::sync::oneshot;
 
     #[tokio::test]
@@ -360,7 +399,7 @@ mod tests {
     async fn parent_stop_covers_child_registered_before_executor_submission() {
         struct Parent;
         impl Verticle for Parent {
-            async fn start(&mut self, _vertx: &Vertx) -> Result<()> {
+            async fn start(&mut self, _vertx: &crate::LocalContext) -> Result<()> {
                 Ok(())
             }
         }
@@ -372,7 +411,7 @@ mod tests {
             .unwrap();
         let vertx = runtime.vertx();
         let parent = vertx.deploy(Parent).await.unwrap();
-        let id = parent.members()[0].id();
+        let id = parent.id();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();

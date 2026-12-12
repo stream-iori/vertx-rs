@@ -4,7 +4,10 @@ use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    EventBus, MessageAddress, RequestAddress, Result, Vertx, VertxRuntime, WorkerVerticle,
+    Result, VertxRuntime, WorkerVerticle,
+    eventbus::EventBus,
+    eventbus::MessageAddress,
+    eventbus::RequestAddress,
     eventbus::{ConsumerOptions, DeliveryOptions, MessageTracing},
 };
 
@@ -45,10 +48,10 @@ impl Case {
 struct Worker(Option<oneshot::Sender<()>>);
 
 impl WorkerVerticle for Worker {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        vx.event_bus().consumer(&INPUT)?.handler(move |message| {
+        vx.consumer(&INPUT)?.handler(move |message| {
             assert_eq!(next, message.into_body());
             next += 1;
             if next == N {
@@ -144,8 +147,9 @@ async fn sample(case: Case) -> (f64, f64, u64) {
         vx.deploy_worker(Worker(Some(end))).await.unwrap();
     } else {
         let (ready, start) = oneshot::channel();
-        vx.run_on_context(move |v| {
-            let router = v.event_bus();
+        vx.spawn(async move {
+            let v = vertx_rs::LocalContext::try_current().unwrap();
+            let router = &v;
             let mut confirmations = Vec::new();
             let mut native = Some(rx);
             for index in 0..count {
@@ -161,12 +165,11 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                 match case {
                     Case::Mpsc => {
                         let mut rx = native.take().unwrap();
-                        v.spawn_local(async move {
+                        v.spawn(async move {
                             for i in 0..N {
                                 assert_eq!(rx.recv().await, Some(i));
                             }
                             finish.take().unwrap().send(()).unwrap();
-                            Ok(())
                         })
                         .unwrap();
                     }
@@ -229,7 +232,8 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                 }
             }
             ready.send(confirmations).unwrap();
-        });
+        })
+        .unwrap();
         confirmations = start.await.unwrap();
     }
     let now = Instant::now();
@@ -265,8 +269,9 @@ async fn latency(limit: usize) {
     let vx = rt.vertx();
     let (finish, done) = oneshot::channel();
     let (ready, start) = oneshot::channel();
-    vx.run_on_context(move |v| {
-        let bus = v.event_bus();
+    vx.spawn(async move {
+        let v = vertx_rs::LocalContext::try_current().unwrap();
+        let bus = &v;
         bus.respond_with(
             &ECHO,
             ConsumerOptions::new().with_max_in_flight(limit),
@@ -290,7 +295,8 @@ async fn latency(limit: usize) {
             })
             .unwrap();
         ready.send(()).unwrap();
-    });
+    })
+    .unwrap();
     start.await.unwrap();
     let bus = &vx.event_bus();
     for _ in 0..N {

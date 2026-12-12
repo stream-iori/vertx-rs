@@ -3,17 +3,17 @@ use std::marker::PhantomData;
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
-/// Pass the address to methods such as [`crate::EventBus::consumer`] and
-/// [`crate::EventBus::send`].
-/// Use [`crate::RequestAddress`] to share a request and reply type.
+/// Pass the address to methods such as [`crate::LocalContext::consumer`] and
+/// [`super::EventBus::send`].
+/// Use [`super::RequestAddress`] to share a request and reply type.
 ///
 /// ```
-/// use vertx_rs::{MessageAddress, Result, Vertx};
+/// use vertx_rs::{eventbus::MessageAddress, Result, LocalContext};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
-/// fn subscribe(vertx: &Vertx) -> Result<()> {
-///     vertx.event_bus().consumer(&HEARTBEAT)?.handler(|message| {
+/// fn subscribe(ctx: &LocalContext) -> Result<()> {
+///     ctx.consumer(&HEARTBEAT)?.handler(|message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;
@@ -22,7 +22,7 @@ use std::marker::PhantomData;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, MessageAddress};
+/// use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 /// fn wrong_type(bus: &EventBus) {
@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{EventBus, MessageAddress, Result};
+/// use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress, Result};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 /// async fn request_from_message_address(bus: &EventBus) {

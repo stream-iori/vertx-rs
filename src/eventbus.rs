@@ -1,5 +1,6 @@
 //! Local typed messaging with bounded consumer queues.
 
+pub use crate::callback::CallbackOutput;
 mod bus;
 mod consumer;
 mod delivery;

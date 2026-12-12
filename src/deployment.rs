@@ -1,4 +1,5 @@
 use crate::context::{Context, ContextData};
+pub use crate::deployment_group::DeploymentGroup;
 use crate::scope::WorkScope;
 use crate::task::{wait_for_completion, wait_with_context_check};
 use crate::{Result, VertxError};
@@ -22,7 +23,7 @@ impl std::fmt::Display for DeploymentId {
     }
 }
 
-/// A handle to one deployment. It can configure exception handling, request
+/// A handle to one deployment. It can request
 /// stopping and observe cleanup without keeping the deployment or instance alive.
 #[derive(Clone, Debug)]
 pub struct Deployment {
@@ -45,40 +46,21 @@ impl Deployment {
         self.id
     }
 
-    /// Sets the exception hook for this deployment.
-    /// Returns `DeploymentTerminated` once the deployment has sealed its hook.
-    pub fn set_exception_handler<F>(&self, handler: F) -> Result<()>
-    where
-        F: Fn(&VertxError) + Send + Sync + 'static,
-    {
-        self.context()?
-            .set_exception_handler(handler)
-            .then_some(())
-            .ok_or(VertxError::DeploymentTerminated(self.id))
-    }
-
-    /// Clears this deployment's exception hook, restoring the instance fallback.
-    /// Returns `DeploymentTerminated` once the deployment has sealed its hook.
-    pub fn clear_exception_handler(&self) -> Result<()> {
-        self.context()?
-            .clear_exception_handler()
-            .then_some(())
-            .ok_or(VertxError::DeploymentTerminated(self.id))
-    }
-
-    pub(crate) fn request_stop(&self) {
+    /// Requests stop immediately, including from inside this deployment.
+    pub fn request_stop(&self) {
         if let Some(data) = self.target.upgrade() {
             Context::from_data(data).scope().request_stop();
         }
     }
 
-    /// Requests stopping at the call and returns the cleanup future.
-    /// Repeated calls observe the same result. Dropping the future leaves cleanup running.
-    /// Waiting from this deployment or its direct child returns [`VertxError::WouldDeadlock`]
-    /// after stopping has already been requested.
+    /// Requests stop on first poll and awaits cleanup. Use request_stop for self-stop.
     pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        self.request_stop();
-        self.stopped()
+        let deployment = self.clone();
+        async move {
+            Self::check_waiter(deployment.id)?;
+            deployment.request_stop();
+            deployment.stopped().await
+        }
     }
 
     /// Observes cleanup without requesting stop. Returns the recorded result even
@@ -89,6 +71,7 @@ impl Deployment {
         wait_with_context_check(move || Self::check_waiter(id), self.wait())
     }
 
+    #[cfg(test)]
     fn context(&self) -> Result<Context> {
         self.target
             .upgrade()

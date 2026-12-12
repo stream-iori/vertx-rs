@@ -4,7 +4,9 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    EventBus, RequestAddress, Result, Verticle, Vertx, VertxRuntime,
+    Result, Verticle, Vertx, VertxRuntime,
+    eventbus::EventBus,
+    eventbus::RequestAddress,
     eventbus::{DeliveryOptions, Request, RequestOptions, ResponseMessage},
 };
 
@@ -15,24 +17,22 @@ const REPLY_DELAY: Duration = Duration::from_millis(100);
 struct Transformer;
 
 impl Verticle for Transformer {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        let instance = vertx.clone();
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        let instance = vertx.scope();
         vertx
-            .event_bus()
             .request_consumer(&TRANSFORM)?
             .handler(move |request| {
                 let instance = instance.clone();
-                async move {
-                    // let processing = handle_transform(&instance, request);
-                    // processing.await
-                    handle_transform(&instance, request).await
-                }
+                async move { handle_transform(&instance, request).await }
             })?;
         Ok(())
     }
 }
 
-async fn handle_transform(vertx: &Vertx, request: Request<String, String>) -> Result<()> {
+async fn handle_transform(
+    vertx: &vertx_rs::task::TaskScope,
+    request: Request<String, String>,
+) -> Result<()> {
     let (body, headers, reply) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
         return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
@@ -57,9 +57,7 @@ async fn handle_transform(vertx: &Vertx, request: Request<String, String>) -> Re
 async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     let correlation = "job-0";
     let options = RequestOptions::new().header(CORRELATION_ID, correlation);
-    // let request = bus.request_message_with(&TRANSFORM, word.to_owned(), options);
-    // let reply_result = request.await;
-    // let response: ResponseMessage<String> = reply_result?;
+
     let response: ResponseMessage<String> = bus
         .request_message_with(&TRANSFORM, word.to_owned(), options)
         .await?;
@@ -70,22 +68,18 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(Transformer);
-    // let deployment_result = deployment.await;
-    // deployment_result?;
     vertx.deploy(Transformer).await?;
     let bus = vertx.event_bus();
-    // let request = request_transform(&bus, "alpha");
-    // request.await
+
     request_transform(&bus, "alpha").await
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

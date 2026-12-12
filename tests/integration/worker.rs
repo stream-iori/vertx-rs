@@ -4,7 +4,9 @@ use super::support::{runtime, worker};
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use vertx_rs::{ExecutionInfo, ExecutorThread, RequestAddress, VertxError, VertxRuntime};
+use vertx_rs::{
+    VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::RequestAddress,
+};
 
 #[rstest]
 #[tokio::test]
@@ -12,20 +14,12 @@ async fn worker_verticle_processes_messages(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     const DOUBLE: RequestAddress<u64, u64> = RequestAddress::new("worker");
     vx.deploy_worker(worker(|vertx| async move {
-        let bus = vertx.event_bus();
-        assert!(matches!(
-            bus.request_consumer(&DOUBLE)?
-                .handler_local(|request| request.reply(0)),
-            Err(VertxError::ContextMismatch)
-        ));
-        assert!(matches!(
-            bus.request_consumer(&DOUBLE)?
-                .handler_local(async |request| request.reply(0)),
-            Err(VertxError::ContextMismatch)
-        ));
-        assert_eq!(vertx.diagnostics().active_consumers, 0);
+        assert!(vertx_rs::LocalContext::try_current().is_err());
+        assert_eq!(vertx.vertx().diagnostics().active_consumers, 0);
+
         let startup = ExecutionInfo::current().unwrap();
-        bus.request_consumer(&DOUBLE)?
+        vertx
+            .request_consumer(&DOUBLE)?
             .handler(move |request| async move {
                 assert_eq!(ExecutionInfo::current(), Some(startup));
                 tokio::task::yield_now().await;
@@ -104,11 +98,11 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let jobs = (0..2).map(|_| {
         let (barrier, threads) = (barrier.clone(), blocking_threads.clone());
-        vx.execute_blocking(move || {
+        vx.spawn_blocking(move || {
             threads.lock().unwrap().insert(std::thread::current().id());
             barrier.wait();
-            Ok(())
         })
+        .unwrap()
     });
     for result in futures::future::join_all(jobs).await {
         result.unwrap();

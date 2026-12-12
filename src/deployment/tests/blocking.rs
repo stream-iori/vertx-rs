@@ -18,22 +18,16 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let (deployment, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let vertx = vx.clone();
-    let first = deployment
-        .context()
-        .unwrap()
-        .spawn(async move {
-            vertx
-                .execute_blocking_with(
-                    move || {
-                        entered.send(()).ok();
-                        wait.recv().unwrap();
-                        Ok(42)
-                    },
-                    false,
-                )
-                .await
-        })
+    let context = deployment.context().unwrap();
+    let first = context
+        .submit_blocking(
+            move || {
+                entered.send(()).ok();
+                wait.recv().unwrap();
+                42
+            },
+            false,
+        )
         .unwrap();
     started.await.unwrap();
     let executed = Arc::new(AtomicUsize::new(0));
@@ -44,33 +38,21 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
         dropped: dropped.clone(),
         panic: false,
     };
-    let (submitted, ready) = oneshot::channel();
-    let vertx = vx.clone();
-    let queued = deployment
-        .context()
-        .unwrap()
-        .spawn(async move {
-            let job = vertx.execute_blocking_with(
-                move || {
-                    let _probe = probe;
-                    count.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-                false,
-            );
-            tokio::pin!(job);
-            assert!(futures::poll!(&mut job).is_pending());
-            submitted.send(()).unwrap();
-            job.await
-        })
+    let queued = context
+        .submit_blocking(
+            move || {
+                let _probe = probe;
+                count.fetch_add(1, Ordering::SeqCst);
+            },
+            false,
+        )
         .unwrap();
-    ready.await.unwrap();
-    drop(deployment.stop());
+    deployment.request_stop();
     release.send(()).unwrap();
     assert_eq!(first.await.unwrap(), 42);
     assert!(matches!(
-        queued.await,
-        Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
+        queued.await.map_err(VertxError::from),
+        Err(VertxError::TaskCancelled)
     ));
     deployment.stopped().await.unwrap();
     assert_eq!(executed.load(Ordering::SeqCst), 0);

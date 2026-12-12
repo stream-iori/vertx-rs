@@ -1,214 +1,254 @@
+//! Blocking jobs share Worker threads. Only the head of each ordered lane
+//! reaches the pool. Neither admission nor ordering needs a helper task.
 use super::Context;
 use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
 use crate::error::panic_error;
-use crate::{ContextId, Result, TaskId, VertxError};
+use crate::task::{JoinHandle, TaskControl, TaskScope};
+use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::mem::DropGuard;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use std::time::Instant;
-use tokio::sync::OwnedMutexGuard;
-use tokio_util::task::task_tracker::TaskTrackerToken;
+use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
-struct BlockingExecution {
+struct Active {
     instance: u64,
-    ordered_context: Option<ContextId>,
+    lane: Option<ContextId>,
+}
+thread_local! {
+    static ACTIVE: Cell<Option<Active>> = const { Cell::new(None) };
+}
+pub(super) fn is_blocking() -> bool {
+    ACTIVE.get().is_some()
 }
 
-thread_local! {
-    static ACTIVE_BLOCKING: Cell<Option<BlockingExecution>> = const { Cell::new(None) };
+const QUEUED: u8 = 0;
+const RUNNING: u8 = 1;
+const CANCELLED: u8 = 2;
+const FINISHED: u8 = 3;
+
+struct Control {
+    state: AtomicU8,
+    target: Active,
+    single: bool,
+}
+impl TaskControl for Control {
+    fn abort(&self) {
+        let _ = self
+            .state
+            .compare_exchange(QUEUED, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
+    }
+    fn is_finished(&self) -> bool {
+        self.state.load(Ordering::Acquire) == FINISHED
+    }
+    fn would_deadlock(&self) -> bool {
+        ACTIVE.get().is_some_and(|current| {
+            !self.is_finished()
+                && ((self.single && current.instance == self.target.instance)
+                    || (current.lane.is_some() && current.lane == self.target.lane))
+        })
+    }
+}
+
+struct Job {
+    record: TaskRecord,
+    run: Box<dyn FnOnce(TaskRecord, Instant) + Send>,
+}
+#[derive(Default)]
+pub(super) struct Lane {
+    active: bool,
+    waiting: VecDeque<Job>,
 }
 
 impl Context {
-    fn check_stop_callback(&self) -> Result<()> {
-        if Self::with_current(|current| {
-            current.is_some_and(|ctx| ctx.stop_order.is_some() && ctx.same(self))
-        }) {
-            Ok(())
-        } else {
-            Err(self.scope().terminated())
+    fn enqueue(&self, job: Job, ordered: bool) -> Result<()> {
+        if ordered {
+            let mut lane = self.data.blocking.lock().unwrap();
+            if lane.active {
+                lane.waiting.push_back(job);
+                return Ok(());
+            }
+            lane.active = true;
+        }
+        self.dispatch_next(job, ordered)
+    }
+    fn dispatch_next(&self, mut job: Job, ordered: bool) -> Result<()> {
+        loop {
+            let owner = self.clone();
+            job.record.stage(TaskStage::BlockingQueued);
+            let queued = Instant::now();
+            let result = self.data.executors.workers.submit_job(move || {
+                let _next = DropGuard::new(owner, move |ctx| {
+                    if ordered && let Some(next) = ctx.next_job() {
+                        let _ = ctx.dispatch_next(next, true);
+                    }
+                });
+                (job.run)(job.record, queued);
+            });
+            if result.is_ok() || !ordered {
+                return result;
+            }
+            // A closed pool rejects every remaining slot. Release closures outside the lane lock.
+            let Some(next) = self.next_job() else {
+                return result;
+            };
+            job = next;
         }
     }
-
-    async fn wait_blocking_order(
-        &self,
-        record: TaskRecord,
-    ) -> Result<(TaskRecord, OwnedMutexGuard<()>)> {
-        let lock = self
-            .stop_order
-            .as_ref()
-            .unwrap_or(&self.data.blocking_order_lock);
-        if let Ok(guard) = lock.clone().try_lock_owned() {
-            return Ok((record, guard));
-        }
-
-        // Shutdown can retire the diagnostic record even if the caller never
-        // polls this future again. Only submitted jobs hold a tracker token.
-        let cleanup = self.stop_order.is_some();
-        let scope = self.scope();
-        let id = record.id;
-        scope.register_blocking_wait(record, cleanup)?;
-        let pending = DropGuard::new(id, |id| drop(scope.take_blocking_wait(id)));
-        let guard = tokio::select! { biased;
-            _ = scope.cancel.cancelled(), if !cleanup => return Err(scope.terminated()),
-            guard = lock.clone().lock_owned() => guard,
-        };
-        let record = scope
-            .take_blocking_wait(DropGuard::dismiss(pending))
-            .ok_or_else(|| scope.terminated())?;
-        Ok((record, guard))
+    fn next_job(&self) -> Option<Job> {
+        let mut lane = self.data.blocking.lock().unwrap();
+        let next = lane.waiting.pop_front();
+        lane.active = next.is_some();
+        next
     }
 
-    /// Runs a Send closure on the shared Worker pool, optionally FIFO per source Context.
-    /// The logical Context is retained. Queued work is skipped after cancellation;
-    /// started work finishes even if the waiter is dropped. Cleanup blocking is
-    /// admitted only during the actual stop callback.
-    pub(crate) async fn execute_blocking<F, R>(&self, f: F, ordered: bool) -> Result<R>
+    pub(crate) fn submit_blocking<F, T>(&self, f: F, ordered: bool) -> Result<JoinHandle<T>>
     where
-        F: FnOnce() -> Result<R> + Send + 'static,
-        R: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
     {
-        if ACTIVE_BLOCKING.get().is_some_and(|active| {
-            (active.instance == self.diagnostics().instance
-                && self.data.executors.workers.threads() == 1)
-                || (ordered && active.ordered_context == Some(self.id()))
-        }) {
-            return Err(VertxError::WouldDeadlock);
+        let cleanup = self.cleanup;
+        if cleanup && !Self::with_current(|c| c.is_some_and(|c| c.cleanup && c.same(self))) {
+            return Err(self.scope().terminated());
         }
-        let (mut task, order) = BlockingTask::prepare(self, ordered).await?;
-        task.record.stage(TaskStage::BlockingQueued);
-        let queued_at = Instant::now();
-        let result = self
-            .data
-            .executors
-            .workers
-            .spawn_blocking(move || task.run(f, order, queued_at))?;
-        result
-            .await
-            .map_err(|_| VertxError::Join("blocking result channel closed".into()))?
-    }
-}
-
-struct BlockingTask {
-    ctx: Context,
-    record: TaskRecord,
-    dispatch: tracing::Dispatch,
-    span: tracing::Span,
-    scope_token: TaskTrackerToken,
-}
-
-impl BlockingTask {
-    async fn prepare(ctx: &Context, ordered: bool) -> Result<(Self, Option<OwnedMutexGuard<()>>)> {
-        let cleanup = ctx.stop_order.is_some();
-        if cleanup {
-            ctx.check_stop_callback()?;
-        } else {
-            ctx.ensure_accepting_work()?;
-        }
-        let diagnostics = ctx.diagnostics();
-        let record = diagnostics.task(
-            TaskId::next(),
-            ctx.id(),
-            ctx.deployment_id(),
+        let token = self.scope().admit_blocking(cleanup)?;
+        let diag = self.diagnostics();
+        let id = TaskId::next();
+        let record = diag.task(
+            id,
+            self.id(),
+            self.deployment_id(),
             TaskStage::BlockingOrderedWait,
         );
-        let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let span = if diagnostics.options.enabled {
-            tracing::info_span!(
-                "blocking_task", instance_id = diagnostics.instance,
-                deployment_id = ctx.deployment_id().as_ref().map(tracing::field::display), context_id = %ctx.id(), task_id = %record.id
-            )
+        let span = if diag.options.enabled {
+            tracing::info_span!("blocking_task",instance_id=diag.instance,deployment_id=self.deployment_id().as_ref().map(tracing::field::display),context_id=%self.id(),task_id=%id)
         } else {
             tracing::Span::none()
         };
-        let started = Instant::now();
-        let (record, order) = if ordered {
-            let (record, guard) = ctx.wait_blocking_order(record).await?;
-            (record, Some(guard))
-        } else {
-            (record, None)
-        };
-        if diagnostics.options.enabled {
-            lifecycle_log(
-                || tracing::debug!(task_id = %record.id, ordered, ordered_wait = ?started.elapsed(), "blocking order admitted"),
-            );
-        }
-        // Recheck after waiting, including a future moved outside stop.
-        if cleanup {
-            ctx.check_stop_callback()?;
-        }
-        let scope_token = ctx.scope().admit_blocking(cleanup)?;
-        Ok((
-            Self {
-                ctx: ctx.clone(),
-                record,
-                dispatch,
-                span,
-                scope_token,
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let control = Arc::new(Control {
+            state: AtomicU8::new(QUEUED),
+            target: Active {
+                instance: diag.instance,
+                lane: ordered.then_some(self.id()),
             },
-            order,
-        ))
-    }
-
-    fn run<R>(
-        self,
-        f: impl FnOnce() -> Result<R>,
-        order: Option<OwnedMutexGuard<()>>,
-        queued_at: Instant,
-    ) -> Result<R> {
-        let Self {
-            ctx,
-            mut record,
-            dispatch,
-            span,
-            scope_token,
-        } = self;
-        let _dispatch = tracing::dispatcher::set_default(&dispatch);
-        let _span = span.enter();
-        let diagnostics = ctx.diagnostics();
-        if diagnostics.options.enabled {
-            lifecycle_log(
-                || tracing::debug!(task_id = %record.id, worker_queue_wait = ?queued_at.elapsed(), "blocking dequeued"),
-            );
-        }
-        record.stage(TaskStage::BlockingRunning);
-        let operation = diagnostics.operation(
-            &record,
-            None,
-            ThreadOperation::Blocking,
-            diagnostics.options.blocking_threshold,
-        );
-
-        // Keep tracking and FIFO ownership until the closure and diagnostics are finished.
-        let previous = ACTIVE_BLOCKING.replace(Some(BlockingExecution {
-            instance: diagnostics.instance,
-            ordered_context: order.is_some().then_some(ctx.id()),
-        }));
-        let _blocking = DropGuard::new(previous, |previous| ACTIVE_BLOCKING.set(previous));
-        let _tracking_and_order = (scope_token, order);
-        let mut blocking_context = ctx.clone();
-        blocking_context.stop_order = None;
-        let _context = blocking_context.enter();
-        let result = call_blocking(&ctx, f);
-        let cancelled = result
-            .as_ref()
-            .is_err_and(|error| ctx.is_expected_cancellation(error));
-        record.result(&result, cancelled);
-        drop(operation);
-        drop(record);
-        result
+            single: self.data.executors.workers.threads() == 1,
+        });
+        let (tx, rx) = oneshot::channel();
+        let handle = ManagedTask::from_channel(id, rx, control.clone());
+        let mut ctx = self.clone();
+        ctx.cleanup = false;
+        let admitted = Instant::now();
+        let run = move |mut record: TaskRecord, queued: Instant| {
+            let result = {
+                let _dispatch = tracing::dispatcher::set_default(&dispatch);
+                let _span = span.enter();
+                lifecycle_log(
+                    || tracing::debug!(task_id=%record.id,ordered_wait=?queued.duration_since(admitted),worker_queue_wait=?queued.elapsed(),"blocking dequeued"),
+                );
+                let _active =
+                    DropGuard::new(ACTIVE.replace(Some(control.target)), |old| ACTIVE.set(old));
+                let _ctx = ctx.enter();
+                let _task = super::current::enter_task(id);
+                record.stage(TaskStage::BlockingRunning);
+                let diag = ctx.diagnostics();
+                let _operation = diag.operation(
+                    &record,
+                    None,
+                    ThreadOperation::Blocking,
+                    diag.options.blocking_threshold,
+                );
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    if (!cleanup && ctx.scope().cancel.is_cancelled())
+                        || control
+                            .state
+                            .compare_exchange(QUEUED, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                    {
+                        drop(f);
+                        Err(VertxError::TaskCancelled)
+                    } else {
+                        Ok(f())
+                    }
+                }))
+                .unwrap_or_else(|e| Err(panic_error(e)));
+                if let Err(e @ VertxError::Panic(_)) = &result {
+                    ctx.report_error(e, crate::diagnostics::ErrorSource::Blocking)
+                }
+                record.result(&result, matches!(result, Err(VertxError::TaskCancelled)));
+                drop(record);
+                result
+            };
+            control.state.store(FINISHED, Ordering::Release);
+            drop(token);
+            let _ = tx.send(result);
+        };
+        self.enqueue(
+            Job {
+                record,
+                run: Box::new(run),
+            },
+            ordered,
+        )?;
+        Ok(JoinHandle(handle))
     }
 }
 
-fn call_blocking<R>(ctx: &Context, f: impl FnOnce() -> Result<R>) -> Result<R> {
-    catch_unwind(AssertUnwindSafe(|| {
-        if ctx.stop_order.is_none() && ctx.scope().cancel.is_cancelled() {
-            // Drop skipped work under the same Context and panic boundary.
-            drop(f);
-            Err(ctx.scope().terminated())
-        } else {
-            f()
-        }
-    }))
-    .unwrap_or_else(|error| Err(panic_error(error)))
+impl crate::Vertx {
+    /// Immediately submits independent blocking work to the fixed Worker pool.
+    pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        self.new_context().submit_blocking(f, false)
+    }
 }
+
+macro_rules! blocking_methods {
+    ($ty:ty, $get:expr) => {
+        impl $ty {
+            /// Submits blocking work immediately. Running work cannot be interrupted.
+            pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+            where
+                F: FnOnce() -> T + Send + 'static,
+                T: Send + 'static,
+            {
+                ($get)(self)?.submit_blocking(f, false)
+            }
+            /// Submits blocking work in FIFO order within this logical context.
+            pub fn spawn_blocking_ordered<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+            where
+                F: FnOnce() -> T + Send + 'static,
+                T: Send + 'static,
+            {
+                ($get)(self)?.submit_blocking(f, true)
+            }
+        }
+    };
+}
+blocking_methods!(
+    crate::LocalContext,
+    |c: &crate::LocalContext| -> Result<Context> {
+        c.ctx.check_current()?;
+        Ok(c.ctx.clone())
+    }
+);
+blocking_methods!(
+    crate::WorkerContext,
+    |c: &crate::WorkerContext| -> Result<Context> {
+        c.ctx.check_current()?;
+        Ok(c.ctx.clone())
+    }
+);
+blocking_methods!(
+    crate::StopContext,
+    |c: &crate::StopContext| -> Result<Context> { Ok(c.0.clone()) }
+);
+blocking_methods!(TaskScope, TaskScope::resolve);

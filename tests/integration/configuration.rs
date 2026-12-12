@@ -5,14 +5,14 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use vertx_rs::{CloseStage, ShutdownOptions, VertxError, VertxRuntime};
+use vertx_rs::{VertxError, VertxRuntime, diagnostics::CloseStage, runtime::ShutdownOptions};
 
 #[rstest]
 #[case::default(VertxRuntime::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
 #[case::explicit(VertxRuntime::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(
-    #[case] builder: vertx_rs::VertxRuntimeBuilder,
+    #[case] builder: vertx_rs::runtime::Builder,
     #[case] event_loops: usize,
     #[case] workers: usize,
 ) {
@@ -30,19 +30,23 @@ async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
     let vx = runtime.vertx();
     let local_factory = || local(|_| async { Ok(()) });
     let worker_factory = || worker(|_| async { Ok(()) });
-    let groups = [
+    for member in [
         vx.deploy(local_factory()).await,
         vx.deploy_local(local_factory).await,
         vx.deploy_worker(worker_factory()).await,
+    ] {
+        member.unwrap().stop().await.unwrap();
+    }
+    for group in [
         vx.deploy_many(1, move |_| local_factory()).await,
         vx.deploy_worker_many(1, move |_| worker_factory()).await,
-    ];
-    for group in groups {
+    ] {
         let group = group.unwrap();
-        assert_eq!(group.members().len(), 1);
-        assert_eq!(group.single_member().unwrap().id(), group.members()[0].id());
+        assert_eq!(group.len(), 1);
+        assert_eq!(group.iter().count(), 1);
         group.stop().await.unwrap();
     }
+
     runtime.close().await.unwrap();
 }
 

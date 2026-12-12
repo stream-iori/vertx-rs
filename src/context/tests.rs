@@ -6,32 +6,6 @@ use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
 #[tokio::test]
-async fn deployment_rejects_hook_updates_after_sealing_with_live_context() {
-    let runtime = crate::VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let vertx = runtime.vertx();
-    let id = DeploymentId::next();
-    let scope = Arc::new(DeploymentScope::new(id, &vertx.inner.lifetime.scope));
-    let ctx = Context::new_worker(&vertx.inner, scope);
-    let deployment = ctx.deployment().unwrap();
-    deployment.set_exception_handler(|_| {}).unwrap();
-    ctx.seal_exception_handler().unwrap();
-
-    assert!(matches!(
-        deployment.set_exception_handler(|_| {}),
-        Err(VertxError::DeploymentTerminated(owner)) if owner == id
-    ));
-    assert!(matches!(
-        deployment.clear_exception_handler(),
-        Err(VertxError::DeploymentTerminated(owner)) if owner == id
-    ));
-    runtime.close().await.unwrap();
-}
-
-#[tokio::test]
 async fn context_restored_when_send_future_moves_between_os_threads() {
     let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
@@ -182,7 +156,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         })
         .unwrap();
     started.await.unwrap();
-    task.cancel();
+    task.abort();
     assert!(matches!(task.await, Err(VertxError::Panic(_))));
     if let super::Target::Worker {
         execution_gate: gate,
@@ -228,7 +202,9 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let register = std::thread::spawn(move || {
             b.wait();
             let _entered = c.enter();
-            c.instance_event_bus().consumer(&RACE)?.handler(|_| Ok(()))
+            crate::WorkerContext::try_current()?
+                .consumer(&RACE)?
+                .handler(|_| Ok(()))
         });
         let c = ctx.clone();
         let b = barrier.clone();

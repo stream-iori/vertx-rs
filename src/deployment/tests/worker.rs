@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, ExecutorThread, Result, VertxError, VertxRuntime};
+use vertx_rs::{
+    Result, VertxError, VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
+};
 
 #[tokio::test]
 async fn worker_context_serializes_all_ordinary_executions() {
@@ -22,7 +24,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
     let (a, m) = (active.clone(), maximum.clone());
     vx.deploy_worker(worker(move |vertx| async move {
         let id = ExecutionInfo::current().unwrap().deployment_id;
-        let deployment = vertx.current_deployment().unwrap();
+        let deployment = vertx.deployment().unwrap();
         let mut handles = Vec::new();
         for _ in 0..32 {
             let (a, m) = (a.clone(), m.clone());
@@ -80,7 +82,6 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
         })
         .unwrap();
     let thread = started.await.unwrap();
-    let vertx = vx.clone();
     let second = ctx
         .context()
         .unwrap()
@@ -90,16 +91,16 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
                 tokio::runtime::Handle::current().runtime_flavor(),
                 tokio::runtime::RuntimeFlavor::CurrentThread
             );
-            let result = vertx
-                .execute_blocking(move || {
+            let result = crate::WorkerContext::try_current()?
+                .spawn_blocking(move || {
                     assert_eq!(std::thread::current().id(), thread);
                     assert!(matches!(
                         ExecutionInfo::current().map(|info| info.thread),
                         Some(ExecutorThread::Worker)
                     ));
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                    Ok(42)
-                })
+                    42
+                })?
                 .await?;
             assert_eq!(result, 42);
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
@@ -128,11 +129,13 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
     let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let blocker = tokio::spawn(vx.execute_blocking(move || {
-        entered.send(()).ok();
-        wait.recv().unwrap();
-        Ok(())
-    }));
+    let blocker = vx
+        .spawn_blocking(move || {
+            entered.send(()).ok();
+            wait.recv().unwrap();
+        })
+        .unwrap();
+
     started.await.unwrap();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
@@ -150,12 +153,12 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
             Ok(())
         })
         .unwrap();
-    task.cancel();
+    task.abort();
     assert!(!task.is_finished());
     release.send(()).unwrap();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    blocker.await.unwrap().unwrap();
+    blocker.await.unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -185,7 +188,7 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
         })
         .unwrap();
     started.await.unwrap();
-    task.cancel();
+    task.abort();
     assert!(matches!(task.await, Err(VertxError::Panic(_))));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     ctx.context()
@@ -283,7 +286,7 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
         entered: Option<oneshot::Sender<()>>,
         release: std::sync::mpsc::Receiver<()>,
         active: Arc<AtomicUsize>,
-        id: vertx_rs::DeploymentId,
+        id: vertx_rs::deployment::DeploymentId,
     }
     impl Drop for DropGate {
         fn drop(&mut self) {
@@ -325,7 +328,7 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
         })
         .unwrap();
     running.await.unwrap();
-    task.cancel();
+    task.abort();
     dropping.await.unwrap();
     let same = active.clone();
     let peer = ctx

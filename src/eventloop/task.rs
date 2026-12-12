@@ -1,5 +1,5 @@
 use crate::error::panic_error;
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -125,7 +125,7 @@ pub(super) trait Command: Send {
     fn run(self: Box<Self>);
 }
 
-pub(super) fn spawn_command<F, Fut, T>(id: TaskId, factory: F) -> (Box<dyn Command>, TaskHandle<T>)
+pub(super) fn spawn_command<F, Fut, T>(id: TaskId, factory: F) -> (Box<dyn Command>, ManagedTask<T>)
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<T>> + 'static,
@@ -142,7 +142,7 @@ where
     };
     (
         Box::new(command),
-        TaskHandle::from_channel(id, receiver, control),
+        ManagedTask::from_channel(id, receiver, control),
     )
 }
 

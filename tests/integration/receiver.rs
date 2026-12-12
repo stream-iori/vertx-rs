@@ -9,9 +9,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use vertx_rs::{
-    MessageAddress, RequestAddress, VertxError, VertxRuntime,
+    VertxError, VertxRuntime,
+    eventbus::MessageAddress,
+    eventbus::RequestAddress,
     eventbus::{ConsumerOptions, Envelope, Receiver, RequestOptions, TrySendError},
 };
 
@@ -24,22 +26,21 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
     let vx = runtime.vertx();
     let bus = vx.event_bus();
     assert!(matches!(
-        bus.subscribe(&IN),
+        vertx_rs::LocalContext::try_current(),
         Err(VertxError::ContextMismatch)
     ));
     let (give, rx) = oneshot::channel();
     let (_, (mut inbox, task)) = start_local(vx, move |v| async move {
-        let bus = v.event_bus();
         assert!(matches!(
-            bus.subscribe_with(&IN, 0),
+            v.subscribe_with(&IN, 0),
             Err(VertxError::InvalidOptions(_))
         ));
-        let mut inbox = bus.subscribe(&IN)?;
+        let mut inbox = v.subscribe(&IN)?;
         tokio::select! { biased;
             _ = inbox.recv() => panic!("empty inbox"),
             _ = std::future::ready(()) => {}
         }
-        let task = v.spawn_local(async move {
+        let task = v.spawn(async move {
             let mut inbox: Receiver<Envelope<u32>> = rx.await.unwrap();
             let (msg, trace) = inbox.recv_traced().await?.unwrap();
             let n = trace
@@ -51,7 +52,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
             inbox.close();
             inbox.close();
             assert!(inbox.recv().await?.is_none());
-            Ok(n)
+            Ok::<_, VertxError>(n)
         })?;
         Ok((inbox, task))
     })
@@ -67,7 +68,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
                 inbox.recv().await,
                 Err(VertxError::ContextMismatch)
             ));
-            Ok(inbox)
+            inbox
         })
         .unwrap()
         .await
@@ -77,7 +78,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
         Err(VertxError::ContextMismatch)
     ));
     assert!(give.send(inbox).is_ok());
-    assert_eq!(task.await.unwrap(), 7);
+    assert_eq!(task.await.unwrap().unwrap(), 7);
     assert!(matches!(
         bus.send(&IN, 9).await,
         Err(VertxError::NoConsumer(_))
@@ -94,7 +95,7 @@ async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(runtime: V
     let group = vx
         .deploy_worker(worker(move |v| async move {
             let bus = v.event_bus();
-            let mut inbox = bus.serve(&ECHO)?;
+            let mut inbox = v.serve(&ECHO)?;
             v.spawn(async move {
                 let msg = inbox.recv().await?.unwrap();
                 assert!(matches!(
@@ -105,7 +106,7 @@ async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(runtime: V
                 msg.reply(n)?;
                 assert!(inbox.recv().await?.is_none());
                 send.send(()).unwrap();
-                Ok(())
+                Ok::<_, VertxError>(())
             })?;
             Ok(())
         }))
@@ -125,8 +126,7 @@ async fn stop_drains_a_retained_mailbox_and_wakes_senders_and_requesters(runtime
     let vx = runtime.vertx();
     let bus = vx.event_bus();
     let (owner, retained) = start_local(vx, |v| async move {
-        let bus = v.event_bus();
-        Ok((bus.subscribe_with(&M, 1)?, bus.serve_with(&Q, 1)?))
+        Ok((v.subscribe_with(&M, 1)?, v.serve_with(&Q, 1)?))
     })
     .await;
     let item = Arc::new(());
@@ -159,8 +159,7 @@ async fn immediate_delivery_preserves_values_and_does_not_reroute(runtime: Vertx
         Err(TrySendError::NoConsumer(Value(1)))
     ));
     let (_, (a, b)) = start_local(vx, |v| async move {
-        let bus = v.event_bus();
-        Ok((bus.subscribe_with(&M, 1)?, bus.subscribe_with(&M, 2)?))
+        Ok((v.subscribe_with(&M, 1)?, v.subscribe_with(&M, 2)?))
     })
     .await;
     assert!(matches!(
@@ -199,12 +198,12 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
     let (_, sub) = start_local(vx, move |v| async move {
         let bus = v.event_bus();
         let state = Rc::new(42);
-        bus.respond_local(&OTHER, move |_| {
+        v.respond(&OTHER, move |_| {
             let state = state.clone();
             async move { *state }
         })?;
         let handler = move |outer: bool| {
-            let bus = v.event_bus();
+            let bus = bus.clone();
             seen.fetch_add(1, Ordering::Relaxed);
             async move {
                 if !outer {
@@ -219,9 +218,9 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
             }
         };
         if limit == 1 {
-            bus.respond(&ASK, handler)
+            v.respond(&ASK, handler)
         } else {
-            bus.respond_with(
+            v.respond_with(
                 &ASK,
                 ConsumerOptions::new().with_max_in_flight(limit),
                 handler,
@@ -243,17 +242,15 @@ async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller(
     runtime: VertxRuntime,
 ) {
     const ASK: RequestAddress<bool, Result<(), u8>> = RequestAddress::new("auto");
-    let (tx, mut errors) = mpsc::unbounded_channel();
-    runtime
-        .set_exception_handler(move |e| tx.send(e.clone()).unwrap())
-        .unwrap();
+    let mut errors = runtime.take_error_events().unwrap();
+
     let vx = runtime.vertx();
     let bus = vx.event_bus();
     let (entered, ready) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (_, sub) = start_local(vx, move |v| async move {
         let mut barrier = Some((entered, gate));
-        v.event_bus().respond(&ASK, move |pause| {
+        v.respond(&ASK, move |pause| {
             let barrier = barrier.take();
             async move {
                 if pause {
@@ -315,7 +312,7 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(runtim
     let (resume, release) = oneshot::channel();
     let vx = runtime.vertx();
     let (owner, retained) = start_local(vx, move |v| async move {
-        let mut inbox = v.event_bus().subscribe(&IN)?;
+        let mut inbox = v.subscribe(&IN)?;
         let waker = Waker::from(Arc::new(Pause {
             entered: Mutex::new(Some(entered)),
             release: Mutex::new(Some(release)),
@@ -336,7 +333,8 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(runtim
         .await
         .unwrap()
         .unwrap();
-    let mut stop = std::pin::pin!(owner.stop());
+    owner.request_stop();
+    let mut stop = std::pin::pin!(owner.stopped());
     tokio::time::timeout(Duration::from_secs(2), async {
         while vx.diagnostics().active_consumers != 0 {
             tokio::task::yield_now().await;
@@ -370,7 +368,7 @@ async fn a_buffered_destructor_panic_does_not_interrupt_scope_cleanup(runtime: V
     }
     const INPUT: MessageAddress<Payload> = MessageAddress::new("drop.payload");
     let vx = runtime.vertx();
-    let (owner, inbox) = start_local(vx, |v| async move { v.event_bus().subscribe(&INPUT) }).await;
+    let (owner, inbox) = start_local(vx, |v| async move { v.subscribe(&INPUT) }).await;
     vx.event_bus().send(&INPUT, Payload).await.unwrap();
     owner.stop().await.unwrap();
     assert_eq!(vx.diagnostics().active_consumers, 0);
@@ -395,13 +393,13 @@ async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(runt
         early.try_send(0),
         Err(TrySendError::NoConsumer(0))
     ));
-    let (first, mut a) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    let (first, mut a) = observe_on_instance(vx, &ADDRESS, Default::default(), None).await;
     let sender = bus.sender(&ADDRESS);
     early.send(1).await.unwrap();
     bus.send(&ADDRESS, 2).await.unwrap();
     assert_eq!(a.recv().await.unwrap().into_body(), 1);
     assert_eq!(a.recv().await.unwrap().into_body(), 2);
-    let (second, mut b) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    let (second, mut b) = observe_on_instance(vx, &ADDRESS, Default::default(), None).await;
     sender
         .clone()
         .send_with(3, DeliveryOptions::new().header("tag", "first"))
@@ -421,13 +419,13 @@ async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(runt
     assert_eq!(b.recv().await.unwrap().into_body(), 7);
     second.unregister().await.unwrap();
     let other = MessageAddress::<String>::new(ADDRESS.address());
-    let (different, _) = observe_on_instance(vx, bus.consumer(&other).unwrap(), None).await;
+    let (different, _) = observe_on_instance(vx, &other, Default::default(), None).await;
     assert!(matches!(
         sender.try_send(8),
         Err(TrySendError::TypeMismatch(8))
     ));
     different.unregister().await.unwrap();
-    let (_, mut rebound) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    let (_, mut rebound) = observe_on_instance(vx, &ADDRESS, Default::default(), None).await;
     sender.send(9).await.unwrap();
     assert_eq!(rebound.recv().await.unwrap().into_body(), 9);
     runtime.close().await.unwrap();
@@ -442,13 +440,12 @@ async fn changing_routes_during_backpressure_never_retargets_a_selected_send(
     const A: MessageAddress<u32> = MessageAddress::new("stable-target");
     let vx = runtime.vertx();
     let bus = vx.event_bus();
-    let (_, inbox) = start_local(vx, |v| async move { v.event_bus().subscribe_with(&A, 1) }).await;
+    let (_, inbox) = start_local(vx, |v| async move { v.subscribe_with(&A, 1) }).await;
     let bound = bus.sender(&A);
     bus.send(&A, 1).await.unwrap();
     let mut blocked = std::pin::pin!(bound.send(2));
     assert!(futures::poll!(&mut blocked).is_pending());
-    let (_, retained) =
-        start_local(vx, |v| async move { v.event_bus().subscribe_with(&A, 1) }).await;
+    let (_, retained) = start_local(vx, |v| async move { v.subscribe_with(&A, 1) }).await;
     drop(inbox);
     assert!(matches!(blocked.await, Err(VertxError::ChannelClosed(_))));
     assert_eq!(vx.diagnostics().waiting_senders, 0);

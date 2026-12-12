@@ -4,7 +4,7 @@ use super::envelope::Extract;
 use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
 use super::trace::{MessageTrace, empty_scope};
-use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
+use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
 use crate::task::{TraceScope, TracedFuture};
 use crate::{Result, VertxError};
@@ -92,7 +92,6 @@ pub struct Receiver<M> {
     pub(super) registration: SubscriptionRegistration,
     pub(super) owner: ResourceOwner,
     pub(super) queue: Arc<QueueState>,
-    pub(super) exception_handler: Option<ExceptionHandler>,
 }
 
 /// Captured sender dispatch and the receiving operation's span.
@@ -134,7 +133,6 @@ impl<M: Send + 'static> Receiver<M> {
             registration: registration.subscription,
             owner,
             queue: registration.state,
-            exception_handler: None,
         }
     }
 }
@@ -261,6 +259,5 @@ impl<M> Receiver<M> {
 impl<M> Drop for Receiver<M> {
     fn drop(&mut self) {
         self.close();
-        retire_exception_handler(self.exception_handler.take());
     }
 }

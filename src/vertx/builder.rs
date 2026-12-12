@@ -1,5 +1,5 @@
 use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner, VertxRuntime};
-use crate::context::ExceptionSlot;
+
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
 use crate::eventloop::EventLoopPool;
@@ -29,16 +29,18 @@ impl Default for ShutdownOptions {
 
 /// Configures fixed execution pools and shutdown limits.
 #[must_use = "builder settings take effect only when built"]
-pub struct VertxRuntimeBuilder {
+pub struct Builder {
+    error_capacity: usize,
     event_loop_threads: Option<usize>,
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
     message_tracing: crate::eventbus::MessageTracing,
 }
-impl Default for VertxRuntimeBuilder {
+impl Default for Builder {
     fn default() -> Self {
         Self {
+            error_capacity: 1024,
             event_loop_threads: None,
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
@@ -48,7 +50,13 @@ impl Default for VertxRuntimeBuilder {
     }
 }
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-impl VertxRuntimeBuilder {
+impl Builder {
+    /// Size of the optional error queue. Defaults to 1024. Zero disables capture.
+    pub fn error_capacity(mut self, n: usize) -> Self {
+        self.error_capacity = n;
+        self
+    }
+
     /// Configures counters, bounded task and queue details, and slow operation reporting.
     pub fn diagnostics(mut self, options: crate::DiagnosticsOptions) -> Self {
         self.diagnostics = options;
@@ -132,6 +140,7 @@ impl VertxRuntimeBuilder {
         Ok(Self::assemble(
             self.shutdown_options,
             self.message_tracing,
+            self.error_capacity,
             diagnostics,
             checker,
             event_loops,
@@ -140,6 +149,11 @@ impl VertxRuntimeBuilder {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.error_capacity > tokio::sync::Semaphore::MAX_PERMITS {
+            return Err(VertxError::InvalidOptions(
+                "error capacity too large".into(),
+            ));
+        }
         if self.event_loop_threads == Some(0) || self.worker_threads == 0 {
             return Err(VertxError::InvalidOptions(
                 "thread counts must be positive".into(),
@@ -156,6 +170,7 @@ impl VertxRuntimeBuilder {
     fn assemble(
         shutdown_options: ShutdownOptions,
         message_tracing: crate::eventbus::MessageTracing,
+        error_capacity: usize,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
         event_loops: EventLoopPool,
@@ -171,8 +186,8 @@ impl VertxRuntimeBuilder {
             services: Arc::new(InstanceServices {
                 diagnostics,
                 event_bus,
-                tcp: crate::tcp::TcpListeners::default(),
-                exception_handler: ExceptionSlot::default(),
+                tcp: crate::net::TcpListeners::default(),
+                errors: crate::diagnostics::ErrorEvents::new(error_capacity),
             }),
             lifetime: Arc::new(InstanceLifetime {
                 scope,

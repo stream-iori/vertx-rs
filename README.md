@@ -4,12 +4,11 @@
 需要 Rust 1.100.0 或更高版本，使用 Edition 2024。
 
 ```text
-应用持有 VertxRuntime ──── 创建线程、配置异常回调、排空和关闭
-          │ vertx()
-          ▼
-        &Vertx ── 部署 Verticle ── EventLoop 固定线程，可持有 !Send 状态
-          ├────── EventBus ───── 有界消息队列、请求和回复
-          └────── Worker ─────── 固定线程池，处理异步任务与同步阻塞操作
+VertxRuntime  应用持有，负责创建、排空与关闭
+└─ Vertx      实例级任务、根部署、发送消息
+   ├─ LocalContext   固定 EventLoop 线程，可跨 await 持有 Rc
+   ├─ WorkerContext  共享 Worker 池，同一 Context 的 poll 和析构互斥
+   └─ TaskScope      从其他线程把任务发回选定的 Context
 ```
 
 ## 运行示例
@@ -40,60 +39,55 @@ tokio = { version = "1.54", features = ["rt", "macros", "time"] }
 把以下代码保存为 `src/main.rs`，执行 `cargo run`，预期输出 `pong`。
 
 ```rust
-use vertx_rs::{RequestAddress, Result, Verticle, Vertx, VertxRuntime};
+use vertx_rs::{eventbus::RequestAddress, Result, VertxRuntime};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
-struct Pinger;
-
-impl Verticle for Pinger {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
-        vx.event_bus().respond(&PING, |_| async { "pong" })?;
-        Ok(())
-    }
-}
-
-async fn run(vx: &Vertx) -> Result<()> {
-    let group = vx.deploy(Pinger).await?;
-    let reply = vx.event_bus().request(&PING, ()).await?;
-    println!("{reply}");
-    group.stop().await
-}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    let result = run(runtime.vertx()).await;
-    let closed = runtime.close().await;
-    if let (Err(_), Err(error)) = (&result, &closed) {
-        eprintln!("关闭也失败了 {error}");
-    }
-    result.and(closed)
+
+    runtime.run(async |vx| {
+        let service = vx.deploy_fn(async |ctx| {
+            ctx.respond(&PING, |_| async { "pong" })?;
+            Ok(())
+        }).await?;
+
+        let reply = vx.event_bus().request(&PING, ()).await?;
+        println!("{reply}");
+        service.stop().await
+    }).await
 }
 ```
+
+部署返回时服务已就绪。需要自己保存状态或做退出清理时，实现 `Verticle` 的 `start(&LocalContext)` 和 `stop(&StopContext)`。后台任务由创建它的实例或部署管理。
 
 ## 如何选 API
 
 | 需求 | 写法 |
 |---|---|
-| 任务、超时、周期工作 | 在 `vx.spawn` 或 EventLoop 上的 `vx.spawn_local` 中使用 `tokio::time`。用 `vx.until_stopping(ticks.tick()).await` 等到下一轮或停止 |
+| 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
+| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.scope()` 捕获所属部署的停止信号 |
+| 从外部线程回派 | 复用 `ctx.scope()` 或 `vx.task_scope()?`，调用 `scope.spawn(...)` |
+| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_blocking_ordered(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
-| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `bus.subscribe` 或 `bus.serve`，在同一 Context 的任务中循环 `recv` |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.subscribe` 或 `ctx.serve`，在同一 Context 的任务中循环 `recv` |
 | 重复发送到一个地址 | `let sender = bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageTracing::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 每条消息独立处理 | `bus.consumer(&address)?.handler(...)` 或自动回复的 `bus.respond`。每个订阅默认串行，按需设置并发 |
-| 延后回复、返回 headers | `bus.request_consumer(&address)?.handler(...)` 或 `serve`，取出一次性的 `Reply` |
+| 每条消息独立处理 | `ctx.consumer(&address)?.handler(...)` 或自动回复的 `ctx.respond`。每个订阅默认串行，按需设置并发 |
+| 延后回复、返回 headers | `ctx.request_consumer(&address)?.handler(...)` 或 `serve`，取出一次性的 `Reply` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
-常用的 `EventBus`、`MessageAddress`、`RequestAddress` 从 crate 根导入。配置、接收器、消息和订阅类型在 `vertx_rs::eventbus`。
+消息类型从 `vertx_rs::eventbus` 导入。任务、部署、TCP、流、诊断和运行时配置分别在 `task`、`deployment`、`net`、`stream`、`diagnostics`、`runtime` 模块。
 
 ## 试用时注意
 
-- 应用保留唯一的 `VertxRuntime`。传给业务的是 `&Vertx`，长期任务可以克隆它。业务需要退出时，用应用提供的通道通知外层，任务可用 `vx.stopping().await` 等待所属作用域停止。
-- 显式等待 `runtime.close().await`。成功表示线程已回收。丢弃所有者只发起关闭。要让已接收的 TCP 请求先完成，调用 `runtime.close_with_drain(&[server], grace).await`。
-- EventLoop 上避免阻塞。用 `execute_blocking` 提交同步工作，已开始的闭包需要自行结束。为外部 I/O 设置期限。
+- `vx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
+- 应用负责关闭。业务需要退出时通过应用提供的通道通知外层。`run` 自动等待普通关闭，指定 TCP 服务排空时由应用显式等待 `close_with_drain`。丢弃所有者只发起关闭。
+- `runtime.take_error_events()` 提供单读者有界错误流。普通任务返回的业务错误由调用方处理，分离的后台任务应自行记录业务错误。
 - EventBus 仅限进程内。请求超时后，已入队的消息仍可能被处理。重试写操作前考虑幂等性。
 - 可选的 `vertx-rs-axum` 适配器提供 HTTP/1.1 接入。独立应用可参考 [tests/downstream](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream)。
 

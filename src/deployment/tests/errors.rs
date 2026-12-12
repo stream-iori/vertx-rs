@@ -1,15 +1,14 @@
-//! Business errors, panic recovery, hooks and retained cleanup failures.
+//! Task panic observation on both execution models.
 
 use super::support::{capture, capture_worker, runtime};
 use rstest::rstest;
-use tokio::sync::mpsc;
-use vertx_rs::{ExecutionInfo, Result, VertxError, VertxRuntime};
+use vertx_rs::{VertxError, VertxRuntime};
 
 #[rstest]
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn task_handle_and_deployment_hook_observe_the_same_failure(
+async fn task_handle_and_error_event_observe_the_same_failure(
     runtime: VertxRuntime,
     #[case] worker: bool,
 ) {
@@ -19,35 +18,21 @@ async fn task_handle_and_deployment_hook_observe_the_same_failure(
     } else {
         capture(vx).await
     };
-    let (reports, mut received) = mpsc::unbounded_channel();
-    deployment
-        .set_exception_handler(move |error| {
-            reports
-                .send((ExecutionInfo::current().unwrap(), error.clone()))
-                .unwrap();
-        })
+    let mut events = runtime.take_error_events().unwrap();
+    let task = deployment
+        .context()
+        .unwrap()
+        .submit(async { panic!("task failed") })
         .unwrap();
-
-    let vertx = vx.clone();
-    let task = deployment.context().unwrap()
-        .spawn(async move {
-            let business: Result<()> = vertx.execute_blocking_with(|| Err(VertxError::Other("blocking rejected input".into())), false).await;
-            assert!(matches!(business, Err(VertxError::Other(message)) if message == "blocking rejected input"));
-            let result: Result<()> = vertx.execute_blocking(|| panic!("blocking failed")).await;
-            assert!(
-                matches!(result, Err(VertxError::Panic(message)) if message == "blocking failed")
-            );
-            Err::<(), _>(VertxError::Other("task failed".into()))
-        })
-        .unwrap();
-    assert!(matches!(task.await, Err(VertxError::Other(message)) if message == "task failed"));
+    let id = task.id();
     assert!(
-        matches!(received.try_recv(), Ok((info, VertxError::Other(message)))
-        if info == execution && message == "task failed")
+        matches!(task.await,Err(crate::task::JoinError::Panic(message)) if message=="task failed")
     );
-    assert!(matches!(
-        received.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.context_id, execution.context_id);
+    assert_eq!(event.task_id, Some(id));
+    assert_eq!(event.deployment_id, Some(deployment.id()));
+    assert!(matches!(event.error,VertxError::Panic(message) if message=="task failed"));
+    assert!(events.try_recv().is_err());
     runtime.close().await.unwrap();
 }

@@ -114,6 +114,8 @@ pub struct DiagnosticsSnapshot {
     pub in_flight_messages: usize,
     /// Individual message observations lost to contention, overflow or reader closure.
     pub dropped_message_traces: u64,
+    /// Framework errors discarded by a full or disconnected event stream.
+    pub dropped_error_events: u64,
     /// Replies whose requester had already left, including automatic responses.
     pub late_replies: u64,
     /// Automatic replies that could not be delivered to the requester.

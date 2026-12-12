@@ -4,7 +4,7 @@ mod support;
 use vertx_rs_codec::RequestAdapter;
 
 use vertx_rs::{
-    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request, eventbus::RequestAddress,
 };
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
@@ -20,14 +20,8 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 
 struct Double;
 impl Verticle for Double {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        // let bus = vertx.event_bus();
-        // let consumer = bus.request_consumer(&DOUBLE)?;
-        // consumer.handler(double)?;
-        vertx
-            .event_bus()
-            .request_consumer(&DOUBLE)?
-            .handler(double)?;
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        vertx.request_consumer(&DOUBLE)?.handler(double)?;
         Ok(())
     }
 }
@@ -44,9 +38,6 @@ fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // let deployment = vertx.deploy(Double);
-    // let deployment_result = deployment.await;
-    // deployment_result?;
     vertx.deploy(Double).await?;
     let adapter = RequestAdapter::new(&vertx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
@@ -63,9 +54,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

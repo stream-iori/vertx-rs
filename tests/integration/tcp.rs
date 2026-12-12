@@ -12,8 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{
-    DeploymentGroup, EventLoopId, ExecutionInfo, ExecutorThread, Result, ShutdownOptions,
-    TaskHandle, TcpIncoming, Vertx, VertxError, VertxRuntime,
+    Result, Vertx, VertxError, VertxRuntime, deployment::Deployment, diagnostics::EventLoopId,
+    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, net::TcpIncoming,
+    runtime::ShutdownOptions, task::JoinHandle,
 };
 
 const EPHEMERAL: SocketAddr =
@@ -36,7 +37,7 @@ async fn serve<F, Fut>(
     vx: &Vertx,
     addr: SocketAddr,
     run: F,
-) -> (DeploymentGroup, SocketAddr, TaskHandle<()>)
+) -> (Deployment, SocketAddr, JoinHandle<Result<()>>)
 where
     F: FnOnce(TcpIncoming) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + 'static,
@@ -46,7 +47,7 @@ where
         .deploy(local(move |vertx| async move {
             let incoming = vertx.listen_tcp(addr).await?;
             let addr = incoming.local_addr();
-            let task = vertx.spawn_local(async move { run(incoming).await })?;
+            let task = vertx.spawn(async move { run(incoming).await })?;
             ready
                 .send((addr, task))
                 .map_err(|_| VertxError::ReplyClosed)
@@ -129,8 +130,8 @@ async fn shared_listener_serves_waiters_in_order_on_distinct_event_loops() {
 
     request(addr, 0).await;
     request(addr, 1).await;
-    first.await.unwrap();
-    second.await.unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -167,8 +168,8 @@ async fn busy_registration_is_skipped_until_it_waits_again() {
             .unwrap(),
         77
     );
-    first.await.unwrap();
-    second.await.unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -219,8 +220,8 @@ async fn cancelling_accept_releases_its_place_and_allows_retry(#[case] cancel_he
     request(addr, 1).await;
     retry.send(()).unwrap();
     request(addr, 0).await;
-    candidate.await.unwrap();
-    peer.await.unwrap();
+    candidate.await.unwrap().unwrap();
+    peer.await.unwrap().unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -230,15 +231,9 @@ async fn worker_rejects_managed_listener_before_binding() {
     let vx = runtime.vertx();
     let reservation = std::net::TcpListener::bind(EPHEMERAL).unwrap();
     let occupied = reservation.local_addr().unwrap();
-    vx.deploy_worker(worker(move |vertx| async move {
-        assert!(matches!(
-            vertx.listen_tcp(occupied).await,
-            Err(VertxError::ContextMismatch)
-        ));
-        assert!(matches!(
-            vertx.listen_tcp(EPHEMERAL).await,
-            Err(VertxError::ContextMismatch)
-        ));
+    vx.deploy_worker(worker(move |_vertx| async move {
+        assert!(vertx_rs::LocalContext::try_current().is_err());
+
         Ok(())
     }))
     .await
@@ -340,10 +335,10 @@ async fn undeploying_first_member_wakes_it_and_keeps_the_listener() {
     })
     .await;
     first_id.stop().await.unwrap();
-    first.await.unwrap();
+    first.await.unwrap().unwrap();
     assert!(std::net::TcpListener::bind(addr).is_err());
     request(addr, 2).await;
-    second.await.unwrap();
+    second.await.unwrap().unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -395,7 +390,7 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
         .await
         .unwrap();
     let addr = bound.await.unwrap();
-    let owner = id.members()[0].id();
+    let owner = id.id();
     id.stop().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
@@ -471,9 +466,7 @@ async fn cancelling_deploy_rolls_back_its_registration() {
                 let incoming = vertx.listen_tcp(EPHEMERAL).await?;
                 let addr = incoming.local_addr();
                 retain(incoming);
-                ready
-                    .send((vertx.current_deployment().unwrap(), addr))
-                    .unwrap();
+                ready.send((vertx.deployment().unwrap(), addr)).unwrap();
                 pending::<Result<()>>().await
             }))
             .await
@@ -495,8 +488,8 @@ async fn registration_racing_with_close_leaves_no_bound_port() {
     let (reported, observed) = oneshot::channel();
     let gate = barrier.clone();
     let (_deployment, task) = super::support::start_local(vx, move |vertx| async move {
-        let instance = vertx.clone();
-        let task = vertx.spawn_local(async move {
+        let instance = vertx_rs::LocalContext::try_current()?;
+        let task = vertx.spawn(async move {
             gate.wait().await;
             match instance.listen_tcp(EPHEMERAL).await {
                 Ok(incoming) => {
@@ -516,7 +509,7 @@ async fn registration_racing_with_close_leaves_no_bound_port() {
     .await;
     barrier.wait().await;
     runtime.close().await.unwrap();
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
     if let Some(addr) = observed.await.unwrap() {
         let rebound = std::net::TcpListener::bind(addr).unwrap();
         drop(rebound);
@@ -547,7 +540,7 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
     let vertx = vx.clone();
     let (_, addr, acceptor) = serve(vx, EPHEMERAL, move |mut incoming| async move {
         let (socket, _) = incoming.accept().await?;
-        vertx.spawn_local(async move {
+        vertx.spawn(async move {
             let _socket = socket;
             let _probe = OnDrop(Some(dropped));
             started.send(()).unwrap();
@@ -566,7 +559,7 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
     waiting.await.unwrap();
     assert!(drop_notice.try_recv().is_err());
     runtime.close().await.unwrap();
-    acceptor.await.unwrap();
+    acceptor.await.unwrap().unwrap();
     drop_notice.try_recv().unwrap();
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
 }

@@ -13,10 +13,10 @@ pub(super) type Extract<M> = fn(&mut M) -> MessageTrace;
 /// A received one-way message with headers.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::{EventBus, MessageAddress, Result};
+/// use vertx_rs::{LocalContext, eventbus::MessageAddress, Result};
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-/// fn reply_to_broadcast(bus: &EventBus) -> Result<()> {
+/// fn reply_to_broadcast(bus: &LocalContext) -> Result<()> {
 ///     bus.consumer(&NEWS)?.handler(|message| message.reply(2))?;
 ///     Ok(())
 /// }

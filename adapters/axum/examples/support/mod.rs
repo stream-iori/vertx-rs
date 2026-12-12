@@ -7,8 +7,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Result, TcpServer, TcpServerOptions, Verticle, Vertx, VertxError};
-use vertx_rs_axum::{serve_axum, serve_axum_with_options};
+use vertx_rs::{
+    Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo, net::TcpServer,
+    net::TcpServerOptions,
+};
 
 struct HttpStartup {
     addr: SocketAddr,
@@ -22,26 +24,16 @@ struct Http {
 }
 
 impl Verticle for Http {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let HttpStartup {
             addr,
             router,
             options,
             ready,
         } = self.startup.take().expect("start called once");
-        let startup_result = match options {
-            Some(options) => {
-                // let startup = serve_axum_with_options(vertx, addr, router, options);
-                // startup.await
-                serve_axum_with_options(vertx, addr, router, options).await
-            }
-            None => {
-                // let startup = serve_axum(vertx, addr, router);
-                // startup.await
-                serve_axum(vertx, addr, router).await
-            }
-        };
-        let server = startup_result?;
+        let server =
+            vertx_rs_axum::serve_axum_local(vertx, addr, router, options.unwrap_or_default())
+                .await?;
         let execution = ExecutionInfo::current().expect("managed start");
         ready
             .send((server, execution))
@@ -73,33 +65,22 @@ pub async fn deploy(
     let http = Http {
         startup: Some(startup),
     };
-    // let deployment = vertx.deploy(http);
-    // let deployment_result = deployment.await;
-    // deployment_result?;
+
     vertx.deploy(http).await?;
 
-    // let start_result = started.await;
-    // start_result.map_err(|_| startup_channel_closed())
     started.await.map_err(|_| startup_channel_closed())
 }
 
 pub async fn request(addr: SocketAddr) -> io::Result<String> {
     let exchange = async {
-        // let connecting = TcpStream::connect(addr);
-        // let connect_result = connecting.await;
-        // let mut stream = connect_result?;
         let mut stream = TcpStream::connect(addr).await?;
 
         let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-        // let writing = stream.write_all(request);
-        // let write_result = writing.await;
-        // write_result?;
+
         stream.write_all(request).await?;
 
         let mut raw = String::new();
-        // let reading = stream.read_to_string(&mut raw);
-        // let read_result = reading.await;
-        // read_result?;
+
         stream.read_to_string(&mut raw).await?;
         let (headers, body) = raw
             .split_once("\r\n\r\n")
@@ -110,9 +91,7 @@ pub async fn request(addr: SocketAddr) -> io::Result<String> {
         Ok(body.to_owned())
     };
     let limit = Duration::from_secs(5);
-    // let timed_exchange = tokio::time::timeout(limit, exchange);
-    // let timeout_result = timed_exchange.await;
-    // timeout_result.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+
     tokio::time::timeout(limit, exchange)
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?

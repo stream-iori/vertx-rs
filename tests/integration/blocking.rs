@@ -1,307 +1,188 @@
-//! Shared fixed pool, ordered admission and non-preemptible work.
-
-use super::support::{in_test_subprocess, local, runtime};
+//! Immediate admission, ordering, cancellation and reentrant joins.
+use super::support::{runtime, start_local};
 use rstest::rstest;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::Poll;
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ExecutionInfo, ExecutorThread, Result, ShutdownOptions, ThreadingModel, VertxError,
-    VertxRuntime,
+    VertxError, VertxRuntime,
+    diagnostics::{ExecutionInfo, ExecutorThread},
+    task::JoinError,
 };
 
+#[rstest]
+#[case::one_worker(false)]
+#[case::same_ordered_lane(true)]
 #[tokio::test]
-async fn ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot() {
-    if !in_test_subprocess(
-        "blocking::ordered_blocking_reentry_rejects_waiting_for_its_own_fifo_slot",
-    ) {
-        return;
-    }
-    let runtime = runtime();
-    let vertx = runtime.vertx();
-    let instance = vertx.clone();
-    let result: Result<()> = vertx
-        .execute_blocking(move || {
-            futures::executor::block_on(instance.execute_blocking(|| panic!("nested job ran")))
-        })
-        .await;
-    assert!(matches!(result, Err(VertxError::WouldDeadlock)));
-    runtime.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn sole_worker_rejects_blocking_reentry_on_first_poll() {
+async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool) {
     let runtime = VertxRuntime::builder()
+        .worker_threads(if ordered { 2 } else { 1 })
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    for ordered_outer in [true, false] {
-        let instance = vertx.clone();
-        // A separately created future also targets the occupied pool.
-        let ordered = vertx.execute_blocking(|| Ok(()));
-        let probe = move || {
-            futures::executor::block_on(async move {
-                let unordered = instance.execute_blocking_with(|| Ok(()), false);
-                tokio::pin!(ordered, unordered);
-                assert!(matches!(
-                    futures::poll!(&mut ordered),
-                    Poll::Ready(Err(VertxError::WouldDeadlock))
-                ));
-                assert!(matches!(
-                    futures::poll!(&mut unordered),
-                    Poll::Ready(Err(VertxError::WouldDeadlock))
-                ));
-                Ok(())
-            })
-        };
-        vertx
-            .execute_blocking_with(probe, ordered_outer)
-            .await
+    let scope = runtime.vertx().task_scope().unwrap();
+    let nested = scope.clone();
+    let (send, recv) = oneshot::channel();
+    let outer = scope
+        .spawn_blocking_ordered(move || {
+            let mut task = if ordered {
+                nested.spawn_blocking_ordered(|| 42)
+            } else {
+                nested.spawn_blocking(|| 42)
+            }
             .unwrap();
-    }
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn ordered_blocking_created_in_a_closure_can_be_polled_later(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    let vertx = vx.clone();
-    let (context_id, deferred) = vx
-        .execute_blocking(move || {
-            let context_id = ExecutionInfo::current().unwrap().context_id;
-            let deferred =
-                vertx.execute_blocking(|| Ok(ExecutionInfo::current().unwrap().context_id));
-            Ok((context_id, deferred))
+            assert!(matches!(
+                futures::executor::block_on(&mut task),
+                Err(JoinError::WouldDeadlock)
+            ));
+            send.send(task).ok();
         })
-        .await
         .unwrap();
-    assert_eq!(deferred.await.unwrap(), context_id);
+    outer.await.unwrap();
+    assert_eq!(recv.await.unwrap().await.unwrap(), 42);
     runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn execute_blocking_from_event_loop_verticle(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    vx.deploy(local(|vertx| async move {
+async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime: VertxRuntime) {
+    let (deployment, scope) = start_local(runtime.vertx(), |ctx| async move {
+        let info = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
-        let id = ExecutionInfo::current().unwrap().deployment_id;
-        let result = vertx
-            .execute_blocking(move || {
-                assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                assert_eq!(
-                    ExecutionInfo::current().unwrap().threading_model,
-                    ThreadingModel::EventLoop
-                );
-                assert!(matches!(
-                    ExecutionInfo::current().map(|info| info.thread),
-                    Some(ExecutorThread::Worker)
-                ));
-                Ok(42)
-            })
-            .await?;
-        assert_eq!(result, 42);
-        assert_eq!(std::thread::current().id(), thread);
-        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-        Ok(())
-    }))
-    .await
-    .unwrap();
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn execute_blocking_after_undeploy_returns_terminated(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    let (deployment, blocking) = super::support::start_local(vx, |vertx| async move {
-        Ok(vertx.execute_blocking(|| -> Result<()> { panic!("stopped work ran") }))
+        let task = ctx.spawn_blocking(move || {
+            let execution = ExecutionInfo::current().unwrap();
+            assert_eq!(execution.thread, ExecutorThread::Worker);
+            assert_eq!(execution.context_id, info.context_id);
+            assert_eq!(execution.deployment_id, info.deployment_id);
+            assert_ne!(std::thread::current().id(), thread);
+            assert!(vertx_rs::LocalContext::try_current().is_err());
+            42
+        })?;
+        assert_eq!(task.await?, 42);
+        assert_eq!(ExecutionInfo::current(), Some(info));
+        Ok(ctx.scope())
     })
     .await;
     deployment.stop().await.unwrap();
-    assert!(matches!(
-        blocking.await,
-        Err(VertxError::DeploymentTerminated(id)) if id == deployment.id()
-    ));
+    assert!(
+        matches!(scope.spawn_blocking(||()),Err(VertxError::DeploymentTerminated(id)) if id==deployment.id())
+    );
     runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn execute_blocking_is_fifo_by_default(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let o = order.clone();
-    vx.deploy(local(move |vertx| async move {
-        let (a, b, c) = (o.clone(), o.clone(), o.clone());
-        let (x, y, z) = tokio::join!(
-            vertx.execute_blocking(move || {
-                a.lock().unwrap().push(0);
-                std::thread::sleep(Duration::from_millis(5));
-                Ok(())
-            }),
-            vertx.execute_blocking(move || {
-                b.lock().unwrap().push(1);
-                Ok(())
-            }),
-            vertx.execute_blocking(move || {
-                c.lock().unwrap().push(2);
-                Ok(())
-            })
-        );
-        x?;
-        y?;
-        z?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
-    assert_eq!(*order.lock().unwrap(), vec![0, 1, 2]);
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn unordered_blocking_obeys_configured_limit_and_can_overlap(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
-    let active = Arc::new(AtomicUsize::new(0));
-    let maximum = Arc::new(AtomicUsize::new(0));
-    let m = maximum.clone();
-    vx.deploy(local(move |vertx| async move {
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let jobs = (0..8).map(|_| {
-            let (a, m, b) = (active.clone(), m.clone(), barrier.clone());
-            let vertx = &vertx;
-            async move {
-                let id = ExecutionInfo::current().unwrap().context_id;
-                let operation = move || {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                    assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
-                        Some(ExecutorThread::Worker)
-                    ));
-                    let n = a.fetch_add(1, Ordering::SeqCst) + 1;
-                    m.fetch_max(n, Ordering::SeqCst);
-                    b.wait();
-                    a.fetch_sub(1, Ordering::SeqCst);
-                    Ok(())
-                };
-                vertx.execute_blocking_with(operation, false).await
-            }
-        });
-        for r in futures::future::join_all(jobs).await {
-            r?;
-        }
-        Ok(())
-    }))
-    .await
-    .unwrap();
-    assert_eq!(maximum.load(Ordering::SeqCst), 2);
-    runtime.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn started_blocking_task_is_not_reported_as_aborted() {
-    let runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(2)
-        .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(20),
+async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(
+    runtime: VertxRuntime,
+) {
+    let scope = runtime.vertx().task_scope().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let jobs: Vec<_> = (0..64)
+        .map(|i| {
+            let sender = tx.clone();
+            scope
+                .spawn_blocking_ordered(move || sender.send(i).unwrap())
+                .unwrap()
         })
+        .collect();
+    for job in jobs.into_iter().rev() {
+        job.await.unwrap();
+    }
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        (0..64).collect::<Vec<_>>()
+    );
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[case::parallel_default(false)]
+#[case::independent_ordered_lanes(true)]
+#[tokio::test]
+async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxRuntime) {
+    let vx = runtime.vertx();
+    let scope = vx.task_scope().unwrap();
+    let other = vx.task_scope().unwrap();
+    let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
+    let mut handles = vec![];
+    let mut senders = vec![];
+    for lane in [&scope, &other] {
+        let (tx, rx) = mpsc::channel();
+        senders.push(tx);
+        let ready = entered.clone();
+        let work = move || {
+            ready.send(std::thread::current().id()).unwrap();
+            rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        };
+        handles.push(
+            if ordered {
+                lane.spawn_blocking_ordered(work)
+            } else {
+                scope.spawn_blocking(work)
+            }
+            .unwrap(),
+        );
+    }
+    assert_ne!(running.recv().await.unwrap(), running.recv().await.unwrap());
+    for tx in senders {
+        tx.send(()).unwrap();
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[case::worker_queue(false)]
+#[case::ordered_queue(true)]
+#[tokio::test]
+async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
+    #[case] ordered: bool,
+) {
+    let runtime = VertxRuntime::builder()
+        .worker_threads(1)
+        .event_loop_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
-    let (started_tx, started_rx) = oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let id = vx
-        .deploy(local(move |vertx| async move {
-            let instance = vertx.clone();
-            vertx.spawn_local(async move {
-                instance
-                    .execute_blocking(move || {
-                        started_tx.send(()).ok();
-                        release_rx.recv().unwrap();
-                        Ok(())
-                    })
-                    .await?;
-                Ok(())
-            })?;
-            Ok(())
-        }))
-        .await
+    let scope = runtime.vertx().task_scope().unwrap();
+    let (enter, ready) = oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    let started = scope
+        .spawn_blocking_ordered(move || {
+            enter.send(()).unwrap();
+            wait.recv().unwrap();
+            42
+        })
         .unwrap();
-    started_rx.await.unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(40), id.stop())
-            .await
-            .is_err()
-    );
-    release_tx.send(()).unwrap();
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[case::stop(false)]
-#[case::close(true)]
-#[tokio::test]
-async fn retained_fifo_waiter_does_not_delay_cleanup(runtime: VertxRuntime, #[case] close: bool) {
-    use std::{future::Future, pin::Pin};
-    use vertx_rs::{Verticle, Vertx};
-    type Job = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-    struct Ordered(Option<oneshot::Sender<Job>>);
-
-    impl Verticle for Ordered {
-        async fn start(&mut self, v: &Vertx) -> Result<()> {
-            let (release, go) = std::sync::mpsc::channel();
-            let (entered, wait) = oneshot::channel();
-            let mut first = Box::pin(v.execute_blocking(move || {
-                entered.send(()).unwrap();
-                go.recv_timeout(Duration::from_secs(5)).unwrap();
-                Ok(())
-            }));
-            tokio::select! { biased;
-               res = &mut first => panic!("first finished early {res:?}"),
-               res = wait => res.unwrap(),
-            }
-            // 第二项只轮询一次，此时第一项还持有顺序锁。
-            let mut second: Job = Box::pin(v.execute_blocking(|| panic!("unsubmitted job ran")));
-            assert!(futures::poll!(&mut second).is_pending());
-            release.send(()).unwrap();
-            first.await?;
-            self.0.take().unwrap().send(second).ok().unwrap();
-            Ok(())
-        }
-
-        async fn stop(&mut self, v: &Vertx) -> Result<()> {
-            v.execute_blocking(|| Ok(())).await
-        }
+    ready.await.unwrap();
+    let executed = Arc::new(AtomicBool::new(false));
+    let flag = executed.clone();
+    let (send, mut dropped) = oneshot::channel();
+    let guard = std::mem::DropGuard::new(send, |tx| tx.send(()).unwrap());
+    let work = move || {
+        let _guard = guard;
+        flag.store(true, Ordering::SeqCst);
+    };
+    let queued = if ordered {
+        scope.spawn_blocking_ordered(work)
+    } else {
+        scope.spawn_blocking(work)
     }
-    let v = runtime.vertx();
-    let (tx, rx) = oneshot::channel();
-    let group = v.deploy(Ordered(Some(tx))).await.unwrap();
-    let waiting = rx.await.unwrap();
-    let before = v.diagnostics();
-    assert_eq!(before.blocking_running, 0);
-    assert_eq!(before.blocking_waiting, 1);
-    tokio::time::timeout(Duration::from_secs(3), async {
-        if !close {
-            group.stop().await.unwrap();
-        }
-        runtime.close().await.unwrap();
-        group.stopped().await.unwrap();
-    })
-    .await
-    .expect("a caller-held FIFO waiter blocked shutdown");
-    let after = v.diagnostics();
-    assert_eq!(after.blocking_waiting, 0);
-    assert_eq!(after.active_tasks, 0);
-    assert!(matches!(
-        waiting.await,
-        Err(VertxError::DeploymentTerminated(_))
-    ));
+    .unwrap();
+    queued.abort_handle().abort();
+    started.abort();
+    assert!(!started.is_finished());
+    release.send(()).unwrap();
+    assert_eq!(started.await.unwrap(), 42);
+    assert!(queued.await.unwrap_err().is_cancelled());
+    dropped.try_recv().unwrap();
+    assert!(!executed.load(Ordering::SeqCst));
+    runtime.close().await.unwrap();
 }

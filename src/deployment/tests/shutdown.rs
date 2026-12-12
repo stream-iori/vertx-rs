@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, Result, ShutdownOptions, ThreadingModel, VertxError, VertxRuntime};
+use vertx_rs::{
+    Result, VertxError, VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ThreadingModel,
+    runtime::ShutdownOptions,
+};
 
 #[rstest]
 #[case::event_loop(ThreadingModel::EventLoop)]
@@ -44,7 +47,8 @@ async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel
         })
         .unwrap();
     requested.await.unwrap();
-    let closed = runtime.close();
+    runtime.request_close().unwrap();
+    let closed = runtime.closed();
     task.await.unwrap();
     assert!(vx.is_admission_closed());
 

@@ -4,7 +4,10 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
-use vertx_rs::{DeploymentId, MessageAddress, Result, Verticle, Vertx, VertxError, VertxRuntime};
+use vertx_rs::{
+    Result, Verticle, Vertx, VertxError, VertxRuntime, deployment::DeploymentId,
+    eventbus::MessageAddress,
+};
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
 
@@ -14,8 +17,8 @@ struct BatchMember {
 }
 
 impl Verticle for BatchMember {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        vertx.event_bus().consumer(&BATCH)?.handler(|_| Ok(()))?;
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        vertx.consumer(&BATCH)?.handler(|_| Ok(()))?;
         if self.index == 1 {
             return Err(VertxError::StartFailed(format!(
                 "instance {} failed to start",
@@ -24,11 +27,8 @@ impl Verticle for BatchMember {
         }
         Ok(())
     }
-    async fn stop(&mut self, vertx: &Vertx) -> Result<()> {
-        let id = vertx
-            .current_deployment()
-            .expect("running stop callback")
-            .id();
+    async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
+        let id = vertx.deployment_id();
         self.stopped.lock().unwrap().push((self.index, id));
         if self.index == 0 {
             return Err(VertxError::Other("example cleanup failed".into()));
@@ -53,9 +53,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;
     let bus = vertx.event_bus();
-    // let sending = bus.send(&BATCH, ());
-    // let send_result = sending.await;
-    // assert!(matches!(send_result, Err(VertxError::NoConsumer(_))));
+
     assert!(matches!(
         bus.send(&BATCH, ()).await,
         Err(VertxError::NoConsumer(_))
@@ -86,9 +84,9 @@ fn check_rollback(error: VertxError, stopped: &[(usize, DeploymentId)]) -> Resul
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

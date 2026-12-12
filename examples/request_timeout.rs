@@ -5,7 +5,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    Result, Verticle, Vertx, VertxError, VertxRuntime,
+    eventbus::RequestAddress,
     eventbus::{ConsumerOptions, RequestOptions},
 };
 
@@ -23,29 +24,33 @@ enum Lookup {
 struct LookupService;
 
 impl Verticle for LookupService {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let bus = vertx.event_bus();
 
         let gate = Arc::new(Batch::new(1));
         let waiting = gate.clone();
-        bus.request_consumer(&WAIT_FOR_RELEASE)?
+        vertx
+            .request_consumer(&WAIT_FOR_RELEASE)?
             .handler(move |request| waiting.collect(request.into_parts().2))?;
-        bus.request_consumer(&RELEASE)?.handler(move |request| {
+        vertx.request_consumer(&RELEASE)?.handler(move |request| {
             gate.record(())?;
             support::ignore_late_reply(request.reply(()))
         })?;
 
         let first_started = Arc::new(Batch::new(1));
         let first_observation = first_started.clone();
-        bus.request_consumer(&FIRST_STARTED)?
+        vertx
+            .request_consumer(&FIRST_STARTED)?
             .handler(move |request| first_observation.collect(request.into_parts().2))?;
 
         let late_reply = Arc::new(Batch::new(1));
         let late_observation = late_reply.clone();
-        bus.request_consumer(&LATE_REPLY)?
+        vertx
+            .request_consumer(&LATE_REPLY)?
             .handler(move |request| late_observation.collect(request.into_parts().2))?;
 
-        bus.request_consumer_with(&LOOKUP, ConsumerOptions::new().with_max_in_flight(1))?
+        vertx
+            .request_consumer_with(&LOOKUP, ConsumerOptions::new().with_max_in_flight(1))?
             .handler(move |request| {
                 let bus = bus.clone();
                 let first_started = first_started.clone();
@@ -98,9 +103,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     support::init_tracing();
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

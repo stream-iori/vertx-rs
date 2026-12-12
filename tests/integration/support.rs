@@ -5,9 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Deployment, ExecutionInfo, RequestAddress, Result, ShutdownOptions, Verticle, Vertx,
-    VertxError, VertxRuntime, WorkerVerticle,
+    Result, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
+    deployment::Deployment,
+    diagnostics::ExecutionInfo,
+    eventbus::RequestAddress,
     eventbus::{Consumer, Envelope, Subscription},
+    runtime::ShutdownOptions,
 };
 
 #[fixture]
@@ -26,12 +29,14 @@ type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Envelope<T>>);
 
 pub(super) async fn call_on_context<T: Send + 'static>(
     vx: &Vertx,
-    callback: impl FnOnce(Vertx) -> Result<T> + Send + 'static,
+    callback: impl FnOnce(vertx_rs::LocalContext) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let (report, result) = oneshot::channel();
-    vx.run_on_context(move |vertx| {
-        report.send(callback(vertx)).ok();
-    });
+    vx.spawn(async move {
+        report
+            .send(vertx_rs::LocalContext::try_current().and_then(callback))
+            .ok();
+    })?;
     result
         .await
         .expect("context callback should report a result")
@@ -57,12 +62,19 @@ pub(super) fn observe<T: Send + 'static>(
 
 pub(super) async fn observe_on_instance<T: Send + 'static>(
     vx: &Vertx,
-    consumer: Consumer<Envelope<T>>,
+    address: &vertx_rs::eventbus::MessageAddress<'_, T>,
+    options: vertx_rs::eventbus::ConsumerOptions,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
-    call_on_context(vx, move |_| observe(consumer, gate))
-        .await
-        .unwrap()
+    let name = address.address().to_owned();
+    call_on_context(vx, move |ctx| {
+        observe(
+            ctx.consumer_with(&vertx_rs::eventbus::MessageAddress::new(&name), options)?,
+            gate,
+        )
+    })
+    .await
+    .unwrap()
 }
 
 /// Gates a test body on running in a child that the parent can stop on deadlock.
@@ -118,18 +130,18 @@ pub(super) struct Local<F>(Option<F>);
 
 pub(super) fn local<F, Fut>(f: F) -> Local<F>
 where
-    F: FnOnce(Vertx) -> Fut,
+    F: FnOnce(vertx_rs::LocalContext) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
     Local(Some(f))
 }
 impl<F, Fut> Verticle for Local<F>
 where
-    F: FnOnce(Vertx) -> Fut + 'static,
+    F: FnOnce(vertx_rs::LocalContext) -> Fut + 'static,
     Fut: Future<Output = Result<()>> + 'static,
 {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        self.0.take().unwrap()(vertx.clone()).await
+    async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        self.0.take().unwrap()(vertx_rs::LocalContext::try_current()?).await
     }
 }
 
@@ -137,25 +149,25 @@ pub(super) struct Worker<F>(Option<F>);
 
 pub(super) fn worker<F, Fut>(f: F) -> Worker<F>
 where
-    F: FnOnce(Vertx) -> Fut,
+    F: FnOnce(vertx_rs::WorkerContext) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
     Worker(Some(f))
 }
 impl<F, Fut> WorkerVerticle for Worker<F>
 where
-    F: FnOnce(Vertx) -> Fut + Send + 'static,
+    F: FnOnce(vertx_rs::WorkerContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
-        self.0.take().unwrap()(vertx.clone()).await
+    async fn start(&mut self, _vertx: &vertx_rs::WorkerContext) -> Result<()> {
+        self.0.take().unwrap()(vertx_rs::WorkerContext::try_current()?).await
     }
 }
 
 pub(super) async fn start_local<T, F, Fut>(vx: &Vertx, setup: F) -> (Deployment, T)
 where
     T: Send + 'static,
-    F: FnOnce(Vertx) -> Fut + Send + 'static,
+    F: FnOnce(vertx_rs::LocalContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<T>> + 'static,
 {
     let (report, output) = oneshot::channel();
@@ -166,10 +178,7 @@ where
         }))
         .await
         .unwrap();
-    (
-        group.single_member().unwrap().clone(),
-        output.await.unwrap(),
-    )
+    (group, output.await.unwrap())
 }
 
 pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
@@ -182,27 +191,22 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
         }))
         .await
         .unwrap();
-    (group.members()[0].clone(), rx.await.unwrap())
+    (group, rx.await.unwrap())
 }
 
 pub(super) async fn echo(
     vx: &Vertx,
     address: &'static RequestAddress<'static, String, String>,
 ) -> Deployment {
-    let group = vx
-        .deploy(local(move |vertx| async move {
-            vertx
-                .event_bus()
-                .request_consumer(address)?
-                .handler(|env| {
-                    let (body, _, reply) = env.into_parts();
-                    reply.reply(body)
-                })?;
-            Ok(())
-        }))
-        .await
-        .unwrap();
-    group.members()[0].clone()
+    vx.deploy(local(move |vertx| async move {
+        vertx.request_consumer(address)?.handler(|env| {
+            let (body, _, reply) = env.into_parts();
+            reply.reply(body)
+        })?;
+        Ok(())
+    }))
+    .await
+    .unwrap()
 }
 
 pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
@@ -215,7 +219,7 @@ pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
         }))
         .await
         .unwrap();
-    (group.members()[0].clone(), rx.await.unwrap())
+    (group, rx.await.unwrap())
 }
 
 #[derive(Clone, Default)]

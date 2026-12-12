@@ -12,33 +12,34 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl VertxRuntime {
-    /// Starts ordinary shutdown at the call and returns the completion future.
-    /// If an earlier request chose a drain, this call shares that shutdown.
-    /// Dropping the future leaves cleanup running. The future follows the waiting
-    /// rules of [`Self::closed`] and reports failures to schedule shutdown.
+    /// Requests ordinary shutdown immediately. Repeated requests share the first outcome.
+    pub fn request_close(&self) -> Result<()> {
+        self.vertx.inner.request_close()
+    }
+
+    /// Requests shutdown immediately, draining the selected services before closing.
+    pub fn request_close_with_drain(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
+        self.vertx.inner.request_shutdown(services, grace)
+    }
+
+    /// Starts ordinary shutdown on first poll, then waits for all threads to exit.
     pub fn close(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         self.close_with_drain(&[], Duration::ZERO)
     }
 
-    /// Starts draining the selected TCP services at the call, then closes the instance.
-    /// All services must belong to this instance. Duplicate handles count once.
-    /// An empty list or zero grace requests ordinary shutdown. Invalid arguments
-    /// leave admission open. The first accepted shutdown request wins.
-    ///
-    /// During drain, existing connections can still use the EventBus and Worker
-    /// pool. New deployments and listeners return [`VertxError::VertxDraining`].
-    /// The common deadline requests abort of unfinished connections. Their cleanup,
-    /// any drain errors, and thread joins are observable with [`Self::closed`].
-    /// The returned future also reports invalid arguments and submission failures.
+    /// On first poll asks the selected services to drain, then closes the runtime.
+    /// The first accepted request wins. Dropping a started wait leaves cleanup running.
     pub fn close_with_drain(
         &self,
         services: &[TcpServer],
         grace: Duration,
     ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let submitted = self.vertx.inner.request_shutdown(services, grace);
+        let observer = self.vertx.clone();
+        let services = services.to_vec();
         let closed = self.closed();
         async move {
-            submitted?;
+            observer.check_close_waiter()?;
+            observer.inner.request_shutdown(&services, grace)?;
             closed.await
         }
     }
@@ -172,6 +173,7 @@ impl VertxInner {
             self.executors.event_loops.request_stop();
             let checker = self.blocked_thread_checker.lock().unwrap().take();
             drop(checker);
+            self.services.errors.finish();
             self.services.event_bus.finish_traces();
             self.close_result.send_replace(Some(Err(error.clone())));
             return Err(error);
@@ -247,14 +249,12 @@ impl VertxInner {
         let diagnostics = &self.services.diagnostics;
         diagnostics.close_stage(CloseStage::Blocking);
         root.wait_blocking().await;
-        if let Err(error) = self.services.exception_handler.seal() {
-            errors.push(error);
-        }
         diagnostics.close_stage(CloseStage::WorkerJoin);
         let cleanup_pool =
             WorkerPool::with_thread_name(1, diagnostics.instance, "vertx-rs-cleanup");
         errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
+        self.services.errors.finish();
         self.services.event_bus.finish_traces();
         diagnostics.close_stage(CloseStage::EventLoopJoin);
         let checker = self.blocked_thread_checker.lock().unwrap().take();
@@ -364,13 +364,16 @@ mod tests {
             .build()
             .unwrap();
         let vx = runtime.vertx();
-        let vertx = vx.clone();
+
         vx.spawn(async move {
-            vertx.event_bus().consumer(&ADDRESS)?.handler(|_| Ok(()))?;
-            Ok(())
+            crate::LocalContext::try_current()?
+                .consumer(&ADDRESS)?
+                .handler(|_| Ok(()))?;
+            Ok::<_, VertxError>(())
         })
         .unwrap()
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(vx.diagnostics().active_consumers, 1);
 
@@ -379,7 +382,7 @@ mod tests {
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
-        let failed = runtime.close();
+        let failed = runtime.request_close();
         assert!(vx.is_admission_closed());
         assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
@@ -389,7 +392,7 @@ mod tests {
         assert_eq!(vx.diagnostics().active_consumers, 0);
         assert_eq!(vx.diagnostics().close_stage, crate::CloseStage::Failed);
 
-        assert!(matches!(failed.await, Err(VertxError::VertxClosed)));
+        assert!(matches!(failed, Err(VertxError::VertxClosed)));
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(runtime.close(), runtime.closed())
         })

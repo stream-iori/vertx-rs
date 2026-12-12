@@ -8,7 +8,10 @@ use tokio::{
     time::timeout,
 };
 use vertx_rs::{
-    CloseStage, EventBus, RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime,
+    Result, Verticle, VertxError, VertxRuntime,
+    diagnostics::CloseStage,
+    eventbus::EventBus,
+    eventbus::RequestAddress,
     eventbus::{ConsumerOptions, RequestOptions},
 };
 
@@ -21,15 +24,14 @@ struct Calculator {
 }
 
 impl Verticle for Calculator {
-    async fn start(&mut self, vx: &Vertx) -> Result<()> {
-        vx.event_bus().respond(&HEALTH, |_| async { true })?;
-        let services = vx.clone();
+    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
+        vx.respond(&HEALTH, |_| async { true })?;
+        let services = vx.scope();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_capacity(1)
             .with_max_in_flight(1);
-        vx.event_bus()
-            .request_consumer_with(&DOUBLE, options)?
+        vx.request_consumer_with(&DOUBLE, options)?
             .handler(move |request| {
                 let services = services.clone();
                 let n = *request.body();
@@ -39,10 +41,7 @@ impl Verticle for Calculator {
                         started.send(()).unwrap();
                         resume.await.unwrap();
                     }
-                    match services
-                        .execute_blocking(move || Ok(n.checked_mul(2)))
-                        .await?
-                    {
+                    match services.spawn_blocking(move || n.checked_mul(2))?.await? {
                         Some(value) => request.reply(value),
                         None => request.fail(422, "overflow"),
                     }
@@ -106,9 +105,12 @@ async fn cycle() -> Result<()> {
     ));
     assert_eq!(vx.diagnostics().waiting_senders, 0);
     let (notify, request_shutdown) = oneshot::channel();
-    vx.run_on_context(move |_| notify.send(()).unwrap());
+    vx.spawn(async move {
+        notify.send(()).unwrap();
+    })?;
     request_shutdown.await.unwrap();
-    let closing = runtime.close_with_drain(&[server], LIMIT);
+    runtime.request_close_with_drain(&[server], LIMIT)?;
+    let closing = runtime.closed();
     // Both HTTP requests were accepted before drain and still need the Worker pool.
     resume.send(()).unwrap();
     closing.await?;

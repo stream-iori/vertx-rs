@@ -5,7 +5,7 @@ use vertx_rs_codec::{Codec, RequestAdapter};
 
 use std::collections::HashMap;
 use vertx_rs::{
-    RequestAddress, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request, eventbus::RequestAddress,
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -103,12 +103,11 @@ mod wire {
 struct Catalog;
 
 impl Verticle for Catalog {
-    async fn start(&mut self, vertx: &Vertx) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
         let service = QuoteService {
             prices: HashMap::from([(101, 1299), (202, 450)]),
         };
         vertx
-            .event_bus()
             .request_consumer(&QUOTE)?
             .handler(move |request| service.handle(request))?;
         Ok(())
@@ -209,9 +208,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let runtime = VertxRuntime::builder()
+    let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&runtime, run(runtime.vertx())).await
+    support::run_and_close(&mut runtime, run).await
 }

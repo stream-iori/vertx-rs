@@ -21,12 +21,14 @@ pub(super) async fn drive_local<V: Verticle>(
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start(&vertx)).await;
+        let service = crate::LocalContext::new(ctx.clone(), vertx);
+        let startup = lifecycle.start(|| verticle.start(&service)).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle.stop(&stop_ctx, || verticle.stop(&vertx)).await;
+            let cleanup = crate::StopContext(stop_ctx.clone());
+            lifecycle.stop(&stop_ctx, || verticle.stop(&cleanup)).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;
@@ -44,12 +46,14 @@ pub(super) async fn drive_worker<V: WorkerVerticle>(
 ) -> TaskResult<()> {
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let startup = lifecycle.start(|| verticle.start(&vertx)).await;
+        let service = crate::WorkerContext::new(ctx.clone(), vertx);
+        let startup = lifecycle.start(|| verticle.start(&service)).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
             let stop_ctx = lifecycle.stop_context();
-            lifecycle.stop(&stop_ctx, || verticle.stop(&vertx)).await;
+            let cleanup = crate::StopContext(stop_ctx.clone());
+            lifecycle.stop(&stop_ctx, || verticle.stop(&cleanup)).await;
         }
         lifecycle.destroy(verticle);
         lifecycle.wait_for_stop_work().await;
@@ -268,13 +272,7 @@ impl<'a> Lifecycle<'a> {
         } = self;
         let id = scope.id;
         if let Err(error) = &outcome {
-            ctx.report_error(error);
-        }
-        if let Err(error) = ctx.seal_exception_handler() {
-            crate::diagnostics::lifecycle_log(
-                || tracing::error!(deployment = %id, error_kind = error.kind(), %error, "exception handler destructor panicked"),
-            );
-            retain_failure(&mut outcome, error);
+            ctx.report_error(error, crate::diagnostics::ErrorSource::Lifecycle);
         }
         for error in child_failures {
             retain_failure(&mut outcome, error);

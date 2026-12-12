@@ -5,9 +5,9 @@ use self::thread::EventLoop;
 use crate::context::{Context, ThreadIdentity, thread_identity};
 use crate::diagnostics::BlockedThreadChecker;
 use crate::error::{panic_error, retain_failure};
-use crate::{Result, TaskHandle, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
-use std::hash::{DefaultHasher, Hash, Hasher};
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -110,14 +110,6 @@ impl EventLoopPool {
     pub fn pick(&self) -> EventLoopId {
         EventLoopId(self.rr.fetch_add(1, Ordering::Relaxed) % self.size())
     }
-    pub fn pick_for_callback(&self) -> EventLoopId {
-        if let Some(id) = self.current_thread_loop() {
-            return id;
-        }
-        let mut hasher = DefaultHasher::new();
-        std::thread::current().id().hash(&mut hasher);
-        EventLoopId((hasher.finish() % self.size() as u64) as usize)
-    }
     pub fn check_thread(&self, id: EventLoopId) -> bool {
         thread_identity() == Some(ThreadIdentity::EventLoop(self.instance, id))
             && self.loops[id.0].thread == std::thread::current().id()
@@ -136,7 +128,7 @@ impl EventLoopPool {
         loop_id: EventLoopId,
         task_id: TaskId,
         factory: F,
-    ) -> Result<TaskHandle<T>>
+    ) -> Result<ManagedTask<T>>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + 'static,
@@ -155,7 +147,7 @@ impl EventLoopPool {
         if self.check_thread(loop_id) && Context::with_current(|current| current.is_some()) {
             // Defer the factory as well: user code never executes inline.
             drop(admission);
-            return Ok(TaskHandle::from_tokio(
+            return Ok(ManagedTask::from_tokio(
                 task_id,
                 tokio::task::spawn_local(async move { factory().await }),
             ));

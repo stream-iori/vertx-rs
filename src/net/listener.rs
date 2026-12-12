@@ -26,7 +26,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 /// Keeping this handle does not keep the owning executors alive.
 ///
 /// ```compile_fail,E0277
-/// use vertx_rs::TcpIncoming;
+/// use vertx_rs::net::TcpIncoming;
 ///
 /// fn require_send<T: Send>() {}
 /// require_send::<TcpIncoming>();
@@ -546,9 +546,10 @@ fn io_error(operation: &'static str, addr: SocketAddr, error: io::Error) -> Vert
         operation,
         addr,
         kind: error.kind(),
-        message: error.to_string(),
+        source: error.into(),
     }
 }
 
 #[cfg(test)]
+#[path = "listener/tests.rs"]
 mod tests;

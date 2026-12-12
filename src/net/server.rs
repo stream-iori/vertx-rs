@@ -1,7 +1,7 @@
 use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
-use crate::context::{Context, ExceptionHandler, retire_exception_handler};
+use crate::context::Context;
 use crate::error::retain_failure;
-use crate::task::{ActiveTasks, TaskAbortHandle, wait_for_completion, wait_with_context_check};
+use crate::task::{AbortHandle, ActiveTasks, wait_for_completion, wait_with_context_check};
 use crate::{ContextId, Result, TaskId, VertxError};
 use std::cell::RefCell;
 use std::fmt;
@@ -25,7 +25,6 @@ use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 #[must_use]
 pub struct TcpServerOptions {
     max_connections_per_address: NonZeroUsize,
-    exception_handler: Option<ExceptionHandler>,
 }
 
 impl TcpServerOptions {
@@ -39,18 +38,6 @@ impl TcpServerOptions {
         self.max_connections_per_address = max_connections;
         self
     }
-
-    /// Reports failures of the service's accept loop and connection tasks.
-    /// The service hook takes precedence over deployment and instance hooks.
-    /// Startup errors are returned by the startup future.
-    pub fn with_exception_handler(
-        mut self,
-        handler: impl Fn(&VertxError) + Send + Sync + 'static,
-    ) -> Self {
-        let retired = self.exception_handler.replace(Arc::new(handler));
-        retire_exception_handler(retired);
-        self
-    }
 }
 
 impl fmt::Debug for TcpServerOptions {
@@ -60,7 +47,6 @@ impl fmt::Debug for TcpServerOptions {
                 "max_connections_per_address",
                 &self.max_connections_per_address,
             )
-            .field("has_exception_handler", &self.exception_handler.is_some())
             .finish()
     }
 }
@@ -69,21 +55,14 @@ impl Default for TcpServerOptions {
     fn default() -> Self {
         Self {
             max_connections_per_address: NonZeroUsize::new(1024).unwrap(),
-            exception_handler: None,
         }
-    }
-}
-
-impl Drop for TcpServerOptions {
-    fn drop(&mut self) {
-        retire_exception_handler(self.exception_handler.take());
     }
 }
 
 /// Borrowed I/O for one managed connection. The serving task owns the socket.
 ///
 /// ```compile_fail
-/// use vertx_rs::TcpConnection;
+/// use vertx_rs::net::TcpConnection;
 ///
 /// fn detach(connection: TcpConnection<'_>) {
 ///     tokio::spawn(async move { drop(connection) });
@@ -180,30 +159,28 @@ impl TcpServer {
         self.control.addr
     }
 
-    /// Starts draining at the call and returns the cleanup future.
-    /// This stops accepting and asks in-flight connections to finish.
-    /// The first successful request sets the drain deadline. Instance shutdown
-    /// can shorten it. Dropping the future leaves cleanup running. The future
-    /// follows the waiting rules of [`Self::closed`].
-    ///
-    /// A zero grace requests immediate cancellation of remaining work. The future
-    /// returns [`VertxError::InvalidOptions`] if the initial deadline is out of range.
+    /// Immediately starts a drain. A zero grace requests immediate cancellation.
+    pub fn request_shutdown(&self, grace: Duration) -> Result<()> {
+        self.control.request_shutdown(grace)
+    }
+
+    /// Starts draining on first poll, then waits for cleanup.
     pub fn shutdown(
         &self,
         grace: Duration,
     ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let submitted = self.control.request_shutdown(grace);
-        let closed = self.closed();
+        let server = self.clone();
         async move {
-            submitted?;
-            closed.await
+            server.check_waiter()?;
+            server.request_shutdown(grace)?;
+            server.closed().await
         }
     }
 
     /// Observes the cleanup of the listener registration and connections.
     /// Returns the recorded outcome, including a terminal accept error or
     /// [`VertxError::TcpDrainTimeout`] if the service reached its drain deadline.
-    /// Individual connection failures are reported through exception hooks.
+    /// Individual connection failures are reported through the runtime error stream.
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
     pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let server = self.clone();
@@ -232,7 +209,7 @@ impl Context {
     pub(crate) async fn serve_tcp<F>(
         &self,
         addr: SocketAddr,
-        mut options: TcpServerOptions,
+        options: TcpServerOptions,
         handler: F,
     ) -> Result<TcpServer>
     where
@@ -248,7 +225,6 @@ impl Context {
         let task = ServerTask {
             incoming: Some(incoming),
             handler: Rc::new(handler),
-            exception_handler: options.exception_handler.clone(),
             connections: TaskTracker::new(),
             state: Rc::new(ServerState {
                 control: control.clone(),
@@ -258,7 +234,7 @@ impl Context {
         };
         self.spawn_local_with_id(
             control.task_id,
-            options.exception_handler.take(),
+            Some(crate::diagnostics::ErrorSource::Tcp),
             run_server(self.clone(), task, budget),
         )?;
         Ok(TcpServer { control })
@@ -403,7 +379,7 @@ impl ServerState {
         })
     }
 
-    fn attach(&self, id: TaskId, task: TaskAbortHandle) {
+    fn attach(&self, id: TaskId, task: AbortHandle) {
         let abort = self.children.borrow_mut().attach(id, &task);
         if abort {
             task.abort();
@@ -429,7 +405,6 @@ impl Drop for ServerState {
 struct ServerTask<F> {
     incoming: Option<TcpIncoming>,
     handler: Rc<F>,
-    exception_handler: Option<ExceptionHandler>,
     connections: TaskTracker,
     state: Rc<ServerState>,
 }
@@ -552,7 +527,7 @@ where
         accepted._permit.registration = Some(registration);
         let connection = ctx.spawn_local_with_id(
             id,
-            task.exception_handler.clone(),
+            Some(crate::diagnostics::ErrorSource::Tcp),
             handle(ConnectionTask {
                 handler: task.handler.clone(),
                 accepted,
@@ -582,7 +557,7 @@ mod tests {
         let vx = runtime.vertx();
         let (events, mut connection) = mpsc::unbounded_channel();
         let server = vx
-            .serve_tcp(
+            .serve_tcp_with(
                 (Ipv4Addr::LOCALHOST, 0).into(),
                 TcpServerOptions::default(),
                 async move |socket: TcpConnection<'_>| {
@@ -600,7 +575,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        drop(server.shutdown(Duration::from_secs(30)));
+        server.request_shutdown(Duration::from_secs(30)).unwrap();
         tokio::time::timeout(limit, connection.recv())
             .await
             .unwrap()
@@ -630,7 +605,7 @@ mod tests {
             operation: "accept",
             addr,
             kind: std::io::ErrorKind::Other,
-            message: "accept failed".into(),
+            source: std::io::Error::other("accept failed").into(),
         }));
         assert!(matches!(control.done.borrow().as_ref(),
             Some(Err(VertxError::LifecycleFailed { cause, cleanup }))
@@ -648,16 +623,9 @@ mod tests {
             .build()
             .unwrap();
         let vx = runtime.vertx();
-        let (reported, mut errors) = mpsc::unbounded_channel();
-        let instance_reports = reported.clone();
-        runtime
-            .set_exception_handler(move |error| {
-                instance_reports.send(("instance", error.clone())).unwrap();
-            })
-            .unwrap();
-        let options = TcpServerOptions::default().with_exception_handler(move |error| {
-            reported.send(("service", error.clone())).unwrap();
-        });
+        let mut errors = runtime.take_error_events().unwrap();
+        let options = TcpServerOptions::default();
+
         let server = vx
             .spawn(async move {
                 let ctx = Context::current().unwrap();
@@ -666,10 +634,11 @@ mod tests {
                     .await?;
                 // Set the failure in the same poll, before the queued accept task runs.
                 ctx.tcp_listeners().fail_first_accept(server.local_addr());
-                Ok(server)
+                Ok::<_, VertxError>(server)
             })
             .unwrap()
             .await
+            .unwrap()
             .unwrap();
         let addr = server.local_addr();
         let deadline = Duration::from_secs(2);
@@ -679,7 +648,7 @@ mod tests {
         );
         assert!(
             matches!(tokio::time::timeout(deadline, errors.recv()).await.unwrap(),
-            Some(("service", VertxError::TcpIo { operation: "accept", addr: failed_addr, .. })) if failed_addr == addr)
+            Some(crate::diagnostics::ErrorEvent {error:VertxError::TcpIo { operation: "accept", addr: failed_addr, .. },..}) if failed_addr == addr)
         );
         drop(std::net::TcpListener::bind(addr).unwrap());
         let closing = runtime.close_with_drain(&[server.clone(), server], deadline);

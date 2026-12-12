@@ -3,7 +3,7 @@ use super::support::{capture, capture_worker, runtime};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{ExecutionInfo, VertxRuntime};
+use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo};
 
 #[rstest]
 #[case::event_loop(false)]
@@ -18,7 +18,7 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
     };
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
-    let vertx = vx.clone();
+    let vertx = crate::task::TaskScope::new(owner.context().unwrap());
     let task = owner
         .context()
         .unwrap()
@@ -39,7 +39,6 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
                         .is_none()
                 );
                 drop(guard);
-                Ok(())
             })
         })
         .unwrap()

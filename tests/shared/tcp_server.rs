@@ -5,8 +5,8 @@ use std::ops::AsyncFn;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Deployment, Result, ShutdownOptions, TcpConnection, TcpServer, TcpServerOptions, Vertx,
-    VertxError, VertxRuntime,
+    Result, Vertx, VertxError, VertxRuntime, deployment::Deployment, net::TcpConnection,
+    net::TcpServer, net::TcpServerOptions, runtime::ShutdownOptions,
 };
 
 pub(super) const GRACE: Duration = Duration::from_secs(2);
@@ -44,10 +44,10 @@ where
     let (tx, rx) = oneshot::channel();
     let group = vx
         .deploy(local(move |vertx| async move {
-            let server = vertx.serve_tcp_local(addr, opts, factory()).await?;
+            let server = vertx.serve_tcp_with(addr, opts, factory()).await?;
             tx.send(server).map_err(|_| VertxError::ReplyClosed)
         }))
         .await?;
     let server = rx.await.map_err(|_| VertxError::ReplyClosed)?;
-    Ok((group.members()[0].clone(), server))
+    Ok((group, server))
 }
