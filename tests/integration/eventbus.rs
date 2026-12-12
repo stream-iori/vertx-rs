@@ -1018,3 +1018,39 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     closed.await.unwrap();
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime) {
+    // Clone is user code and may revoke the reservation before commit.
+    struct Revoke(Subscription);
+    impl Clone for Revoke {
+        fn clone(&self) -> Self {
+            drop(self.0.unregister());
+            Self(self.0.clone())
+        }
+    }
+    const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
+    let vx = runtime.vertx();
+    let subscription = call_on_context(vx, |v| v.event_bus().consumer(&A)?.handler(|_| Ok(())))
+        .await
+        .unwrap();
+    let report = vx
+        .event_bus()
+        .publish(&A, Revoke(subscription.clone()))
+        .unwrap();
+    assert_eq!(
+        report,
+        PublishReport {
+            enqueued: 0,
+            dropped: 1
+        }
+    );
+    subscription.closed().await.unwrap();
+    let snapshot = vx.diagnostics();
+    assert_eq!(
+        snapshot.active_consumers + snapshot.reserved_slots + snapshot.queued_messages,
+        0
+    );
+    runtime.close().await.unwrap();
+}

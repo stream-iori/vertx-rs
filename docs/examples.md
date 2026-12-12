@@ -23,6 +23,7 @@
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
+| [message_traces](../examples/message_traces.rs) | 循环发送，应用异步导出 1/1024 采样的观测记录 | `sender`、`message_tracing`、`take_message_traces` |
 | [counter](../examples/counter.rs) | 单个受管任务独占计数器 | `serve`、`recv`、`reply` |
 | [supervisor](../examples/supervisor.rs) | 同时等待邮箱、时钟和停止信号 | `subscribe`、`select!`、`stopping` |
 | [typed_service](../examples/typed_service.rs) | 自动回复返回领域结果 | `respond_with`、`with_max_in_flight` |

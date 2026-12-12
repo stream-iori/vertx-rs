@@ -21,6 +21,7 @@ cargo run --example ping_pong
 cargo run --example counter
 cargo run --example supervisor
 cargo run --example typed_service
+cargo run --example message_traces
 cargo run -p vertx-rs-codec --example tcp_framed_request
 cargo run --example graceful_shutdown
 cargo run -p vertx-rs-axum --example axum_http1
@@ -80,6 +81,8 @@ async fn main() -> Result<()> {
 | 任务、超时、周期工作 | 在 `vx.spawn` 或 EventLoop 上的 `vx.spawn_local` 中使用 `tokio::time`。用 `vx.until_stopping(ticks.tick()).await` 等到下一轮或停止 |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `bus.subscribe` 或 `bus.serve`，在同一 Context 的任务中循环 `recv` |
+| 重复发送到一个地址 | `let sender = bus.sender(&address);`，循环内用 `sender.send(value).await?` |
+| 批量导出消息耗时 | 启用 `MessageTracing::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
 | 每条消息独立处理 | `bus.consumer(&address)?.handler(...)` 或自动回复的 `bus.respond`。每个订阅默认串行，按需设置并发 |
 | 延后回复、返回 headers | `bus.request_consumer(&address)?.handler(...)` 或 `serve`，取出一次性的 `Reply` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |

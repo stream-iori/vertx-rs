@@ -1,4 +1,4 @@
-use super::envelope::Queued;
+use super::observation::Observations;
 use super::queue::{ConsumerTask, QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
@@ -6,9 +6,25 @@ use crate::{ContextId, DeploymentId, Result, VertxError};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use std::any::{Any, TypeId};
+use std::cell::RefCell;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+// One entry per thread, holding neither the router nor the mailbox alive.
+// The endpoint allocation identifies its generation. Adding another subscriber
+// or removing this one revokes the single-subscriber fast path before unlock.
+struct LastRoute {
+    instance: ResourceId,
+    address: Arc<str>,
+    protocol: TypeId,
+    target: Weak<dyn Any + Send + Sync>,
+}
+
+thread_local! {
+    static LAST: RefCell<Option<LastRoute>> = const { RefCell::new(None) };
+}
 
 struct Subscriber {
     id: ResourceId,
@@ -57,7 +73,7 @@ impl Route {
 
 pub(super) struct Registration<M> {
     pub subscription: SubscriptionRegistration,
-    pub rx: mpsc::Receiver<Queued<M>>,
+    pub rx: mpsc::Receiver<M>,
     pub state: Arc<QueueState>,
 }
 
@@ -84,10 +100,14 @@ pub(super) struct SubscriptionOwner {
     pub context_id: ContextId,
     pub deployment_id: Option<DeploymentId>,
     pub task: ConsumerTask,
+    pub stopping: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(super) struct Router {
+    identity: ResourceId,
     pub(super) diagnostics: Arc<Diagnostics>,
+    pub(super) observations: Option<Arc<Observations>>,
+    pub(super) reader: std::sync::Mutex<Option<super::MessageTraceReceiver>>,
     routes: DashMap<String, Route>,
     admission: RwLock<()>,
     pub(super) closed: CancellationToken,
@@ -95,9 +115,17 @@ pub(super) struct Router {
 }
 
 impl Router {
-    pub(super) fn new(scope: &WorkScope, diagnostics: Arc<Diagnostics>) -> Self {
+    pub(super) fn new(
+        scope: &WorkScope,
+        diagnostics: Arc<Diagnostics>,
+        tracing: super::MessageTracing,
+    ) -> Self {
+        let (observations, reader) = Observations::channel(tracing, diagnostics.clone());
         Self {
             diagnostics,
+            identity: ResourceId::next(),
+            observations,
+            reader: std::sync::Mutex::new(reader),
             routes: DashMap::new(),
             admission: RwLock::new(()),
             closed: scope.cancel.clone(),
@@ -105,8 +133,9 @@ impl Router {
         }
     }
 
+    #[inline]
     pub(super) fn ensure_open(&self) -> Result<()> {
-        if self.instance_admission.is_closed() || self.closed.is_cancelled() {
+        if self.instance_admission.is_closed() {
             Err(VertxError::VertxClosed)
         } else {
             Ok(())
@@ -139,12 +168,17 @@ impl Router {
         let (sender, rx) = QueueSender::<M>::channel(
             address,
             capacity,
-            owner.task,
-            self.closed.clone(),
+            owner,
+            self.instance_admission.clone(),
             cancel,
             stats,
         );
         let state = sender.state.clone();
+        match route.subscribers.as_slice() {
+            [] => state.sole.store(true, Ordering::Release),
+            [only] => only.state.sole.store(false, Ordering::Release),
+            _ => {}
+        }
         route.subscribers.push(Subscriber {
             id,
             sender: Arc::new(sender),
@@ -173,6 +207,9 @@ impl Router {
             let removed = entry.get_mut().subscribers.remove(index);
             self.mark_removed(&removed, closure);
             self.diagnostics.consumer(-1);
+            if let [only] = entry.get().subscribers.as_slice() {
+                only.state.sole.store(true, Ordering::Release);
+            }
             if entry.get().subscribers.is_empty() {
                 entry.remove();
             }
@@ -183,6 +220,7 @@ impl Router {
     }
 
     pub(super) fn close(&self) {
+        self.instance_admission.close();
         self.closed.cancel();
         let removed = {
             let _admission = self.admission.write().unwrap();
@@ -208,21 +246,80 @@ impl Router {
     }
 
     fn mark_removed(&self, sub: &Subscriber, closure: QueueClosure) {
+        sub.state.sole.store(false, Ordering::Release);
         sub.state.mark_inactive(closure);
         self.diagnostics.unregister_queue(sub.id.0);
     }
 
+    // Binding does not advance the round-robin cursor.
+    pub(super) fn bind<M: Send + 'static>(
+        &self,
+        address: &str,
+        protocol: TypeId,
+    ) -> Weak<QueueSender<M>> {
+        if let Some(route) = self.routes.get(address)
+            && route.protocol == protocol
+            && let [only] = route.subscribers.as_slice()
+            && let Ok(sender) = only.sender(address)
+        {
+            return Arc::downgrade(&sender);
+        }
+        Weak::new()
+    }
+
+    #[inline]
     pub(super) fn select<M: Send + 'static>(
         &self,
         address: &str,
         protocol: TypeId,
     ) -> Result<Arc<QueueSender<M>>> {
         self.ensure_open()?;
+        // Release the TLS borrow before downcasting or dropping a last Arc.
+        let cached = LAST
+            .try_with(|slot| {
+                let slot = slot.borrow();
+                let last = slot.as_ref()?;
+                if last.instance != self.identity
+                    || last.protocol != protocol
+                    || &*last.address != address
+                {
+                    return None;
+                }
+                last.target.upgrade()
+            })
+            .ok()
+            .flatten();
+        if let Some(cached) = cached
+            && let Ok(sender) = cached.downcast::<QueueSender<M>>()
+            && sender.state.sole.load(Ordering::Acquire)
+        {
+            return Ok(sender);
+        }
+        self.lookup(address, protocol)
+    }
+
+    fn lookup<M: Send + 'static>(
+        &self,
+        address: &str,
+        protocol: TypeId,
+    ) -> Result<Arc<QueueSender<M>>> {
         let mut route = self
             .routes
             .get_mut(address)
             .ok_or_else(|| VertxError::NoConsumer(address.into()))?;
         route.check_protocol(address, protocol)?;
+        if let [only] = route.subscribers.as_slice() {
+            let sender = only.sender::<M>(address)?;
+            let last = LastRoute {
+                instance: self.identity,
+                address: sender.address.clone(),
+                protocol,
+                target: Arc::downgrade(&only.sender),
+            };
+            drop(route);
+            let _ = LAST.try_with(|slot| slot.replace(Some(last)));
+            return Ok(sender);
+        }
         let index = route.cursor % route.subscribers.len();
         route.cursor = route.cursor.wrapping_add(1);
         route.subscribers[index].sender(address)

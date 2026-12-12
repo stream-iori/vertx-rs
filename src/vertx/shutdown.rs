@@ -172,6 +172,7 @@ impl VertxInner {
             self.executors.event_loops.request_stop();
             let checker = self.blocked_thread_checker.lock().unwrap().take();
             drop(checker);
+            self.services.event_bus.finish_traces();
             self.close_result.send_replace(Some(Err(error.clone())));
             return Err(error);
         }
@@ -254,6 +255,7 @@ impl VertxInner {
             WorkerPool::with_thread_name(1, diagnostics.instance, "vertx-rs-cleanup");
         errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
+        self.services.event_bus.finish_traces();
         diagnostics.close_stage(CloseStage::EventLoopJoin);
         let checker = self.blocked_thread_checker.lock().unwrap().take();
         self.executors

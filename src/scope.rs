@@ -5,7 +5,7 @@ use crate::task::{ActiveTasks, TaskAbortHandle};
 use crate::tcp::ListenerRegistration;
 use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -70,7 +70,7 @@ enum InstancePhase {
 }
 
 impl InstanceAdmission {
-    fn close(&self) -> bool {
+    pub(crate) fn close(&self) -> bool {
         self.0.swap(InstancePhase::Closed as u8, Ordering::AcqRel) != InstancePhase::Closed as u8
     }
 
@@ -93,6 +93,7 @@ impl InstanceAdmission {
         }
     }
 
+    #[inline]
     pub fn is_closed(&self) -> bool {
         self.0.load(Ordering::Acquire) == InstancePhase::Closed as u8
     }
@@ -146,6 +147,7 @@ impl ScopeAdmission<'_> {
 pub(crate) struct WorkScope {
     pub owner: ScopeOwner,
     pub cancel: CancellationToken,
+    pub stopping: Arc<AtomicBool>,
     instance_admission: InstanceAdmission,
     state: Mutex<ScopeState>,
     tracker: TaskTracker,
@@ -180,6 +182,7 @@ impl WorkScope {
         Self {
             owner,
             cancel,
+            stopping: Arc::new(AtomicBool::new(false)),
             instance_admission,
             state: Mutex::new(ScopeState {
                 phase,
@@ -343,7 +346,11 @@ impl WorkScope {
     }
 
     pub fn request_stop(&self) {
-        self.state.lock().unwrap().phase = Phase::Stopping;
+        {
+            let mut state = self.state.lock().unwrap();
+            self.stopping.store(true, Ordering::Release);
+            state.phase = Phase::Stopping;
+        }
         // Closing trackers and cancelling the token can wake other tasks.
         self.tracker.close();
         self.blocking.close();

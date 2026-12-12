@@ -1,4 +1,5 @@
 use super::Receiver;
+use super::envelope::Extract;
 use super::queue::ConsumerTask;
 use super::route::{Router, SubscriptionOwner};
 use super::{Consumer, ConsumerOptions, Envelope, MessageAddress, Request, RequestAddress};
@@ -19,9 +20,21 @@ pub struct EventBus {
     router: Arc<Router>,
 }
 impl EventBus {
-    pub(crate) fn new(scope: &WorkScope, diagnostics: Arc<Diagnostics>) -> Self {
+    pub(crate) fn new(
+        scope: &WorkScope,
+        diagnostics: Arc<Diagnostics>,
+        tracing: super::MessageTracing,
+    ) -> Self {
         Self {
-            router: Arc::new(Router::new(scope, diagnostics)),
+            router: Arc::new(Router::new(scope, diagnostics, tracing)),
+        }
+    }
+    pub(crate) fn take_message_traces(&self) -> Option<super::MessageTraceReceiver> {
+        self.router.reader.lock().unwrap().take()
+    }
+    pub(crate) fn finish_traces(&self) {
+        if let Some(sink) = &self.router.observations {
+            sink.close();
         }
     }
     pub(crate) fn ensure_open(&self) -> Result<()> {
@@ -30,6 +43,7 @@ impl EventBus {
     pub(crate) fn close(&self) {
         self.router.close();
     }
+    #[inline]
     pub(super) fn router(&self) -> &Arc<Router> {
         &self.router
     }
@@ -57,7 +71,13 @@ impl EventBus {
         address: &MessageAddress<'_, T>,
         options: ConsumerOptions,
     ) -> Result<Consumer<Envelope<T>>> {
-        Consumer::new(self, address.address(), address.protocol(), options)
+        Consumer::new(
+            self,
+            address.address(),
+            address.protocol(),
+            options,
+            Envelope::take_trace,
+        )
     }
 
     /// Configures a request consumer with a mailbox capacity of 256.
@@ -93,7 +113,13 @@ impl EventBus {
         Req: Send + 'static,
         Resp: Send + 'static,
     {
-        Consumer::new(self, address.address(), address.protocol(), options)
+        Consumer::new(
+            self,
+            address.address(),
+            address.protocol(),
+            options,
+            Request::take_trace,
+        )
     }
 
     /// Registers a single-reader mailbox on the current Context with capacity 256.
@@ -110,7 +136,12 @@ impl EventBus {
         address: &MessageAddress<'_, T>,
         capacity: usize,
     ) -> Result<Receiver<Envelope<T>>> {
-        self.open_receiver(address.address(), address.protocol(), capacity)
+        self.open_receiver(
+            address.address(),
+            address.protocol(),
+            capacity,
+            Envelope::take_trace,
+        )
     }
 
     /// Receives requests for explicit, possibly deferred replies on the current Context.
@@ -127,7 +158,12 @@ impl EventBus {
         address: &RequestAddress<'_, Q, R>,
         capacity: usize,
     ) -> Result<Receiver<Request<Q, R>>> {
-        self.open_receiver(address.address(), address.protocol(), capacity)
+        self.open_receiver(
+            address.address(),
+            address.protocol(),
+            capacity,
+            Request::take_trace,
+        )
     }
 
     fn open_receiver<M: Send + 'static>(
@@ -135,6 +171,7 @@ impl EventBus {
         address: &str,
         protocol: TypeId,
         capacity: usize,
+        extract: Extract<M>,
     ) -> Result<Receiver<M>> {
         ConsumerOptions::new().with_capacity(capacity).validate()?;
         self.register_consumer(
@@ -143,6 +180,7 @@ impl EventBus {
             address,
             protocol,
             capacity,
+            extract,
         )
     }
 
@@ -225,10 +263,12 @@ impl EventBus {
         address: &str,
         protocol: TypeId,
         capacity: usize,
+        extract: Extract<M>,
     ) -> Result<Receiver<M>> {
         let scope = context.scope();
         let metadata = SubscriptionOwner {
             context_id: context.id(),
+            stopping: scope.stopping.clone(),
             deployment_id: context.deployment_id(),
             task,
         };
@@ -253,6 +293,7 @@ impl EventBus {
             registration,
             ResourceOwner::new(context.id(), scope),
             tracked,
+            extract,
         );
         // A global close can cancel before it acquires the router's admission lock.
         self.ensure_open()?;

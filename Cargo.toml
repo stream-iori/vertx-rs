@@ -94,10 +94,18 @@ path = "examples/supervisor.rs"
 name = "typed_service"
 path = "examples/typed_service.rs"
 
+[[example]]
+name = "message_traces"
+path = "examples/message_traces.rs"
+
 [[bench]]
 name = "runtime"
 harness = false
 
 [[bench]]
 name = "messaging"
+harness = false
+
+[[bench]]
+name = "messaging_load"
 harness = false

@@ -34,6 +34,7 @@ pub struct VertxRuntimeBuilder {
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
+    message_tracing: crate::eventbus::MessageTracing,
 }
 impl Default for VertxRuntimeBuilder {
     fn default() -> Self {
@@ -42,6 +43,7 @@ impl Default for VertxRuntimeBuilder {
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
+            message_tracing: Default::default(),
         }
     }
 }
@@ -52,6 +54,12 @@ impl VertxRuntimeBuilder {
         self.diagnostics = options;
         self
     }
+    /// Selects best-effort message observations for [`VertxRuntime::take_message_traces`].
+    pub fn message_tracing(mut self, mode: crate::eventbus::MessageTracing) -> Self {
+        self.message_tracing = mode;
+        self
+    }
+
     /// Sets the fixed EventLoop count; zero is rejected when built.
     pub fn event_loop_threads(mut self, n: usize) -> Self {
         self.event_loop_threads = Some(n);
@@ -123,6 +131,7 @@ impl VertxRuntimeBuilder {
         };
         Ok(Self::assemble(
             self.shutdown_options,
+            self.message_tracing,
             diagnostics,
             checker,
             event_loops,
@@ -146,13 +155,14 @@ impl VertxRuntimeBuilder {
 
     fn assemble(
         shutdown_options: ShutdownOptions,
+        message_tracing: crate::eventbus::MessageTracing,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
         event_loops: EventLoopPool,
         workers: WorkerPool,
     ) -> VertxRuntime {
         let scope = Arc::new(WorkScope::instance());
-        let event_bus = EventBus::new(&scope, diagnostics.clone());
+        let event_bus = EventBus::new(&scope, diagnostics.clone(), message_tracing);
         let inner = Arc::new(VertxInner {
             executors: Arc::new(Executors {
                 event_loops,

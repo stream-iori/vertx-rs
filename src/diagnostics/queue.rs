@@ -3,10 +3,15 @@ use crate::{ContextId, DeploymentId};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
+// Keep the single reader off the cache line modified by producers.
+#[repr(align(128))]
+struct Received(AtomicUsize);
+
 /// Small metadata only: never owns a sender, receiver, message or Context.
 pub(crate) struct QueueStats {
     metadata: QueueSnapshot,
-    pub queued: AtomicUsize,
+    pub sent: AtomicUsize,
+    received: Received,
     pub reserved: AtomicUsize,
     pub waiting: AtomicUsize,
     full: AtomicU64,
@@ -33,10 +38,17 @@ impl QueueSample {
 }
 
 impl QueueStats {
+    #[inline]
+    pub fn dequeued(&self) {
+        // Each queue has exactly one reader.
+        let n = self.received.0.load(Ordering::Relaxed);
+        self.received.0.store(n.wrapping_add(1), Ordering::Release);
+    }
+
     pub fn full(&self) {
         self.full.fetch_add(1, Ordering::Relaxed);
         if let Some(diagnostics) = self.diagnostics.upgrade() {
-            diagnostics.state.lock().unwrap().summary.queue_full_events += 1;
+            diagnostics.full_events.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -64,7 +76,8 @@ impl Diagnostics {
                 waiting_senders: 0,
                 full_events: 0,
             },
-            queued: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
+            received: Received(AtomicUsize::new(0)),
             reserved: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             full: AtomicU64::new(0),
@@ -92,7 +105,12 @@ impl State {
     ) -> Vec<QueueSample> {
         let mut samples = Vec::new();
         for stats in self.queues.values().filter_map(Weak::upgrade) {
-            let queued = stats.queued.load(Ordering::Relaxed);
+            let received = stats.received.0.load(Ordering::Acquire);
+            let queued = stats
+                .sent
+                .load(Ordering::Relaxed)
+                .wrapping_sub(received)
+                .min(stats.metadata.capacity);
             let reserved = stats.reserved.load(Ordering::Relaxed);
             let waiting = stats.waiting.load(Ordering::Relaxed);
             out.queued_messages += queued;

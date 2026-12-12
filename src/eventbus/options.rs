@@ -6,8 +6,8 @@ use std::time::Duration;
 pub struct Headers(Vec<(String, String)>);
 impl Headers {
     /// Creates an empty header collection.
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self(Vec::new())
     }
     /// Appends a value, retaining any earlier entries with the same key.
     pub fn append(&mut self, key: impl Into<String>, value: impl Into<String>) {

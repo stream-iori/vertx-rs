@@ -17,6 +17,7 @@ use crate::{DeploymentId, TaskId};
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -217,12 +218,20 @@ pub(crate) struct Diagnostics {
     pub instance: u64,
     pub options: DiagnosticsOptions,
     state: Mutex<State>,
+    pub dropped_message_traces: AtomicU64,
+    in_flight: AtomicUsize,
+    full_events: AtomicU64,
+    rejected: AtomicU64,
 }
 impl Diagnostics {
     pub fn new(instance: u64, options: DiagnosticsOptions) -> Arc<Self> {
         Arc::new(Self {
             instance,
             options,
+            dropped_message_traces: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
+            full_events: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
             state: Mutex::new(State {
                 close_stage: CloseStage::Running,
                 ..State::default()
@@ -289,14 +298,10 @@ impl Diagnostics {
             s.summary.active_consumers = s.summary.active_consumers.saturating_add_signed(delta);
         }
     }
+    #[inline]
     pub fn handler_activity(&self, delta: isize) {
         if self.options.enabled {
-            let mut state = self.state.lock().unwrap();
-            state.summary.in_flight_messages = state
-                .summary
-                .in_flight_messages
-                .checked_add_signed(delta)
-                .expect("unbalanced handler accounting");
+            self.in_flight.fetch_add(delta as usize, Ordering::Relaxed);
         }
     }
 
@@ -310,7 +315,7 @@ impl Diagnostics {
 
     pub fn rejected_send(&self) {
         if self.options.enabled {
-            self.state.lock().unwrap().summary.rejected_try_sends += 1;
+            self.rejected.fetch_add(1, Ordering::Relaxed);
         }
     }
 

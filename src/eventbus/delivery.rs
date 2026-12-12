@@ -1,9 +1,12 @@
-use super::envelope::{self, MessageTrace, Queued};
+use super::queue::QueueSender;
+use super::trace::Trace;
 use super::{
     DeliveryOptions, Envelope, EventBus, Headers, MessageAddress, Request, RequestAddress,
     RequestOptions, ResponseMessage,
 };
 use crate::{Result, VertxError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use tokio::sync::oneshot;
 
 /// Per-call admission counts for a best-effort broadcast.
@@ -41,27 +44,96 @@ impl<T> TrySendError<T> {
     }
 }
 
+/// Reusable typed destination. Clones share the address and never pin a
+/// subscription. Sending always observes the current routing table.
+pub struct Sender<T> {
+    bus: EventBus,
+    address: Arc<str>,
+    first: Weak<QueueSender<Envelope<T>>>,
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            address: self.address.clone(),
+            first: self.first.clone(),
+        }
+    }
+}
+
+impl<T: Send + 'static> Sender<T> {
+    fn select(&self) -> Result<Arc<QueueSender<Envelope<T>>>> {
+        if let Some(sender) = self.first.upgrade()
+            && sender.state.sole.load(Ordering::Acquire)
+        {
+            self.bus.ensure_open()?;
+            return Ok(sender);
+        }
+        self.bus.router().select(
+            &self.address,
+            MessageAddress::<T>::new(&self.address).protocol(),
+        )
+    }
+
+    /// Waits for one slot at the selected subscription.
+    pub async fn send(&self, body: T) -> Result<()> {
+        self.send_with(body, DeliveryOptions::new()).await
+    }
+
+    /// Sends a message with headers.
+    pub async fn send_with(&self, body: T, options: DeliveryOptions) -> Result<()> {
+        self.bus.deliver(self.select()?, body, options).await
+    }
+
+    /// Attempts one delivery and returns the original body on failure.
+    pub fn try_send(&self, body: T) -> std::result::Result<(), TrySendError<T>> {
+        self.bus.try_deliver(self.select(), body)
+    }
+}
+
 impl EventBus {
+    /// Binds a reusable typed address without requiring a live subscription.
+    /// A newly registered or rebound destination is resolved on the next send.
+    pub fn sender<T: Send + 'static>(&self, address: &MessageAddress<'_, T>) -> Sender<T> {
+        Sender {
+            bus: self.clone(),
+            address: address.address().into(),
+            first: self.router().bind(address.address(), address.protocol()),
+        }
+    }
+
     /// Attempts one round-robin delivery without waiting or rerouting on failure.
     pub fn try_send<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
     ) -> std::result::Result<(), TrySendError<T>> {
+        self.try_deliver(
+            self.router().select(address.address(), address.protocol()),
+            body,
+        )
+    }
+
+    fn try_deliver<T: Send + 'static>(
+        &self,
+        target: Result<Arc<QueueSender<Envelope<T>>>>,
+        body: T,
+    ) -> std::result::Result<(), TrySendError<T>> {
         let router = self.router();
-        let result = match router.select::<Envelope<T>>(address.address(), address.protocol()) {
+        let result = match target {
             Err(VertxError::NoConsumer(_)) => Err(TrySendError::NoConsumer(body)),
             Err(VertxError::TypeMismatch(_)) => Err(TrySendError::TypeMismatch(body)),
             Err(_) => Err(TrySendError::Closed(body)),
             Ok(sender) => match sender.try_reserve() {
                 Err(_) => Err(TrySendError::Closed(body)),
                 Ok(None) => Err(TrySendError::Full(body)),
-                Ok(Some(reservation)) => reservation
-                    .send_recover(Queued {
-                        trace: MessageTrace::new(&router.diagnostics, address.address(), None),
-                        message: Envelope::new(body, Headers::new()),
-                    })
-                    .map_err(|(_, message)| TrySendError::Closed(message.into_body())),
+                Ok(Some(reservation)) => {
+                    let trace = Trace::capture(router, &sender.address, false);
+                    reservation
+                        .send_recover(Envelope::new(body, Headers::new(), trace.clone()), &trace)
+                        .map_err(|message| TrySendError::Closed(message.into_body()))
+                }
             },
         };
         if result.is_err() {
@@ -101,11 +173,9 @@ impl EventBus {
                 report.dropped += 1;
                 continue;
             };
-            let queued = Queued {
-                trace: MessageTrace::new(diagnostics, address, None),
-                message: Envelope::new(body.clone(), headers.clone()),
-            };
-            if reservation.send(queued).is_ok() {
+            let trace = Trace::capture(self.router(), &sender.address, false);
+            let message = Envelope::new(body.clone(), headers.clone(), trace.clone());
+            if reservation.send(message, &trace).is_ok() {
                 report.enqueued += 1;
             } else {
                 report.dropped += 1;
@@ -129,14 +199,19 @@ impl EventBus {
     /// A full mailbox in that case returns [`VertxError::WouldDeadlock`].
     /// Dropping a pending send releases its place among waiting senders.
     /// Use `tokio::time::timeout` to limit how long to wait for admission.
+    #[inline]
     pub async fn send<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
     ) -> Result<()> {
-        self.send_with(address, body, DeliveryOptions::new()).await
+        let sender = self
+            .router()
+            .select(address.address(), address.protocol())?;
+        self.deliver(sender, body, DeliveryOptions::new()).await
     }
     /// Waits for admission with headers using [`Self::send`] semantics.
+    #[inline]
     pub async fn send_with<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
@@ -146,17 +221,20 @@ impl EventBus {
         let protocol = address.protocol();
         let address = address.address();
         let sender = self.router().select::<Envelope<T>>(address, protocol)?;
-        let trace = MessageTrace::new(&self.router().diagnostics, address, None);
-        let reservation = if sender.waits_for_self(false) {
-            // Only this task can drain its mailbox, after the handler returns.
-            sender.try_reserve()?.ok_or(VertxError::WouldDeadlock)?
-        } else {
-            sender.reserve().await?
-        };
-        reservation.send(Queued {
-            trace,
-            message: Envelope::new(body, options.into_headers()),
-        })
+        self.deliver(sender, body, options).await
+    }
+
+    #[inline]
+    async fn deliver<T: Send + 'static>(
+        &self,
+        sender: Arc<QueueSender<Envelope<T>>>,
+        body: T,
+        options: DeliveryOptions,
+    ) -> Result<()> {
+        let trace = Trace::capture(self.router(), &sender.address, false);
+        let message = Envelope::new(body, options.into_headers(), trace.clone());
+        tokio::task::consume_budget().await;
+        sender.send(message, &trace).await
     }
 
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.
@@ -229,11 +307,39 @@ impl EventBus {
         Req: Send + 'static,
         Resp: Send + 'static,
     {
-        let request_id = envelope::next_message_id();
         let timeout = options.timeout();
-        let request = self.request_reply(request_id, address, body, options.into_headers());
+        let mut request_id = None;
+        let request = async {
+            let sender = self
+                .router()
+                .select::<Request<Req, Resp>>(address.address(), address.protocol())?;
+            if sender.waits_for_self(true) {
+                return Err(VertxError::WouldDeadlock);
+            }
+            let trace = Trace::capture(self.router(), &sender.address, true);
+            request_id = trace.as_ref().map(|t| t.id);
+            let reservation = sender.reserve().await?;
+            let (reply_to, reply) = oneshot::channel();
+            let message = Request::new(
+                Envelope::new(body, options.into_headers(), None),
+                reply_to,
+                trace.clone(),
+                self.router().diagnostics.clone(),
+            );
+            reservation.send(message, &trace)?;
+            drop(sender);
+            let response = tokio::select! { biased;
+                _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
+                result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
+            };
+            if let Some(trace) = trace {
+                trace.reply(super::ReplyOutcome::Received);
+            }
+            Ok(response)
+        };
+        let result = tokio::time::timeout(timeout, request).await;
         let address = address.address();
-        tokio::time::timeout(timeout, request).await.map_err(|_| {
+        result.map_err(|_| {
             let diagnostics = &self.router().diagnostics;
             diagnostics.timeout();
             if diagnostics.options.enabled {
@@ -248,44 +354,5 @@ impl EventBus {
             }
             VertxError::Timeout(timeout)
         })?
-    }
-
-    async fn request_reply<Req, Resp>(
-        &self,
-        request_id: u64,
-        address: &RequestAddress<'_, Req, Resp>,
-        body: Req,
-        headers: Headers,
-    ) -> Result<ResponseMessage<Resp>>
-    where
-        Req: Send + 'static,
-        Resp: Send + 'static,
-    {
-        let protocol = address.protocol();
-        let address = address.address();
-        let sender = self
-            .router()
-            .select::<Request<Req, Resp>>(address, protocol)?;
-        if sender.waits_for_self(true) {
-            return Err(VertxError::WouldDeadlock);
-        }
-        let trace = MessageTrace::new(&self.router().diagnostics, address, Some(request_id));
-        let reservation = sender.reserve().await?;
-        let (reply_to, reply) = oneshot::channel();
-        reservation.send(Queued {
-            message: Request::new(
-                Envelope::new(body, headers),
-                reply_to,
-                trace.clone(),
-                self.router().diagnostics.clone(),
-            ),
-            trace: trace.clone(),
-        })?;
-        let response = tokio::select! { biased;
-            _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
-            result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
-        };
-        trace.reply("received");
-        Ok(response)
     }
 }

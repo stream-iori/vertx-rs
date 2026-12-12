@@ -94,7 +94,14 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
-        let runtime = runtime();
+        use crate::eventbus::{MessageStage, MessageTracing};
+        let runtime = VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .message_tracing(MessageTracing::Full)
+            .build()
+            .unwrap();
+        let mut records = runtime.take_message_traces().unwrap();
         let vx = runtime.vertx();
         let bus = vx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
@@ -160,14 +167,29 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_user_hook() {
         );
         assert_eq!(hook.load(Ordering::SeqCst), 1);
         runtime.close().await.unwrap();
+        let mut stages = Vec::new();
+        while let Some(batch) = records.recv().await {
+            stages.extend(
+                batch
+                    .into_iter()
+                    .filter(|e| &*e.address == STAGES.address())
+                    .map(|e| e.stage),
+            );
+        }
+        assert!(
+            stages
+                .iter()
+                .any(|stage| matches!(stage, MessageStage::Enqueued(_)))
+        );
+        assert!(
+            stages
+                .iter()
+                .any(|stage| matches!(stage, MessageStage::Dequeued(_)))
+        );
     }
     .with_subscriber(dispatch)
     .await;
     let text = output.text();
-    assert!(
-        text.contains("admission_wait=") && text.contains("queue_residence="),
-        "{text}"
-    );
     assert!(
         text.lines()
             .any(|line| line.contains("request timed out") && line.contains("request_id="))

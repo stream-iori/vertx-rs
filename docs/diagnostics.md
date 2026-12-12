@@ -21,6 +21,7 @@
 | 累计计数 | 任务成功/失败/取消、请求超时、广播丢弃、队列满事件；用户状态析构后才完成任务记录 |
 | `in_flight_messages` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
 | `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
+| `dropped_message_traces` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
@@ -30,15 +31,16 @@
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。
-受管 Handler 结束时，trace 事件通过 `message_id` 关联处理耗时 `elapsed`。手动接收用 `recv_traced` 和 `MessageContext::instrument` 显式传播追踪。
+受管 Handler 通过 `message_id` 关联处理耗时。手动接收用 `recv_traced` 和 `MessageContext::instrument` 显式传播追踪。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
-诊断锁内取样计数、阶段和详情元数据。耗时换算、队列详情复制和排序在锁外完成。
+收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。耗时换算、队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
 | 耗时字段 | 起止 |
 |---|---|
-| `admission_wait` | 从准备消息到标记入队的耗时。单发和请求可能在这段时间内等待邮箱空位 |
-| `queue_residence` | 成功获得 permit 后记录入队时间，到消费者实际取出 |
+| `MessageStage::Enqueued` | 从开始计时到准备提交。单发和请求包含等待邮箱空位的时间 |
+| `MessageStage::Dequeued` | 从标记入队到取出 |
+| `MessageStage::Processed` | 受管 Handler 的回调、异步等待和清理用时 |
 | `ready_queue_wait` | 任务提交/从等待变为就绪，到进入下一次 poll；不包含 Future Pending 等待 |
 | `ordered_wait` | blocking 等待同 Context 有序锁 |
 | `worker_queue_wait` | blocking 提交到固定 Worker 池，到 Worker 取出 |
@@ -72,6 +74,28 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。
 容量按消息数量计算，待发送 Future、单条消息大小及任务数量均没有全局上限，不能据此宣称整个进程内存有界。
 日志细节主要在 debug/trace；开启这些级别会增加开销，不承诺未经测量的性能提升。
+
+## 事件总线观测
+
+```text
+默认诊断计数                                → vx.diagnostics()
+发送方 Span / Dispatch                     → Handler 或 recv_traced
+可选的投递、接收、处理和回复记录 → 8 个分片 → 有界批次 → 应用 Tokio 任务
+```
+
+| `eventbus::MessageTracing` | 行为 |
+|---|---|
+| `Off` | 默认。跳过逐条计时和观测通道 |
+| `Sampled { every }` | 每个实例从第一次采样判定起，每隔 `every` 次选一次。请求和对应回复共用一次判定 |
+| `Full` | 每次投递都尝试记录，仍可能丢失观测 |
+
+通过 `VertxRuntime::builder().message_tracing(...)` 开启。应用调用一次 `runtime.take_message_traces()`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
+
+- 每个分片积满 64 条提交一批，通道最多容纳 64 批。读者持续轮询时每 100 ms 尝试提交零散记录，实际时间受运行时调度影响。框架不另开导出线程。格式化、聚合及网络写入由应用负责。
+- 分片争用、通道满或读端关闭时丢弃观测，投递结果不受影响。丢弃读端会丢弃尚未读取的批次。默认诊断会记录损失，关闭诊断时快照里的计数仍为零。
+- 每次投递使用独立的 `message_id`，通过它关联 `MessageObservation`。跨分片的记录可能乱序或缺失，记录里没有正文和 headers。手动接收只测到取出，业务自行统计后续耗时。`MessageStage::Reply` 区分发出、业务失败、请求方离开和收到回复。
+- 关闭实例时尝试提交余量，不等待应用导出。应用可以在 `close().await` 后读到 `None` 再结束导出任务。等待导出任务结束前要先发起实例关闭。
+- 采样独立于业务日志。安装 `tracing` subscriber 后，框架仍需捕获发送方 Dispatch、建立消息 span 并在处理期间恢复。subscriber 自己的同步逻辑仍会占用调用线程。
 
 ## 异常路由
 

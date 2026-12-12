@@ -142,7 +142,18 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 
 `stop_close_ms` 单独统计任务回收以后，停止各部署并关闭实例所用的时间。
 
-`cargo bench --bench messaging` 测量单发送方与一个 EventLoop 上单个消费者之间的传输。对比 Tokio mpsc、受管 Handler 和手动 Receiver。请求测试记录每条请求的往返时间，背压测试在已满邮箱上轮询并丢弃挂起的发送，核对等待和预留计数归零。详见[本轮测量条件和结果](../todo/tokio-eventbus.md#执行记录)。
+### EventBus
+
+```sh
+# 五个独立进程，每个进程都检查两项 80% 门槛
+for run in 1 2 3 4 5; do cargo bench --bench messaging -- gate || exit 1; done
+cargo bench --bench messaging
+cargo bench --bench messaging_load
+```
+
+第一条命令只验收公开的 `bus.send` 到手动 Receiver 和默认同步 Handler。每个进程的三条路径轮换顺序，预热 2 轮、统计 11 轮各自的吞吐中位数。每轮 15 万条 usize，单外部发送方、一个 EventLoop、一个订阅、容量 256，逐条核对顺序，计时到最后一次接收确认。开启默认诊断，关闭详细观测，不安装日志订阅器。选择空闲机器，避免同时编译或运行其他基准。
+
+第二条额外对比开关诊断、请求并发 1 和 16、满队列等待取消。第三条单列预绑定、串行异步、Worker、四发送方、轮询、地址切换、headers、大消息、观测方式、关闭耗时和尾延迟。测试丢包或顺序错误时基准失败。吞吐折算的单条时间不代表请求延迟。详见[执行记录](../todo/eventbus-performance.md#执行记录)。
 
 ### 早期任务登记优化
 

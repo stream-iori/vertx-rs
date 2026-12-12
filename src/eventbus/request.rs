@@ -1,4 +1,5 @@
-use super::envelope::MessageTrace;
+use super::ReplyOutcome;
+use super::trace::MessageTrace;
 use super::{DeliveryOptions, Envelope, Headers, ResponseMessage};
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
@@ -141,6 +142,10 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
         }
     }
 
+    pub(super) fn take_trace(&mut self) -> MessageTrace {
+        self.reply.trace.clone()
+    }
+
     /// Borrows the request body.
     pub fn body(&self) -> &Req {
         self.message.body()
@@ -222,19 +227,21 @@ impl<Resp: Send + 'static> Reply<Resp> {
 
     fn deliver(self, reply: Result<ResponseMessage<Resp>>, automatic: bool) -> Result<()> {
         let outcome = if reply.is_ok() {
-            "sent"
+            ReplyOutcome::Sent
         } else {
-            "recipient_failure"
+            ReplyOutcome::RecipientFailure
         };
         let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
         if result.is_err() {
             self.diagnostics.late_reply(automatic);
         }
-        self.trace.reply(if result.is_ok() {
-            outcome
-        } else {
-            "reply_closed"
-        });
+        if let Some(trace) = self.trace {
+            trace.reply(if result.is_ok() {
+                outcome
+            } else {
+                ReplyOutcome::Closed
+            });
+        }
         result
     }
 }

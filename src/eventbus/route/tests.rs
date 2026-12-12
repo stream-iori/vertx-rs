@@ -12,6 +12,7 @@ fn bus() -> EventBus {
     EventBus::new(
         &WorkScope::instance(),
         Diagnostics::new(0, Default::default()),
+        Default::default(),
     )
 }
 
@@ -23,6 +24,7 @@ fn register(bus: &EventBus, address: &str) -> Registration<Envelope<u32>> {
             MessageAddress::<u32>::new(address).protocol(),
             SubscriptionOwner {
                 context_id: ContextId(0),
+                stopping: Default::default(),
                 deployment_id: None,
                 task: crate::eventbus::queue::ConsumerTask::Handler {
                     id: TaskId::next(),
@@ -57,7 +59,7 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
         let mut new = creator.join().unwrap();
         bus.send(&RACE, 42u32).await.unwrap();
         let message = new.rx.recv().await.unwrap();
-        assert_eq!(message.message.into_body(), 42);
+        assert_eq!(message.into_body(), 42);
         new.subscription.unregister();
     }
     assert!(bus.router().routes.is_empty());
@@ -118,4 +120,38 @@ fn concurrent_close_and_unregister_leave_no_queue_counts() {
         assert_eq!(snapshot.active_consumers, 0);
         assert!(snapshot.queues.is_empty());
     }
+}
+
+#[rstest::rstest]
+#[test]
+fn a_cached_target_is_revoked_even_if_another_sender_retains_it(bus: EventBus) {
+    const INPUT: MessageAddress<u32> = MessageAddress::new("reuse");
+    let route = bus.router();
+    let select = || {
+        route
+            .select::<Envelope<u32>>(INPUT.address(), INPUT.protocol())
+            .unwrap()
+    };
+    let first = register(&bus, INPUT.address());
+    let cached = select();
+    // A hit must not consult the locked map. Check the cache key separately
+    // so the test never waits on a lock it owns.
+    super::LAST.with(|slot| {
+        let slot = slot.borrow();
+        let entry = slot.as_ref().unwrap();
+        assert_eq!(entry.instance, route.identity);
+        assert_eq!(entry.protocol, INPUT.protocol());
+        assert_eq!(&*entry.address, INPUT.address());
+        assert!(entry.target.upgrade().is_some());
+    });
+    let second = register(&bus, INPUT.address());
+    assert!(!cached.state.sole.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(&cached, &select()));
+    assert!(!Arc::ptr_eq(&cached, &select()));
+    first.subscription.unregister();
+    assert!(!Arc::ptr_eq(&cached, &select()));
+    second.subscription.unregister();
+    let replacement = register(&bus, INPUT.address());
+    assert!(!Arc::ptr_eq(&cached, &select()));
+    replacement.subscription.unregister();
 }

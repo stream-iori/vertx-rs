@@ -1,5 +1,6 @@
 use super::{CloseStage, DeploymentStage, Diagnostics, TaskStage, ThreadOperation};
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId};
+use std::sync::atomic::Ordering;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -111,6 +112,8 @@ pub struct DiagnosticsSnapshot {
     pub broadcast_dropped: u64,
     /// Active managed message handlers, including those draining after unregister.
     pub in_flight_messages: usize,
+    /// Individual message observations lost to contention, overflow or reader closure.
+    pub dropped_message_traces: u64,
     /// Replies whose requester had already left, including automatic responses.
     pub late_replies: u64,
     /// Automatic replies that could not be delivered to the requester.
@@ -140,6 +143,10 @@ impl Diagnostics {
             let state = self.state.lock().unwrap();
             let mut out = state.summary.clone();
             out.enabled = true;
+            out.in_flight_messages = self.in_flight.load(Ordering::Relaxed);
+            out.dropped_message_traces = self.dropped_message_traces.load(Ordering::Relaxed);
+            out.queue_full_events = self.full_events.load(Ordering::Relaxed);
+            out.rejected_try_sends = self.rejected.load(Ordering::Relaxed);
             out.instance_id = self.instance;
             out.close_stage = state.close_stage;
             out.active_deployments = state.deployments.len();

@@ -7,6 +7,8 @@
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `until_stopping` 组合停止信号。
 - EventBus 新增 `subscribe`、`serve`、`try_send`、`respond` 及本地自动回复。每个 Handler 默认在途 1 条。可在 `eventbus::ConsumerOptions` 上显式设置并发。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`Reply`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
+- EventBus 增加可克隆的 `bus.sender(&address)`。普通发送和预绑定发送共用容量、轮询和关闭检查。
+- 逐条消息计时改为可选的有界批次。用 `message_tracing` 选择采样或全量，应用用 `take_message_traces` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。
 - 诊断增加在途处理数、迟到回复、自动回复投递失败和立即发送拒绝计数。
 - 应用持有不可克隆的 `VertxRuntime`，负责构建、实例异常回调、排空和关闭。通过 `runtime.vertx()` 取得可克隆的业务句柄。业务任务通过应用通道请求退出。
 

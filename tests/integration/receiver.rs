@@ -377,3 +377,82 @@ async fn a_buffered_destructor_panic_does_not_interrupt_scope_cleanup(runtime: V
     drop(inbox);
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(runtime: VertxRuntime) {
+    use super::support::observe_on_instance;
+    use vertx_rs::eventbus::DeliveryOptions;
+    const ADDRESS: MessageAddress<usize> = MessageAddress::new("binding");
+    let vx = runtime.vertx();
+    assert!(runtime.take_message_traces().is_none());
+    let bus = vx.event_bus();
+    let early = {
+        let name = String::from(ADDRESS.address());
+        bus.sender(&MessageAddress::<usize>::new(&name))
+    };
+    assert!(matches!(
+        early.try_send(0),
+        Err(TrySendError::NoConsumer(0))
+    ));
+    let (first, mut a) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    let sender = bus.sender(&ADDRESS);
+    early.send(1).await.unwrap();
+    bus.send(&ADDRESS, 2).await.unwrap();
+    assert_eq!(a.recv().await.unwrap().into_body(), 1);
+    assert_eq!(a.recv().await.unwrap().into_body(), 2);
+    let (second, mut b) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    sender
+        .clone()
+        .send_with(3, DeliveryOptions::new().header("tag", "first"))
+        .await
+        .unwrap();
+    bus.try_send(&ADDRESS, 4).unwrap();
+    early.try_send(5).unwrap();
+    sender.send(6).await.unwrap();
+    let first_msg = a.recv().await.unwrap();
+    assert_eq!(*first_msg.body(), 3);
+    assert_eq!(first_msg.headers().get("tag"), Some("first"));
+    assert_eq!(a.recv().await.unwrap().into_body(), 5);
+    assert_eq!(b.recv().await.unwrap().into_body(), 4);
+    assert_eq!(b.recv().await.unwrap().into_body(), 6);
+    first.unregister().await.unwrap();
+    sender.send(7).await.unwrap();
+    assert_eq!(b.recv().await.unwrap().into_body(), 7);
+    second.unregister().await.unwrap();
+    let other = MessageAddress::<String>::new(ADDRESS.address());
+    let (different, _) = observe_on_instance(vx, bus.consumer(&other).unwrap(), None).await;
+    assert!(matches!(
+        sender.try_send(8),
+        Err(TrySendError::TypeMismatch(8))
+    ));
+    different.unregister().await.unwrap();
+    let (_, mut rebound) = observe_on_instance(vx, bus.consumer(&ADDRESS).unwrap(), None).await;
+    sender.send(9).await.unwrap();
+    assert_eq!(rebound.recv().await.unwrap().into_body(), 9);
+    runtime.close().await.unwrap();
+    assert!(matches!(sender.try_send(10), Err(TrySendError::Closed(10))));
+}
+
+#[rstest]
+#[tokio::test]
+async fn changing_routes_during_backpressure_never_retargets_a_selected_send(
+    runtime: VertxRuntime,
+) {
+    const A: MessageAddress<u32> = MessageAddress::new("stable-target");
+    let vx = runtime.vertx();
+    let bus = vx.event_bus();
+    let (_, inbox) = start_local(vx, |v| async move { v.event_bus().subscribe_with(&A, 1) }).await;
+    let bound = bus.sender(&A);
+    bus.send(&A, 1).await.unwrap();
+    let mut blocked = std::pin::pin!(bound.send(2));
+    assert!(futures::poll!(&mut blocked).is_pending());
+    let (_, retained) =
+        start_local(vx, |v| async move { v.event_bus().subscribe_with(&A, 1) }).await;
+    drop(inbox);
+    assert!(matches!(blocked.await, Err(VertxError::ChannelClosed(_))));
+    assert_eq!(vx.diagnostics().waiting_senders, 0);
+    bound.try_send(3).unwrap();
+    drop(retained);
+    runtime.close().await.unwrap();
+}

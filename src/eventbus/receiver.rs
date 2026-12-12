@@ -1,21 +1,24 @@
 //! Single-reader mailboxes. Handlers own their inbox until the managed task
 //! exits. Pull receivers can escape, so scope cleanup must be able to take it.
-use super::envelope::Queued;
+use super::envelope::Extract;
 use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
+use super::trace::{MessageTrace, empty_scope};
 use crate::context::{Context, ExceptionHandler, current_task_id, retire_exception_handler};
 use crate::scope::ResourceOwner;
 use crate::task::{TraceScope, TracedFuture};
 use crate::{Result, VertxError};
+use futures::lock::Mutex;
 use std::future::{Future, poll_fn};
 use std::mem::DropGuard;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use tokio::sync::mpsc;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-type Inbox<M> = mpsc::Receiver<Queued<M>>;
+type Inbox<M> = mpsc::Receiver<M>;
 
 // This token follows the inbox while it is being polled or retired by a
 // concurrent sender. Publish completion only after dropping the queued values.
@@ -37,14 +40,46 @@ impl<M> TrackedInbox<M> {
     }
 }
 
+// Only the receiver and the single close callback can touch this slot.
+// Both use try_lock: a collision always means the other party is closing
+// or has taken responsibility for putting back the inbox.
 struct Slot<M> {
-    inbox: Option<TrackedInbox<M>>,
-    closed: bool,
+    inbox: Mutex<Option<Box<TrackedInbox<M>>>>,
+    closed: AtomicBool,
+}
+
+impl<M> Slot<M> {
+    fn take(&self) -> Option<Box<TrackedInbox<M>>> {
+        self.inbox.try_lock()?.take()
+    }
+
+    fn close(&self) {
+        self.closed.swap(true, Ordering::AcqRel);
+        if let Some(inbox) = self.take() {
+            inbox.retire();
+        }
+    }
+
+    fn put(&self, inbox: Box<TrackedInbox<M>>) {
+        {
+            let Some(mut slot) = self.inbox.try_lock() else {
+                return inbox.retire();
+            };
+            *slot = Some(inbox);
+        }
+        // Pair RMWs after releasing the slot: either close sees the returned
+        // inbox or this thread observes the close that raced the return.
+        if self.closed.fetch_or(false, Ordering::AcqRel)
+            && let Some(retired) = self.take()
+        {
+            retired.retire();
+        }
+    }
 }
 
 enum Mailbox<M> {
     Managed(Inbox<M>),
-    Pull(Arc<Mutex<Slot<M>>>),
+    Pull(Arc<Slot<M>>),
 }
 
 /// Single-consumer mailbox bound to its registering logical Context.
@@ -53,6 +88,7 @@ enum Mailbox<M> {
 #[must_use = "dropping a receiver immediately unregisters the route"]
 pub struct Receiver<M> {
     mailbox: Mailbox<M>,
+    extract: Extract<M>,
     pub(super) registration: SubscriptionRegistration,
     pub(super) owner: ResourceOwner,
     pub(super) queue: Arc<QueueState>,
@@ -75,33 +111,26 @@ impl<M: Send + 'static> Receiver<M> {
         registration: Registration<M>,
         owner: ResourceOwner,
         tracked: Option<TaskTrackerToken>,
+        extract: Extract<M>,
     ) -> Self {
         let mailbox = match tracked {
             None => Mailbox::Managed(registration.rx),
             Some(tracked) => {
-                let slot = Arc::new(Mutex::new(Slot {
-                    inbox: Some(TrackedInbox {
+                let slot = Arc::new(Slot {
+                    inbox: Mutex::new(Some(Box::new(TrackedInbox {
                         rx: registration.rx,
                         _tracked: tracked,
-                    }),
-                    closed: false,
-                }));
-                let cleanup = slot.clone();
-                registration.state.on_close(move || {
-                    let retired = {
-                        let mut state = cleanup.lock().unwrap();
-                        state.closed = true;
-                        state.inbox.take()
-                    };
-                    if let Some(inbox) = retired {
-                        inbox.retire();
-                    }
+                    }))),
+                    closed: AtomicBool::new(false),
                 });
+                let cleanup = slot.clone();
+                registration.state.on_close(move || cleanup.close());
                 Mailbox::Pull(slot)
             }
         };
         Self {
             mailbox,
+            extract,
             registration: registration.subscription,
             owner,
             queue: registration.state,
@@ -120,60 +149,74 @@ impl<M> Receiver<M> {
     /// Waits for one message. Cancelling a pending wait consumes nothing.
     /// Closed mailboxes return None. Polling outside the registering Context
     /// returns [`VertxError::ContextMismatch`] without touching the queue.
+    #[inline]
     pub async fn recv(&mut self) -> Result<Option<M>> {
-        Ok(self.next_message().await?.map(|queued| queued.message))
+        let Some(mut message) = self.next_message().await? else {
+            return Ok(None);
+        };
+        if let Some(trace) = (self.extract)(&mut message) {
+            trace.dequeue();
+        }
+        Ok(Some(message))
     }
 
     /// Like [`Self::recv`], with explicit tracing for the caller's processing future.
     pub async fn recv_traced(&mut self) -> Result<Option<(M, MessageContext)>> {
-        let Some(queued) = self.next_message().await? else {
+        let Some(mut message) = self.next_message().await? else {
             return Ok(None);
         };
         let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
-        Ok(Some((
-            queued.message,
-            MessageContext(queued.trace.processing_scope(&ctx)),
-        )))
+        let scope = (self.extract)(&mut message).map_or_else(empty_scope, |t| {
+            t.dequeue();
+            t.processing_scope(&ctx).unwrap_or_else(empty_scope)
+        });
+        Ok(Some((message, MessageContext(scope))))
     }
 
-    async fn next_message(&mut self) -> Result<Option<Queued<M>>> {
+    #[inline]
+    async fn next_message(&mut self) -> Result<Option<M>> {
         let Mailbox::Pull(slot) = &self.mailbox else {
             unreachable!("managed inbox is private")
         };
         let queue = &self.queue;
         let owner = self.owner.context_id;
-        let cancelled = queue.cancelled();
-        tokio::pin!(cancelled);
-        let queued = poll_fn(|cx| {
+        let mut cancelled = std::pin::pin!(None);
+        poll_fn(|cx| {
             if !Context::with_current(|ctx| ctx.is_some_and(|c| c.id() == owner)) {
                 return Poll::Ready(Err(VertxError::ContextMismatch));
             }
-            if cancelled.as_mut().poll(cx).is_ready() || !queue.can_start() {
+            if !queue.can_start() {
                 return Poll::Ready(Ok(None));
             }
             // poll_recv may wake a producer that closes this very receiver.
             // Never poll, wake, or drop messages while holding the slot lock.
-            let Some(inbox) = slot.lock().unwrap().inbox.take() else {
+            let Some(inbox) = slot.take() else {
                 return Poll::Ready(Ok(None));
             };
-            let mut inbox = DropGuard::new(inbox, |inbox| {
-                let mut state = slot.lock().unwrap();
-                if state.closed {
-                    drop(state);
-                    inbox.retire();
-                } else {
-                    state.inbox = Some(inbox);
-                }
-            });
+            let mut inbox = DropGuard::new(inbox, |inbox| slot.put(inbox));
             queue.reader(current_task_id());
-            let item = std::task::ready!(inbox.rx.poll_recv(cx));
-            if !queue.can_start() {
-                return Poll::Ready(Ok(None));
+            let item = inbox.rx.poll_recv(cx);
+            drop(inbox);
+            match item {
+                Poll::Ready(Some(message)) if queue.can_start() => {
+                    queue.dequeued();
+                    Poll::Ready(Ok(Some(message)))
+                }
+                Poll::Ready(_) => Poll::Ready(Ok(None)),
+                Poll::Pending => {
+                    if cancelled.is_none() {
+                        cancelled.as_mut().set(Some(queue.cancelled()));
+                    }
+                    cancelled
+                        .as_mut()
+                        .as_pin_mut()
+                        .unwrap()
+                        .poll(cx)
+                        .map(|()| Ok(None))
+                }
             }
-            Poll::Ready(Ok(item))
         })
-        .await?;
-        Ok(self.dequeued(queued))
+        .await
     }
 
     pub(super) fn cancellation_result(&self) -> Result<()> {
@@ -189,19 +232,29 @@ impl<M> Receiver<M> {
         drop(self);
     }
 
-    pub(super) async fn receive(&mut self) -> Option<Queued<M>> {
+    pub(super) async fn receive(
+        &mut self,
+        mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
+    ) -> Option<(M, MessageTrace)> {
         let Mailbox::Managed(rx) = &mut self.mailbox else {
             unreachable!("handler owns its inbox")
         };
-        let queued = rx.recv().await;
-        self.dequeued(queued)
-    }
-
-    fn dequeued(&self, message: Option<Queued<M>>) -> Option<Queued<M>> {
-        let item = message?;
+        let mut message = poll_fn(|cx| {
+            if !self.queue.can_start() {
+                return Poll::Ready(None);
+            }
+            match rx.poll_recv(cx) {
+                Poll::Ready(message) => Poll::Ready(message),
+                Poll::Pending => cancellation.as_mut().poll(cx).map(|()| None),
+            }
+        })
+        .await?;
         self.queue.dequeued();
-        item.trace.dequeue();
-        Some(item)
+        let trace = (self.extract)(&mut message);
+        if let Some(t) = &trace {
+            t.dequeue();
+        }
+        Some((message, trace))
     }
 }
 

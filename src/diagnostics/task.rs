@@ -9,14 +9,6 @@ use std::task::Waker;
 use std::time::{Duration, Instant};
 
 impl Diagnostics {
-    pub fn current_task_id(&self) -> Option<TaskId> {
-        self.state
-            .lock()
-            .unwrap()
-            .threads
-            .get(&std::thread::current().id())
-            .map(|thread| thread.snapshot.task_id)
-    }
     pub fn task(
         self: &Arc<Self>,
         id: TaskId,

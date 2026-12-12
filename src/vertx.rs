@@ -86,6 +86,12 @@ impl VertxRuntime {
         VertxRuntimeBuilder::default()
     }
 
+    /// Takes the only application reader of message observation batches.
+    /// Returns None if disabled or already taken.
+    pub fn take_message_traces(&self) -> Option<crate::eventbus::MessageTraceReceiver> {
+        self.vertx.inner.services.event_bus.take_message_traces()
+    }
+
     /// Borrows the service handle. Clone it to move it into a task.
     pub fn vertx(&self) -> &Vertx {
         &self.vertx

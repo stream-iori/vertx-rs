@@ -1,6 +1,6 @@
 use super::Receiver;
-use super::envelope::Queued;
-use super::message_processing::ProcessingFuture;
+use super::envelope::Extract;
+use super::message_processing::Handler;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
 use super::{ConsumerOptions, EventBus};
@@ -11,7 +11,7 @@ use crate::{CallbackOutput, Result, TaskHandle, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
 use std::any::TypeId;
 use std::future::Future;
-use std::marker::PhantomData;
+
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -71,7 +71,7 @@ pub struct Consumer<M> {
     protocol: TypeId,
     options: ConsumerOptions,
     exception_handler: Option<ExceptionHandler>,
-    message_type: PhantomData<fn(M) -> M>,
+    extract: Extract<M>,
 }
 
 impl<M: Send + 'static> Consumer<M> {
@@ -80,6 +80,7 @@ impl<M: Send + 'static> Consumer<M> {
         address: &str,
         protocol: TypeId,
         options: ConsumerOptions,
+        extract: Extract<M>,
     ) -> Result<Self> {
         options.validate()?;
         bus.ensure_open()?;
@@ -89,7 +90,7 @@ impl<M: Send + 'static> Consumer<M> {
             protocol,
             options,
             exception_handler: None,
-            message_type: PhantomData,
+            extract,
         })
     }
 
@@ -154,6 +155,7 @@ impl<M: Send + 'static> Consumer<M> {
             inbox,
             callback,
             self.options.max_in_flight(),
+            Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)
     }
@@ -176,6 +178,7 @@ impl<M: Send + 'static> Consumer<M> {
             inbox,
             callback,
             self.options.max_in_flight(),
+            Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)
     }
@@ -198,6 +201,7 @@ impl<M: Send + 'static> Consumer<M> {
             &self.address,
             self.protocol,
             self.options.capacity(),
+            self.extract,
         )?;
         inbox.exception_handler = self.exception_handler.take();
         let subscription = Subscription {
@@ -223,6 +227,7 @@ async fn run_subscription<M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
     mut callback: impl FnMut(M) -> F,
     max_in_flight: usize,
+    immediate: bool,
 ) -> Result<()>
 where
     F: Future<Output = Result<()>>,
@@ -230,29 +235,75 @@ where
     let Ok(mut inbox) = inbox.await else {
         return Ok(());
     };
-    let mut cancellation = inbox.queue.cancellation();
+    let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
+    let hook = std::mem::DropGuard::new(inbox.exception_handler.take(), retire_exception_handler);
+    let handler = Handler {
+        context: &ctx,
+        hook: hook.as_ref(),
+        has_dispatch: super::trace::has_dispatch(),
+    };
+    let queue = inbox.queue.clone();
+    let mut cancel = std::pin::pin!(queue.cancelled());
+    if immediate || max_in_flight == 1 {
+        let result = loop {
+            let Some((message, trace)) = inbox.receive(cancel.as_mut()).await else {
+                break inbox.cancellation_result();
+            };
+            let result = if immediate {
+                handler.immediate(trace, || {
+                    if !queue.can_start() {
+                        return Ok(());
+                    }
+                    callback(message)
+                        .now_or_never()
+                        .expect("synchronous callback")
+                })
+            } else {
+                let Some(operation) =
+                    handler.start(trace, || queue.can_start().then(|| callback(message)))
+                else {
+                    continue;
+                };
+                let mut work = std::pin::pin!(operation.run());
+                tokio::select! {
+                    biased;
+                    result = &mut work => result,
+                    () = &mut cancel => {
+                        // Discard queued requests before waiting for the active
+                        // callback. It may depend on the queued replies closing.
+                        let result = inbox.cancellation_result();
+                        inbox.finish_receiving().await;
+                        return result.and(work.await);
+                    }
+                }
+            };
+            if let Err(error) = result {
+                break Err(error);
+            }
+        };
+        inbox.finish_receiving().await;
+        return result;
+    }
+
+    let mut no_cancel = std::pin::pin!(std::future::pending());
     let mut in_flight = FuturesUnordered::new();
     let mut outcome = loop {
         let envelope = tokio::select! {
             biased;
-            () = &mut cancellation => break inbox.cancellation_result(),
+            () = &mut cancel => break inbox.cancellation_result(),
             Some(result) = in_flight.next(), if !in_flight.is_empty() => {
-                if let Err(error) = result {
-                    break Err(error);
-                }
+                if let Err(error) = result { break Err(error); }
                 continue;
             }
-            envelope = inbox.receive(), if in_flight.len() < max_in_flight => envelope,
+            envelope = inbox.receive(no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
         };
-        let Some(Queued { message, trace }) = envelope else {
-            break Ok(());
+        let Some((message, trace)) = envelope else {
+            break inbox.cancellation_result();
         };
-        match ProcessingFuture::start(trace, inbox.exception_handler.as_ref(), || {
-            inbox.queue.can_start().then(|| callback(message))
-        }) {
-            Ok(Some(operation)) => in_flight.push(operation.run()),
-            Ok(None) => {}
-            Err(error) => break Err(error),
+        if let Some(operation) =
+            handler.start(trace, || queue.can_start().then(|| callback(message)))
+        {
+            in_flight.push(operation.run());
         }
     };
     inbox.finish_receiving().await;

@@ -8,6 +8,7 @@ mod sealed {
     pub struct Deferred;
 
     pub trait Convert<T, Mode> {
+        const IMMEDIATE: bool;
         type Future: Future<Output = Result<T>>;
 
         fn into_callback_future(self) -> Self::Future;
@@ -23,6 +24,7 @@ impl<T, Mode, Output: sealed::Convert<T, Mode>> CallbackOutput<T, Mode> for Outp
 
 // Distinct modes keep the Result and Future implementations disjoint.
 impl<T> sealed::Convert<T, sealed::Immediate> for Result<T> {
+    const IMMEDIATE: bool = true;
     type Future = Ready<Self>;
 
     fn into_callback_future(self) -> Self::Future {
@@ -31,6 +33,7 @@ impl<T> sealed::Convert<T, sealed::Immediate> for Result<T> {
 }
 
 impl<T, F: Future<Output = Result<T>>> sealed::Convert<T, sealed::Deferred> for F {
+    const IMMEDIATE: bool = false;
     type Future = F;
 
     fn into_callback_future(self) -> Self::Future {

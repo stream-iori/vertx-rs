@@ -19,6 +19,7 @@ request → 有界邮箱 → serve → recv → Request<Q,R> → Reply<R>
 | `subscribe` / `serve` | 当前 Context 立即注册，返回单读者 `Receiver`。对应的 `_with` 直接接收容量 |
 | `consumer` / `request_consumer` | 先创建配置，调用 `handler` 或 `handler_local` 才注册。配置版本传 `ConsumerOptions` |
 | `respond` / `respond_local` | 自动回复，配置版本为 `respond_with` / `respond_local_with` |
+| `sender` | 返回拥有地址的 `eventbus::Sender<T>`，可克隆并在循环中复用 |
 | `send` / `try_send` / `publish` | 单播等待容量、立即尝试单播、尽力广播 |
 | `request` / `request_message` | 分别返回正文或带 headers 的 `ResponseMessage` |
 
@@ -45,6 +46,25 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 `try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。
 
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
+
+## 重复发送
+
+```rust
+use vertx_rs::{EventBus, MessageAddress, Result};
+
+async fn submit(bus: &EventBus, configured: &str) -> Result<()> {
+    let sender = bus.sender(&MessageAddress::<u32>::new(configured));
+    for n in 0..100 {
+        sender.send(n).await?;
+    }
+    Ok(())
+}
+```
+
+- 单次发送可直接用 `bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with`、`try_send`。它拥有地址名，创建时可以没有订阅者。投递时才报告无消费者或类型冲突。
+- 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
+- 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。
+- 空 headers 且未采样、发送方没有日志订阅器时，队列只存正文和一个空的元数据指针。携带 headers、命中采样或传播日志上下文时按需分配元数据。计时和导出见[事件总线观测](diagnostics.md#事件总线观测)。
 
 ## 固定请求地址
 
@@ -138,6 +158,8 @@ impl Verticle for Service {
 ### 邮箱与在途处理
 
 邮箱容量限制等待或预留的消息数，`with_max_in_flight(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
+
+同步处理器在取出消息后直接调用。串行异步处理器直接等待本条 Future，注销时先释放缓冲请求，再等正在运行的回调。只有显式并发的异步处理器才维护多个在途 Future。三种路径都隔离单条业务异常，并在回调、轮询和析构期间恢复发送方的日志上下文。
 
 回调可以把同步计算交给 Worker 池。若同一个 Context 提交多份 blocking 工作，`execute_blocking` 使它们排队，`execute_blocking_with(f, false)` 允许它们在可用的 Worker 上并行。 [满队列示例](examples.md#bounded_mailbox确定性观察满队列) · [Worker 调度](worker-and-futures.md)
 
