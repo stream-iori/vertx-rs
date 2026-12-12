@@ -1,14 +1,14 @@
 # vertx-rs 0.3 设计文档索引
 
-目标：用 Rust Future、固定 OS Worker 线程池和 Tokio IO 驱动实现 Vert.x 5 的**单进程执行核心**。
-应用持有唯一的 `VertxRuntime`，负责创建和关闭实例。应用、Verticle 和受管任务都用 `Vertx` 调用实例服务。框架按调用位置确定执行器和资源归属，Context 保留在库内。
+用 Rust Future、固定 OS Worker 线程池和 Tokio I/O 驱动实现 Vert.x 5 的单进程执行核心。
 
 ```text
-VertxRuntime::vertx   → 借用可克隆的业务句柄
-Verticle::start / stop → 框架传入所属 Vertx
-Vertx::spawn          → 提交受管 Future，使用 Tokio Time 等待
-Vertx::run_on_context  → 在选定 Context 派发一次回调
-EventBus::request     → 按地址调用 Verticle 并等待回复
+应用持有 VertxRuntime
+  └─ Vertx             实例任务、根部署、发送消息
+       ├─ LocalContext  普通部署，绑定一条 EventLoop 线程
+       └─ WorkerContext Worker 部署，普通 poll 和析构按 Context 串行
+            两种 Context 都能捕获 TaskScope、创建子部署和注册消费者
+停止阶段传入 StopContext，关闭整个实例由应用负责
 ```
 
 ## 主题导航

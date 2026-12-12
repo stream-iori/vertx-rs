@@ -20,7 +20,7 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 
 ## 关键执行底线
 
-- EventLoop 上的普通 Verticle 保持 OS 线程亲和性，支持 `!Send` 状态与 Future。
+- EventLoop 上的普通 Verticle 保持 OS 线程亲和性，支持 `!Send` 状态与 Future。跨线程回派复用捕获的 Context，提交不内联 poll。
 - Context、Span、Dispatch 按每次 poll/drop 设置和恢复，覆盖失败与取消路径，guard 不跨 await；区分逻辑 Context 与物理线程。
 - Worker Future 与 blocking 共用固定线程池；同 Context 的普通 poll/drop 互斥，异步等待释放执行权。EventLoop 不执行同步阻塞或长 CPU 计算。
 - 停止与资源准入原子协调；完成通知晚于用户状态析构。部署失败、取消及回滚均需清理并保留原始与清理错误。
@@ -32,6 +32,7 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 ## 测试与验证
 
 先运行相关测试，按修改风险补回归用例；编写规则见 [测试指南](docs/testing.md)。
+单 EventLoop 和单 Worker 的回归测试应覆盖等待 I/O、定时器和 blocking 时消息与心跳仍能推进。
 Rust 行为或公共 API 变更完成后执行：
 
 ```sh

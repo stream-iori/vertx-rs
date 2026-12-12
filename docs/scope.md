@@ -9,17 +9,17 @@
 | 能力 | Vert.x 5 | vertx-rs |
 |---|---|---|
 | EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
-| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | 应用通过 `VertxRuntime` 管理实例，`Vertx` 提供服务，框架按执行位置选择内部 Context。局部状态可放在 Verticle 或任务上 |
-| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | `run_on_context` 派发一次回调并返回 `()`，同一外部线程固定选择同一实例的同一个 EventLoop。Verticle 对外提供的业务用 EventBus 地址调用 |
+| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，普通部署和 Worker 分别使用 `LocalContext`、`WorkerContext` |
+| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | 通过 `ctx.scope()` 捕获原目标，或用 `vx.task_scope()?` 新建目标，`scope.spawn` 返回任务句柄 |
 | Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
-| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `execute_blocking` 默认有序，`execute_blocking_with(f, false)` 可并行。闭包返回 `Result`，与 Worker Future 共用固定线程池 |
+| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。显式 `spawn_blocking_ordered` 按同 Context FIFO |
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |
 | 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 提供实例级固定 Worker 池 |
 | 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
 | 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deploy_local` 在目标 EventLoop 构造。成功返回 `DeploymentGroup` |
 | 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |
 | 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deploy_many` / `deploy_worker_many` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
-| 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | `stop`、`close`、`close_with_drain` 和 TCP `shutdown` 同样在调用时发起。`stopped` / `closed` 可只观察结果，实例关闭成功时线程已 join |
+| 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`request_*` 立即发起，`stopped` / `closed` 只观察。关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
 | 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | 原 Context 上的 Receiver 或受管 Handler，默认串行，支持显式和自动回复 |
@@ -40,9 +40,9 @@ vertx-rs 当前的部署深度是 `根部署 → 直接子部署`。应用可用
 
 | 对比项 | Vert.x 5 | vertx-rs |
 |---|---|---|
-| 谁发起部署 | 应用或 Verticle 通过 `Vertx.deployVerticle` 发起 | 应用或 Verticle 通过 `Vertx::deploy*` 发起 |
-| 父部署如何选定 | 普通部署从调用时的 Context 取得父部署 ID。实例级调用创建根部署 | 同实例调用从当前 Context 记录父部署 ID，首次 poll 时准入和派发。无同实例部署 Context 时创建根部署 |
-| 子部署再发起部署 | 逐级关联，可创建孙部署 | 同实例调用返回 `DeploymentDepthExceeded` |
+| 谁发起部署 | 应用或 Verticle 通过 `Vertx.deployVerticle` 发起 | 实例句柄和 Context 都可发起部署 |
+| 父部署如何选定 | 普通部署从调用时的 Context 取得父部署 ID。实例级调用创建根部署 | `vx.deploy*` 创建根部署，`ctx.deploy*` 按该 Context 的归属创建部署，首次 poll 准入 |
+| 子部署再发起部署 | 逐级关联，可创建孙部署 | 子部署用 `ctx.deploy*` 返回 `DeploymentDepthExceeded`，显式 `vx.deploy*` 创建独立根部署 |
 | 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子就绪后再完成父启动 |
 | 停止单个子部署 | 可用子部署 ID 调用 `undeploy` | 可持子部署的 `Deployment` 或 `DeploymentGroup` 句柄调用 `stop().await` |
 | 停止父部署 | 向各子部署发起清理，等待成功后执行父的停止流程 | 向各直接子部署发出停止信号，等子部署清理完再执行父的 `stop`，收集子部署清理错误 |

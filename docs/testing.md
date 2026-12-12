@@ -10,27 +10,29 @@
 - 普通 Verticle 的框架内构造闭包、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
 - Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 的逻辑 Context 和物理 Worker 身份正确；有序 FIFO、无序并发由共用线程数限制。
-- blocking 同池重入验证单 Worker 的两种入口和同 Context FIFO。Worker 普通 Future 可以异步等待 blocking，闭包内构造的 Future 也可在闭包返回后等待。
+- 验证单 Worker 和有序队列的重入等待。Worker Future 可异步等待 blocking，嵌套提交的句柄能交给外部等待。
 - Worker 与 blocking 使用同一组实际 ThreadId；Pending 让出线程、跨线程恢复及 wake 合并不丢通知。
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
-- 用两个 EventLoop 校验 `run_on_context` 从同一外部线程提交时的线程绑定和 Context 隔离。覆盖同一实例 EventLoop/Worker Context 的继承、在所属 EventLoop 上的裸 Tokio 调用和跨实例派发。本地任务和 TCP 入口在错误的执行环境返回 `ContextMismatch`。
-- 应用从框架外提交的实例级任务在部署停止后仍可运行。用作用域关闭前已入队及关闭后才提交的回调验证跳过与析构。需要任务结果的入口仍通过 `Result` 报告 `DeploymentTerminated` 或 `VertxClosed`。
-- 验证 `run_on_context` 的回调 panic 上报后仍可继续派发。用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。用实际 API 验证实例级资源清理和 `stop` 中的 blocking 权限。
+- 从外部线程复用 `TaskScope`，校验相同 Context 和线程身份。Worker 与裸 Tokio 任务不能取得本地执行权限。
+- 在同一部署内分别用 `vx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
+- 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。验证 `run` 成功、失败、取消和 panic 的回收路径。
+
 - 验证 `until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
-- 父子部署验证调用时归属、四个入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、调用即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
-- 分别验证构造、poll 和析构生命周期 Future 的 panic，以及异常 hook 析构失败后仍完成清理和 join。
-- EventBus 验证同步和异步 handler、同地址混合注册、本地状态、在途上限和显式回复、订阅异常回调回退、业务失败直接回复、单条失败后继续接收，以及取消时的析构及追踪。
-- TCP 验证同端口服务各自接收连接错误，后续连接可用，终止接收的错误同时可从回调和 `closed()` 观察。Axum 验证服务回调传递。
-- EventLoop 和 Worker 任务在各自的部署中报告失败，任务句柄仍返回错误。`execute_blocking` 将错误交给等待方。
+- 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`request_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
+- 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
+- EventBus 验证同步与异步 handler、本地状态、并发上限、显式回复以及单条异常上报后继续接收。
+- TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `closed()`。
+- 错误流验证单读者、满载、关闭排空和零容量。区分普通业务错误和任务 panic。
+
 - 验证诊断回调重入准入、任务提交失败、abort 句柄迟到和 TCP 同地址重绑后的旧登记。
-- 部署停止成功返回前，受管用户状态已析构。验证在关闭 Future 首次 poll 前已发起，丢弃或限时等待后清理仍完成。验证外部等待移入所属 Context 后拒绝自等待，任务中止后仍等待析构。
+- 禁用的 select 分支无副作用。同步请求立即开始清理，异步方法首次 poll 发起。取消等待后仍可读最终结果。自等待在发出请求前被拒绝。
 - 路由注册、清扫和最后订阅注销竞争后不残留路由。`send` 等待选中的满邮箱，`request` 的超时覆盖入队和回复。
 - `send` 投给当前订阅时，满邮箱返回 `WouldDeadlock` 并保持等待数为零。有空位时验证 `send_with` 正常投递并保留 headers。同一 Context 的不同订阅依然可以等待空位。
 - 业务失败、重复 headers、完整响应、迟到回复和广播报告有回归覆盖。验证诊断关闭时仍能读取本次广播报告，迟到回复后同一个消费者仍能响应下一条请求。
@@ -132,7 +134,7 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 
 [CI](../.github/workflows/ci.yml) 在 Linux 上检查 MSRV 和 stable，在 macOS 上检查 stable。
 每个组合运行格式、Clippy、构建、测试、文档检查、全部示例和独立项目。
-回归测试覆盖有序 blocking 等待方被外部保留、子任务取消后继续消费、部署日志 panic 后继续清理。全局日志订阅器测试用子进程隔离。
+回归测试覆盖外部保留有序 blocking 句柄、子任务取消后继续消费、部署日志 panic 后继续清理。全局日志订阅器测试用子进程隔离。
 
 ## 性能基准
 
@@ -141,6 +143,8 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 每组先预热两次，再取七次样本的中位数。前后对比在同一台机器使用相同参数。
 
 `stop_close_ms` 单独统计任务回收以后，停止各部署并关闭实例所用的时间。
+
+`cargo bench --bench execution` 比较 1/1、2/2 和 4/4 的 EventLoop 与 Worker 配置。每组预热一轮，取七轮中位数。任务与 blocking 批量提交 2000 项后等待，部署逐次启动与停止 100 次，消息错误用 2000 条同步 Handler 失败并排空错误流。输出为每项摊销微秒。
 
 ### EventBus
 

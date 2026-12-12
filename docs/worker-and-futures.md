@@ -15,11 +15,11 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 - 每个 Context 同时只有一个队列执行权，每次 poll 后重新排到共享队尾，避免单个 Context 连续独占。
 - poll 中发生 wake，记录为再次就绪；已入队任务不重复入队，完成后的迟到 wake 被忽略。
 - 执行器持有全部存活任务，包括 Pending 状态；取消在所属 Worker 的 Context 执行权下完成析构。
-- Future 和 blocking 共用线程。有序锁独立于普通 Context 执行权。等待锁的 Future 不占用 Worker，关闭时也无需等调用方继续轮询它。Worker 的异步 `execute_blocking(...).await` 等待期间会让出线程。同步闭包占用同池唯一线程时，首次 poll 同池 blocking Future 会返回 `WouldDeadlock`。已有的同 Context 有序重入也会在排队前返回该错误。
+- Future 和 blocking 共用线程。同 Context 的有序队列独立于普通 poll 执行权，仅将队首交给 Worker。`ctx.spawn_blocking(f)?.await?` 等待期间会让出线程。自等待规则见[阻塞工作](timers-and-config.md#阻塞工作)。
 - Worker 每次 poll 进入分配的 EventLoop runtime Handle，Tokio 仅提供 IO/Timer 注册和驱动。
   Handle::enter 不推进 Future，也不创建 Worker Tokio runtime。实际 Future 调度由原生池完成。
 - 原生线程池只提供普通 Future 执行环境，不提供 Tokio 多线程任务环境特有的 block_in_place 等保证。
-  `Vertx::run_on_context` 在本实例的受管代码中继承当前 Context。框架外调用时，同一外部线程派发到目标实例的同一个 EventLoop。裸 `tokio::spawn` 使用所进入的 Tokio runtime，归 Tokio 管理。
+  复用 `ctx.scope()` 向原 Context 提交 Send 任务。裸 `tokio::spawn` 使用所进入的 Tokio runtime，归 Tokio 管理。
 - 内部就绪队列不额外设置总容量；每个任务最多保留一个就绪通知。EventBus 的消费者队列默认容量为 256，可单独配置。
   这不是全局任务数量上限，不承诺更高吞吐量。
 
@@ -34,7 +34,7 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 
 普通 Rust Future 是惰性的，必须被 await/poll 才会推进；组合器不自动创建线程，也不改变当前 Context。
 组合器提前返回并丢弃剩余普通 Future，会停止继续 poll；已提交的外部 IO 不保证被撤销。
-已 spawn 的任务独立运行，丢弃其 TaskHandle 仅分离等待者；需要取消时调用 `cancel()`，或撤销所属部署。
+已提交任务独立运行。丢弃 `JoinHandle` 只分离等待者，取消时调用 `abort()` 或停止所属部署。
 select_ok 返回的剩余 Future 由调用方决定继续等待或丢弃。空集合及 Unpin 等约束遵循 futures 原始 API。
 
 ## 相关主题

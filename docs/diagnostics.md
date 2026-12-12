@@ -12,8 +12,8 @@
 
 | 入口 / 数据 | 保证 |
 |---|---|
-| `ExecutionInfo::context_id` / `TaskHandle::id()` | 进程内唯一；任务句柄与对应诊断记录使用相同 TaskId |
-| `VertxRuntimeBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
+| `ExecutionInfo::context_id` / `JoinHandle::id()` | 进程内唯一；任务句柄与对应诊断记录使用相同 TaskId |
+| `runtime::Builder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
 | `task_details` / `max_task_details` | 详情默认关闭；开启后默认最多 1024 个活跃记录，截断有标记；不保留历史 |
 | `queue_details` / `max_queue_details` | 队列详情默认关闭；开启后快照默认最多 1024 条，queue_details_truncated 标记截断 |
 | `Vertx::diagnostics()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
@@ -42,7 +42,7 @@
 | `MessageStage::Dequeued` | 从标记入队到取出 |
 | `MessageStage::Processed` | 受管 Handler 的回调、异步等待和清理用时 |
 | `ready_queue_wait` | 任务提交/从等待变为就绪，到进入下一次 poll；不包含 Future Pending 等待 |
-| `ordered_wait` | blocking 等待同 Context 有序锁 |
+| `ordered_wait` | blocking 在所属 Context 的有序队列中等待 |
 | `worker_queue_wait` | blocking 提交到固定 Worker 池，到 Worker 取出 |
 | `synchronous_elapsed` | 单次同步 poll/drop 或 blocking 执行 |
 | `total_elapsed` | 任务提交到用户状态析构，包含异步等待；不能当成线程阻塞时间 |
@@ -52,7 +52,7 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 
 ```rust
 use std::time::Duration;
-use vertx_rs::{DiagnosticsOptions, VertxRuntime};
+use vertx_rs::{diagnostics::DiagnosticsOptions, VertxRuntime};
 
 let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
     blocked_thread_check_interval: Some(Duration::from_millis(250)),
@@ -99,28 +99,23 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 
 ## 异常路由
 
-| 失败位置 | API 使用者如何看到失败 | 异常回调优先级 |
+`runtime.take_error_events()` 最多取出一次 `tokio::sync::mpsc::Receiver<ErrorEvent>`。`error_capacity(n)` 默认 1024，设置为 0 关闭采集。生产端使用 `try_send`，满队列或读端已离开时累计 `dropped_error_events`。实例关闭后可读完缓冲，最终收到 `None`。错误流和消息耗时采样独立。
+
+| 失败位置 | 等待方 | 异步事件来源 |
 |---|---|---|
-| 在错误的执行环境启动订阅处理器、本地任务或本地 TCP 入口 | 返回 `ContextMismatch`，`kind()` 为 `context_mismatch` | 由调用方处理 |
-| `send`、`request`、原始 `accept`、TCP 服务启动 | 操作直接返回 `Result` | 应用把错误交给受管任务后，由该任务报告 |
-| `execute_blocking` | 等待得到一层 `Result`，含闭包返回的业务错误及 `VertxError::Panic` | 由等待方决定是否把错误交给受管任务 |
-| `run_on_context` 提交被拒绝 | 目标已关闭准入时跳过并记 debug，目标仍开放时记 error | 提交侧日志 |
-| `run_on_context` 回调 panic | 在目标 Context 上报 `VertxError::Panic` | 部署 → 实例 |
-| EventBus `handler` / `handler_local` | 报告该条消息的错误，消费循环继续 | 订阅 → 部署 → 实例 |
-| 受管 TCP 连接任务 | 当前连接结束，服务继续接收 | 服务 → 部署 → 实例 |
-| 受管 TCP 接收循环遇到终止错误 | `TcpServer::closed()` 返回错误 | 服务 → 部署 → 实例 |
-| TCP 服务排空期限到期 | `TcpServer::shutdown()` 和 `closed()` 通过 `TcpDrainTimeout` 报告同一个清理结果 | 从关闭结果读取 |
-| 受管任务、Verticle 生命周期 | `TaskHandle` 或部署操作返回相应结果 | 部署 → 实例 |
-| 关闭时 Worker / EventLoop join | `VertxRuntime::closed()` 通过 `CleanupFailed` 保留错误 | 从关闭结果读取 |
+| 提交时拒绝 | `VertxError` | 直接返回 |
+| 普通任务返回业务 `Err` | `Ok(Err(e))` | 业务自行处理 |
+| 任务 panic | `JoinError::Panic` | `Task` |
+| blocking 闭包 panic | `JoinError::Panic` | `Blocking` |
+| 部署生命周期失败 | 启动、停止或关闭结果 | `Lifecycle` |
+| Handler 返回错误或 panic | 未回复时请求方可能收到 `ReplyClosed`，下一条仍能消费 | `Message` |
+| TCP 接收或连接处理失败 | 连接失败后继续接收，服务终止可等待 `closed()` | `Tcp` |
 
-每次报告只调用优先级最高的已配置回调。注册订阅前用 `set_exception_handler` 配置订阅，用 `TcpServerOptions::with_exception_handler` 配置服务。用 `Deployment::set_exception_handler` 覆盖本部署，用 `VertxRuntime::set_exception_handler` 设置实例回退。
+`ErrorEvent` 包含发生时刻、实例、Context、可选部署与任务 ID、来源和结构化错误。消费方运行在自己的任务中，用事件字段定位失败。事件可能丢失，关键操作应直接等待其返回值。见[示例](../examples/error_handling.rs)。
 
-- EventLoop 和 Worker 都按当前逻辑 Context 查找回调。回调同步执行，可用 `ExecutionInfo::current()` 查看所属部署和物理线程。单个 EventLoop 的回调执行期间同线程的任务也在等待。
-- 实例和部署的回调允许跨线程设置和清除。框架在锁外调用或释放回调。封存后，部署更新返回 `DeploymentTerminated`，实例更新返回 `VertxClosed`。
-- `panic=unwind` 时，框架在用户 Future、生命周期、blocking 闭包和异常回调边界捕获 panic，恢复 Context 后继续清理。回调自身的 panic 单独记日志。`panic=abort` 会终止进程。
-- 框架隔离部署、任务和关闭阶段日志事件的可展开 panic。自定义 tracing 订阅器仍需保证 span 创建、进入和退出等钩子安全。
-- 执行器取消当前任务、所属部署停止或实例关闭产生的预期取消直接交给任务结果。业务返回的子任务 `TaskCancelled` 按普通错误上报。析构在此期间触发的 panic 仍会上报。读取别的部署的流时遇到终止会按任务错误处理。
-- 诊断启用时，框架为每次失败发出一条错误事件。等待 `TaskHandle` 可以同时读取同一个错误。EventBus 的单条处理错误由异常回调观察。消费任务的终止错误可从 `Subscription::closed()` 读取，周期任务通过 `TaskHandle` 返回错误。
+- `panic=unwind` 下框架隔离用户回调、poll 和析构 panic。`panic=abort` 会终止进程。
+- 自身作用域停止导致的正常退出不会当成业务异常。等待已取消子任务后由处理器返回的错误仍是本条消息失败。
+- `VertxError::TcpIo` 保留操作、地址、`ErrorKind` 和原始 `std::io::Error`。可通过 `Error::source` 查看系统错误。
 
 | 错误 | 用途 |
 |---|---|

@@ -6,7 +6,7 @@
 
 | 任务位置 | 到期后在哪里继续执行 |
 |---|---|
-| 普通 Verticle、同一 Context 上的 `spawn` / `spawn_local` | 原 EventLoop 线程，可在本地任务里跨 await 保留 `Rc` |
+| 普通部署、同一 Context 上的 `ctx.spawn` | 原 EventLoop 线程，可跨 await 保留 `Rc` |
 | WorkerVerticle 及其受管任务 | 共享 Worker 池，保留逻辑 Context，物理线程可以改变 |
 | 外层应用、裸 `tokio::spawn` | 由调用方或 Tokio 调度。不会自动加入部署或继承逻辑 Context |
 
@@ -28,23 +28,22 @@
 ```rust
 use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
-use vertx_rs::{Result, TaskHandle, Vertx};
+use vertx_rs::{Result, task::JoinHandle, LocalContext};
 
-fn heartbeat(vx: &Vertx) -> Result<TaskHandle<()>> {
-    let scope = vx.clone();
-    vx.spawn(async move {
+fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
+    let scope = ctx.scope();
+    ctx.spawn(async move {
         let mut ticks = time::interval(Duration::from_secs(5));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         while scope.until_stopping(ticks.tick()).await.is_some() {
             // 在这里 await 本轮业务，执行完才检查下一轮。
         }
-        Ok(())
     })
 }
 ```
 
 - `until_stopping(future)` 在调用时捕获当前部署，外部或跨实例调用捕获目标实例。它在调用方任务内直接等待，支持借用和 `!Unpin`。同轮就绪时停止优先，返回 `None`，释放未完成的 Future。正常完成返回 `Some(output)`。
-- 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`TaskHandle::cancel` 会请求中止整个任务。
+- 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`JoinHandle::abort` 会请求中止整个任务。
 - 取消等待或超时会丢弃传入的 Future。先确认操作可安全取消。已投递的消息、已开始的 blocking 和外部副作用不会回滚。无法抢占一次同步 poll。
 - 在目标任务里创建计时器，确保已进入带时间驱动的 runtime。跨 runtime 搬运已创建的 Sleep 无法切换其时间驱动。暂停外层测试 runtime 的时钟只影响该 runtime，独立 EventLoop 继续运行。用 `start_paused`、`advance` 验证纯时间逻辑，跨线程测试用通道同步。
 
@@ -58,13 +57,13 @@ fn heartbeat(vx: &Vertx) -> Result<TaskHandle<()>> {
 | 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_in_flight(n)` 可重叠 |
 | 请求 timeout | 30 秒 |
 
-`execute_blocking(f)` 等价于 `execute_blocking_with(f, true)`，用每个来源 Context 的公平锁保持 FIFO。`execute_blocking_with(f, false)` 跳过该锁，实际并行度受共享 Worker 池限制。独立的外部调用各有自己的来源，可以并行占用 Worker。
-如果有序闭包首次 poll 同一 Context 的另一个有序 blocking Future，框架会在排队前返回 `WouldDeadlock`。占用同池唯一 Worker 的 blocking 闭包首次 poll 任一 blocking 入口时，也会得到该错误。可以在闭包内构造 Future，等外层闭包结束后再 poll。
-等待 FIFO 时只登记诊断记录，取得执行顺序后再次检查准入，再登记关闭需要等待的操作。
-作用域关闭后，等待有序准入和尚未开始的普通操作跳过用户闭包，已开始的操作自然结束。
-普通工作结束后，`stop` 使用独立的 FIFO 锁执行清理。调用方保留且不再轮询的普通等待 Future 不会挡住清理或线程回收。
-阻塞任务提交后，等待方取消不撤回操作；跟踪记录保持到实际闭包结束。
-池内线程被同步操作占满时，其他 Worker 工作等待；关闭超时检测在 EventLoop/调用方上继续工作。
+## 阻塞工作
+
+`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_blocking_ordered(f)?` 或 `scope.spawn_blocking_ordered(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
+
+- 队首完成后才派发下一项，排队期间不占 Worker 线程。`abort` 或停止会跳过尚未开始的普通闭包。已运行的同步工作必须自行返回。
+- 有序闭包等待自己占用的 FIFO 队列、唯一 Worker 上的阻塞闭包等待同池未完成工作，返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。不要在同步工作里阻塞等待同一池上的任务。
+- 普通 Worker Future 可安全地异步等待 blocking。停止阶段使用 `StopContext` 提交清理操作，清理会等这些操作结束。
 
 ## 关闭选项
 
@@ -79,7 +78,7 @@ fn heartbeat(vx: &Vertx) -> Result<TaskHandle<()>> {
 ## 工具链与依赖
 
 项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
-VertxRuntimeBuilder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
+runtime::Builder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44；示例/测试使用 tracing-subscriber 0.3.23 的 env-filter/json。
 普通依赖启用 Tokio rt/sync/macros/time/net，开发依赖启用 full/test-util。生命周期使用原生 Future trait 签名。
