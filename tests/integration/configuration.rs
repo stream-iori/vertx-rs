@@ -7,8 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use vertx_rs::{VertxError, VertxRuntime, diagnostics::CloseStage, runtime::ShutdownOptions};
 
+fn parallelism() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 #[rstest]
-#[case::default(VertxRuntime::builder(), std::thread::available_parallelism().map_or(2, |n| n.get().saturating_mul(2)), 20)]
+#[case::default(VertxRuntime::builder(), if cfg!(target_os = "linux") { parallelism() } else { 2 * parallelism() }, 20)]
 #[case::explicit(VertxRuntime::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(

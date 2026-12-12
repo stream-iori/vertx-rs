@@ -1,6 +1,8 @@
+pub(crate) mod affinity;
 mod task;
 mod thread;
 
+use self::affinity::AffinityPlan;
 use self::thread::EventLoop;
 use crate::context::{Context, ThreadIdentity, thread_identity};
 use crate::diagnostics::BlockedThreadChecker;
@@ -30,14 +32,15 @@ pub(crate) struct EventLoopPool {
     rr: AtomicUsize,
 }
 impl EventLoopPool {
-    pub fn new(size: usize, instance: u64) -> Result<Self> {
-        Self::with_runtime_factory(size, instance, |_| {
+    pub fn new(size: usize, instance: u64, affinity: AffinityPlan) -> Result<Self> {
+        Self::with_runtime_factory(size, instance, affinity, |_| {
             Builder::new_current_thread().enable_all().build()
         })
     }
     pub(crate) fn with_runtime_factory<F>(
         size: usize,
         instance: u64,
+        affinity: AffinityPlan,
         runtime_factory: F,
     ) -> Result<Self>
     where
@@ -63,6 +66,7 @@ impl EventLoopPool {
             let started = EventLoop::start(
                 instance,
                 EventLoopId(index),
+                affinity.target(index),
                 move || factory(index),
                 pool.handles.get_mut().unwrap(),
             );

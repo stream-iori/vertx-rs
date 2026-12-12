@@ -1,6 +1,8 @@
 use super::EventLoopId;
+use super::affinity::platform;
 use super::task::Command;
 use crate::context::{ThreadIdentity, enter_thread};
+use crate::diagnostics::lifecycle_log;
 use std::io;
 use std::sync::Mutex;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -9,6 +11,12 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
+
+struct Ready {
+    thread: ThreadId,
+    driver: Handle,
+    affinity_error: Option<io::Error>,
+}
 
 pub(super) struct EventLoop {
     pub(super) admission: Mutex<Option<UnboundedSender<Box<dyn Command>>>>,
@@ -21,6 +29,7 @@ impl EventLoop {
     pub(super) fn start<F>(
         instance: u64,
         id: EventLoopId,
+        cpu: Option<usize>,
         runtime_factory: F,
         handles: &mut Vec<JoinHandle<()>>,
     ) -> io::Result<Self>
@@ -33,12 +42,22 @@ impl EventLoop {
         let stopped = stop.clone();
         let handle = thread::Builder::new()
             .name("vertx-rs-eventloop".into())
-            .spawn(move || run(instance, id, runtime_factory, ready, receiver, stopped))?;
+            .spawn(move || run(instance, id, cpu, runtime_factory, ready, receiver, stopped))?;
         // Keep the handle before the handshake so rollback can join a failed startup.
         handles.push(handle);
-        let (thread, driver) = startup
+        let Ready {
+            thread,
+            driver,
+            affinity_error,
+        } = startup
             .recv()
             .map_err(|_| io::Error::other("event loop initialization thread terminated"))??;
+        if let Some(error) = affinity_error {
+            lifecycle_log(|| {
+                tracing::warn!(instance_id = instance, event_loop_id = %id, requested_cpu = cpu,
+                    %error, "cannot bind EventLoop, keeping inherited CPU affinity");
+            });
+        }
         Ok(Self {
             admission: Mutex::new(Some(sender)),
             thread,
@@ -57,12 +76,14 @@ impl EventLoop {
 fn run(
     instance: u64,
     id: EventLoopId,
+    cpu: Option<usize>,
     runtime_factory: impl FnOnce() -> io::Result<Runtime>,
-    ready: SyncSender<io::Result<(ThreadId, Handle)>>,
+    ready: SyncSender<io::Result<Ready>>,
     receiver: UnboundedReceiver<Box<dyn Command>>,
     stopped: CancellationToken,
 ) {
     let _identity = enter_thread(ThreadIdentity::EventLoop(instance, id));
+    let affinity_error = cpu.and_then(|cpu| platform::bind(cpu).err());
     let mut receiver = receiver;
     let runtime = match runtime_factory() {
         Ok(runtime) => runtime,
@@ -73,7 +94,11 @@ fn run(
     };
     let local = LocalSet::new();
     if ready
-        .send(Ok((thread::current().id(), runtime.handle().clone())))
+        .send(Ok(Ready {
+            thread: thread::current().id(),
+            driver: runtime.handle().clone(),
+            affinity_error,
+        }))
         .is_err()
     {
         return;

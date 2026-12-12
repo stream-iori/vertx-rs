@@ -26,6 +26,7 @@ mod worker_pool;
 
 /// Runtime construction and shutdown settings.
 pub mod runtime {
+    pub use crate::eventloop::affinity::CpuAffinity;
     pub use crate::vertx::{Builder, ShutdownOptions};
 }
 pub(crate) use callback::CallbackOutput;

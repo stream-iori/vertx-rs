@@ -1,5 +1,5 @@
 use super::task::LocalTaskControl;
-use super::{EventLoopId, EventLoopPool};
+use super::{AffinityPlan, EventLoopId, EventLoopPool};
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -95,7 +95,7 @@ mod dispatch {
 
     #[tokio::test]
     async fn same_thread_dispatch_is_deferred_and_supports_local_futures() {
-        let pool = Arc::new(EventLoopPool::new(1, 2003).unwrap());
+        let pool = Arc::new(EventLoopPool::new(1, 2003, AffinityPlan::Disabled).unwrap());
         let target = pool.clone();
         pool.spawn_pinned(EventLoopId(0), TaskId::next(), move || async move {
             let local = Rc::new(Cell::new(0));
@@ -132,7 +132,7 @@ mod cancellation {
 
     #[tokio::test]
     async fn queued_abort_drops_before_first_poll_on_the_owning_thread() {
-        let pool = EventLoopPool::new(1, 2001).unwrap();
+        let pool = EventLoopPool::new(1, 2001, AffinityPlan::Disabled).unwrap();
         let (release, occupied) = occupy(&pool).await;
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = OwnerDrop {
@@ -166,7 +166,7 @@ mod cancellation {
 
     #[tokio::test]
     async fn running_cross_thread_task_can_be_aborted_and_drops_on_owner() {
-        let pool = EventLoopPool::new(1, 2002).unwrap();
+        let pool = EventLoopPool::new(1, 2002, AffinityPlan::Disabled).unwrap();
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = OwnerDrop {
             thread: pool.loops[0].thread,
@@ -204,7 +204,7 @@ mod shutdown {
 
     #[tokio::test]
     async fn shutdown_joins_threads_despite_retained_handles_drivers_and_wakers() {
-        let pool = EventLoopPool::new(1, 2004).unwrap();
+        let pool = EventLoopPool::new(1, 2004, AffinityPlan::Disabled).unwrap();
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
         let driver = pool.driver(EventLoopId(0));
@@ -238,7 +238,7 @@ mod shutdown {
 
     #[tokio::test]
     async fn shutdown_cancels_accepted_commands_on_the_receiver_thread() {
-        let pool = EventLoopPool::new(1, 2005).unwrap();
+        let pool = EventLoopPool::new(1, 2005, AffinityPlan::Disabled).unwrap();
         let (release, occupied) = occupy(&pool).await;
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = OwnerDrop {
@@ -269,14 +269,15 @@ mod shutdown {
     fn partial_initialization_failure_joins_all_started_threads(#[case] fail_at: usize) {
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
-        let result = EventLoopPool::with_runtime_factory(4, 2006, move |idx| {
-            EXIT_PROBE.with(|slot| *slot.borrow_mut() = Some(ExitProbe(probe.clone())));
-            if idx == fail_at {
-                Err(std::io::Error::other("injected startup failure"))
-            } else {
-                Builder::new_current_thread().enable_all().build()
-            }
-        });
+        let result =
+            EventLoopPool::with_runtime_factory(4, 2006, AffinityPlan::Disabled, move |idx| {
+                EXIT_PROBE.with(|slot| *slot.borrow_mut() = Some(ExitProbe(probe.clone())));
+                if idx == fail_at {
+                    Err(std::io::Error::other("injected startup failure"))
+                } else {
+                    Builder::new_current_thread().enable_all().build()
+                }
+            });
         assert!(matches!(result, Err(VertxError::Other(message))
             if message.contains("event loops") && message.contains("injected startup failure")));
         assert_eq!(exited.load(Ordering::SeqCst), fail_at + 1);
@@ -306,7 +307,7 @@ mod shutdown {
 
     #[tokio::test]
     async fn submissions_racing_with_shutdown_always_finish_or_are_rejected() {
-        let pool = Arc::new(EventLoopPool::new(2, 2008).unwrap());
+        let pool = Arc::new(EventLoopPool::new(2, 2008, AffinityPlan::Disabled).unwrap());
         let barrier = Arc::new(std::sync::Barrier::new(5));
         let mut submitters = Vec::new();
         for n in 0..4 {
@@ -370,7 +371,7 @@ mod panic_recovery {
                 panic!("local destructor panic");
             }
         }
-        let pool = EventLoopPool::new(1, 2007).unwrap();
+        let pool = EventLoopPool::new(1, 2007, AffinityPlan::Disabled).unwrap();
         let task = match stage {
             PanicStage::Factory => pool
                 .spawn_pinned(

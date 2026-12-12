@@ -21,6 +21,9 @@ thiserror = "2.0.21"
 futures = "0.3.34"
 tracing = "0.1.44"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["thread"] }
+
 [dev-dependencies]
 rstest = { version = "0.28.0", default-features = false }
 tokio = { version = "1.54.0", features = ["full", "test-util"] }

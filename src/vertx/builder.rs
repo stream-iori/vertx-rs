@@ -3,6 +3,8 @@ use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner, Ve
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
 use crate::eventloop::EventLoopPool;
+use crate::eventloop::affinity::AffinityPlan;
+use crate::runtime::CpuAffinity;
 use crate::scope::WorkScope;
 use crate::worker_pool::WorkerPool;
 use crate::{EventBus, Result, VertxError};
@@ -32,6 +34,7 @@ impl Default for ShutdownOptions {
 pub struct Builder {
     exception_handler: Option<crate::context::ExceptionHandler>,
     event_loop_threads: Option<usize>,
+    event_loop_cpu_affinity: CpuAffinity,
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
@@ -42,6 +45,7 @@ impl Default for Builder {
         Self {
             exception_handler: None,
             event_loop_threads: None,
+            event_loop_cpu_affinity: CpuAffinity::default(),
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
@@ -84,11 +88,28 @@ impl Builder {
         self
     }
 
-    /// Sets the fixed EventLoop count; zero is rejected when built.
+    /// Sets the fixed EventLoop count, overriding the CPU placement policy's
+    /// default. Zero is rejected when built.
     pub fn event_loop_threads(mut self, n: usize) -> Self {
         self.event_loop_threads = Some(n);
         self
     }
+
+    /// Configures EventLoop CPU placement. Linux defaults to [`CpuAffinity::Auto`]
+    /// with one thread per available unit of parallelism, capped by the allowed
+    /// CPU count. Explicitly requesting more threads reuses CPUs in round-robin
+    /// order. With [`CpuAffinity::Disabled`] or outside Linux the default count
+    /// is twice the available parallelism.
+    ///
+    /// ```
+    /// use vertx_rs::{VertxRuntime, runtime::CpuAffinity};
+    /// let builder = VertxRuntime::builder().event_loop_cpu_affinity(CpuAffinity::Disabled);
+    /// ```
+    pub fn event_loop_cpu_affinity(mut self, policy: CpuAffinity) -> Self {
+        self.event_loop_cpu_affinity = policy;
+        self
+    }
+
     /// Sets the shared Worker/Future/blocking thread count; zero is rejected when built.
     pub fn worker_threads(mut self, n: usize) -> Self {
         self.worker_threads = n;
@@ -124,19 +145,18 @@ impl Builder {
 
     fn build_with_pools<E, W>(self, event_loops: E, workers: W) -> Result<VertxRuntime>
     where
-        E: FnOnce(usize, u64) -> Result<EventLoopPool>,
+        E: FnOnce(usize, u64, AffinityPlan) -> Result<EventLoopPool>,
         W: FnOnce(usize, u64) -> Result<WorkerPool>,
     {
         self.validate()?;
         let instance = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
+        let affinity = AffinityPlan::discover(self.event_loop_cpu_affinity, instance);
         let loop_count = self.event_loop_threads.unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map(|n| n.get().saturating_mul(2))
-                .unwrap_or(2)
+            affinity.default_size(std::thread::available_parallelism().map_or(1, usize::from))
         });
         let diagnostics = Diagnostics::new(instance, self.diagnostics);
         let checker = BlockedThreadChecker::start(&diagnostics)?;
-        let pools = event_loops(loop_count, instance).and_then(|event_loops| {
+        let pools = event_loops(loop_count, instance, affinity).and_then(|event_loops| {
             let workers = workers(self.worker_threads, instance)
                 .map_err(|error| event_loops.rollback_initialization(error))?;
             Ok((event_loops, workers))
@@ -251,7 +271,7 @@ mod tests {
                 ..Default::default()
             })
             .build_with_pools(
-                |_, _| panic!("invalid options must not create event loops"),
+                |_, _, _| panic!("invalid options must not create event loops"),
                 |_, _| panic!("invalid options must not create workers"),
             );
         assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
@@ -262,8 +282,8 @@ mod tests {
         let result = VertxRuntime::builder()
             .event_loop_threads(usize::MAX)
             .build_with_pools(
-                |count, instance| {
-                    EventLoopPool::with_runtime_factory(count, instance, |_| {
+                |count, instance, affinity| {
+                    EventLoopPool::with_runtime_factory(count, instance, affinity, |_| {
                         panic!("oversized pool must not start event loops")
                     })
                 },
@@ -304,8 +324,8 @@ mod tests {
                 ..Default::default()
             })
             .build_with_pools(
-                move |count, instance| {
-                    EventLoopPool::with_runtime_factory(count, instance, move |_| {
+                move |count, instance, affinity| {
+                    EventLoopPool::with_runtime_factory(count, instance, affinity, move |_| {
                         EXIT_PROBE.with(|slot| *slot.borrow_mut() = Some(ExitProbe(probe.clone())));
                         tokio::runtime::Builder::new_current_thread()
                             .enable_all()
