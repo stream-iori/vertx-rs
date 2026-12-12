@@ -15,7 +15,8 @@ mod task;
 pub(crate) use blocked_thread_checker::BlockedThreadChecker;
 pub(crate) use queue::QueueStats;
 pub use snapshot::{
-    DeploymentSnapshot, DiagnosticsSnapshot, QueueSnapshot, TaskSnapshot, ThreadSnapshot,
+    AffinityStatus, DeploymentSnapshot, DiagnosticsSnapshot, EventLoopAffinity, QueueSnapshot,
+    TaskSnapshot, ThreadSnapshot,
 };
 pub(crate) use task::{OperationGuard, TaskRecord};
 

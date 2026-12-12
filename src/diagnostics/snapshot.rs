@@ -1,8 +1,38 @@
 use super::{CloseStage, DeploymentStage, Diagnostics, TaskStage, ThreadOperation};
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+
+/// Result of CPU placement at EventLoop startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AffinityStatus {
+    /// The application or platform default left CPU placement to the OS.
+    Disabled,
+    /// Automatic placement was requested on a platform other than Linux.
+    Unsupported,
+    /// The OS accepted the single-CPU affinity mask.
+    Bound,
+    /// CPU discovery or binding failed. The thread retained its inherited mask.
+    Fallback,
+}
+
+/// Startup placement of one EventLoop, including idle loops. This does not
+/// track changes to the thread's affinity after startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventLoopAffinity {
+    /// EventLoop within the instance.
+    pub event_loop_id: EventLoopId,
+    /// Rust thread identity of the EventLoop.
+    pub thread_id: ThreadId,
+    /// Logical CPU selected from the allowed set, if any.
+    pub requested_cpu: Option<usize>,
+    /// Logical CPU successfully bound by the framework, if any.
+    pub bound_cpu: Option<usize>,
+    /// Outcome of startup CPU placement.
+    pub status: AffinityStatus,
+}
 
 /// A sampled record for one live managed operation.
 #[derive(Debug, Clone)]
@@ -130,6 +160,8 @@ pub struct DiagnosticsSnapshot {
     pub task_details_truncated: bool,
     /// Synchronous operations currently executing on managed threads.
     pub threads: Vec<ThreadSnapshot>,
+    /// Immutable startup records in EventLoop order. Empty when diagnostics are disabled.
+    pub event_loop_affinities: Arc<[EventLoopAffinity]>,
 }
 impl Diagnostics {
     pub fn snapshot(&self) -> DiagnosticsSnapshot {

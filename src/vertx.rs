@@ -123,9 +123,11 @@ impl Vertx {
     /// The result is not a globally atomic snapshot.
     pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
         let mut snapshot = self.inner.services.diagnostics.snapshot();
-        if snapshot.enabled
-            && let Some(result) = self.inner.close_result.borrow().as_ref()
-        {
+        if !snapshot.enabled {
+            return snapshot;
+        }
+        snapshot.event_loop_affinities = self.inner.executors.event_loops.affinities.clone();
+        if let Some(result) = self.inner.close_result.borrow().as_ref() {
             snapshot.close_stage = if result.is_ok() {
                 CloseStage::Closed
             } else {

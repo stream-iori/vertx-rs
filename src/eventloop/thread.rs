@@ -2,7 +2,6 @@ use super::EventLoopId;
 use super::affinity::platform;
 use super::task::Command;
 use crate::context::{ThreadIdentity, enter_thread};
-use crate::diagnostics::lifecycle_log;
 use std::io;
 use std::sync::Mutex;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -32,7 +31,7 @@ impl EventLoop {
         cpu: Option<usize>,
         runtime_factory: F,
         handles: &mut Vec<JoinHandle<()>>,
-    ) -> io::Result<Self>
+    ) -> io::Result<(Self, Option<io::Error>)>
     where
         F: FnOnce() -> io::Result<Runtime> + Send + 'static,
     {
@@ -52,18 +51,13 @@ impl EventLoop {
         } = startup
             .recv()
             .map_err(|_| io::Error::other("event loop initialization thread terminated"))??;
-        if let Some(error) = affinity_error {
-            lifecycle_log(|| {
-                tracing::warn!(instance_id = instance, event_loop_id = %id, requested_cpu = cpu,
-                    %error, "cannot bind EventLoop, keeping inherited CPU affinity");
-            });
-        }
-        Ok(Self {
+        let event_loop = Self {
             admission: Mutex::new(Some(sender)),
             thread,
             driver,
             stop,
-        })
+        };
+        Ok((event_loop, affinity_error))
     }
 
     pub(super) fn request_stop(&self) {

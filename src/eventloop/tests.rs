@@ -287,6 +287,7 @@ mod shutdown {
     fn initialization_rollback_retains_cause_and_join_panic() {
         let pool = EventLoopPool {
             loops: Vec::new(),
+            affinities: Arc::default(),
             handles: Mutex::new(vec![std::thread::spawn(|| panic!("injected join failure"))]),
             instance: 2010,
             rr: AtomicUsize::new(0),

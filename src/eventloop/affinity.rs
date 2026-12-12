@@ -1,7 +1,9 @@
 //! CPU placement is decided once, before any EventLoop accepts work.
 
-use crate::diagnostics::lifecycle_log;
+use super::EventLoopId;
+use crate::diagnostics::{AffinityStatus, EventLoopAffinity, lifecycle_log};
 use std::io;
+use std::thread::ThreadId;
 
 /// CPU placement for EventLoop threads. Worker and blocking threads are unaffected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +59,36 @@ impl AffinityPlan {
         match self {
             Self::Auto(cpus) if !cpus.is_empty() => Some(cpus[index % cpus.len()]),
             _ => None,
+        }
+    }
+
+    // Report on the builder thread so the caller's tracing subscriber sees failures.
+    pub(super) fn outcome(
+        &self,
+        instance: u64,
+        event_loop_id: EventLoopId,
+        thread_id: ThreadId,
+        error: Option<io::Error>,
+    ) -> EventLoopAffinity {
+        let requested_cpu = self.target(event_loop_id.0);
+        let status = match self {
+            Self::Disabled => AffinityStatus::Disabled,
+            Self::Unsupported => AffinityStatus::Unsupported,
+            Self::Auto(_) if requested_cpu.is_some() && error.is_none() => AffinityStatus::Bound,
+            Self::Auto(_) => AffinityStatus::Fallback,
+        };
+        if let Some(error) = error {
+            lifecycle_log(|| {
+                tracing::warn!(instance_id = instance, %event_loop_id, requested_cpu,
+                    %error, "cannot bind EventLoop, keeping inherited CPU affinity");
+            });
+        }
+        EventLoopAffinity {
+            event_loop_id,
+            thread_id,
+            requested_cpu,
+            bound_cpu: requested_cpu.filter(|_| status == AffinityStatus::Bound),
+            status,
         }
     }
 }

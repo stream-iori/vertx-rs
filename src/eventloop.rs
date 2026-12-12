@@ -5,7 +5,7 @@ mod thread;
 use self::affinity::AffinityPlan;
 use self::thread::EventLoop;
 use crate::context::{Context, ThreadIdentity, thread_identity};
-use crate::diagnostics::BlockedThreadChecker;
+use crate::diagnostics::{BlockedThreadChecker, EventLoopAffinity};
 use crate::error::{panic_error, retain_failure};
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
@@ -27,6 +27,7 @@ impl std::fmt::Display for EventLoopId {
 
 pub(crate) struct EventLoopPool {
     loops: Vec<EventLoop>,
+    pub(crate) affinities: Arc<[EventLoopAffinity]>,
     handles: Mutex<Vec<JoinHandle<()>>>,
     instance: u64,
     rr: AtomicUsize,
@@ -54,24 +55,31 @@ impl EventLoopPool {
         loops.try_reserve_exact(size).map_err(reserve_error)?;
         let mut handles = Vec::new();
         handles.try_reserve_exact(size).map_err(reserve_error)?;
+        let mut affinities = Vec::new();
+        affinities.try_reserve_exact(size).map_err(reserve_error)?;
         let runtime_factory = Arc::new(runtime_factory);
         let mut pool = Self {
             loops,
+            affinities: Arc::default(),
             handles: Mutex::new(handles),
             instance,
             rr: AtomicUsize::new(0),
         };
         for index in 0..size {
             let factory = runtime_factory.clone();
+            let id = EventLoopId(index);
             let started = EventLoop::start(
                 instance,
-                EventLoopId(index),
+                id,
                 affinity.target(index),
                 move || factory(index),
                 pool.handles.get_mut().unwrap(),
             );
             match started {
-                Ok(event_loop) => pool.loops.push(event_loop),
+                Ok((event_loop, error)) => {
+                    affinities.push(affinity.outcome(instance, id, event_loop.thread, error));
+                    pool.loops.push(event_loop);
+                }
                 Err(error) => {
                     let cause =
                         VertxError::Other(format!("failed to initialize event loops: {error}"));
@@ -79,6 +87,7 @@ impl EventLoopPool {
                 }
             }
         }
+        pool.affinities = affinities.into();
         Ok(pool)
     }
     pub(crate) fn rollback_initialization(&self, cause: VertxError) -> VertxError {
