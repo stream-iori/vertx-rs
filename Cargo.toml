@@ -109,3 +109,7 @@ harness = false
 [[bench]]
 name = "messaging_load"
 harness = false
+
+[[bench]]
+name = "execution"
+harness = false
