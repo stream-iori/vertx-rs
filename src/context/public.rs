@@ -148,6 +148,25 @@ macro_rules! context_methods {
             pub fn deployment(&self) -> Option<Deployment> {
                 self.ctx.deployment()
             }
+            /// Installs or replaces this Context's synchronous exception handler.
+            /// Call from the owning Context. The callback runs on the failing thread,
+            /// including Workers for blocking jobs, so it must be short and nonblocking.
+            /// It overrides the [instance default](crate::runtime::Builder::exception_handler).
+            /// A previously running handler may still finish after replacement.
+            /// Returns an error for a different or stopping context. A destructor
+            /// panic from the retired callback is returned after the change takes effect.
+            pub fn set_exception_handler(
+                &self,
+                handler: impl Fn(&VertxError) + Send + Sync + 'static,
+            ) -> Result<()> {
+                self.ctx.set_exception_handler(std::sync::Arc::new(handler))
+            }
+            /// Restores the instance default, or structured logging if none is set.
+            /// Has the same context and cleanup rules as [`Self::set_exception_handler`].
+            pub fn clear_exception_handler(&self) -> Result<()> {
+                self.ctx.check_current()?;
+                self.ctx.remove_exception_handler()
+            }
             /// Explicit access to independent, instance-level services.
             pub fn vertx(&self) -> &Vertx {
                 &self.vertx

@@ -21,6 +21,7 @@ cargo run --example counter
 cargo run --example supervisor
 cargo run --example typed_service
 cargo run --example message_traces
+cargo run --example error_handling
 cargo run -p vertx-rs-codec --example tcp_framed_request
 cargo run --example graceful_shutdown
 cargo run -p vertx-rs-axum --example axum_http1
@@ -87,7 +88,8 @@ async fn main() -> Result<()> {
 
 - `vx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
 - 应用负责关闭。业务需要退出时通过应用提供的通道通知外层。`run` 自动等待普通关闭，指定 TCP 服务排空时由应用显式等待 `close_with_drain`。丢弃所有者只发起关闭。
-- `runtime.take_error_events()` 提供单读者有界错误流。普通任务返回的业务错误由调用方处理，分离的后台任务应自行记录业务错误。
+- 普通任务返回的业务错误交给等待者处理，分离的后台任务自行处理业务错误。
+- 框架捕获异常时优先调用 `ctx.set_exception_handler(...)?` 注册的回调，缺省时调用 `VertxRuntime::builder().exception_handler(...)` 配置的实例回调。两者都没设置时用 `tracing` 记日志。[同步回调](docs/diagnostics.md#异常路由)在出错的线程上执行，必须快速返回。
 - EventBus 仅限进程内。请求超时后，已入队的消息仍可能被处理。重试写操作前考虑幂等性。
 - 可选的 `vertx-rs-axum` 适配器提供 HTTP/1.1 接入。独立应用可参考 [tests/downstream](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream)。
 

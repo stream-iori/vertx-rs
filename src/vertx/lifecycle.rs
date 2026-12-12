@@ -272,7 +272,10 @@ impl<'a> Lifecycle<'a> {
         } = self;
         let id = scope.id;
         if let Err(error) = &outcome {
-            ctx.report_error(error, crate::diagnostics::ErrorSource::Lifecycle);
+            ctx.report_error(error, crate::context::ErrorSource::Lifecycle);
+        }
+        if let Err(error) = ctx.remove_exception_handler() {
+            retain_failure(&mut outcome, error);
         }
         for error in child_failures {
             retain_failure(&mut outcome, error);

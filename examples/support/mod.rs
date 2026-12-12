@@ -5,15 +5,20 @@ pub mod batch;
 use std::time::Duration;
 use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
 
-pub fn init_tracing() {
+// Keep the guard until the runtime has finished. Slow stderr must not stall an EventLoop.
+pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
+    let (writer, guard) = tracing_appender::non_blocking(std::io::stderr());
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into());
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(writer);
     if std::env::var("LOG_FORMAT").as_deref() == Ok("json") {
         builder.json().init();
     } else {
         builder.init();
     }
+    guard
 }
 
 #[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]

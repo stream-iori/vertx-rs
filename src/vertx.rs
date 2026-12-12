@@ -27,7 +27,7 @@ pub(crate) struct InstanceServices {
     pub diagnostics: Arc<Diagnostics>,
     pub event_bus: EventBus,
     pub tcp: TcpListeners,
-    pub errors: crate::diagnostics::ErrorEvents,
+    pub exceptions: crate::context::ExceptionHandlers,
 }
 
 pub(crate) struct InstanceLifetime {
@@ -96,11 +96,6 @@ impl VertxRuntime {
     pub fn vertx(&self) -> &Vertx {
         &self.vertx
     }
-
-    /// Takes the single bounded error stream. None if disabled or already taken.
-    pub fn take_error_events(&self) -> Option<crate::diagnostics::ErrorEventReceiver> {
-        self.vertx.inner.services.errors.take()
-    }
 }
 
 /// Cloneable instance services. A task spawned here belongs to the instance,
@@ -128,7 +123,6 @@ impl Vertx {
     /// The result is not a globally atomic snapshot.
     pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
         let mut snapshot = self.inner.services.diagnostics.snapshot();
-        snapshot.dropped_error_events = self.inner.services.errors.lost();
         if snapshot.enabled
             && let Some(result) = self.inner.close_result.borrow().as_ref()
         {

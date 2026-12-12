@@ -124,7 +124,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections_per_address` 设置框架的按地址连接上限。
 - 同地址的服务必须设置相同上限。原始 `listen_tcp` 和 `serve_tcp` 在同地址互斥，冲突返回 `InvalidOptions`。最后一份注册退出就释放监听 socket，旧连接仍占用该地址的预算，使用相同上限的服务可重新绑定并复用预算。
 - 受管服务沿用同一监听器的 FIFO 等待顺序。领取连接的 EventLoop 负责该连接的 I/O 和处理任务。Axum 适配 crate 为请求提供 `ConnectInfo<SocketAddr>`，路由和中间件在该任务中运行。
-- 连接处理失败通过 `ErrorSource::Tcp` 上报，服务继续接收。绑定错误直接由启动 Future 返回，终止接收错误还可通过 `closed()` 观察。
+- 连接处理失败时在服务的 Context 上[同步报告异常](diagnostics.md#异常路由)，服务继续接收。绑定错误直接由启动 Future 返回，终止接收错误还可通过 `closed()` 观察。
 - 单个服务的连接登记表只由所属 EventLoop 读写，使用 `Rc<RefCell<_>>`。`TcpServer` 可以跨线程传递关闭期限和取消信号，并接收最终结果。同地址的监听登记和连接预算由多个 EventLoop 共享，仍使用同步原语。
 - 实例可用 `close_with_drain(&[TcpServer], grace)` 同时启动指定服务的排空，并在排空后关闭。服务按句柄身份选择，共享端口的其他服务可继续接收，直到实例开始关闭。排空使用统一的单调时钟，过期结果在监听登记与连接完成清理后发布。
 

@@ -6,12 +6,9 @@ use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
 use vertx_rs::{VertxError, VertxRuntime, diagnostics::ExecutionInfo};
 
-#[rstest]
 #[tokio::test]
-async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors(
-    runtime: VertxRuntime,
-) {
-    let mut errors = runtime.take_error_events().unwrap();
+async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors() {
+    let (runtime, mut errors) = super::support::reporting_runtime();
 
     let (notify, started) = oneshot::channel();
     let (owner, handle) = start_local(runtime.vertx(), move |vx| async move {

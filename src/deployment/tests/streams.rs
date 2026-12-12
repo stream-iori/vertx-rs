@@ -176,10 +176,8 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
 #[case::own_scope_cancelled(true)]
 #[case::foreign_source_failed(false)]
 #[tokio::test]
-async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
-    #[case] same_scope: bool,
-    runtime: VertxRuntime,
-) {
+async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] same_scope: bool) {
+    let (runtime, mut events) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     let (owner, _) = capture(vx).await;
     let source = if same_scope {
@@ -202,7 +200,6 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
     });
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
-    let mut events = runtime.take_error_events().unwrap();
 
     let before = vx.diagnostics();
     let sink = ProbeSink::new(probe.clone());
@@ -228,6 +225,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(
         usize::from(events.try_recv().is_ok()),
         usize::from(!same_scope)
     );
+    assert!(events.try_recv().is_err());
     assert_eq!(*probe.calls.lock().unwrap(), vec!["close"]);
     let after = vx.diagnostics();
     assert_eq!(after.failed - before.failed, u64::from(!same_scope));

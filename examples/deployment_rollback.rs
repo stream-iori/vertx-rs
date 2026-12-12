@@ -83,7 +83,7 @@ fn check_rollback(error: VertxError, stopped: &[(usize, DeploymentId)]) -> Resul
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    support::init_tracing();
+    let _log_guard = support::init_tracing();
     let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)

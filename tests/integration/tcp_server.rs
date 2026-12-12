@@ -339,10 +339,9 @@ async fn oversized_connection_limit_is_rejected_before_binding() {
 
 #[tokio::test]
 async fn one_capacity_budget_covers_all_registrations_and_replacement() {
-    let runtime = instance();
+    let (runtime, mut failures) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     let (entered, mut connections) = mpsc::unbounded_channel();
-    let mut failures = runtime.take_error_events().unwrap();
 
     let release = Arc::new(Semaphore::new(0));
     let first_options = options(1);
@@ -380,12 +379,9 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
 
     let conflict = start(vx, addr, options(2), || async |_: TcpConnection<'_>| Ok(())).await;
     assert!(matches!(conflict, Err(VertxError::InvalidOptions(_))));
-    let rejected = failures.recv().await.unwrap();
-    assert_eq!(
-        rejected.source,
-        vertx_rs::diagnostics::ErrorSource::Lifecycle
-    );
-    assert!(matches!(rejected.error, VertxError::InvalidOptions(_)));
+    let (info, rejected) = failures.try_recv().unwrap();
+    assert!(info.deployment_id.is_some());
+    assert!(matches!(rejected, VertxError::InvalidOptions(_)));
     let second_options = options(1);
 
     let (_, second) = start(vx, addr, second_options, {
@@ -432,9 +428,9 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     })
     .await
     .unwrap();
-    let mut reports = reports.map(|event| {
-        assert_eq!(event.source, vertx_rs::diagnostics::ErrorSource::Tcp);
-        match event.error {
+    let mut reports = reports.map(|(info, error)| {
+        assert!(info.deployment_id.is_some());
+        match error {
             VertxError::Other(s) if s == "first connection failed" => 1,
             VertxError::Other(s) if s == "second connection failed" => 2,
             VertxError::Other(s) if s == "third connection failed" => 3,
@@ -451,9 +447,8 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
 
 #[tokio::test]
 async fn connection_panic_is_reported_to_its_service_and_later_connections_continue() {
-    let runtime = instance();
+    let (runtime, mut failures) = super::support::reporting_runtime();
     let vx = runtime.vertx();
-    let mut failures = runtime.take_error_events().unwrap();
     let opts = options(1);
 
     let (deployment, server) = start(vx, ephemeral(), opts, || {
@@ -470,13 +465,12 @@ async fn connection_panic_is_reported_to_its_service_and_later_connections_conti
     let addr = server.local_addr();
     let mut broken = TcpStream::connect(addr).await.unwrap();
     broken.write_u8(0).await.unwrap();
-    let event = tokio::time::timeout(DEADLINE, failures.recv())
+    let (info, error) = tokio::time::timeout(DEADLINE, failures.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(event.source, vertx_rs::diagnostics::ErrorSource::Tcp);
-    assert_eq!(event.deployment_id, Some(deployment.id()));
-    assert!(matches!(event.error, VertxError::Panic(_)));
+    assert_eq!(info.deployment_id, Some(deployment.id()));
+    assert!(matches!(error, VertxError::Panic(_)));
 
     let mut healthy = TcpStream::connect(addr).await.unwrap();
     healthy.write_u8(21).await.unwrap();
@@ -498,11 +492,10 @@ async fn connection_panic_is_reported_to_its_service_and_later_connections_conti
 
 #[tokio::test]
 async fn tcp_bind_error_is_returned_to_the_caller_without_reporting() {
-    let runtime = instance();
+    let (runtime, mut failures) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     let occupied = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = occupied.local_addr().unwrap();
-    let mut failures = runtime.take_error_events().unwrap();
     let opts = options(1);
 
     let result = vx

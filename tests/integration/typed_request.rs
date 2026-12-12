@@ -468,14 +468,13 @@ async fn owned_messages_preserve_allocations_and_headers(runtime: VertxRuntime) 
     runtime.close().await.unwrap();
 }
 
-#[rstest]
 #[tokio::test]
-async fn explicit_late_reply_leaves_the_subscription_running(runtime: VertxRuntime) {
+async fn explicit_late_reply_leaves_the_subscription_running() {
+    let (runtime, mut errors) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("late-automatic-reply");
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
-    let mut errors = runtime.take_error_events().unwrap();
     call_on_context(vx, move |vertx| {
         let consumer = vertx.request_consumer(&ADDRESS)?;
 

@@ -1,6 +1,6 @@
 //! End-to-end operation costs. Task and blocking cases submit a batch before joining.
 use std::time::Instant;
-use vertx_rs::{VertxError, VertxRuntime, diagnostics::ErrorSource, eventbus::MessageAddress};
+use vertx_rs::{VertxError, VertxRuntime, eventbus::MessageAddress};
 
 const N: usize = 2000;
 const FAIL: MessageAddress<usize> = MessageAddress::new("execution.fail");
@@ -9,10 +9,8 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(workers)
-        .error_capacity(N)
         .build()
         .unwrap();
-    let mut events = runtime.take_error_events().unwrap();
     let vx = runtime.vertx();
     let scope = vx.task_scope().unwrap();
     let mut result = [0.; 6];
@@ -44,9 +42,19 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
             .unwrap();
     }
     result[4] = now.elapsed().as_secs_f64() * 1e6 / 100.;
-    vx.deploy_fn(async |ctx| {
-        ctx.consumer(&FAIL)?
-            .handler(|_| Err(VertxError::Other("expected".into())))?;
+    // Serial delivery makes the sentinel a barrier after all N failed callbacks.
+    let (done, finished) = tokio::sync::oneshot::channel();
+    vx.deploy_fn(async move |ctx| {
+        let mut done = Some(done);
+        let mut processed = 0;
+        ctx.consumer(&FAIL)?.handler(move |message| {
+            if message.into_body() == N {
+                done.take().unwrap().send(processed).unwrap();
+                return Ok(());
+            }
+            processed += 1;
+            Err(VertxError::Other("expected".into()))
+        })?;
         Ok(())
     })
     .await
@@ -56,12 +64,10 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     for i in 0..N {
         bus.send(&FAIL, i).await.unwrap();
     }
-    for _ in 0..N {
-        assert_eq!(events.recv().await.unwrap().source, ErrorSource::Message);
-    }
+    bus.send(&FAIL, N).await.unwrap();
+    assert_eq!(finished.await.unwrap(), N);
     result[5] = now.elapsed().as_secs_f64() * 1e6 / N as f64;
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics().dropped_error_events, 0);
     result
 }
 

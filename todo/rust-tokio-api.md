@@ -2,6 +2,8 @@
 
 基线 `2c6b578`，Rust 1.100.0。以下为实施顺序与验收结果。只改本 workspace，无历史兼容层，保留 Tokio Time 和现有消息路由，不提高 MSRV，不新增依赖或 unsafe。
 
+> 本文保留 `caa0070` 的历史验收数据。P7 的错误流已移除，后续改为 [Context 和实例同步异常回调](../docs/diagnostics.md#异常路由)。下方失败消息的历史耗时包含当时的队列读取，当前[基准](../docs/testing.md)改用串行确认消息。
+
 ## 执行契约
 
 普通部署从目标线程构造、start、消息和 TCP 回调、受管任务 poll/drop 到 stop、析构都在同一 EventLoop OS 线程。一个 EventLoop 可承载多个独立 Context。每次 poll/drop 进入并恢复 Context、Span、Dispatch，guard 不跨异步等待。Worker 普通 poll/drop 按 Context 互斥，允许换线程。同步工作在固定 Worker 池执行。注册表锁外唤醒、取消、析构。停止与准入协调，先析构再通知完成，关闭成功须 join。
@@ -33,7 +35,7 @@
 | 亲和、跨线程、生命周期 | [Context 和 TaskScope](../src/context/public.rs)、[执行测试](../tests/integration/facade.rs)、[生命周期](../docs/lifecycle.md) |
 | 任务与 blocking | [JoinHandle](../src/task.rs)、[共享 Worker 池](../src/context/blocking.rs)、[等待与取消测试](../tests/integration/blocking.rs) |
 | 关闭和清理 | [关闭实现](../src/vertx/shutdown.rs)、[未轮询、取消、自等待与清理](../tests/integration/shutdown.rs) |
-| 消息和诊断 | [注册与投递](../docs/eventbus.md)、[错误事件](../src/diagnostics/errors.rs)、[错误隔离测试](../tests/integration/errors.rs) |
+| 消息和诊断 | [注册与投递](../docs/eventbus.md)、[当前异常路由](../src/context/exception_handler.rs)、[错误隔离测试](../tests/integration/errors.rs) |
 | TCP 和管道 | [TCP 服务](../src/net/server.rs)、[PipeError](../src/stream.rs)、[独立工程](../tests/downstream/src/main.rs) |
 | 入门 | [最小接入](../README.md)、[示例索引](../docs/examples.md) |
 
@@ -94,3 +96,10 @@ cargo package --workspace --allow-dirty --offline --target-dir "$(mktemp -d)"
 ```
 
 完整命令和对照条件见[测试指南](../docs/testing.md)。
+
+## P7 后续调整与验收
+
+- 普通任务的业务错误归等待者。框架捕获异常时只选一个同步回调，Context 优先，实例默认回调兜底。都未设置时用 `tracing` 记录。核心示例通过开发依赖 `tracing-appender` 在后台写日志，库的运行时依赖不变。
+- 回调使用 `Arc<dyn Fn(&VertxError) + Send + Sync>`，同一位置可接受不同闭包类型，调用前只复制引用并释放注册表锁。替换期间，已经开始的回调可以执行完毕。
+- macOS 本机通过 327 项单元及集成测试、41 项文档测试、22 个示例及独立工程 10 轮验证。覆盖回调重入、异常隔离、关闭与回调析构同时失败。未在本地运行 Linux。
+- 按 P11 的单发送方条件连续运行 5 次，正常投递吞吐相对 Tokio mpsc，Receiver 为 88.56%–92.45%，默认同步消息处理器为 87.70%–88.88%。未安装自定义异常回调或日志订阅器。

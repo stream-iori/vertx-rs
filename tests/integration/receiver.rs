@@ -236,13 +236,10 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
     runtime.close().await.unwrap();
 }
 
-#[rstest]
 #[tokio::test]
-async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller(
-    runtime: VertxRuntime,
-) {
+async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller() {
+    let (runtime, mut errors) = super::support::reporting_runtime();
     const ASK: RequestAddress<bool, Result<(), u8>> = RequestAddress::new("auto");
-    let mut errors = runtime.take_error_events().unwrap();
 
     let vx = runtime.vertx();
     let bus = vx.event_bus();

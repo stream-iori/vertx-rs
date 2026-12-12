@@ -3,6 +3,8 @@ mod public;
 pub(crate) use public::until_stop;
 pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};
 mod current;
+mod exception_handler;
+pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
 
 mod future;
 mod spawn;
@@ -19,7 +21,7 @@ use crate::scope::WorkScope;
 use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
 use crate::{Deployment, DeploymentId, EventBus, Result, ShutdownOptions, VertxError};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 pub(crate) struct ContextData {
@@ -31,6 +33,7 @@ pub(crate) struct ContextData {
     deployment: Option<Arc<DeploymentScope>>,
     vertx: Weak<VertxInner>,
     blocking: Mutex<blocking::Lane>,
+    has_exception_handler: AtomicBool,
 }
 enum Target {
     EventLoop(EventLoopId),
@@ -75,6 +78,7 @@ impl Context {
                 deployment,
                 vertx: Arc::downgrade(vertx),
                 blocking: Mutex::default(),
+                has_exception_handler: AtomicBool::new(false),
             }),
             cleanup: false,
         }
@@ -169,28 +173,6 @@ impl Context {
         self.scope().ensure_open()
     }
 
-    pub(crate) fn report_error(&self, error: &VertxError, source: crate::diagnostics::ErrorSource) {
-        let instance_id = self.diagnostics().instance;
-        let context_id = self.id();
-        let deployment_id = self.deployment_id();
-        self.data
-            .services
-            .errors
-            .emit(|| crate::diagnostics::ErrorEvent {
-                at: std::time::Instant::now(),
-                instance_id,
-                context_id,
-                deployment_id,
-                task_id: current_task_id(),
-                source,
-                error: error.clone(),
-            });
-        if self.diagnostics().options.enabled {
-            crate::diagnostics::lifecycle_log(
-                || tracing::error!(instance_id,deployment_id=deployment_id.as_ref().map(tracing::field::display),%context_id,error_kind=error.kind(),%error,"framework operation failed"),
-            );
-        }
-    }
     pub(crate) fn is_expected_cancellation(&self, error: &VertxError) -> bool {
         // A TaskCancelled returned by user code can belong to a child.
         // Executor aborts bypass the callback's Result entirely.

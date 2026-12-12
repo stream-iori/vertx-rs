@@ -1,7 +1,7 @@
 use super::MessageStage;
 use super::trace::{MessageTrace, Trace, empty_scope};
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, ErrorSource};
 use crate::error::{panic_error, retain_failure};
 use crate::task::TraceScope;
 use futures::FutureExt;
@@ -41,15 +41,12 @@ impl Handler<'_> {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) if self.context.is_expected_cancellation(&error) => Err(error),
             Ok(Err(error)) => {
-                self.context
-                    .report_error(&error, crate::diagnostics::ErrorSource::Message);
+                self.context.report_error(&error, ErrorSource::Message);
                 Ok(())
             }
             Err(payload) => {
-                self.context.report_error(
-                    &panic_error(payload),
-                    crate::diagnostics::ErrorSource::Message,
-                );
+                self.context
+                    .report_error(&panic_error(payload), ErrorSource::Message);
                 Ok(())
             }
         }
@@ -64,10 +61,8 @@ impl Handler<'_> {
         let future = activity.in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
             Ok(future) => future,
             Err(payload) => {
-                self.context.report_error(
-                    &panic_error(payload),
-                    crate::diagnostics::ErrorSource::Message,
-                );
+                self.context
+                    .report_error(&panic_error(payload), ErrorSource::Message);
                 None
             }
         })?;
@@ -110,7 +105,7 @@ impl<'a> Activity<'a> {
         self.in_scope(|| {
             self.handler
                 .context
-                .report_error(error, crate::diagnostics::ErrorSource::Message)
+                .report_error(error, ErrorSource::Message)
         });
     }
 

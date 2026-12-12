@@ -99,22 +99,40 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 
 ## 异常路由
 
-`runtime.take_error_events()` 最多取出一次 `tokio::sync::mpsc::Receiver<ErrorEvent>`。`error_capacity(n)` 默认 1024，设置为 0 关闭采集。生产端使用 `try_send`，满队列或读端已离开时累计 `dropped_error_events`。实例关闭后可读完缓冲，最终收到 `None`。错误流和消息耗时采样独立。
+业务结果由调用方处理。框架捕获的异常在出错的线程上同步报告。回调只借用错误，不能改变任务结果、替请求方回复或决定重试。
 
-| 失败位置 | 等待方 | 异步事件来源 |
+```text
+普通任务的业务 Err ───────────────→ JoinHandle 返回 Ok(Err(e))
+框架捕获的异常 ─→ 当前 Context 有回调？ ─有→ 调用并返回
+                         │无
+                  实例有默认回调？ ─────有→ 调用并返回
+                         │无
+                  tracing::error!
+```
+
+| 发生位置 | 调用者看到的结果 | 是否报告给异常回调 |
 |---|---|---|
-| 提交时拒绝 | `VertxError` | 直接返回 |
-| 普通任务返回业务 `Err` | `Ok(Err(e))` | 业务自行处理 |
-| 任务 panic | `JoinError::Panic` | `Task` |
-| blocking 闭包 panic | `JoinError::Panic` | `Blocking` |
-| 部署生命周期失败 | 启动、停止或关闭结果 | `Lifecycle` |
-| Handler 返回错误或 panic | 未回复时请求方可能收到 `ReplyClosed`，下一条仍能消费 | `Message` |
-| TCP 接收或连接处理失败 | 连接失败后继续接收，服务终止可等待 `closed()` | `Tcp` |
+| 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
+| `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
+| `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RecipientFailure` | 否 |
+| 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
+| 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，在出错的部署报告，父部署汇总时不重复报告 |
+| 消息处理器返回错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
+| TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `closed()` | 是 |
+| 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-`ErrorEvent` 包含发生时刻、实例、Context、可选部署与任务 ID、来源和结构化错误。消费方运行在自己的任务中，用事件字段定位失败。事件可能丢失，关键操作应直接等待其返回值。见[示例](../examples/error_handling.rs)。
+通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `LocalContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.scope().spawn` 回派的任务沿用原设置。通过 `vx.spawn` 创建的新 Context 独立选择回调。见[完整示例](../examples/error_handling.rs)。
+
+- 回调类型为 `Fn(&VertxError) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `ExecutionInfo::current()` 读取逻辑 Context、部署和物理线程。多个 blocking 可以同时进入同一回调。
+- 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`stopped()` 或 `closed()`。
+- 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原错误和回调失败，避免递归调用。Rust 的 panic hook 仍会先运行。
+- 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
+- [示例的日志配置](../examples/support/mod.rs)用 `tracing_appender::non_blocking` 将写入交给后台线程，持有 `WorkerGuard` 直到实例关闭。默认队列满时可丢日志。过滤和格式化仍在调用线程上执行。
+
+### Panic 与清理错误
 
 - `panic=unwind` 下框架隔离用户回调、poll 和析构 panic。`panic=abort` 会终止进程。
-- 自身作用域停止导致的正常退出不会当成业务异常。等待已取消子任务后由处理器返回的错误仍是本条消息失败。
+- 消息处理器等待已取消的子任务并返回 `TaskCancelled` 时，仍按这条消息失败处理。
 - `VertxError::TcpIo` 保留操作、地址、`ErrorKind` 和原始 `std::io::Error`。可通过 `Error::source` 查看系统错误。
 
 | 错误 | 用途 |

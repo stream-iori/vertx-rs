@@ -169,15 +169,12 @@ async fn lifecycle_contains_panics_outside_future_poll(
 #[case::foreign_deployment(false)]
 #[case::own_live_deployment(true)]
 #[tokio::test]
-async fn a_live_start_reports_deployment_terminated_as_failure(
-    runtime: VertxRuntime,
-    #[case] own: bool,
-) {
+async fn a_live_start_reports_deployment_terminated_as_failure(#[case] own: bool) {
+    let (runtime, mut reports) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     let (foreign, _) = capture(vx).await;
     foreign.stop().await.unwrap();
     let foreign = foreign.id();
-    let mut reports = runtime.take_error_events().unwrap();
     let result = vx
         .deploy(local(move |vertx| async move {
             let id = if own {
@@ -190,7 +187,11 @@ async fn a_live_start_reports_deployment_terminated_as_failure(
         .await;
     assert!(matches!(result, Err(VertxError::DeploymentTerminated(id)) if (id != foreign) == own));
     runtime.close().await.unwrap();
-    assert_eq!(usize::from(reports.try_recv().is_ok()), 1);
+    let (info, error) = reports.try_recv().unwrap();
+    assert!(
+        matches!(error, VertxError::DeploymentTerminated(id) if (Some(id) == info.deployment_id) == own)
+    );
+    assert!(reports.try_recv().is_err());
     assert_eq!(vx.diagnostics().failed, 1);
 }
 

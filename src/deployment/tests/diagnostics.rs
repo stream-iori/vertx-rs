@@ -360,9 +360,9 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
     assert_eq!(vx.diagnostics().active_tasks, 0);
 }
 
-#[rstest]
 #[tokio::test]
-async fn diagnostics_mark_destructor_panics_failed_and_report_once(runtime: VertxRuntime) {
+async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
+    let (runtime, mut events) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     struct DropPanic;
     impl Future for DropPanic {
@@ -381,15 +381,11 @@ async fn diagnostics_mark_destructor_panics_failed_and_report_once(runtime: Vert
     }
     let (ctx, _) = capture(vx).await;
     let before = vx.diagnostics().failed;
-    let mut events = runtime.take_error_events().unwrap();
 
     let result = ctx.context().unwrap().spawn(DropPanic).unwrap().await;
     assert!(matches!(result, Err(VertxError::Panic(_))));
     assert_eq!(vx.diagnostics().failed, before + 1);
-    assert!(matches!(
-        events.try_recv().unwrap().error,
-        VertxError::Panic(_)
-    ));
+    assert!(matches!(events.try_recv().unwrap().1, VertxError::Panic(_)));
     assert!(events.try_recv().is_err());
     runtime.close().await.unwrap();
 }

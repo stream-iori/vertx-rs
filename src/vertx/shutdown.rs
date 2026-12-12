@@ -173,10 +173,13 @@ impl VertxInner {
             self.executors.event_loops.request_stop();
             let checker = self.blocked_thread_checker.lock().unwrap().take();
             drop(checker);
-            self.services.errors.finish();
+            let mut outcome = Err(error);
+            for cleanup in self.services.exceptions.finish() {
+                crate::error::retain_failure(&mut outcome, cleanup);
+            }
             self.services.event_bus.finish_traces();
-            self.close_result.send_replace(Some(Err(error.clone())));
-            return Err(error);
+            self.close_result.send_replace(Some(outcome.clone()));
+            return outcome;
         }
         Ok(())
     }
@@ -254,7 +257,7 @@ impl VertxInner {
             WorkerPool::with_thread_name(1, diagnostics.instance, "vertx-rs-cleanup");
         errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
-        self.services.errors.finish();
+        errors.extend(self.services.exceptions.finish());
         self.services.event_bus.finish_traces();
         diagnostics.close_stage(CloseStage::EventLoopJoin);
         let checker = self.blocked_thread_checker.lock().unwrap().take();
@@ -351,10 +354,19 @@ mod tests {
         runtime.close().await.unwrap();
     }
 
+    #[rstest::rstest]
+    #[case::dispatch_failure(false)]
+    #[case::dispatch_and_handler_cleanup_failure(true)]
     #[tokio::test]
-    async fn request_close_records_dispatch_failure_and_clears_routes() {
+    async fn request_close_records_dispatch_failure_and_clears_routes(#[case] fail_cleanup: bool) {
         const ADDRESS: MessageAddress<()> = MessageAddress::new("close-dispatch-failure");
+        let guard = std::mem::DropGuard::new(fail_cleanup, |fail| {
+            assert!(!fail, "handler cleanup failed");
+        });
         let runtime = crate::VertxRuntime::builder()
+            .exception_handler(move |_| {
+                let _ = &guard;
+            })
             .event_loop_threads(1)
             .worker_threads(1)
             .diagnostics(DiagnosticsOptions {
@@ -392,14 +404,23 @@ mod tests {
         assert_eq!(vx.diagnostics().active_consumers, 0);
         assert_eq!(vx.diagnostics().close_stage, crate::CloseStage::Failed);
 
-        assert!(matches!(failed, Err(VertxError::VertxClosed)));
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(runtime.close(), runtime.closed())
         })
         .await
         .unwrap();
-        assert!(matches!(first, Err(VertxError::VertxClosed)));
-        assert!(matches!(second, Err(VertxError::VertxClosed)));
+        for result in [failed, first, second] {
+            if fail_cleanup {
+                assert!(
+                    matches!(result, Err(VertxError::LifecycleFailed { cause, cleanup })
+                        if matches!(*cause, VertxError::VertxClosed) &&
+                        matches!(&cleanup[..], [VertxError::Panic(message)] if message == "handler cleanup failed")
+                    )
+                );
+            } else {
+                assert!(matches!(result, Err(VertxError::VertxClosed)));
+            }
+        }
 
         assert!(matches!(
             event_loops_exited

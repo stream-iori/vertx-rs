@@ -43,7 +43,7 @@
 | [nested_deployment](../examples/nested_deployment.rs) | 父部署等待 Worker 子部署清理 | `ctx.deploy_worker`、`Deployment::stop` |
 | [external_dispatch](../examples/external_dispatch.rs) | 外部线程复用固定 Context，采样 Worker 工作 | `task_scope`、`scope.spawn` |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 业务发信号，应用请求关闭，超时后继续等待 | `request_close`、`closed` |
-| [error_handling](../examples/error_handling.rs) | 逐消息错误与任务业务结果 | `take_error_events`、`JoinHandle` |
+| [error_handling](../examples/error_handling.rs) | 逐消息错误与任务业务结果 | `set_exception_handler`、`JoinHandle` |
 
 ### TCP 与 HTTP 示例
 
@@ -93,7 +93,7 @@ RUST_LOG=vertx_rs=debug cargo run --example pipeline
 RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example ping_pong
 ```
 
-`LOG_FORMAT=json` 控制 tracing 日志格式；示例的业务说明仍通过普通文本打印。
+`LOG_FORMAT=json` 控制 tracing 日志格式。核心示例用后台线程写入标准错误，业务说明仍通过普通文本打印。
 示例包含结果断言，出现非预期结果会报错，不需要人工从日志猜测是否成功。
 
 ## ping_pong：一次请求和回复
@@ -215,9 +215,9 @@ gate 的发送端在失败或业务超时时被丢弃，也能解除 Worker 的�
 
 适配器通过 `RequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`handler` 调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
-## error_handling 业务结果与错误事件
+## error_handling 业务结果与异常回调
 
-`runtime.run` 内注册消息处理器。消息处理失败时从 `runtime.take_error_events()` 取得的读端收到 `ErrorSource::Message`。普通任务返回的业务错误只交给等待者。关闭后再读，确认错误流已排空。
+实例设置默认回调，部署用 `ctx.set_exception_handler` 覆盖。任务返回业务错误时，等待者直接拿到错误。消息处理器拒绝读数 0 并丢弃回复句柄时，Context 回调同步计数一次。下一条请求仍能收到 42。见[异常路由](diagnostics.md#异常路由)。
 
 ## tcp_framed_request TCP 分帧与类型化请求
 
@@ -249,7 +249,7 @@ let options = TcpServerOptions::default()
 let server = vertx_rs_axum::serve_axum_with_options(vertx, addr, router, options).await?;
 ```
 
-共享地址的服务使用相同的连接上限。连接失败从运行时错误流观察。可将 `TcpServer` 交给部署外的任务等待关闭。
+共享地址的服务使用相同的连接上限。连接失败通过所属 Context 或实例默认回调报告。可将 `TcpServer` 交给部署外的任务等待关闭。
 [连接限额与线程归属](execution-model.md#受管-tcp-服务) · [关闭顺序](lifecycle.md#关闭实例与服务)
 
 ## 共享状态

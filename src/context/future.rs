@@ -1,4 +1,4 @@
-use super::{Context, Target};
+use super::{Context, ErrorSource, Target};
 use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
 use crate::error::{panic_error, panic_error_ref};
 use crate::scope::TaskRegistration;
@@ -32,7 +32,7 @@ impl Context {
             record,
             dispatch: tracing::dispatcher::get_default(Clone::clone),
             span,
-            source: None,
+            source: ErrorSource::Task,
         }
     }
 
@@ -65,7 +65,7 @@ pub(crate) enum TaskResult<T> {
 async fn run_managed<T>(
     ctx: Context,
     future: impl Future<Output = Result<T>>,
-    source: Option<crate::diagnostics::ErrorSource>,
+    source: ErrorSource,
 ) -> TaskResult<T> {
     if ctx.scope().cancel.is_cancelled() {
         return TaskResult::Cancelled(ctx.scope().terminated());
@@ -83,10 +83,7 @@ async fn run_managed<T>(
             };
             return TaskResult::Cancelled(error);
         }
-        ctx.report_error(
-            &error,
-            source.unwrap_or(crate::diagnostics::ErrorSource::Task),
-        );
+        ctx.report_error(&error, source);
         return TaskResult::Finished(Err(error));
     }
     TaskResult::Finished(result)
@@ -96,7 +93,7 @@ pub(super) struct TaskFrame {
     record: TaskRecord,
     dispatch: Dispatch,
     span: Span,
-    pub(super) source: Option<crate::diagnostics::ErrorSource>,
+    pub(super) source: ErrorSource,
 }
 
 pub(crate) struct ContextFuture<F> {
@@ -150,10 +147,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
             .unwrap_or_else(|payload| {
                 // Poll can also drop an awaited future that has just completed.
                 let error = panic_error(payload);
-                ctx.report_error(
-                    &error,
-                    source.unwrap_or(crate::diagnostics::ErrorSource::Task),
-                );
+                ctx.report_error(&error, *source);
                 Poll::Ready(TaskResult::Finished(Err(error)))
             });
             match result {
@@ -192,10 +186,7 @@ impl<F> Drop for ContextFuture<F> {
             let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
             let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
             if let Err(payload) = &result {
-                ctx.report_error(
-                    &panic_error_ref(payload.as_ref()),
-                    source.unwrap_or(crate::diagnostics::ErrorSource::Task),
-                );
+                ctx.report_error(&panic_error_ref(payload.as_ref()), *source);
                 record.failed();
             }
 

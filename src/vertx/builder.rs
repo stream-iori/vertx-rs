@@ -30,7 +30,7 @@ impl Default for ShutdownOptions {
 /// Configures fixed execution pools and shutdown limits.
 #[must_use = "builder settings take effect only when built"]
 pub struct Builder {
-    error_capacity: usize,
+    exception_handler: Option<crate::context::ExceptionHandler>,
     event_loop_threads: Option<usize>,
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
@@ -40,7 +40,7 @@ pub struct Builder {
 impl Default for Builder {
     fn default() -> Self {
         Self {
-            error_capacity: 1024,
+            exception_handler: None,
             event_loop_threads: None,
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
@@ -51,9 +51,25 @@ impl Default for Builder {
 }
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 impl Builder {
-    /// Size of the optional error queue. Defaults to 1024. Zero disables capture.
-    pub fn error_capacity(mut self, n: usize) -> Self {
-        self.error_capacity = n;
+    /// Sets the default synchronous exception handler for this instance.
+    ///
+    /// Managed task and blocking panics, lifecycle failures, and message or TCP
+    /// handler failures reach this handler unless the context has its own.
+    /// Ordinary task outputs (including business errors) go only to the caller.
+    /// The handler may run concurrently on multiple threads. Do not block it.
+    /// Without a handler the framework emits a structured `tracing` error.
+    ///
+    /// ```
+    /// use vertx_rs::VertxRuntime;
+    /// let builder = VertxRuntime::builder().exception_handler(|error| {
+    ///     tracing::error!(kind = error.kind(), %error, "unhandled failure");
+    /// });
+    /// ```
+    pub fn exception_handler(
+        mut self,
+        handler: impl Fn(&VertxError) + Send + Sync + 'static,
+    ) -> Self {
+        self.exception_handler = Some(Arc::new(handler));
         self
     }
 
@@ -140,7 +156,7 @@ impl Builder {
         Ok(Self::assemble(
             self.shutdown_options,
             self.message_tracing,
-            self.error_capacity,
+            self.exception_handler,
             diagnostics,
             checker,
             event_loops,
@@ -149,11 +165,6 @@ impl Builder {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.error_capacity > tokio::sync::Semaphore::MAX_PERMITS {
-            return Err(VertxError::InvalidOptions(
-                "error capacity too large".into(),
-            ));
-        }
         if self.event_loop_threads == Some(0) || self.worker_threads == 0 {
             return Err(VertxError::InvalidOptions(
                 "thread counts must be positive".into(),
@@ -170,7 +181,7 @@ impl Builder {
     fn assemble(
         shutdown_options: ShutdownOptions,
         message_tracing: crate::eventbus::MessageTracing,
-        error_capacity: usize,
+        exception_handler: Option<crate::context::ExceptionHandler>,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
         event_loops: EventLoopPool,
@@ -187,7 +198,7 @@ impl Builder {
                 diagnostics,
                 event_bus,
                 tcp: crate::net::TcpListeners::default(),
-                errors: crate::diagnostics::ErrorEvents::new(error_capacity),
+                exceptions: crate::context::ExceptionHandlers::new(exception_handler),
             }),
             lifetime: Arc::new(InstanceLifetime {
                 scope,

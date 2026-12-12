@@ -15,14 +15,31 @@ use vertx_rs::{
 
 #[fixture]
 pub(super) fn runtime() -> VertxRuntime {
+    runtime_builder().build().unwrap()
+}
+
+fn runtime_builder() -> vertx_rs::runtime::Builder {
     VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
             task_drain_grace: Duration::from_millis(250),
         })
+}
+
+// Only tests need a record of every call, including its active Context.
+pub(super) fn reporting_runtime() -> (
+    VertxRuntime,
+    mpsc::UnboundedReceiver<(ExecutionInfo, VertxError)>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let runtime = runtime_builder()
+        .exception_handler(move |error| {
+            let _ = tx.send((ExecutionInfo::current().unwrap(), error.clone()));
+        })
         .build()
-        .unwrap()
+        .unwrap();
+    (runtime, rx)
 }
 
 type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Envelope<T>>);

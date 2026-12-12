@@ -244,13 +244,16 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         panic!("route failed");
     }
 
+    let (tx, mut errors) = mpsc::unbounded_channel();
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .exception_handler(move |error| {
+            let _ = tx.send(error.clone());
+        })
         .build()
         .unwrap();
     let vx = runtime.vertx();
-    let mut errors = runtime.take_error_events().unwrap();
     let opts = TcpServerOptions::default();
     let router = Router::new()
         .route("/broken", get(broken))
@@ -268,8 +271,7 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(event.source, vertx_rs::diagnostics::ErrorSource::Tcp);
-    assert!(matches!(event.error,VertxError::Panic(message) if message=="route failed"));
+    assert!(matches!(event,VertxError::Panic(message) if message=="route failed"));
     assert_eq!(support::request(addr).await.unwrap(), "healthy");
     server.shutdown(Duration::from_secs(2)).await.unwrap();
     runtime.close().await.unwrap();

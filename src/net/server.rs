@@ -180,7 +180,7 @@ impl TcpServer {
     /// Observes the cleanup of the listener registration and connections.
     /// Returns the recorded outcome, including a terminal accept error or
     /// [`VertxError::TcpDrainTimeout`] if the service reached its drain deadline.
-    /// Individual connection failures are reported through the runtime error stream.
+    /// Individual connection failures go to the owning Context's exception handler.
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
     pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let server = self.clone();
@@ -234,7 +234,7 @@ impl Context {
         };
         self.spawn_local_with_id(
             control.task_id,
-            Some(crate::diagnostics::ErrorSource::Tcp),
+            crate::context::ErrorSource::Tcp,
             run_server(self.clone(), task, budget),
         )?;
         Ok(TcpServer { control })
@@ -527,7 +527,7 @@ where
         accepted._permit.registration = Some(registration);
         let connection = ctx.spawn_local_with_id(
             id,
-            Some(crate::diagnostics::ErrorSource::Tcp),
+            crate::context::ErrorSource::Tcp,
             handle(ConnectionTask {
                 handler: task.handler.clone(),
                 accepted,
@@ -617,13 +617,16 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup() {
+        let (tx, mut errors) = mpsc::unbounded_channel();
         let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
+            .exception_handler(move |error| {
+                let _ = tx.send(error.clone());
+            })
             .build()
             .unwrap();
         let vx = runtime.vertx();
-        let mut errors = runtime.take_error_events().unwrap();
         let options = TcpServerOptions::default();
 
         let server = vx
@@ -648,7 +651,7 @@ mod tests {
         );
         assert!(
             matches!(tokio::time::timeout(deadline, errors.recv()).await.unwrap(),
-            Some(crate::diagnostics::ErrorEvent {error:VertxError::TcpIo { operation: "accept", addr: failed_addr, .. },..}) if failed_addr == addr)
+            Some(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
         );
         drop(std::net::TcpListener::bind(addr).unwrap());
         let closing = runtime.close_with_drain(&[server.clone(), server], deadline);

@@ -87,7 +87,7 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
 }
 
 #[tokio::test]
-async fn diagnostic_logs_separate_admission_queue_timeout_and_error_events() {
+async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
     use tracing::instrument::WithSubscriber;
     const STAGES: MessageAddress<()> = MessageAddress::new("stages");
     const TIMED: RequestAddress<(), ()> = RequestAddress::new("stages.request");
@@ -145,7 +145,6 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_error_events() {
         observed.recv().await.unwrap();
         bus.send(&STAGES, ()).await.unwrap();
         let (ctx, _) = capture(vx).await;
-        let mut events = runtime.take_error_events().unwrap();
 
         assert!(
             ctx.context()
@@ -155,7 +154,6 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_error_events() {
                 .await
                 .is_err()
         );
-        assert!(events.try_recv().is_ok());
         runtime.close().await.unwrap();
         let mut stages = Vec::new();
         while let Some(batch) = records.recv().await {

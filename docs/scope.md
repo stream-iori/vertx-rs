@@ -32,6 +32,7 @@
 | Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `until_stopping` 等待本轮或停止 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
+| 异常处理 | [Context.exceptionHandler](https://vertx.io/docs/apidocs/io/vertx/core/Context.html#exceptionHandler(io.vertx.core.Handler)) 接收未捕获的异常，实例提供默认回调 | [同步异常回调](diagnostics.md#异常路由)优先选当前 Context，其次选实例。业务错误通过 Rust 返回值处理 |
 | 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics()` 快照与 `tracing` 事件，指标导出由应用接入 |
 
 ## 父子部署对照

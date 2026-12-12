@@ -166,9 +166,9 @@ async fn parent_start_rollback_stops_children(runtime: VertxRuntime, #[case] can
     assert_eq!(vx.diagnostics().active_deployments, 0);
 }
 
-#[rstest]
 #[tokio::test]
-async fn instance_close_collects_child_cleanup_once(runtime: VertxRuntime) {
+async fn instance_close_collects_child_cleanup_once() {
+    let (runtime, mut reports) = super::support::reporting_runtime();
     let vx = runtime.vertx();
     struct BadChild;
     impl Verticle for BadChild {
@@ -179,8 +179,6 @@ async fn instance_close_collects_child_cleanup_once(runtime: VertxRuntime) {
             Err(VertxError::Other("child cleanup failed".into()))
         }
     }
-
-    let mut reports = runtime.take_error_events().unwrap();
 
     let root = vx
         .deploy(local(|vertx| async move {
@@ -196,14 +194,9 @@ async fn instance_close_collects_child_cleanup_once(runtime: VertxRuntime) {
     assert!(
         matches!(root.stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
     );
-    assert!(
-        reports
-            .try_recv()
-            .unwrap()
-            .error
-            .to_string()
-            .contains("child cleanup failed")
-    );
+    let (info, error) = reports.try_recv().unwrap();
+    assert_ne!(info.deployment_id, Some(root.id()));
+    assert!(matches!(error, VertxError::Other(reason) if reason == "child cleanup failed"));
     assert!(matches!(
         reports.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)

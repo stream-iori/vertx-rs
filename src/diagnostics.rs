@@ -8,9 +8,6 @@ pub use crate::{
     threading_model::ThreadingModel,
 };
 mod blocked_thread_checker;
-mod errors;
-pub(crate) use errors::ErrorEvents;
-pub use errors::{ErrorEvent, ErrorEventReceiver, ErrorSource};
 mod queue;
 mod snapshot;
 mod task;

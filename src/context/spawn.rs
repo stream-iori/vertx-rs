@@ -1,4 +1,4 @@
-use super::{Context, Target};
+use super::{Context, ErrorSource, Target};
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
 
@@ -8,13 +8,13 @@ impl Context {
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
     {
-        self.spawn_local_with_id(TaskId::next(), None, future)
+        self.spawn_local_with_id(TaskId::next(), ErrorSource::Task, future)
     }
 
     pub(crate) fn spawn_local_with_id<F, T>(
         &self,
         id: TaskId,
-        source: Option<crate::diagnostics::ErrorSource>,
+        source: ErrorSource,
         future: F,
     ) -> Result<ManagedTask<T>>
     where

@@ -69,7 +69,7 @@ T                  → 可为业务自己的 Result               业务
 
 - `ctx.spawn` 绑定当前 Context，`vx.spawn` 独立于部署。`ctx.scope()` 捕获目标，支持跨线程回派。`scope.stopping()` 等待所属作用域停止，`until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
-- 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架失败另见[错误流](diagnostics.md#异常路由)。
+- 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_blocking_ordered` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
 
 ## 停止部署
@@ -91,7 +91,7 @@ T                  → 可为业务自己的 Result               业务
 
 中止只能在执行器取得控制权后生效，已开始的 blocking 会自然结束。丢弃 `TcpIncoming` 会注销监听。最后一个登记退出时释放端口。
 已接收的 socket 由调用者持有，可交给受管任务随任务清理。
-子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署的清理错误汇总到父部署，错误事件保留来源部署 ID。 [父子部署示例](examples.md#nested_deployment-父子部署)
+子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署在自己的 Context 上报告清理错误，父部署汇总时不重复调用异常回调。 [父子部署示例](examples.md#nested_deployment-父子部署)
 
 ## 关闭实例与服务
 

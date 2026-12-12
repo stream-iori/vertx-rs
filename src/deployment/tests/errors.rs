@@ -1,24 +1,35 @@
 //! Task panic observation on both execution models.
 
-use super::support::{capture, capture_worker, runtime};
+use super::support::{capture, capture_worker};
 use rstest::rstest;
-use vertx_rs::{VertxError, VertxRuntime};
+use tokio::sync::mpsc;
+use vertx_rs::{VertxError, VertxRuntime, diagnostics::ExecutionInfo};
 
 #[rstest]
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn task_handle_and_error_event_observe_the_same_failure(
-    runtime: VertxRuntime,
-    #[case] worker: bool,
-) {
+async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] worker: bool) {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .exception_handler(move |error| {
+            tx.send((
+                ExecutionInfo::current(),
+                crate::context::current_task_id(),
+                error.clone(),
+            ))
+            .unwrap();
+        })
+        .build()
+        .unwrap();
     let vx = runtime.vertx();
     let (deployment, execution) = if worker {
         capture_worker(vx).await
     } else {
         capture(vx).await
     };
-    let mut events = runtime.take_error_events().unwrap();
     let task = deployment
         .context()
         .unwrap()
@@ -28,11 +39,10 @@ async fn task_handle_and_error_event_observe_the_same_failure(
     assert!(
         matches!(task.await,Err(crate::task::JoinError::Panic(message)) if message=="task failed")
     );
-    let event = events.try_recv().unwrap();
-    assert_eq!(event.context_id, execution.context_id);
-    assert_eq!(event.task_id, Some(id));
-    assert_eq!(event.deployment_id, Some(deployment.id()));
-    assert!(matches!(event.error,VertxError::Panic(message) if message=="task failed"));
+    let (ctx, task, error) = events.try_recv().unwrap();
+    assert_eq!(ctx, Some(execution));
+    assert_eq!(task, Some(id));
+    assert!(matches!(error, VertxError::Panic(message) if message == "task failed"));
     assert!(events.try_recv().is_err());
     runtime.close().await.unwrap();
 }
