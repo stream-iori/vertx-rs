@@ -1,5 +1,6 @@
 //! 两个 EventLoop 共用一个 HTTP/1.1 端口，Axum 路由返回处理请求的 EventLoop ID。
 //! cargo run -p vertx-rs-axum --example axum_http1
+
 mod support;
 
 use axum::{Router, extract::ConnectInfo, routing::get};
@@ -44,17 +45,16 @@ async fn check_shared_port(addr: SocketAddr, expected_owner: &str) -> Result<()>
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<[TcpServer; 2]> {
+async fn run(vx: &Vertx) -> Result<[TcpServer; 2]> {
     let router = Router::new().route("/", get(report_event_loop));
     let options = TcpServerOptions::default();
     let addr = support::loopback();
 
-    let first =
-        vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options).await?;
+    let first = vertx_rs_axum::serve_axum_with_options(vx, addr, router.clone(), options).await?;
 
     let addr = first.local_addr();
 
-    let (second, execution) = support::deploy(vertx, addr, router, None).await?;
+    let (second, execution) = support::deploy(vx, addr, router, None).await?;
     let second_loop = execution
         .event_loop_id
         .expect("Verticle runs on an EventLoop");

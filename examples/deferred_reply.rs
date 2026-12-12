@@ -1,13 +1,15 @@
 //! 在 Verticle 的 EventLoop 上等定时器触发，再附带关联 header 回复。
 //! cargo run --example deferred_reply
+
 mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime,
+    LocalContext, Result, Verticle, Vertx, VertxRuntime,
     eventbus::EventBus,
     eventbus::RequestAddress,
     eventbus::{DeliveryOptions, Request, RequestOptions, ResponseMessage},
+    task::TaskScope,
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
@@ -17,22 +19,17 @@ const REPLY_DELAY: Duration = Duration::from_millis(100);
 struct Transformer;
 
 impl Verticle for Transformer {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let instance = vertx.scope();
-        vertx
-            .request_consumer(&TRANSFORM)?
-            .handler(move |request| {
-                let instance = instance.clone();
-                async move { handle_transform(&instance, request).await }
-            })?;
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        let scope = ctx.scope();
+        ctx.request_consumer(&TRANSFORM)?.handler(move |request| {
+            let scope = scope.clone();
+            async move { handle_transform(&scope, request).await }
+        })?;
         Ok(())
     }
 }
 
-async fn handle_transform(
-    vertx: &vertx_rs::task::TaskScope,
-    request: Request<String, String>,
-) -> Result<()> {
+async fn handle_transform(scope: &TaskScope, request: Request<String, String>) -> Result<()> {
     let (body, headers, reply) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
         return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
@@ -40,7 +37,7 @@ async fn handle_transform(
 
     let event_loop_thread = std::thread::current().id();
     // 处理器保留 reply，等待期间 EventLoop 可以运行其他任务。
-    if vertx
+    if scope
         .until_stopping(tokio::time::sleep(REPLY_DELAY))
         .await
         .is_none()
@@ -67,9 +64,9 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Transformer).await?;
-    let bus = vertx.event_bus();
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy(Transformer).await?;
+    let bus = vx.event_bus();
 
     request_transform(&bus, "alpha").await
 }

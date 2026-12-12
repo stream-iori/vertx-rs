@@ -1,12 +1,13 @@
 //! 用 Tokio 周期任务广播三次心跳，两个订阅者收到相同的序列。
 //! cargo run --example timers
+
 mod support;
 
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress, eventbus::PublishReport,
-    eventbus::RequestAddress, task::JoinHandle,
+    LocalContext, Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress,
+    eventbus::PublishReport, eventbus::RequestAddress, task::JoinHandle,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -18,35 +19,33 @@ const PERIOD: Duration = Duration::from_millis(10);
 struct HeartbeatSubscribers;
 
 impl Verticle for HeartbeatSubscribers {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        subscribe(vertx, &MONITOR)?;
-        subscribe(vertx, &AUDIT)
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        subscribe(ctx, &MONITOR)?;
+        subscribe(ctx, &AUDIT)
     }
 }
 
-fn subscribe(
-    bus: &vertx_rs::LocalContext,
-    observations: &RequestAddress<'_, (), Vec<u32>>,
-) -> Result<()> {
+fn subscribe(ctx: &LocalContext, observations: &RequestAddress<'_, (), Vec<u32>>) -> Result<()> {
     let batch = Arc::new(Batch::new(SEQUENCES.len()));
     let beats = batch.clone();
-    bus.consumer(&HEARTBEAT)?
+    ctx.consumer(&HEARTBEAT)?
         .handler(move |message| beats.record(message.into_body()))?;
-    bus.request_consumer(observations)?
+    ctx.request_consumer(observations)?
         .handler(move |request| batch.collect(request.into_parts().2))?;
     Ok(())
 }
 
-fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
-    let vx = vertx.clone();
-    vertx.spawn(async move {
+fn start_broadcast(vx: &Vertx) -> Result<JoinHandle<Result<()>>> {
+    let owner = vx.clone();
+    let bus = vx.event_bus();
+    vx.spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         for sequence in SEQUENCES {
-            if vx.until_stopping(ticks.tick()).await.is_none() {
+            if owner.until_stopping(ticks.tick()).await.is_none() {
                 break;
             }
-            let report = vx.event_bus().publish(&HEARTBEAT, sequence)?;
+            let report = bus.publish(&HEARTBEAT, sequence)?;
             assert_eq!(
                 report,
                 PublishReport {
@@ -59,11 +58,11 @@ fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
     })
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(HeartbeatSubscribers).await?;
-    let heartbeat = start_broadcast(vertx)?;
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy(HeartbeatSubscribers).await?;
+    let heartbeat = start_broadcast(vx)?;
     println!("periodic timer registered");
-    let bus = vertx.event_bus();
+    let bus = vx.event_bus();
     assert_eq!(bus.request(&MONITOR, ()).await?, SEQUENCES);
     assert_eq!(bus.request(&AUDIT, ()).await?, SEQUENCES);
 

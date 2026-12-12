@@ -1,23 +1,51 @@
-//! 受管任务通知应用关闭，外部限时等待，然后放行 Worker 清理并确认关闭。
+//! 业务任务通知应用关闭。等待超时后，应用仍然可以继续等待清理完成。
 //! cargo run --example graceful_shutdown
+
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
-use support::batch::Batch;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, VertxRuntime, diagnostics::CloseStage, diagnostics::ExecutionInfo,
-    diagnostics::ExecutorThread, eventbus::RequestAddress, runtime::ShutdownOptions,
-    task::JoinHandle,
+    LocalContext, Result, StopContext, Verticle, VertxError, VertxRuntime,
+    diagnostics::{CloseStage, ExecutionInfo, ExecutorThread},
 };
 
-const CALLER_WAIT: Duration = Duration::from_millis(250);
+struct Service {
+    request: Option<oneshot::Sender<()>>,
+    exited: Option<oneshot::Sender<()>>,
+    cleanup: Option<BlockingCleanup>,
+    stop_count: Arc<AtomicUsize>,
+}
 
-const STOP_TASK: RequestAddress<(), JoinHandle<Result<()>>> =
-    RequestAddress::new("shutdown.stop_task");
-const TASK_STARTED: RequestAddress<(), Vec<()>> = RequestAddress::new("shutdown.task_started");
+impl Verticle for Service {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        let request = self.request.take().expect("只启动一次");
+        let exited = self.exited.take().expect("只启动一次");
+        let stopping = ctx.stopping();
+        ctx.spawn(async move {
+            // 业务只能发信号，由持有 runtime 的应用发起关闭。
+            let _ = request.send(());
+            stopping.await;
+            let _ = exited.send(());
+        })?;
+        Ok(())
+    }
+
+    async fn stop(&mut self, ctx: &StopContext) -> Result<()> {
+        self.stop_count.fetch_add(1, Ordering::SeqCst);
+        let cleanup = self.cleanup.take().expect("只停止一次");
+        let value = ctx.spawn_blocking(move || cleanup.run())?.await??;
+        assert_eq!(value, 42);
+        Ok(())
+    }
+}
 
 struct BlockingCleanup {
     started: oneshot::Sender<()>,
@@ -26,12 +54,12 @@ struct BlockingCleanup {
 
 impl BlockingCleanup {
     fn run(self) -> Result<u32> {
-        let execution = ExecutionInfo::current().expect("managed blocking cleanup");
-        assert_eq!(execution.thread, ExecutorThread::Worker);
+        let info = ExecutionInfo::current().expect("在清理任务内");
+        assert_eq!(info.thread, ExecutorThread::Worker);
         self.started
             .send(())
             .map_err(|_| support::channel_closed("cleanup startup"))?;
-        // 调用方超时或返回错误时，发送端 Drop 也会解除等待。
+        // 用可控的等待模拟慢清理。应用提前退出时，丢弃发送端也会解除等待。
         self.resume
             .recv()
             .map_err(|_| support::channel_closed("cleanup resume"))?;
@@ -39,122 +67,73 @@ impl BlockingCleanup {
     }
 }
 
-struct Service {
-    cleanup: Option<BlockingCleanup>,
-    stop_count: Arc<AtomicUsize>,
-}
-
-impl Verticle for Service {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let started = Arc::new(Batch::new(1));
-        let observed = started.clone();
-
-        vertx
-            .request_consumer(&TASK_STARTED)?
-            .handler(move |request| observed.collect(request.into_parts().2))?;
-
-        let stopping = vertx.stopping();
-        let task = vertx.spawn(async move {
-            started.record(())?;
-            stopping.await;
-            Ok(())
-        })?;
-        let mut task = Some(task);
-        vertx
-            .request_consumer(&STOP_TASK)?
-            .handler(move |request| match task.take() {
-                Some(task) => support::ignore_late_reply(request.reply(task)),
-                None => support::ignore_late_reply(request.fail(409, "task already claimed")),
-            })?;
-        Ok(())
-    }
-
-    async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
-        self.stop_count.fetch_add(1, Ordering::SeqCst);
-        let cleanup = self.cleanup.take().expect("stop called once");
-
-        let value = vertx.spawn_blocking(move || cleanup.run())?.await??;
-        assert_eq!(value, 42);
-        Ok(())
-    }
-}
-
-async fn run(runtime: &VertxRuntime) -> Result<()> {
-    let vertx = runtime.vertx();
-    let (notify_cleanup_start, cleanup_started) = oneshot::channel();
-    let (resume_cleanup, wait_for_resume) = mpsc::channel();
+async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
+    let vx = runtime.vertx();
+    let (request, requested) = oneshot::channel();
+    let (exited, task_done) = oneshot::channel();
+    let (started, cleaning) = oneshot::channel();
+    let (release, resume) = mpsc::channel();
     let stop_count = Arc::new(AtomicUsize::new(0));
 
-    let service = Service {
-        cleanup: Some(BlockingCleanup {
-            started: notify_cleanup_start,
-            resume: wait_for_resume,
-        }),
+    vx.deploy(Service {
+        request: Some(request),
+        exited: Some(exited),
+        cleanup: Some(BlockingCleanup { started, resume }),
         stop_count: stop_count.clone(),
-    };
+    })
+    .await?;
 
-    vertx.deploy(service).await?;
-
-    let bus = vertx.event_bus();
-    let task = bus.request(&STOP_TASK, ()).await?;
-    bus.request(&TASK_STARTED, ()).await?;
-
-    let instance_stopping = vertx.stopping();
-    // 业务只发送信号，应用决定何时关闭实例。
-    let (request, requested) = oneshot::channel();
-    vertx.spawn(async move {
-        let _ = request.send(());
-    })?;
     requested
         .await
         .map_err(|_| support::channel_closed("shutdown request"))?;
     runtime.request_close()?;
-
-    instance_stopping.await;
-    task.await??;
-
-    // 关闭已经开始，用独立信号确认 Worker 进入清理，再限制等待关闭的时间。
-
-    cleanup_started
+    vx.stopping().await;
+    task_done
+        .await
+        .map_err(|_| support::channel_closed("task exit"))?;
+    cleaning
         .await
         .map_err(|_| support::channel_closed("cleanup startup"))?;
 
-    assert!(
-        tokio::time::timeout(CALLER_WAIT, runtime.closed())
-            .await
-            .is_err()
-    );
-    assert!(vertx.is_admission_closed());
-    println!("close timed out; cooperative task exited; blocking cleanup is still running");
+    // 只限制这一次等待。清理仍在 Worker 上运行。
+    let wait = tokio::time::timeout(Duration::from_millis(50), runtime.closed()).await;
+    assert!(wait.is_err());
+    assert!(vx.is_admission_closed());
+    println!("等待超时，业务任务已退出，Worker 仍在清理");
 
-    resume_cleanup
+    release
         .send(())
         .map_err(|_| support::channel_closed("cleanup resume"))?;
+    Ok(stop_count)
+}
 
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let _log_guard = support::init_tracing();
+    let runtime = VertxRuntime::try_new()?;
+    let limit = Duration::from_secs(5);
+    let outcome = tokio::time::timeout(limit, run(&runtime))
+        .await
+        .unwrap_or(Err(VertxError::Timeout(limit)));
+    let stop_count = match outcome {
+        Ok(count) => count,
+        // 业务失败时也要发起关闭，保留原始错误和可能的清理错误。
+        Err(cause) => {
+            return match runtime.close().await {
+                Ok(()) => Err(cause),
+                Err(cleanup) => Err(VertxError::LifecycleFailed {
+                    cause: Box::new(cause),
+                    cleanup: vec![cleanup],
+                }),
+            };
+        }
+    };
     runtime.closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert_eq!(
         runtime.vertx().diagnostics().close_stage,
         CloseStage::Closed
     );
-    println!("cleanup ran once and closed confirmed all executor threads exited");
+    println!("清理执行一次，全部执行器线程已退出");
     Ok(())
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(2)
-        .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(125),
-        })
-        .build()?;
-    let limit = Duration::from_secs(5);
-    let outcome = tokio::time::timeout(limit, run(&runtime))
-        .await
-        .unwrap_or(Err(vertx_rs::VertxError::Timeout(limit)));
-    let closed = runtime.close().await;
-    outcome.and(closed)
 }

@@ -1,8 +1,11 @@
 //! 丢弃任务句柄会分离等待者。unregister 可以单独注销一个订阅。
 //! cargo run --example task_lifecycle
+
 mod support;
 
-use vertx_rs::{Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::RequestAddress};
+use vertx_rs::{
+    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::RequestAddress,
+};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
@@ -12,15 +15,14 @@ const UNREGISTER_COUNT: RequestAddress<(), ()> = RequestAddress::new("counter.un
 struct Counter;
 
 impl Verticle for Counter {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let scope = vertx.scope();
-        vertx
-            .request_consumer(&DETACH_TASK)?
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        let scope = ctx.scope();
+        ctx.request_consumer(&DETACH_TASK)?
             .handler(move |request| {
                 let (_, _, reply) = request.into_parts();
                 let task = scope.spawn(async move {
                     if let Err(error) = support::ignore_late_reply(reply.reply(())) {
-                        eprintln!("{error}");
+                        tracing::error!(%error, "分离任务回复失败");
                     }
                 })?;
                 // 子任务和这个同步 handler 在同一条 EventLoop 上，等 handler 返回后才能执行。
@@ -28,18 +30,15 @@ impl Verticle for Counter {
                 Ok(())
             })?;
 
-        vertx
-            .request_consumer(&HEALTH)?
-            .handler(|request| support::ignore_late_reply(request.reply("ready")))?;
+        ctx.respond(&HEALTH, |_| async { "ready" })?;
 
         let mut count = 0;
-        let subscription = vertx.request_consumer(&COUNT)?.handler(move |request| {
+        let subscription = ctx.request_consumer(&COUNT)?.handler(move |request| {
             count += 1;
             support::ignore_late_reply(request.reply(count))
         })?;
 
-        vertx
-            .request_consumer(&UNREGISTER_COUNT)?
+        ctx.request_consumer(&UNREGISTER_COUNT)?
             .handler(move |request| {
                 let cleanup = subscription.unregister();
                 async move {
@@ -51,12 +50,12 @@ impl Verticle for Counter {
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    let group = vertx.deploy(Counter).await?;
-    let bus = vertx.event_bus();
+async fn run(vx: &Vertx) -> Result<()> {
+    let deployment = vx.deploy(Counter).await?;
+    let bus = vx.event_bus();
 
     bus.request(&DETACH_TASK, ()).await?;
-    println!("detached task still completed");
+    println!("丢弃句柄后，任务仍然完成了回复");
 
     assert_eq!(bus.request(&COUNT, ()).await?, 1);
     assert_eq!(bus.request(&COUNT, ()).await?, 2);
@@ -68,9 +67,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     ));
 
     assert_eq!(bus.request(&HEALTH, ()).await?, "ready");
-    println!("count subscription removed; health endpoint still replies");
+    println!("计数订阅已注销，健康检查仍返回 ready");
 
-    group.stop().await
+    deployment.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]

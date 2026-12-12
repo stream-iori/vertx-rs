@@ -1,111 +1,78 @@
-//! 请求超时后，已经入队的消息仍可读取，迟到回复得到 ReplyClosed。
+//! 调用方超时后，已经入队的请求仍会执行，迟到回复得到 ReplyClosed。
 //! cargo run --example request_timeout
-mod support;
 
-use std::{sync::Arc, time::Duration};
-use support::batch::Batch;
+use std::time::Duration;
+use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime,
-    eventbus::RequestAddress,
-    eventbus::{ConsumerOptions, RequestOptions},
+    Result, Vertx, VertxError, VertxRuntime,
+    eventbus::{Request, RequestAddress, RequestOptions},
 };
 
 const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");
-const FIRST_STARTED: RequestAddress<(), Vec<()>> = RequestAddress::new("lookup.first_started");
-const WAIT_FOR_RELEASE: RequestAddress<(), Vec<()>> = RequestAddress::new("lookup.wait");
-const RELEASE: RequestAddress<(), ()> = RequestAddress::new("lookup.release");
-const LATE_REPLY: RequestAddress<(), Vec<Result<()>>> = RequestAddress::new("lookup.late_reply");
 
+// 通道只控制示例的先后顺序，无需猜测服务处理一次请求要多久。
 enum Lookup {
-    HoldFirst,
-    ReportLateReply,
+    Hold {
+        started: oneshot::Sender<()>,
+        resume: oneshot::Receiver<()>,
+    },
+    CheckReply(oneshot::Sender<Result<()>>),
 }
 
-struct LookupService;
-
-impl Verticle for LookupService {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let bus = vertx.event_bus();
-
-        let gate = Arc::new(Batch::new(1));
-        let waiting = gate.clone();
-        vertx
-            .request_consumer(&WAIT_FOR_RELEASE)?
-            .handler(move |request| waiting.collect(request.into_parts().2))?;
-        vertx.request_consumer(&RELEASE)?.handler(move |request| {
-            gate.record(())?;
-            support::ignore_late_reply(request.reply(()))
-        })?;
-
-        let first_started = Arc::new(Batch::new(1));
-        let first_observation = first_started.clone();
-        vertx
-            .request_consumer(&FIRST_STARTED)?
-            .handler(move |request| first_observation.collect(request.into_parts().2))?;
-
-        let late_reply = Arc::new(Batch::new(1));
-        let late_observation = late_reply.clone();
-        vertx
-            .request_consumer(&LATE_REPLY)?
-            .handler(move |request| late_observation.collect(request.into_parts().2))?;
-
-        vertx
-            .request_consumer_with(&LOOKUP, ConsumerOptions::new().with_max_in_flight(1))?
-            .handler(move |request| {
-                let bus = bus.clone();
-                let first_started = first_started.clone();
-                let late_reply = late_reply.clone();
-                async move {
-                    let (lookup, _, reply) = request.into_parts();
-                    match lookup {
-                        Lookup::HoldFirst => {
-                            first_started.record(())?;
-                            bus.request(&WAIT_FOR_RELEASE, ()).await?;
-                            reply.reply(0)
-                        }
-                        Lookup::ReportLateReply => late_reply.record(reply.reply(42)),
-                    }
-                }
-            })?;
-        Ok(())
+async fn handle(request: Request<Lookup, u32>) -> Result<()> {
+    let (command, _, reply) = request.into_parts();
+    match command {
+        Lookup::Hold { started, resume } => {
+            let _ = started.send(());
+            resume
+                .await
+                .map_err(|_| VertxError::Other("应用已退出".into()))?;
+            reply.reply(0)
+        }
+        Lookup::CheckReply(report) => {
+            let _ = report.send(reply.reply(42));
+            Ok(())
+        }
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(LookupService).await?;
-    let bus = vertx.event_bus();
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy_fn(async |ctx| {
+        ctx.request_consumer(&LOOKUP)?.handler(handle)?;
+        Ok(())
+    })
+    .await?;
 
-    let first_request = bus.request(&LOOKUP, Lookup::HoldFirst);
-    let check_timeout_and_release = async {
-        bus.request(&FIRST_STARTED, ()).await?;
+    let bus = vx.event_bus();
+    let (started, ready) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let (report, late_reply) = oneshot::channel();
 
-        // 第一条占住串行处理名额，第二条已入队但调用方先超时。
-        let timeout = Duration::from_millis(30);
-        let options = RequestOptions::new().with_timeout(timeout);
+    let first = bus.request(&LOOKUP, Lookup::Hold { started, resume });
+    let second = async {
+        // 处理器默认串行。第一条请求占住处理器，第二条只能排队。
+        ready.await.expect("第一条请求已进入处理器");
+        let limit = Duration::from_millis(30);
+        let options = RequestOptions::new().with_timeout(limit);
         let result = bus
-            .request_with(&LOOKUP, Lookup::ReportLateReply, options)
+            .request_with(&LOOKUP, Lookup::CheckReply(report), options)
             .await;
-        assert!(matches!(result, Err(VertxError::Timeout(limit)) if limit == timeout));
-        println!("caller: the queued request timed out");
-
-        bus.request(&RELEASE, ()).await
+        assert!(matches!(result, Err(VertxError::Timeout(t)) if t == limit));
+        println!("第二条请求在队列里超时");
+        release
+            .send(())
+            .map_err(|_| VertxError::Other("服务已退出".into()))
     };
-    let (first_response, ()) = tokio::try_join!(first_request, check_timeout_and_release)?;
-    assert_eq!(first_response, 0);
-    assert!(matches!(
-        bus.request(&LATE_REPLY, ()).await?.as_slice(),
-        [Err(VertxError::ReplyClosed)]
-    ));
-    println!("consumer: processed the queued request; reply returned ReplyClosed");
+
+    let (value, ()) = tokio::try_join!(first, second)?;
+    assert_eq!(value, 0);
+    assert!(matches!(late_reply.await, Ok(Err(VertxError::ReplyClosed))));
+    println!("处理器仍收到第二条请求，回复得到 ReplyClosed");
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&mut runtime, run).await
+    let mut runtime = VertxRuntime::try_new()?;
+    runtime.run(run).await
 }

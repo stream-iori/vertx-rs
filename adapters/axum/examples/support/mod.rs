@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo, net::TcpServer,
+    LocalContext, Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo, net::TcpServer,
     net::TcpServerOptions,
 };
 
@@ -24,7 +24,7 @@ struct Http {
 }
 
 impl Verticle for Http {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
         let HttpStartup {
             addr,
             router,
@@ -32,8 +32,7 @@ impl Verticle for Http {
             ready,
         } = self.startup.take().expect("start called once");
         let server =
-            vertx_rs_axum::serve_axum_local(vertx, addr, router, options.unwrap_or_default())
-                .await?;
+            vertx_rs_axum::serve_axum_local(ctx, addr, router, options.unwrap_or_default()).await?;
         let execution = ExecutionInfo::current().expect("managed start");
         ready
             .send((server, execution))
@@ -50,7 +49,7 @@ pub fn loopback() -> SocketAddr {
 }
 
 pub async fn deploy(
-    vertx: &Vertx,
+    vx: &Vertx,
     addr: SocketAddr,
     router: Router,
     options: Option<TcpServerOptions>,
@@ -66,7 +65,7 @@ pub async fn deploy(
         startup: Some(startup),
     };
 
-    vertx.deploy(http).await?;
+    vx.deploy(http).await?;
 
     started.await.map_err(|_| startup_channel_closed())
 }

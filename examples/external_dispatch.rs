@@ -1,176 +1,117 @@
-//! 从同一外部线程派发回调，并用 EventBus 请求调用 Verticle。
+//! 在应用线程复用 TaskScope，向另一个部署发请求，并观察它提交的 blocking 工作。
 //! cargo run --example external_dispatch
+
 mod support;
 
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, channel},
+use std::{
+    sync::mpsc,
+    thread::{self, ThreadId},
 };
-use std::thread::{ThreadId, current};
-use support::batch::Batch;
+use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, diagnostics::ContextId,
-    diagnostics::ExecutionInfo, diagnostics::ThreadOperation, eventbus::EventBus,
+    LocalContext, Result, Vertx, VertxError, VertxRuntime,
+    diagnostics::{ContextId, ExecutionInfo, ThreadOperation},
     eventbus::RequestAddress,
 };
 
-type CallbackExecution = (ContextId, ThreadId);
+type Location = (ContextId, ThreadId);
+const INSPECT: RequestAddress<(), Location> = RequestAddress::new("service.inspect");
+const RUN_BLOCKING: RequestAddress<Work, ()> = RequestAddress::new("service.blocking");
 
-const INSPECT: RequestAddress<(), (ExecutionInfo, ThreadId)> =
-    RequestAddress::new("service.inspect");
-const CALLBACKS: RequestAddress<(), Vec<CallbackExecution>> =
-    RequestAddress::new("service.callbacks");
-const BLOCKING_STARTED: RequestAddress<(), Vec<ContextId>> =
-    RequestAddress::new("service.blocking_started");
-const RUN_BLOCKING: RequestAddress<Receiver<()>, ()> = RequestAddress::new("service.blocking");
-
-struct Service {
-    callbacks: Arc<Batch<CallbackExecution>>,
+fn location() -> Location {
+    let info = ExecutionInfo::current().expect("在受管代码内");
+    (info.context_id, thread::current().id())
 }
 
-impl Verticle for Service {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let started_on = (
-            ExecutionInfo::current().expect("managed start"),
-            current().id(),
-        );
-        vertx.request_consumer(&INSPECT)?.handler(move |request| {
-            let execution = ExecutionInfo::current().expect("managed request");
-            let running_on = (execution, current().id());
-            assert_eq!(running_on, started_on);
-            support::ignore_late_reply(request.reply(running_on))
+struct Work {
+    started: oneshot::Sender<ContextId>,
+    resume: mpsc::Receiver<()>,
+}
+
+impl Work {
+    fn run(self) -> Result<()> {
+        self.started
+            .send(location().0)
+            .map_err(|_| support::channel_closed("started"))?;
+        // 仅占用 Worker。应用采样完成后放行，放弃采样时丢弃发送端也能解除等待。
+        self.resume
+            .recv()
+            .map_err(|_| support::channel_closed("resume"))
+    }
+}
+
+async fn start(ctx: &LocalContext) -> Result<()> {
+    let home = location();
+    ctx.respond(&INSPECT, move |_| async move {
+        let here = location();
+        assert_eq!(here, home);
+        here
+    })?;
+
+    let scope = ctx.scope();
+    ctx.request_consumer(&RUN_BLOCKING)?
+        .handler(move |request| {
+            let scope = scope.clone();
+            async move {
+                let (work, _, reply) = request.into_parts();
+                scope.spawn_blocking(move || work.run())?.await??;
+                support::ignore_late_reply(reply.reply(()))
+            }
         })?;
-
-        let callbacks = self.callbacks.clone();
-        vertx
-            .request_consumer(&CALLBACKS)?
-            .handler(move |request| callbacks.collect(request.into_parts().2))?;
-
-        let blocking_started = Arc::new(Batch::new(1));
-        let observation = blocking_started.clone();
-        vertx
-            .request_consumer(&BLOCKING_STARTED)?
-            .handler(move |request| observation.collect(request.into_parts().2))?;
-
-        let instance = vertx.scope();
-        vertx
-            .request_consumer(&RUN_BLOCKING)?
-            .handler(move |request| {
-                let instance = instance.clone();
-                let blocking_started = blocking_started.clone();
-                async move {
-                    let (resume, _, reply) = request.into_parts();
-                    instance
-                        .spawn_blocking(move || {
-                            let execution =
-                                ExecutionInfo::current().expect("managed blocking work");
-                            blocking_started.record(execution.context_id)?;
-                            // 外部采样前，保持同步 Worker 工作处于运行状态。
-                            resume
-                                .recv()
-                                .map_err(|_| support::channel_closed("blocking resume"))
-                        })?
-                        .await??;
-                    support::ignore_late_reply(reply.reply(()))
-                }
-            })?;
-        Ok(())
-    }
+    Ok(())
 }
 
-fn submit_callbacks(vertx: &Vertx, report: &Arc<Batch<CallbackExecution>>) {
-    let scope = vertx.task_scope().unwrap();
-    let caller = current().id();
-    for _ in 0..2 {
-        let report = report.clone();
-        scope
-            .spawn(async move {
-                let context_id = ExecutionInfo::current()
-                    .expect("managed callback")
-                    .context_id;
-                let thread = current().id();
-                assert_ne!(thread, caller);
-                report
-                    .record((context_id, thread))
-                    .expect("record callback");
-            })
-            .unwrap();
-    }
-}
-
-async fn sample_blocking_work(vertx: &Vertx, bus: &EventBus) -> Result<()> {
-    let (resume, wait_for_resume) = channel();
-    let request = bus.request(&RUN_BLOCKING, wait_for_resume);
-    let observation = async move {
-        let observations = bus.request(&BLOCKING_STARTED, ()).await?;
-        let [context_id] = observations.as_slice() else {
-            unreachable!("one blocking operation was started");
-        };
-        let snapshot = vertx.diagnostics();
+async fn sample_worker(vx: &Vertx, service: ContextId) -> Result<()> {
+    let (started, ready) = oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let bus = vx.event_bus();
+    let request = bus.request(&RUN_BLOCKING, Work { started, resume });
+    let inspect = async move {
+        let id = ready
+            .await
+            .map_err(|_| support::channel_closed("started"))?;
+        assert_eq!(id, service);
+        let snapshot = vx.diagnostics();
         let worker = snapshot
             .threads
             .iter()
-            .find(|thread| {
-                thread.context_id == *context_id && thread.operation == ThreadOperation::Blocking
-            })
-            .ok_or_else(|| VertxError::Other("expected an active blocking operation".into()))?;
+            .find(|thread| thread.context_id == id && thread.operation == ThreadOperation::Blocking)
+            .expect("Worker 正在等待放行");
         println!(
-            "task {} on {:?} currently blocking for {:?}",
+            "{} 在 {:?} 上已运行 {:?}",
             worker.task_id,
             worker.thread_id,
             worker.started_at.elapsed()
         );
-        resume
+        release
             .send(())
-            .map_err(|_| support::channel_closed("blocking resume"))?;
-        Ok(())
+            .map_err(|_| support::channel_closed("resume"))
     };
-
-    // 同时等待业务回复和诊断采样。采样完成后才给 Worker 放行。
-
-    tokio::try_join!(request, observation)?;
+    tokio::try_join!(request, inspect)?;
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    let callbacks = Arc::new(Batch::new(2));
-    let group = vertx
-        .deploy(Service {
-            callbacks: callbacks.clone(),
-        })
-        .await?;
-    let bus = vertx.event_bus();
+async fn run(vx: &Vertx) -> Result<()> {
+    let deployment = vx.deploy_fn(start).await?;
+    let bus = vx.event_bus();
 
-    // main 使用单线程 Tokio runtime，两次提交都来自这个外部线程。
+    // main 的 Tokio 线程没有绑定 Context。复用同一个 scope 让两个回调落在同一处。
     assert!(ExecutionInfo::current().is_none());
-    submit_callbacks(vertx, &callbacks);
-    let observations = bus.request(&CALLBACKS, ()).await?;
-    let [
-        (first_context, first_thread),
-        (second_context, second_thread),
-    ] = observations.as_slice()
-    else {
-        unreachable!("two callbacks were submitted");
-    };
-    let (request_execution, _) = bus.request(&INSPECT, ()).await?;
+    let scope = vx.task_scope()?;
+    let first = scope.spawn(async { location() })?;
+    let second = scope.spawn(async { location() })?;
+    let (a, b) = tokio::try_join!(first, second)?;
+    assert_eq!(a, b);
+    assert_ne!(a.1, thread::current().id());
 
-    assert_eq!(first_thread, second_thread);
-    assert_eq!(first_context, second_context);
-    assert_ne!(*first_context, request_execution.context_id);
-    assert_ne!(*second_context, request_execution.context_id);
-    println!("both tasks in {first_context} ran on {first_thread:?}");
-    println!(
-        "request ran in deployment context {}",
-        request_execution.context_id
-    );
+    let (service, _) = bus.request(&INSPECT, ()).await?;
+    assert_ne!(a.0, service);
+    println!("两次回调都在 {a:?}，请求由部署 {service} 处理");
+    sample_worker(vx, service).await?;
 
-    sample_blocking_work(vertx, &bus).await?;
-
-    group.stop().await?;
-
-    let reply_after_stop = bus.request(&INSPECT, ()).await;
+    deployment.stop().await?;
     assert!(matches!(
-        reply_after_stop,
+        bus.request(&INSPECT, ()).await,
         Err(VertxError::NoConsumer(address)) if address == INSPECT.address()
     ));
     Ok(())

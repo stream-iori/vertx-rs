@@ -1,44 +1,40 @@
-//! 自动回复携带业务 Result。外层 Result 报告路由和超时错误。
+//! 用两层 Result 区分请求失败和业务拒绝。
 //! cargo run --example typed_service
-mod support;
 
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, eventbus::ConsumerOptions, eventbus::RequestAddress,
+    Result, VertxRuntime,
+    eventbus::{ConsumerOptions, RequestAddress},
 };
 
 #[derive(Debug, PartialEq)]
 struct Overflow;
+
 type Answer = std::result::Result<u32, Overflow>;
 const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 
-struct Calculator;
-
-impl Verticle for Calculator {
-    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
-        let options = ConsumerOptions::new().with_max_in_flight(4);
-        vx.respond_with(&DOUBLE, options, |n| async move {
-            n.checked_mul(2).ok_or(Overflow)
-        })?;
-        Ok(())
-    }
-}
-
-async fn run(vx: &Vertx) -> Result<()> {
-    let group = vx.deploy(Calculator).await?;
-    let bus = vx.event_bus();
-    let (normal, overflow) =
-        tokio::try_join!(bus.request(&DOUBLE, 21), bus.request(&DOUBLE, u32::MAX),)?;
-    assert_eq!(normal, Ok(42));
-    assert_eq!(overflow, Err(Overflow));
-    group.stop().await
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&mut runtime, run).await
+    let mut runtime = VertxRuntime::try_new()?;
+    runtime
+        .run(async |vx| {
+            vx.deploy_fn(async |ctx| {
+                // 无状态计算可以显式提高并发上限，默认是 1。
+                let options = ConsumerOptions::new().with_max_in_flight(4);
+                ctx.respond_with(&DOUBLE, options, |n| async move {
+                    n.checked_mul(2).ok_or(Overflow)
+                })?;
+                Ok(())
+            })
+            .await?;
+
+            let bus = vx.event_bus();
+            // ? 传播路由、超时等请求错误，两个业务结果仍交给调用方。
+            let (normal, overflow) =
+                tokio::try_join!(bus.request(&DOUBLE, 21), bus.request(&DOUBLE, u32::MAX))?;
+            assert_eq!(normal, Ok(42));
+            assert_eq!(overflow, Err(Overflow));
+            println!("21 -> {normal:?}, u32::MAX -> {overflow:?}");
+            Ok(())
+        })
+        .await
 }

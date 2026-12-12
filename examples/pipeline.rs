@@ -1,12 +1,14 @@
 //! Source → 两个 Hasher → Worker Collector。容量为 1 的队列把背压传回上游。
 //! cargo run --example pipeline
+
 mod support;
 
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, WorkerVerticle, eventbus::ConsumerOptions,
-    eventbus::MessageAddress, eventbus::RequestAddress,
+    LocalContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext, WorkerVerticle,
+    eventbus::{ConsumerOptions, EventBus, MessageAddress, RequestAddress},
+    task::TaskScope,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,12 +25,12 @@ const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 struct Source;
 
 impl Verticle for Source {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        let bus = vertx.event_bus();
-        vertx.spawn(async move {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        let bus = ctx.event_bus();
+        ctx.spawn(async move {
             for seed in SEEDS {
                 if let Err(error) = bus.send(&HASH, seed).await {
-                    eprintln!("{error}");
+                    tracing::error!(%error, seed, "发送种子失败");
                     break;
                 }
             }
@@ -42,43 +44,30 @@ struct Hasher {
 }
 
 impl Verticle for Hasher {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
         let salt = self.salt;
-
-        let instance = vertx.scope();
-        let bus = vertx.event_bus();
-        vertx
-            .consumer_with(
-                &HASH,
-                ConsumerOptions::new()
-                    .with_capacity(1)
-                    .with_max_in_flight(1),
-            )?
-            .handler(move |message| {
-                let instance = instance.clone();
-                let bus = bus.clone();
-                async move {
-                    let seed = message.into_body();
-
-                    hash_seed(&instance, &bus, seed, salt).await
-                }
-            })?;
+        let scope = ctx.scope();
+        let bus = ctx.event_bus();
+        ctx.consumer_with(
+            &HASH,
+            ConsumerOptions::new()
+                .with_capacity(1)
+                .with_max_in_flight(1),
+        )?
+        .handler(move |message| {
+            let scope = scope.clone();
+            let bus = bus.clone();
+            async move { hash_seed(&scope, &bus, message.into_body(), salt).await }
+        })?;
         Ok(())
     }
 }
 
-async fn hash_seed(
-    vertx: &vertx_rs::task::TaskScope,
-    bus: &vertx_rs::eventbus::EventBus,
-    seed: u64,
-    salt: u64,
-) -> Result<()> {
-    let checksum = vertx.spawn_blocking(move || checksum(seed ^ salt))?.await?;
+async fn hash_seed(scope: &TaskScope, bus: &EventBus, seed: u64, salt: u64) -> Result<()> {
+    let checksum = scope.spawn_blocking(move || checksum(seed ^ salt))?.await?;
 
     // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
-    let result = HashResult { seed, checksum };
-
-    bus.send(&RESULTS, result).await
+    bus.send(&RESULTS, HashResult { seed, checksum }).await
 }
 
 // 模拟可感知的同步计算量。
@@ -91,36 +80,33 @@ fn checksum(seed: u64) -> u64 {
 struct Collector;
 
 impl WorkerVerticle for Collector {
-    async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
+    async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
         let batch = Arc::new(Batch::new(SEEDS.len()));
 
         let results = batch.clone();
-        vertx
-            .consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
+        ctx.consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
             .handler(move |message| results.record(message.into_body()))?;
-        vertx
-            .request_consumer(&COLLECT)?
+        ctx.request_consumer(&COLLECT)?
             .handler(move |request| batch.collect(request.into_parts().2))?;
         Ok(())
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
+async fn run(vx: &Vertx) -> Result<()> {
     // 先启动下游，确保上游开始发送时接收方已经登记。
-    vertx.deploy_worker(Collector).await?;
+    vx.deploy_worker(Collector).await?;
 
     let salt = 0x5a5a;
-
-    let hashers = vertx.deploy_many(2, move |_| Hasher { salt }).await?;
-    assert_eq!(hashers.members().len(), 2);
+    let group = vx.deploy_many(2, move |_| Hasher { salt }).await?;
+    assert_eq!(group.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
-        hashers.members().len()
+        group.members().len()
     );
 
-    vertx.deploy(Source).await?;
+    vx.deploy(Source).await?;
 
-    let mut results = vertx.event_bus().request(&COLLECT, ()).await?;
+    let mut results = vx.event_bus().request(&COLLECT, ()).await?;
     results.sort_unstable_by_key(|result| result.seed);
     let expected = SEEDS.map(|seed| HashResult {
         seed,
@@ -129,7 +115,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     assert_eq!(results, expected);
     println!("collected: {results:?}");
 
-    hashers.stop().await
+    group.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]

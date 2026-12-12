@@ -1,6 +1,8 @@
 //! 长度前缀 TCP 帧在连接边界编解码，EventBus 传递类型化数据。
 //! cargo run -p vertx-rs-codec --example tcp_framed_request
+
 mod support;
+
 use vertx_rs_codec::{Codec, RequestAdapter, U32BeCodec};
 
 use futures::{SinkExt, TryStreamExt};
@@ -11,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::EventBus,
+    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::EventBus,
     eventbus::RequestAddress, net::TcpConnection, net::TcpServerOptions,
 };
 
@@ -20,8 +22,8 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 struct Doubler;
 impl Verticle for Doubler {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        vertx.request_consumer(&DOUBLE)?.handler(|request| {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        ctx.request_consumer(&DOUBLE)?.handler(|request| {
             let reply = match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "number is too large"),
@@ -87,16 +89,16 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Doubler).await?;
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy(Doubler).await?;
 
-    let bus = vertx.event_bus();
+    let bus = vx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();
     let options = TcpServerOptions::default();
     let handler =
         async move |connection: TcpConnection<'_>| serve_connection(&bus, connection).await;
 
-    let server = vertx.serve_tcp_with(addr, options, handler).await?;
+    let server = vx.serve_tcp_with(addr, options, handler).await?;
 
     check_client(server.local_addr()).await?;
 

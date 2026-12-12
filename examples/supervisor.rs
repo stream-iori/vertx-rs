@@ -1,72 +1,74 @@
-//! 同一控制循环等待消息、时钟与部署停止信号。
+//! 同一个循环等待消息、时钟和部署停止信号。
 //! cargo run --example supervisor
+
 mod support;
 
 use std::time::Duration;
 use tokio::{sync::oneshot, time};
-use vertx_rs::{Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{
+    Result, VertxRuntime,
+    eventbus::{Envelope, MessageAddress, Receiver},
+};
 
-const REPORT: MessageAddress<oneshot::Sender<u32>> = MessageAddress::new("report");
+type Report = oneshot::Sender<u32>;
+const REPORT: MessageAddress<Report> = MessageAddress::new("report");
 
-struct Supervisor;
+async fn supervise(
+    mut requests: Receiver<Envelope<Report>>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    tokio::pin!(stop);
+    let mut ticks = time::interval(Duration::from_millis(10));
+    ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut count = 0;
+    let mut pending = None;
 
-impl Verticle for Supervisor {
-    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
-        let mut requests = vx.subscribe(&REPORT)?;
-        let stop = vx.stopping();
-        vx.spawn(async move {
-            let result: Result<()> = async {
-                tokio::pin!(stop);
-                let mut ticks = time::interval(Duration::from_millis(10));
-                ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-                let mut count = 0;
-                let mut pending = None;
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = &mut stop => break,
-                        msg = requests.recv(), if pending.is_none() => match msg? {
-                            Some(msg) => pending = Some(msg.into_body()),
-                            None => break,
-                        },
-                        _ = ticks.tick() => {
-                            count += 1;
-                            if let Some(reply) = pending.take() {
-                                let _ = reply.send(count);
-                            }
-                        }
-                    }
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stop => break,
+            // 每次只保留一个请求，其余请求留在有界邮箱里。
+            message = requests.recv(), if pending.is_none() => {
+                let Some(message) = message? else { break };
+                pending = Some(message.into_body());
+            }
+            _ = ticks.tick() => {
+                count += 1;
+                if let Some(reply) = pending.take() {
+                    let _ = reply.send(count);
                 }
-                Ok(())
             }
-            .await;
-            if let Err(error) = result {
-                eprintln!("{error}");
-            }
-        })?;
-        Ok(())
+        }
     }
-}
-
-async fn run(vx: &Vertx) -> Result<()> {
-    let group = vx.deploy(Supervisor).await?;
-    let (send, report) = oneshot::channel();
-    vx.event_bus().send(&REPORT, send).await?;
-    assert!(
-        report
-            .await
-            .map_err(|_| support::channel_closed("report"))?
-            > 0
-    );
-    group.stop().await
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&mut runtime, run).await
+    let mut runtime = VertxRuntime::try_new()?;
+    support::run_and_close(&mut runtime, async |vx| {
+        let deployment = vx
+            .deploy_fn(async |ctx| {
+                let requests = ctx.subscribe(&REPORT)?;
+                let stop = ctx.stopping();
+                ctx.spawn(async move {
+                    if let Err(error) = supervise(requests, stop).await {
+                        tracing::error!(%error, "监控任务退出");
+                    }
+                })?;
+                Ok(())
+            })
+            .await?;
+
+        let (send, report) = oneshot::channel();
+        vx.event_bus().send(&REPORT, send).await?;
+        let tick = report
+            .await
+            .map_err(|_| support::channel_closed("report"))?;
+        assert!(tick > 0);
+        println!("收到请求后，在第 {tick} 个节拍回复");
+        deployment.stop().await
+    })
+    .await
 }

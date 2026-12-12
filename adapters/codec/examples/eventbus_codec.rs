@@ -1,11 +1,14 @@
 //! 在应用边界处理二进制报价协议，EventBus 内传递类型化请求和回复。
 //! cargo run -p vertx-rs-codec --example eventbus_codec
+
 mod support;
+
 use vertx_rs_codec::{Codec, RequestAdapter};
 
 use std::collections::HashMap;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request, eventbus::RequestAddress,
+    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    eventbus::RequestAddress,
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -103,12 +106,11 @@ mod wire {
 struct Catalog;
 
 impl Verticle for Catalog {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
         let service = QuoteService {
             prices: HashMap::from([(101, 1299), (202, 450)]),
         };
-        vertx
-            .request_consumer(&QUOTE)?
+        ctx.request_consumer(&QUOTE)?
             .handler(move |request| service.handle(request))?;
         Ok(())
     }
@@ -154,14 +156,10 @@ impl QuoteService {
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Catalog).await?;
-    let adapter = RequestAdapter::with_codecs(
-        &vertx.event_bus(),
-        QUOTE,
-        wire::RequestCodec,
-        wire::ReplyCodec,
-    );
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy(Catalog).await?;
+    let adapter =
+        RequestAdapter::with_codecs(&vx.event_bus(), QUOTE, wire::RequestCodec, wire::ReplyCodec);
 
     // Two units of SKU 101 and three units of SKU 202.
     let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];

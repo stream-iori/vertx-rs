@@ -1,11 +1,11 @@
-//! 核心示例共用的日志、超时和实例清理。
+//! 综合示例共用的日志、超时和实例清理。
 #[allow(dead_code, reason = "shared by examples that collect batches")]
 pub mod batch;
 
 use std::time::Duration;
 use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
 
-// Keep the guard until the runtime has finished. Slow stderr must not stall an EventLoop.
+// 持有 guard 直到实例关闭，避免标准错误的慢写入阻塞 EventLoop。
 pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
     let (writer, guard) = tracing_appender::non_blocking(std::io::stderr());
     let filter =
@@ -51,8 +51,8 @@ pub fn channel_closed(name: &str) -> VertxError {
     VertxError::Other(format!("{name} channel closed"))
 }
 
-fn assert_closed(vertx: &Vertx) {
-    let snapshot = vertx.diagnostics();
+fn assert_closed(vx: &Vertx) {
+    let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.ready_tasks, 0);

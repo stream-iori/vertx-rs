@@ -1,24 +1,25 @@
 //! 部署组第二个成员启动失败，等待失败成员和前序成员清理。
+//! 预期出现错误日志，验证两名成员都已清理后正常退出。
 //! cargo run --example deployment_rollback
-//! 记录首个成员清理失败的 ID，并确认两个成员都已注销资源。
+
 mod support;
 
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, deployment::DeploymentId,
-    eventbus::MessageAddress,
+    LocalContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
+    deployment::DeploymentId, eventbus::MessageAddress,
 };
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
 
 struct BatchMember {
     index: usize,
-    stopped: Arc<Mutex<Vec<(usize, DeploymentId)>>>,
+    stopped: mpsc::Sender<(usize, DeploymentId)>,
 }
 
 impl Verticle for BatchMember {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        vertx.consumer(&BATCH)?.handler(|_| Ok(()))?;
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        ctx.consumer(&BATCH)?.handler(|_| Ok(()))?;
         if self.index == 1 {
             return Err(VertxError::StartFailed(format!(
                 "instance {} failed to start",
@@ -27,9 +28,12 @@ impl Verticle for BatchMember {
         }
         Ok(())
     }
-    async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
-        let id = vertx.deployment_id();
-        self.stopped.lock().unwrap().push((self.index, id));
+
+    async fn stop(&mut self, ctx: &StopContext) -> Result<()> {
+        let id = ctx.deployment_id();
+        self.stopped
+            .send((self.index, id))
+            .map_err(|_| support::channel_closed("stop report"))?;
         if self.index == 0 {
             return Err(VertxError::Other("example cleanup failed".into()));
         }
@@ -37,10 +41,9 @@ impl Verticle for BatchMember {
     }
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    let stopped = Arc::new(Mutex::new(Vec::new()));
-    let stops = stopped.clone();
-    let result = vertx
+async fn run(vx: &Vertx) -> Result<()> {
+    let (stops, reports) = mpsc::channel();
+    let result = vx
         .deploy_many(3, move |index| {
             assert!(index < 2, "third instance must not be created");
             BatchMember {
@@ -49,16 +52,17 @@ async fn run(vertx: &Vertx) -> Result<()> {
             }
         })
         .await;
-    let mut stopped = stopped.lock().unwrap().clone();
+    // deploy_many 返回前已经等完回滚，直接取出所有停止记录。
+    let mut stopped: Vec<_> = reports.try_iter().collect();
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;
-    let bus = vertx.event_bus();
+    let bus = vx.event_bus();
 
     assert!(matches!(
         bus.send(&BATCH, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    println!("startup failed as expected; cleanup error from {first_id}; both routes removed");
+    println!("启动按预期失败，{first_id} 清理时报错，两个订阅均已注销");
     Ok(())
 }
 

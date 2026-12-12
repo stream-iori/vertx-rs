@@ -1,10 +1,13 @@
 //! 在类型化请求地址上传输字节，调用方和消费任务各自编解码四字节大端整数。
 //! cargo run -p vertx-rs-codec --example eventbus_bytes
+
 mod support;
+
 use vertx_rs_codec::RequestAdapter;
 
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request, eventbus::RequestAddress,
+    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    eventbus::RequestAddress,
 };
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
@@ -20,8 +23,8 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 
 struct Double;
 impl Verticle for Double {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        vertx.request_consumer(&DOUBLE)?.handler(double)?;
+    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+        ctx.request_consumer(&DOUBLE)?.handler(double)?;
         Ok(())
     }
 }
@@ -37,9 +40,9 @@ fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
     support::ignore_late_reply(reply)
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Double).await?;
-    let adapter = RequestAdapter::new(&vertx.event_bus(), DOUBLE);
+async fn run(vx: &Vertx) -> Result<()> {
+    vx.deploy(Double).await?;
+    let adapter = RequestAdapter::new(&vx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 

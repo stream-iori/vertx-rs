@@ -1,5 +1,6 @@
 //! Context 内同步计数，普通任务的业务错误交给等待者。
 //! cargo run --example error_handling
+
 mod support;
 
 use std::sync::Arc;
@@ -41,6 +42,7 @@ async fn main() -> Result<()> {
         })
         .await?;
 
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
         let bus = vx.event_bus();
         assert!(matches!(
             bus.request(&INPUT, 0).await,
@@ -48,7 +50,8 @@ async fn main() -> Result<()> {
         ));
         assert_eq!(bus.request(&INPUT, 42).await?, 42);
         assert_eq!(failures.load(Ordering::Relaxed), 1);
-        println!("Context 记录了 1 次处理失败，下一条请求成功");
+        println!("普通任务的 Err 由等待者接收");
+        println!("处理器失败触发 1 次 Context 回调，下一条请求返回 42");
         Ok(())
     })
     .await

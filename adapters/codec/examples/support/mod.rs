@@ -1,6 +1,6 @@
 use std::time::Duration;
 use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
-#[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]
+
 pub async fn run_and_close(
     runtime: &mut VertxRuntime,
     scenario: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<()>,
@@ -17,7 +17,6 @@ pub async fn run_and_close(
     Ok(())
 }
 
-#[allow(dead_code, reason = "shared by the request consumer examples")]
 pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
     match result {
         Err(VertxError::ReplyClosed) => Ok(()),
@@ -25,13 +24,8 @@ pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
     }
 }
 
-#[allow(dead_code, reason = "used by examples with coordination channels")]
-pub fn channel_closed(name: &str) -> VertxError {
-    VertxError::Other(format!("{name} channel closed"))
-}
-
-fn assert_closed(vertx: &Vertx) {
-    let snapshot = vertx.diagnostics();
+fn assert_closed(vx: &Vertx) {
+    let snapshot = vx.diagnostics();
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.ready_tasks, 0);

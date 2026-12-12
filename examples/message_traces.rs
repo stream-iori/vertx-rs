@@ -1,44 +1,43 @@
 //! 应用负责消费观测批次，业务发送不等待导出。
 //! cargo run --example message_traces
+
 mod support;
 
 use std::num::NonZeroU32;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress, eventbus::MessageTracing,
+    Result, Vertx, VertxRuntime,
+    eventbus::{MessageAddress, MessageTracing},
 };
 
 const INPUT: MessageAddress<usize> = MessageAddress::new("readings");
 const COUNT: usize = 4096;
 
-struct Readings(Option<oneshot::Sender<()>>);
-
-impl Verticle for Readings {
-    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
-        let mut done = self.0.take();
-        let mut next = 0;
-        vx.consumer(&INPUT)?.handler(move |message| {
-            assert_eq!(message.into_body(), next);
-            next += 1;
-            if next == COUNT {
-                let _ = done.take().unwrap().send(());
-            }
-            Ok(())
-        })?;
-        Ok(())
-    }
-}
-
 async fn run(vx: &Vertx) -> Result<()> {
     let (finish, done) = oneshot::channel();
-    let group = vx.deploy(Readings(Some(finish))).await?;
+    let deployment = vx
+        .deploy_fn(async move |ctx| {
+            let mut finish = Some(finish);
+            let mut next = 0;
+            ctx.consumer(&INPUT)?.handler(move |message| {
+                assert_eq!(message.into_body(), next);
+                next += 1;
+                if next == COUNT {
+                    let _ = finish.take().expect("只通知一次").send(());
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })
+        .await?;
+
     let sender = vx.event_bus().sender(&INPUT);
     for value in 0..COUNT {
         sender.send(value).await?;
     }
     done.await
         .map_err(|_| support::channel_closed("readings"))?;
-    group.stop().await
+    deployment.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -51,7 +50,10 @@ async fn main() -> Result<()> {
             every: NonZeroU32::new(1024).unwrap(),
         })
         .build()?;
-    let mut traces = runtime.take_message_traces().unwrap();
+    // 导出任务由应用持有，实例关闭后再等它读完剩余批次。
+    let mut traces = runtime
+        .take_message_traces()
+        .expect("已启用采样，读取端只能取一次");
     let exporter = tokio::spawn(async move {
         let mut count = 0;
         while let Some(batch) = traces.recv().await {
