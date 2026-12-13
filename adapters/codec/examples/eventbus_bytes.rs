@@ -3,10 +3,10 @@
 
 mod support;
 
-use vertx_rs_codec::RequestAdapter;
+use vertx_rs_codec::ByteRequestAdapter;
 
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::Request,
     eventbus::RequestAddress,
 };
 
@@ -23,8 +23,8 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 
 struct Double;
 impl Verticle for Double {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-        ctx.request_consumer(&DOUBLE)?.handler(double)?;
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        ctx.on_request(&DOUBLE, double)?;
         Ok(())
     }
 }
@@ -40,16 +40,16 @@ fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
     support::ignore_late_reply(reply)
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(Double).await?;
-    let adapter = RequestAdapter::new(&vx.event_bus(), DOUBLE);
+    let adapter = ByteRequestAdapter::new(&vx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 
     let malformed = adapter.request(&[1, 2, 3]).await;
     assert!(matches!(
         malformed,
-        Err(VertxError::RecipientFailure { code: 400, .. })
+        Err(VertxError::RequestRejected { code: 400, .. })
     ));
     println!("21 encoded and decoded as 42; malformed input rejected");
     Ok(())

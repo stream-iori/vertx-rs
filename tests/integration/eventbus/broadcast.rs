@@ -12,7 +12,7 @@ use vertx_rs::eventbus::{
 #[rstest]
 #[tokio::test]
 async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct Reading {
         value: u32,
         clones: Arc<AtomicUsize>,
@@ -34,8 +34,8 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
         vx,
         &ADDRESS,
         ConsumerOptions::new()
-            .with_capacity(1)
-            .with_max_in_flight(1),
+            .with_queue_capacity(1)
+            .with_max_concurrency(1),
         Some(gate.clone()),
     )
     .await;
@@ -56,13 +56,13 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
         clones: clones.clone(),
     };
     assert_eq!(
-        bus.publish_with(
+        bus.publish_with_options(
             &ADDRESS,
             reading(1),
             DeliveryOptions::new()
-                .header("x", "1")
-                .header("y", "2")
-                .header("x", "3"),
+                .with_header("x", "1")
+                .with_header("y", "2")
+                .with_header("x", "3"),
         )
         .unwrap(),
         PublishReport {
@@ -75,10 +75,10 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     assert_eq!(first.body().value, 1);
     assert!(first.headers().iter().eq(expected));
     let report = bus
-        .publish_with(
+        .publish_with_options(
             &ADDRESS,
             reading(2),
-            DeliveryOptions::new().header("path", "publish"),
+            DeliveryOptions::new().with_header("path", "publish"),
         )
         .unwrap();
     assert_eq!(
@@ -92,13 +92,13 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     assert_eq!(body.value, 2);
     assert_eq!(headers.get("path"), Some("publish"));
     assert_eq!(clones.load(Ordering::SeqCst), 3);
-    assert_eq!(vx.diagnostics().broadcast_dropped, 1);
+    assert_eq!(vx.diagnostics_snapshot().dropped_broadcast_messages, 1);
 
     // Repeated polls keep waiting on the first consumer's full mailbox.
     let mut sending = std::pin::pin!(bus.send(&ADDRESS, reading(3)));
     assert!(futures::poll!(sending.as_mut()).is_pending());
     assert!(futures::poll!(sending.as_mut()).is_pending());
-    assert_eq!(vx.diagnostics().waiting_senders, 1);
+    assert_eq!(vx.diagnostics_snapshot().waiting_senders, 1);
     bus.send(&ADDRESS, reading(4)).await.unwrap();
     assert_eq!(ready.recv().await.unwrap().body().value, 4);
 
@@ -124,7 +124,7 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let bus = vx.event_bus();
     assert_eq!(
         bus.publish(&BROADCAST, 1).unwrap(),
@@ -133,11 +133,11 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
     let (enqueued, dropped, mut observed) = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
         let (_task, observed) = observe(
-            vertx.consumer_with(
+            vertx.consumer_builder_with_options(
                 &BROADCAST,
                 ConsumerOptions::new()
-                    .with_capacity(1)
-                    .with_max_in_flight(1),
+                    .with_queue_capacity(1)
+                    .with_max_concurrency(1),
             )?,
             None,
         )?;
@@ -165,14 +165,14 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         }
     );
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
-    assert_eq!(vx.diagnostics().broadcast_dropped, 0);
+    assert_eq!(vx.diagnostics_snapshot().dropped_broadcast_messages, 0);
     runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const ADDRESS: MessageAddress<u32> = MessageAddress::new("bounded-publish");
     let bus = vx.event_bus();
     let (entered, started) = oneshot::channel();
@@ -180,14 +180,12 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     let (report, mut observed) = mpsc::unbounded_channel();
     call_on_context(vx, move |vertx| {
         let mut signals = Some((entered, gate));
-        vertx
-            .consumer_with(
-                &ADDRESS,
-                ConsumerOptions::new()
-                    .with_capacity(1)
-                    .with_max_in_flight(1),
-            )?
-            .handler(move |message| {
+        vertx.on_message_with_options(
+            &ADDRESS,
+            ConsumerOptions::new()
+                .with_queue_capacity(1)
+                .with_max_concurrency(1),
+            move |message| {
                 let signals = signals.take();
                 let report = report.clone();
                 async move {
@@ -198,7 +196,8 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
                     report.send(message.into_body()).unwrap();
                     Ok(())
                 }
-            })?;
+            },
+        )?;
         Ok(())
     })
     .await
@@ -227,13 +226,13 @@ async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime)
     struct Revoke(Subscription);
     impl Clone for Revoke {
         fn clone(&self) -> Self {
-            self.0.request_unregister();
+            self.0.begin_unsubscribe();
             Self(self.0.clone())
         }
     }
     const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
-    let vx = runtime.vertx();
-    let subscription = call_on_context(vx, |v| v.consumer(&A)?.handler(|_| Ok(())))
+    let vx = runtime.vertx_handle();
+    let subscription = call_on_context(vx, |v| v.on_message(&A, |_| Ok(())))
         .await
         .unwrap();
     let report = vx
@@ -247,8 +246,8 @@ async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime)
             dropped: 1
         }
     );
-    subscription.closed().await.unwrap();
-    let snapshot = vx.diagnostics();
+    subscription.wait_closed().await.unwrap();
+    let snapshot = vx.diagnostics_snapshot();
     assert_eq!(
         snapshot.active_consumers + snapshot.reserved_slots + snapshot.queued_messages,
         0

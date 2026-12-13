@@ -6,7 +6,7 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext, WorkerVerticle,
+    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, WorkerContext, WorkerVerticle,
     eventbus::{ConsumerOptions, EventBus, MessageAddress, RequestAddress},
     task::TaskScope,
 };
@@ -25,7 +25,7 @@ const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 struct Source;
 
 impl Verticle for Source {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let bus = ctx.event_bus();
         ctx.spawn(async move {
             for seed in SEEDS {
@@ -44,21 +44,21 @@ struct Hasher {
 }
 
 impl Verticle for Hasher {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let salt = self.salt;
-        let scope = ctx.scope();
+        let scope = ctx.capture_task_scope();
         let bus = ctx.event_bus();
-        ctx.consumer_with(
+        ctx.on_message_with_options(
             &HASH,
             ConsumerOptions::new()
-                .with_capacity(1)
-                .with_max_in_flight(1),
-        )?
-        .handler(move |message| {
-            let scope = scope.clone();
-            let bus = bus.clone();
-            async move { hash_seed(&scope, &bus, message.into_body(), salt).await }
-        })?;
+                .with_queue_capacity(1)
+                .with_max_concurrency(1),
+            move |message| {
+                let scope = scope.clone();
+                let bus = bus.clone();
+                async move { hash_seed(&scope, &bus, message.into_body(), salt).await }
+            },
+        )?;
         Ok(())
     }
 }
@@ -84,15 +84,19 @@ impl WorkerVerticle for Collector {
         let batch = Arc::new(Batch::new(SEEDS.len()));
 
         let results = batch.clone();
-        ctx.consumer_with(&RESULTS, ConsumerOptions::new().with_capacity(1))?
-            .handler(move |message| results.record(message.into_body()))?;
-        ctx.request_consumer(&COLLECT)?
-            .handler(move |request| batch.collect(request.into_parts().2))?;
+        ctx.on_message_with_options(
+            &RESULTS,
+            ConsumerOptions::new().with_queue_capacity(1),
+            move |message| results.record(message.into_body()),
+        )?;
+        ctx.on_request(&COLLECT, move |request| {
+            batch.collect(request.into_parts().2)
+        })?;
         Ok(())
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     // 先启动下游，确保上游开始发送时接收方已经登记。
     vx.deploy_worker(Collector).await?;
 
@@ -127,6 +131,9 @@ async fn main() -> Result<()> {
         .build()?;
 
     support::run_and_close(&mut runtime, run).await?;
-    println!("close={}", runtime.vertx().diagnostics().close_stage);
+    println!(
+        "close={}",
+        runtime.vertx_handle().diagnostics_snapshot().close_stage
+    );
     Ok(())
 }

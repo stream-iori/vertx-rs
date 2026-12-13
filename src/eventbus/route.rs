@@ -107,7 +107,7 @@ pub(super) struct Router {
     identity: ResourceId,
     pub(super) diagnostics: Arc<Diagnostics>,
     pub(super) observations: Option<Arc<Observations>>,
-    pub(super) reader: std::sync::Mutex<Option<super::MessageTraceReceiver>>,
+    pub(super) reader: std::sync::Mutex<Option<super::MessageObservationReceiver>>,
     routes: DashMap<String, Route>,
     admission: RwLock<()>,
     pub(super) closed: CancellationToken,
@@ -118,7 +118,7 @@ impl Router {
     pub(super) fn new(
         scope: &WorkScope,
         diagnostics: Arc<Diagnostics>,
-        tracing: super::MessageTracing,
+        tracing: super::MessageObservationMode,
     ) -> Self {
         let (observations, reader) = Observations::channel(tracing, diagnostics.clone());
         Self {

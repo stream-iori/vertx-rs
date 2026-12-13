@@ -28,21 +28,21 @@
 ```rust
 use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
-use vertx_rs::{Result, task::JoinHandle, LocalContext};
+use vertx_rs::{Result, task::JoinHandle, EventLoopContext};
 
-fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
-    let scope = ctx.scope();
+fn heartbeat(ctx: &EventLoopContext) -> Result<JoinHandle<()>> {
+    let scope = ctx.capture_task_scope();
     ctx.spawn(async move {
         let mut ticks = time::interval(Duration::from_secs(5));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        while scope.until_stopping(ticks.tick()).await.is_some() {
+        while scope.run_until_stopping(ticks.tick()).await.is_some() {
             // 在这里 await 本轮业务，执行完才检查下一轮。
         }
     })
 }
 ```
 
-- `until_stopping(future)` 在调用时捕获当前部署，外部或跨实例调用捕获目标实例。它在调用方任务内直接等待，支持借用和 `!Unpin`。同轮就绪时停止优先，返回 `None`，释放未完成的 Future。正常完成返回 `Some(output)`。
+- `run_until_stopping(future)` 在调用时捕获当前部署，外部或跨实例调用捕获目标实例。它在调用方任务内直接等待，支持借用和 `!Unpin`。同轮就绪时停止优先，返回 `None`，释放未完成的 Future。正常完成返回 `Some(output)`。
 - 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`JoinHandle::abort` 会请求中止整个任务。
 - 取消等待或超时会丢弃传入的 Future。先确认操作可安全取消。已投递的消息、已开始的 blocking 和外部副作用不会回滚。无法抢占一次同步 poll。
 - 在目标任务里创建计时器，确保已进入带时间驱动的 runtime。跨 runtime 搬运已创建的 Sleep 无法切换其时间驱动。暂停外层测试 runtime 的时钟只影响该 runtime，独立 EventLoop 继续运行。用 `start_paused`、`advance` 验证纯时间逻辑，跨线程测试用通道同步。
@@ -54,8 +54,8 @@ fn heartbeat(ctx: &LocalContext) -> Result<JoinHandle<()>> {
 | EventLoop 线程数 | Linux 默认按可用并行度创建，其他平台取两倍。可用 `event_loop_threads` 覆盖 |
 | EventLoop CPU 绑定 | Linux 默认 `CpuAffinity::Auto`，其他平台默认 `CpuAffinity::Disabled` |
 | Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
-| 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_capacity` 配置 |
-| 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_in_flight(n)` 可重叠 |
+| 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_queue_capacity` 配置 |
+| 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_concurrency(n)` 可重叠 |
 | 请求 timeout | 30 秒 |
 
 ## EventLoop 线程与 CPU 绑定
@@ -85,7 +85,7 @@ runtime.close().await?;
 
 ## 阻塞工作
 
-`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_blocking_ordered(f)?` 或 `scope.spawn_blocking_ordered(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
+`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_ordered_blocking(f)?` 或 `scope.spawn_ordered_blocking(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
 
 - 队首完成后才派发下一项，排队期间不占 Worker 线程。`abort` 或停止会跳过尚未开始的普通闭包。已运行的同步工作必须自行返回。
 - 有序闭包等待自己占用的 FIFO 队列、唯一 Worker 上的阻塞闭包等待同池未完成工作，返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。不要在同步工作里阻塞等待同一池上的任务。
@@ -97,14 +97,14 @@ runtime.close().await?;
 
 | `ShutdownOptions` 字段 | 默认 | 控制范围 |
 |---|---|---|
-| `task_drain_grace` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
+| `task_drain_timeout` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
 
-用 `tokio::time::timeout` 设置单次调用的等待期限。超时后后台清理继续，用 `stopped()` 或 `closed()` 读取最终结果。TCP 的 `grace` 从发起时计时，控制连接排空截止点。排空到期后，框架请求中止剩余连接，再等清理完成。 [生命周期](lifecycle.md#关闭实例与服务)
+用 `tokio::time::timeout` 设置单次调用的等待期限。超时后后台清理继续，用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 的 `grace` 从发起时计时，控制连接排空截止点。排空到期后，框架请求中止剩余连接，再等清理完成。 [生命周期](lifecycle.md#关闭实例与服务)
 
 ## 工具链与依赖
 
 项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
-runtime::Builder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
+runtime::VertxBuilder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44。示例和测试使用 tracing-subscriber 0.3.23 的 env-filter/json，核心示例使用开发依赖 tracing-appender 0.2.5 在后台写日志。
 Linux 额外使用 rustix 1 的 thread 特性，通过安全接口读取和设置当前线程的 CPU 亲和性。

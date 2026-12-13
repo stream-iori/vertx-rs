@@ -3,7 +3,7 @@
 
 mod support;
 
-use vertx_rs_codec::{Codec, RequestAdapter, U32BeCodec};
+use vertx_rs_codec::{ByteRequestAdapter, Codec, U32BeCodec};
 
 use futures::{SinkExt, TryStreamExt};
 use std::io;
@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::EventBus,
+    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::EventBus,
     eventbus::RequestAddress, net::TcpConnection, net::TcpServerOptions,
 };
 
@@ -22,8 +22,8 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 struct Doubler;
 impl Verticle for Doubler {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-        ctx.request_consumer(&DOUBLE)?.handler(|request| {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        ctx.on_request(&DOUBLE, |request| {
             let reply = match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "number is too large"),
@@ -46,7 +46,7 @@ fn frame_error(error: io::Error) -> VertxError {
 
 async fn serve_connection(bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
     let mut frames = framed(connection);
-    let adapter = RequestAdapter::new(bus, DOUBLE);
+    let adapter = ByteRequestAdapter::new(bus, DOUBLE);
     loop {
         //     break;
         // };
@@ -89,7 +89,7 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(Doubler).await?;
 
     let bus = vx.event_bus();
@@ -98,11 +98,11 @@ async fn run(vx: &Vertx) -> Result<()> {
     let handler =
         async move |connection: TcpConnection<'_>| serve_connection(&bus, connection).await;
 
-    let server = vx.serve_tcp_with(addr, options, handler).await?;
+    let server = vx.serve_tcp_with_options(addr, options, handler).await?;
 
     check_client(server.local_addr()).await?;
 
-    server.shutdown(Duration::from_secs(1)).await
+    server.close(Duration::from_secs(1)).await
 }
 
 #[tokio::main(flavor = "current_thread")]

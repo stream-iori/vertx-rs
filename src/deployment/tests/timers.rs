@@ -10,7 +10,7 @@ use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo};
 #[case::worker(true)]
 #[tokio::test]
 async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (owner, execution) = if on_worker {
         capture_worker(vx).await
     } else {
@@ -34,7 +34,7 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
                 started.send(()).unwrap();
                 assert!(
                     scope
-                        .until_stopping(tokio::time::sleep(Duration::from_secs(60)))
+                        .run_until_stopping(tokio::time::sleep(Duration::from_secs(60)))
                         .await
                         .is_none()
                 );

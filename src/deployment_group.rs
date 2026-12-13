@@ -34,8 +34,8 @@ impl DeploymentGroup {
     }
 
     /// Requests stop of all members immediately.
-    pub fn request_stop(&self) {
-        request_stop_all(&self.members);
+    pub fn begin_stop(&self) {
+        begin_stop_all(&self.members);
     }
 
     /// Starts stopping the group on first poll and observes cleanup.
@@ -47,15 +47,15 @@ impl DeploymentGroup {
                 .iter()
                 .map(Deployment::id)
                 .try_for_each(Deployment::check_waiter)?;
-            group.request_stop();
-            group.stopped().await
+            group.begin_stop();
+            group.wait_stopped().await
         }
     }
 
     /// Observes each member's cleanup without requesting stop. Returns a single member's error directly,
     /// or collects errors with their member IDs in startup order.
     /// Waiting from a member or its direct child returns [`VertxError::WouldDeadlock`].
-    pub fn stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn wait_stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let group = self.clone();
         async move {
             wait_with_context_check(
@@ -85,9 +85,9 @@ impl DeploymentGroup {
     }
 }
 
-pub(crate) fn request_stop_all(deployments: &[Deployment]) {
+pub(crate) fn begin_stop_all(deployments: &[Deployment]) {
     for deployment in deployments {
-        deployment.request_stop();
+        deployment.begin_stop();
     }
 }
 

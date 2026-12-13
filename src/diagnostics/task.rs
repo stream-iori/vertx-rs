@@ -20,8 +20,8 @@ pub(super) const SHARDS: usize = 8;
 pub(super) struct Counts {
     active: AtomicUsize,
     ready: AtomicUsize,
-    blocking_waiting: AtomicUsize,
-    blocking_running: AtomicUsize,
+    waiting_blocking_tasks: AtomicUsize,
+    running_blocking_tasks: AtomicUsize,
     completed: AtomicU64,
     failed: AtomicU64,
     cancelled: AtomicU64,
@@ -31,8 +31,10 @@ impl Counts {
     fn adjust(&self, stage: TaskStage, delta: isize) {
         let counter = match stage {
             TaskStage::Ready => &self.ready,
-            TaskStage::BlockingOrderedWait | TaskStage::BlockingQueued => &self.blocking_waiting,
-            TaskStage::BlockingRunning => &self.blocking_running,
+            TaskStage::BlockingOrderedWait | TaskStage::BlockingQueued => {
+                &self.waiting_blocking_tasks
+            }
+            TaskStage::BlockingRunning => &self.running_blocking_tasks,
             _ => return,
         };
         counter.fetch_add(delta as usize, Relaxed);
@@ -41,11 +43,11 @@ impl Counts {
     pub(super) fn sample(&self, out: &mut DiagnosticsSnapshot) {
         out.active_tasks += self.active.load(Relaxed);
         out.ready_tasks += self.ready.load(Relaxed);
-        out.blocking_waiting += self.blocking_waiting.load(Relaxed);
-        out.blocking_running += self.blocking_running.load(Relaxed);
-        out.completed += self.completed.load(Relaxed);
-        out.failed += self.failed.load(Relaxed);
-        out.cancelled += self.cancelled.load(Relaxed);
+        out.waiting_blocking_tasks += self.waiting_blocking_tasks.load(Relaxed);
+        out.running_blocking_tasks += self.running_blocking_tasks.load(Relaxed);
+        out.completed_tasks += self.completed.load(Relaxed);
+        out.failed_tasks += self.failed.load(Relaxed);
+        out.cancelled_tasks += self.cancelled.load(Relaxed);
     }
 }
 
@@ -74,7 +76,7 @@ impl Detail {
             context_id: self.context_id,
             deployment_id: self.deployment_id,
             stage: self.state.lock().unwrap().phase?,
-            elapsed: now.duration_since(self.started),
+            elapsed_since_submission: now.duration_since(self.started),
         })
     }
 }
@@ -443,12 +445,15 @@ mod tests {
         let guard = diag.operation(&outer, None, ThreadOperation::FuturePoll, Duration::MAX);
         {
             let _nested = diag.operation(&inner, None, ThreadOperation::FutureDrop, Duration::MAX);
-            let threads = diag.snapshot().threads;
+            let threads = diag.snapshot().active_thread_operations;
             assert_eq!(threads.len(), 1);
             assert_eq!(threads[0].task_id, inner.id);
         }
-        assert_eq!(diag.snapshot().threads[0].task_id, outer.id);
+        assert_eq!(
+            diag.snapshot().active_thread_operations[0].task_id,
+            outer.id
+        );
         drop(guard);
-        assert!(diag.snapshot().threads.is_empty());
+        assert!(diag.snapshot().active_thread_operations.is_empty());
     }
 }

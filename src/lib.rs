@@ -27,11 +27,11 @@ mod worker_pool;
 /// Runtime construction and shutdown settings.
 pub mod runtime {
     pub use crate::eventloop::affinity::CpuAffinity;
-    pub use crate::vertx::{Builder, ShutdownOptions};
+    pub use crate::vertx::{ShutdownOptions, VertxBuilder};
 }
 pub(crate) use callback::CallbackOutput;
 pub(crate) use context::ContextId;
-pub use context::{LocalContext, StopContext, WorkerContext};
+pub use context::{EventLoopContext, StopContext, WorkerContext};
 pub(crate) use deployment::{Deployment, DeploymentId};
 pub(crate) use deployment_group::DeploymentGroup;
 pub(crate) use diagnostics::{DiagnosticsOptions, DiagnosticsSnapshot};
@@ -39,11 +39,11 @@ pub use error::{Result, VertxError};
 pub(crate) use eventbus::EventBus;
 pub(crate) use eventloop::EventLoopId;
 pub(crate) use execution_info::{ExecutionInfo, ExecutorThread};
-pub(crate) use net::{TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
+pub(crate) use net::{TcpConnection, TcpListener, TcpServer, TcpServerOptions};
 pub(crate) use task::{ManagedTask, TaskId};
 pub(crate) use threading_model::ThreadingModel;
 pub use verticle::{Verticle, WorkerVerticle};
 pub(crate) use vertx::ShutdownOptions;
-pub use vertx::{Vertx, VertxRuntime};
+pub use vertx::{VertxHandle, VertxRuntime};
 #[cfg(test)]
 pub(crate) use {diagnostics::CloseStage, eventbus::MessageAddress};

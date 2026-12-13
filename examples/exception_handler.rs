@@ -2,9 +2,9 @@
 //! cargo run --example exception_handler
 
 use tokio::sync::mpsc;
-use vertx_rs::{LocalContext, Result, VertxRuntime, task::JoinError};
+use vertx_rs::{EventLoopContext, Result, VertxRuntime, task::JoinError};
 
-async fn fail_once(ctx: &LocalContext) -> Result<()> {
+async fn fail_once(ctx: &EventLoopContext) -> Result<()> {
     let task = ctx.spawn(async { panic!("演示受管任务失败") })?;
     assert!(matches!(task.await, Err(JoinError::Panic(_))));
     Ok(())
@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
     println!("接下来 Rust 的默认 panic hook 会打印两次 panicked");
     runtime
         .run(async move |vx| {
-            vx.deploy_fn(async move |ctx| {
+            vx.deploy_with_start(async move |ctx| {
                 ctx.set_exception_handler(move |_| {
                     let _ = send.try_send("Context");
                 })?;

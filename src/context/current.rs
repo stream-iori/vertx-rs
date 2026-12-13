@@ -82,7 +82,7 @@ impl Context {
                 ThreadingModel::Worker
             },
             event_loop_id,
-            thread,
+            executor_thread: thread,
         })
     }
 

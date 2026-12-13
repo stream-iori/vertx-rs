@@ -33,13 +33,13 @@ struct Runner {
 }
 
 impl Verticle for Runner {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
         let address = ControlAddress::new(&self.address);
 
         let (ready, wait) = (self.ready.clone(), self.wait.clone());
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
-        vertx.request_consumer(&address)?.handler(move |request| {
-            let ctx = vertx_rs::LocalContext::try_current()?;
+        vertx.on_request(&address, move |request| {
+            let ctx = vertx_rs::EventLoopContext::try_current()?;
             let handles = match *request.body() {
                 Command::StartTasks(count) => (0..count)
                     .map(|_| {
@@ -95,12 +95,12 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
         .event_loop_threads(loops)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_secs(5),
+            task_drain_timeout: Duration::from_secs(5),
         })
         .diagnostics(options)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
+    let vertx = runtime.vertx_handle();
     let ready = Arc::new(Semaphore::new(0));
     let (release, wait) = watch::channel(false);
     let sampling = Arc::new(Semaphore::new(0));
@@ -149,7 +149,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
         .forget();
     let started = Instant::now();
     for _ in 0..SNAPSHOTS {
-        black_box(vertx.diagnostics());
+        black_box(vertx.diagnostics_snapshot());
     }
     let snapshot = started.elapsed() / SNAPSHOTS;
     churn.store(false, Ordering::Relaxed);

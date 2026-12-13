@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
     let runtime = VertxRuntime::builder().event_loop_threads(1).worker_threads(2).build()?;
     let router = Router::new().route("/", get(|| async { "hello" }));
     let addr = ([127, 0, 0, 1], 0).into();
-    let server = vertx_rs_axum::serve_axum(runtime.vertx(), addr, router).await?;
+    let server = vertx_rs_axum::serve_axum(runtime.vertx_handle(), addr, router).await?;
     println!("http://{}/", server.local_addr());
     // 接入长期运行的应用时，在这里等待应用自己的退出信号。
     runtime.close_with_drain(&[server], Duration::from_secs(5)).await
@@ -38,8 +38,8 @@ cargo run -p vertx-rs-axum --example axum_http1
 cargo run --manifest-path tests/downstream/Cargo.toml
 ```
 
-- 用 `serve_axum_with_options` 配置连接上限。部署内用 `serve_axum_local` 绑定当前 EventLoop。连接错误由服务的 Context 异常回调处理，缺省时用实例的 `Builder::exception_handler`，都未设置时用 `tracing` 记录。HTTP 响应状态由 Router 处理。
-- 用 `server.shutdown(grace).await` 单独停止服务，或把服务交给 `runtime.close_with_drain` 一起排空。排空期间，在途请求仍可使用 EventBus 和 Worker。
+- 用 `serve_axum_with_options` 配置连接上限。部署内用 `serve_axum_local_with_options` 绑定当前 EventLoop。连接错误由服务的 Context 异常回调处理，缺省时用实例的 `VertxBuilder::exception_handler`，都未设置时用 `tracing` 记录。HTTP 响应状态由 Router 处理。
+- 用 `server.close(grace).await` 单独停止服务，或把服务交给 `runtime.close_with_drain` 一起排空。排空期间，在途请求仍可使用 EventBus 和 Worker。
 - [独立应用](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream) 演示并发 HTTP 请求、消息背压和关闭验证。
 
 采用 Apache-2.0 许可证。

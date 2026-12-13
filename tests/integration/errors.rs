@@ -5,7 +5,7 @@ use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use vertx_rs::{
-    LocalContext, Result, Verticle, VertxError, VertxRuntime,
+    EventLoopContext, Result, Verticle, VertxError, VertxRuntime,
     diagnostics::{DiagnosticsOptions, ExecutionInfo, ExecutorThread},
     eventbus::MessageAddress,
     eventbus::RequestAddress,
@@ -23,7 +23,7 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
 #[tokio::test]
 async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler() {
     let (runtime, mut reports) = super::support::reporting_runtime();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     assert_eq!(
         vx.spawn(async { Err::<(), _>("business") })
             .unwrap()
@@ -47,7 +47,7 @@ async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler(
             .is_panic()
     );
     let (info, error) = reports.try_recv().unwrap();
-    assert!(matches!(info.thread, ExecutorThread::EventLoop(_)));
+    assert!(matches!(info.executor_thread, ExecutorThread::EventLoop(_)));
     assert!(matches!(error, VertxError::Panic(s) if s == "task"));
     assert!(
         vx.spawn_blocking(|| panic!("worker"))
@@ -57,7 +57,7 @@ async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler(
             .is_panic()
     );
     let (info, error) = reports.try_recv().unwrap();
-    assert_eq!(info.thread, ExecutorThread::Worker);
+    assert_eq!(info.executor_thread, ExecutorThread::Worker);
     assert!(matches!(error, VertxError::Panic(s) if s == "worker"));
     runtime.close().await.unwrap();
     assert!(reports.try_recv().is_err());
@@ -80,16 +80,16 @@ async fn handler_can_replace_and_clear_itself_without_affecting_other_contexts()
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
-    vx.deploy_fn(async move |ctx| {
+    let vx = runtime.vertx_handle();
+    vx.deploy_with_start(async move |ctx| {
         ctx.set_exception_handler(move |_| {
             tx.send("first").unwrap();
             let tx = tx.clone();
-            LocalContext::try_current()
+            EventLoopContext::try_current()
                 .unwrap()
                 .set_exception_handler(move |_| {
                     tx.send("second").unwrap();
-                    LocalContext::try_current()
+                    EventLoopContext::try_current()
                         .unwrap()
                         .clear_exception_handler()
                         .unwrap();
@@ -103,7 +103,7 @@ async fn handler_can_replace_and_clear_itself_without_affecting_other_contexts()
                 .is_panic()
         );
         assert!(
-            ctx.vertx()
+            ctx.vertx_handle()
                 .spawn(async { panic!("external") })?
                 .await
                 .unwrap_err()
@@ -137,8 +137,8 @@ async fn blocking_reports_on_the_worker_with_the_original_local_context() {
     let (runtime, mut fallback) = super::support::reporting_runtime();
     let (tx, mut reports) = mpsc::unbounded_channel();
     runtime
-        .vertx()
-        .deploy_fn(async move |ctx| {
+        .vertx_handle()
+        .deploy_with_start(async move |ctx| {
             ctx.set_exception_handler(move |error| {
                 tx.send((ExecutionInfo::current().unwrap(), error.kind()))
                     .unwrap();
@@ -148,7 +148,7 @@ async fn blocking_reports_on_the_worker_with_the_original_local_context() {
             let (info, kind) = reports.try_recv().unwrap();
             assert_eq!(info.context_id, ctx.id());
             assert!(info.event_loop_id.is_some());
-            assert_eq!(info.thread, ExecutorThread::Worker);
+            assert_eq!(info.executor_thread, ExecutorThread::Worker);
             assert_eq!(kind, "panic");
             Ok(())
         })
@@ -176,7 +176,7 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
         builder = builder.exception_handler(|_| panic!("handler failure"));
     }
     let runtime = builder.build().unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let id = async {
         let task = vx.spawn(async { panic!("original") }).unwrap();
         let id = task.id();
@@ -213,22 +213,21 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
     const CHECK: RequestAddress<u8, u8> = RequestAddress::new("handler-panic");
     let (runtime, mut fallback) = super::support::reporting_runtime();
     let logs = super::support::TraceOutput::default();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (tx, mut seen) = mpsc::unbounded_channel();
     async {
-        vx.deploy_fn(async move |ctx| {
+        vx.deploy_with_start(async move |ctx| {
             ctx.set_exception_handler(move |error| {
                 tx.send(error.kind()).unwrap();
                 if matches!(error, VertxError::Other(_)) {
                     panic!("broken exception handler");
                 }
             })?;
-            ctx.request_consumer(&CHECK)?
-                .handler(|msg| match *msg.body() {
-                    0 => Err(VertxError::Other("unhandled message".into())),
-                    1 => Err(VertxError::InvalidOptions("handled message".into())),
-                    _ => msg.reply(42),
-                })?;
+            ctx.on_request(&CHECK, |msg| match *msg.body() {
+                0 => Err(VertxError::Other("unhandled message".into())),
+                1 => Err(VertxError::InvalidOptions("handled message".into())),
+                _ => msg.reply(42),
+            })?;
             Ok(())
         })
         .await
@@ -263,9 +262,9 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
 async fn raw_tokio_tasks_cannot_change_a_context_handler() {
     let (runtime, mut reports) = super::support::reporting_runtime();
     runtime
-        .vertx()
-        .deploy_fn(async |_| {
-            let other = LocalContext::try_current()?;
+        .vertx_handle()
+        .deploy_with_start(async |_| {
+            let other = EventLoopContext::try_current()?;
             tokio::task::spawn_local(async move {
                 assert!(matches!(
                     other.set_exception_handler(|_| {}),
@@ -293,11 +292,11 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (tx, mut dropped) = mpsc::unbounded_channel();
     let deploy_tx = tx.clone();
     let deployment = vx
-        .deploy_fn(async move |ctx| {
+        .deploy_with_start(async move |ctx| {
             let guard = OnDrop(Some(move || deploy_tx.send("deployment").unwrap()));
             ctx.set_exception_handler(move |_| {
                 let _ = &guard;
@@ -307,12 +306,12 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
         .unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(dropped.try_recv().unwrap(), "deployment");
-    let scope = vx.task_scope().unwrap();
+    let scope = vx.new_task_scope().unwrap();
     scope
         .spawn(async move {
-            let ctx = LocalContext::try_current().unwrap();
+            let ctx = EventLoopContext::try_current().unwrap();
             let guard = OnDrop(Some(move || tx.send("scope").unwrap()));
-            let captured = ctx.scope();
+            let captured = ctx.capture_task_scope();
             ctx.set_exception_handler(move |_| {
                 let _ = (&guard, &captured);
             })
@@ -339,18 +338,18 @@ async fn destructor_panics_do_not_mask_lifecycle_errors_or_prevent_shutdown() {
         .build()
         .unwrap();
     let result = runtime
-        .vertx()
-        .deploy_fn(async |ctx| {
+        .vertx_handle()
+        .deploy_with_start(async |ctx| {
             let guard = OnDrop(Some(|| panic!("context drop")));
             ctx.set_exception_handler(move |_| {
                 let _ = &guard;
             })?;
-            Err(VertxError::StartFailed("broken".into()))
+            Err(VertxError::DeploymentStartFailed("broken".into()))
         })
         .await;
     assert!(
         matches!(result, Err(VertxError::LifecycleFailed { cause, cleanup })
-        if matches!(*cause, VertxError::StartFailed(_)) &&
+        if matches!(*cause, VertxError::DeploymentStartFailed(_)) &&
         matches!(&cleanup[..], [VertxError::Panic(message)] if message == "context drop"))
     );
     assert!(
@@ -367,19 +366,18 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
     let (runtime, mut fallback) = super::support::reporting_runtime();
     let (tx, mut events) = mpsc::unbounded_channel();
     const ASK: RequestAddress<u32, u32> = RequestAddress::new("fault");
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     macro_rules! register {
         ($ctx:expr) => {{
             $ctx.set_exception_handler(move |error| {
                 tx.send((ExecutionInfo::current().unwrap(), error.clone()))
                     .unwrap();
             })?;
-            $ctx.request_consumer(&ASK)?
-                .handler(|msg| match *msg.body() {
-                    0 => Err(VertxError::Other("handler".into())),
-                    1 => panic!("panic in handler"),
-                    _ => msg.reply(42),
-                })?;
+            $ctx.on_request(&ASK, |msg| match *msg.body() {
+                0 => Err(VertxError::Other("handler".into())),
+                1 => panic!("panic in handler"),
+                _ => msg.reply(42),
+            })?;
             Ok(())
         }};
     }
@@ -387,7 +385,7 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
         vx.deploy_worker(worker(move |ctx| async move { register!(ctx) }))
             .await
     } else {
-        vx.deploy_fn(async move |ctx| register!(ctx)).await
+        vx.deploy_with_start(async move |ctx| register!(ctx)).await
     }
     .unwrap();
     for n in 0..2 {
@@ -411,14 +409,14 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
 #[tokio::test]
 async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
     let (runtime, mut received) = super::support::reporting_runtime();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const DROP_PANIC: MessageAddress<()> = MessageAddress::new("drop-panic");
     let bus = vx.event_bus();
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(vx, move |vertx| {
-        let consumer = vertx.consumer(&DROP_PANIC)?;
-        consumer.handler(move |_| {
+        let consumer = vertx.consumer_builder(&DROP_PANIC)?;
+        consumer.register(move |_| {
             let entered = entered.clone();
             async move {
                 let _probe = OnDrop(Some(|| panic!("message destructor failed")));
@@ -432,10 +430,10 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
     bus.send(&DROP_PANIC, ()).await.unwrap();
     started.recv().await.unwrap();
     bus.send(&DROP_PANIC, ()).await.unwrap();
-    assert_eq!(vx.diagnostics().queued_messages, 1);
+    assert_eq!(vx.diagnostics_snapshot().queued_messages, 1);
     runtime.close().await.unwrap();
     assert!(matches!(
-        task.closed().await,
+        task.wait_closed().await,
         Err(VertxError::TaskCancelled)
     ));
     assert!(
@@ -454,7 +452,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
 #[rstest]
 #[tokio::test]
 async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct Broken;
     impl Drop for Broken {
         fn drop(&mut self) {
@@ -462,8 +460,8 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(runtime: VertxRun
         }
     }
     impl Verticle for Broken {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
-            Err(VertxError::StartFailed("start failure".into()))
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+            Err(VertxError::DeploymentStartFailed("start failure".into()))
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
             Err(VertxError::Other("stop failure".into()))
@@ -479,7 +477,7 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(runtime: VertxRun
     let VertxError::LifecycleFailed { cause, cleanup } = error else {
         panic!("missing lifecycle errors")
     };
-    assert!(matches!(*cause, VertxError::StartFailed(_)));
+    assert!(matches!(*cause, VertxError::DeploymentStartFailed(_)));
     assert!(
         matches!(&cleanup[..], [VertxError::Other(s), VertxError::Panic(p)] if s == "stop failure" && p == "drop failure")
     );
@@ -491,10 +489,11 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     let (runtime, mut errors) = super::support::reporting_runtime();
     const CHECK: RequestAddress<bool, u32> = RequestAddress::new("child-cancellation");
 
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     vx.deploy(local(|vertx| async move {
-        vertx.request_consumer(&CHECK)?.handler(move |request| {
-            let services = vertx.scope();
+        let scope = vertx.capture_task_scope();
+        vertx.on_request(&CHECK, move |request| {
+            let services = scope.clone();
             async move {
                 if *request.body() {
                     let child = services.spawn(std::future::pending::<()>())?;
@@ -521,7 +520,7 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
         Some(VertxError::TaskCancelled)
     ));
     assert_eq!(bus.request(&CHECK, false).await.unwrap(), 42);
-    assert_eq!(vx.diagnostics().active_consumers, 1);
+    assert_eq!(vx.diagnostics_snapshot().active_consumers, 1);
     runtime.close().await.unwrap();
     assert!(errors.try_recv().is_err());
 }

@@ -47,26 +47,26 @@ impl Deployment {
     }
 
     /// Requests stop immediately, including from inside this deployment.
-    pub fn request_stop(&self) {
+    pub fn begin_stop(&self) {
         if let Some(data) = self.target.upgrade() {
-            Context::from_data(data).scope().request_stop();
+            Context::from_data(data).scope().begin_stop();
         }
     }
 
-    /// Requests stop on first poll and awaits cleanup. Use request_stop for self-stop.
+    /// Requests stop on first poll and awaits cleanup. Use begin_stop for self-stop.
     pub fn stop(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let deployment = self.clone();
         async move {
             Self::check_waiter(deployment.id)?;
-            deployment.request_stop();
-            deployment.stopped().await
+            deployment.begin_stop();
+            deployment.wait_stopped().await
         }
     }
 
     /// Observes cleanup without requesting stop. Returns the recorded result even
     /// after the deployment has been removed from the instance. Waiting from this
     /// deployment or a direct child returns [`VertxError::WouldDeadlock`].
-    pub fn stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn wait_stopped(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let id = self.id;
         wait_with_context_check(move || Self::check_waiter(id), self.wait())
     }
@@ -76,7 +76,7 @@ impl Deployment {
         self.target
             .upgrade()
             .map(Context::from_data)
-            .ok_or(VertxError::DeploymentTerminated(self.id))
+            .ok_or(VertxError::DeploymentUnavailable(self.id))
     }
 
     pub(crate) fn check_waiter(id: DeploymentId) -> Result<()> {

@@ -15,12 +15,12 @@ cargo run --example task_scope
 ## 1. 等服务就绪
 
 ```rust
-use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{Result, VertxHandle, eventbus::RequestAddress};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
-async fn run(vx: &Vertx) -> Result<()> {
-    let deployment = vx.deploy_fn(async |ctx| {
+async fn run(vx: &VertxHandle) -> Result<()> {
+    let deployment = vx.deploy_with_start(async |ctx| {
         ctx.respond(&DOUBLE, |n| async move { n * 2 })?;
         Ok(())
     }).await?;
@@ -29,26 +29,26 @@ async fn run(vx: &Vertx) -> Result<()> {
 }
 ```
 
-在应用中用 `runtime.run(run).await`。`deploy_fn` 返回时，初始化和注册已经完成。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。需要持续消费时，让 `start` 启动一个任务后返回，避免把初始化卡在无限循环里。
+在应用中用 `runtime.run(run).await`。`deploy_with_start` 返回时，初始化和注册已经完成。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。需要持续消费时，让 `start` 启动一个任务后返回，避免把初始化卡在无限循环里。
 
 ## 2. 选定工作归属
 
 | 任务 | 写法 | 停止时机 |
 |---|---|---|
 | 服务内维护 `Rc` 状态 | `ctx.spawn(async move { ... })?` | 部署停止 |
-| 在外部线程向服务提交工作 | 提前保存 `ctx.scope()`，之后调用 `scope.spawn(...)` | 原部署停止 |
+| 在外部线程向服务提交工作 | 提前保存 `ctx.capture_task_scope()`，之后调用 `scope.spawn(...)` | 原部署停止 |
 | 跨服务共享后台任务 | `vx.spawn(...)` | 实例关闭 |
-| 一组实例任务复用同一线程和 Context | 保存 `vx.task_scope()?` | 实例关闭 |
+| 一组实例任务复用同一线程和 Context | 保存 `vx.new_task_scope()?` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
-`ctx.vertx()` 显式访问实例。`vx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。只需发消息时保存 `ctx.event_bus()` 即可。
+`ctx.vertx_handle()` 显式访问实例。`vx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。只需发消息时保存 `ctx.event_bus()` 即可。
 
 ## 3. 处理任务结果
 
 ```rust
-use vertx_rs::{LocalContext, Result};
+use vertx_rs::{EventLoopContext, Result};
 
-async fn compute(ctx: &LocalContext) -> Result<u32> {
+async fn compute(ctx: &EventLoopContext) -> Result<u32> {
     let job = ctx.spawn(async { 42 })?;
     Ok(job.await?)
 }

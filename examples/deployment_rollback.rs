@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::mpsc;
 use vertx_rs::{
-    LocalContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxHandle, VertxRuntime,
     deployment::DeploymentId, eventbus::MessageAddress,
 };
 
@@ -18,10 +18,10 @@ struct BatchMember {
 }
 
 impl Verticle for BatchMember {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-        ctx.consumer(&BATCH)?.handler(|_| Ok(()))?;
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        ctx.on_message(&BATCH, |_| Ok(()))?;
         if self.index == 1 {
-            return Err(VertxError::StartFailed(format!(
+            return Err(VertxError::DeploymentStartFailed(format!(
                 "instance {} failed to start",
                 self.index
             )));
@@ -41,7 +41,7 @@ impl Verticle for BatchMember {
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     let (stops, reports) = mpsc::channel();
     let result = vx
         .deploy_many(3, move |index| {
@@ -67,11 +67,11 @@ async fn run(vx: &Vertx) -> Result<()> {
 }
 
 fn check_rollback(error: VertxError, stopped: &[(usize, DeploymentId)]) -> Result<DeploymentId> {
-    let VertxError::DeploymentFailed { cause, rollback } = &error else {
+    let VertxError::BatchDeploymentFailed { cause, rollback } = &error else {
         return Err(error);
     };
     assert!(
-        matches!(cause.as_ref(), VertxError::StartFailed(message) if message.contains("instance 1"))
+        matches!(cause.as_ref(), VertxError::DeploymentStartFailed(message) if message.contains("instance 1"))
     );
     let [(0, first_id), (1, _)] = stopped else {
         panic!("expected both members to stop, got {stopped:?}");

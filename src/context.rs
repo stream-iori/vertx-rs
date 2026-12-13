@@ -10,7 +10,7 @@ pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_i
 pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
 pub(crate) use public::until_stop;
-pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};
+pub use public::{EventLoopContext, StopContext, TaskScope, WorkerContext};
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;
@@ -202,7 +202,7 @@ impl Context {
     pub(crate) fn is_expected_cancellation(&self, error: &VertxError) -> bool {
         // A TaskCancelled returned by user code can belong to a child.
         // Executor aborts bypass the callback's Result entirely.
-        matches!(error, VertxError::DeploymentTerminated(id) if Some(*id) == self.deployment_id() && self.scope().cancel.is_cancelled())
+        matches!(error, VertxError::DeploymentUnavailable(id) if Some(*id) == self.deployment_id() && self.scope().cancel.is_cancelled())
             || matches!(error, VertxError::VertxClosed if self.instance_admission_closed())
     }
 }

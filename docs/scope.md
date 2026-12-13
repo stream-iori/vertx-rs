@@ -9,31 +9,31 @@
 | 能力 | Vert.x 5 | vertx-rs |
 |---|---|---|
 | EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
-| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，普通部署和 Worker 分别使用 `LocalContext`、`WorkerContext` |
-| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | 通过 `ctx.scope()` 捕获原目标，或用 `vx.task_scope()?` 新建目标，`scope.spawn` 返回任务句柄 |
+| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `VertxHandle` 提供实例服务，普通部署和 Worker 分别使用 `EventLoopContext`、`WorkerContext` |
+| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | 通过 `ctx.capture_task_scope()` 捕获原目标，或用 `vx.new_task_scope()?` 新建目标，`scope.spawn` 返回任务句柄 |
 | Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
-| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。显式 `spawn_blocking_ordered` 按同 Context FIFO |
+| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。显式 `spawn_ordered_blocking` 按同 Context FIFO |
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |
 | 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 提供实例级固定 Worker 池 |
 | 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
-| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deploy_local` 在目标 EventLoop 构造。成功返回 `DeploymentGroup` |
+| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deploy_with_factory` 在目标 EventLoop 构造。单次部署返回 `Deployment`，批量部署返回 `DeploymentGroup` |
 | 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |
-| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deploy_many` / `deploy_worker_many` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
-| 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`request_*` 立即发起，`stopped` / `closed` 只观察。关闭成功时线程已 join |
+| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deploy_many` / `deploy_workers` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
+| 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`begin_*` 立即发起，`wait_stopped` / `wait_closed` 只观察。关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
 | 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | 原 Context 上的 Receiver 或受管 Handler，默认串行，支持显式和自动回复 |
 | EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。向 EventBus 转发时，逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
-| 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一 `Vertx` 内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
+| 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一实例内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
 | TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) |
-| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `until_stopping` 等待本轮或停止 |
+| Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `run_until_stopping` 等待本轮或停止 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
 | 异常处理 | [Context.exceptionHandler](https://vertx.io/docs/apidocs/io/vertx/core/Context.html#exceptionHandler(io.vertx.core.Handler)) 接收未捕获的异常，实例提供默认回调 | [同步异常回调](diagnostics.md#异常路由)优先选当前 Context，其次选实例。业务错误通过 Rust 返回值处理 |
-| 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics()` 快照与 `tracing` 事件，指标导出由应用接入 |
+| 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics_snapshot()` 快照与 `tracing` 事件，指标导出由应用接入 |
 
 ## 父子部署对照
 

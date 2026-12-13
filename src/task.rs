@@ -185,7 +185,9 @@ impl<T> Future for ManagedTask<T> {
                 .poll(cx)
                 .map(|r| r.unwrap_or_else(|e| Err(e.into()))),
             TaskBackend::Channel(receiver) => Pin::new(receiver).poll(cx).map(|r| {
-                r.unwrap_or_else(|_| Err(VertxError::Join("task result channel closed".into())))
+                r.unwrap_or_else(|_| {
+                    Err(VertxError::JoinFailed("task result channel closed".into()))
+                })
             }),
         }
     }
@@ -305,10 +307,10 @@ impl JoinError {
         match error {
             VertxError::TaskCancelled
             | VertxError::VertxClosed
-            | VertxError::DeploymentTerminated(_) => Self::Cancelled,
+            | VertxError::DeploymentUnavailable(_) => Self::Cancelled,
             VertxError::WouldDeadlock => Self::WouldDeadlock,
             VertxError::Panic(message) => Self::Panic(message),
-            VertxError::Join(message) => Self::Executor(message),
+            VertxError::JoinFailed(message) => Self::Executor(message),
             other => Self::Executor(other.to_string()),
         }
     }
@@ -320,7 +322,7 @@ impl From<JoinError> for VertxError {
             JoinError::Cancelled => Self::TaskCancelled,
             JoinError::Panic(message) => Self::Panic(message),
             JoinError::WouldDeadlock => Self::WouldDeadlock,
-            JoinError::Executor(message) => Self::Join(message),
+            JoinError::Executor(message) => Self::JoinFailed(message),
         }
     }
 }
@@ -329,8 +331,8 @@ impl From<JoinError> for VertxError {
 /// reference is cancellation safe. A running blocking job cannot be preempted.
 ///
 /// ```
-/// use vertx_rs::{Result, Vertx};
-/// async fn work(vx: &Vertx) -> Result<()> {
+/// use vertx_rs::{Result, VertxHandle};
+/// async fn work(vx: &VertxHandle) -> Result<()> {
 ///     let task = vx.spawn(async { Err::<(), _>("bad input") })?;
 ///     let output = task.await?;
 ///     assert_eq!(output, Err("bad input"));

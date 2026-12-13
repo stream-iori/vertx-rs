@@ -5,10 +5,10 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxRuntime,
+    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime,
     eventbus::EventBus,
     eventbus::RequestAddress,
-    eventbus::{DeliveryOptions, Request, RequestOptions, ResponseMessage},
+    eventbus::{DeliveryOptions, Request, RequestOptions, Response},
     task::TaskScope,
 };
 
@@ -19,9 +19,9 @@ const REPLY_DELAY: Duration = Duration::from_millis(100);
 struct Transformer;
 
 impl Verticle for Transformer {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-        let scope = ctx.scope();
-        ctx.request_consumer(&TRANSFORM)?.handler(move |request| {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let scope = ctx.capture_task_scope();
+        ctx.on_request(&TRANSFORM, move |request| {
             let scope = scope.clone();
             async move { handle_transform(&scope, request).await }
         })?;
@@ -38,7 +38,7 @@ async fn handle_transform(scope: &TaskScope, request: Request<String, String>) -
     let event_loop_thread = std::thread::current().id();
     // 处理器保留 reply，等待期间 EventLoop 可以运行其他任务。
     if scope
-        .until_stopping(tokio::time::sleep(REPLY_DELAY))
+        .run_until_stopping(tokio::time::sleep(REPLY_DELAY))
         .await
         .is_none()
     {
@@ -47,16 +47,16 @@ async fn handle_transform(scope: &TaskScope, request: Request<String, String>) -
     assert_eq!(std::thread::current().id(), event_loop_thread);
 
     let response = body.to_uppercase();
-    let options = DeliveryOptions::new().header(CORRELATION_ID, correlation);
-    support::ignore_late_reply(reply.reply_with(response, options))
+    let options = DeliveryOptions::new().with_header(CORRELATION_ID, correlation);
+    support::ignore_late_reply(reply.send_with_options(response, options))
 }
 
 async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     let correlation = "job-0";
-    let options = RequestOptions::new().header(CORRELATION_ID, correlation);
+    let options = RequestOptions::new().with_header(CORRELATION_ID, correlation);
 
-    let response: ResponseMessage<String> = bus
-        .request_message_with(&TRANSFORM, word.to_owned(), options)
+    let response: Response<String> = bus
+        .request_full_with_options(&TRANSFORM, word.to_owned(), options)
         .await?;
     assert_eq!(response.body(), &word.to_uppercase());
     assert_eq!(response.headers().get(CORRELATION_ID), Some(correlation));
@@ -64,7 +64,7 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(Transformer).await?;
     let bus = vx.event_bus();
 

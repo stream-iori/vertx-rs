@@ -3,17 +3,17 @@ use std::marker::PhantomData;
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
-/// Pass the address to methods such as [`crate::LocalContext::consumer`] and
+/// Pass the address to methods such as [`crate::EventLoopContext::on_message`] and
 /// [`super::EventBus::send`].
 /// Use [`super::RequestAddress`] to share a request and reply type.
 ///
 /// ```
-/// use vertx_rs::{eventbus::MessageAddress, Result, LocalContext};
+/// use vertx_rs::{eventbus::MessageAddress, Result, EventLoopContext};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
-/// fn subscribe(ctx: &LocalContext) -> Result<()> {
-///     ctx.consumer(&HEARTBEAT)?.handler(|message| {
+/// fn subscribe(ctx: &EventLoopContext) -> Result<()> {
+///     ctx.on_message(&HEARTBEAT, |message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;

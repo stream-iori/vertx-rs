@@ -4,7 +4,7 @@ use std::future::pending;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, WorkerVerticle, diagnostics::ExecutionInfo,
+    Result, Verticle, VertxHandle, VertxRuntime, WorkerVerticle, diagnostics::ExecutionInfo,
     diagnostics::ExecutorThread, diagnostics::ThreadingModel, runtime::ShutdownOptions,
 };
 
@@ -16,14 +16,14 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
     #[case] model: ThreadingModel,
 ) {
     struct Service {
-        retained: Option<Vertx>,
-        ready: Option<oneshot::Sender<Vertx>>,
+        retained: Option<VertxHandle>,
+        ready: Option<oneshot::Sender<VertxHandle>>,
         stopped: Option<oneshot::Sender<()>>,
         destroyed: Option<oneshot::Sender<()>>,
         exited: Option<oneshot::Sender<()>>,
     }
     impl Service {
-        fn start_task(&mut self, vertx: &Vertx, deployment: crate::Deployment) -> Result<()> {
+        fn start_task(&mut self, vertx: &VertxHandle, deployment: crate::Deployment) -> Result<()> {
             self.retained = Some(vertx.clone());
             report_on_thread_exit(self.exited.take().unwrap());
             let ready = self.ready.take().unwrap();
@@ -32,20 +32,20 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
             deployment.context().unwrap().spawn(async move {
                 ready.send(instance.clone()).ok();
                 pending::<()>().await;
-                assert!(instance.is_admission_closed());
+                assert!(instance.is_work_admission_closed());
                 Ok(())
             })?;
             Ok(())
         }
 
         async fn cleanup(&mut self, vertx: &crate::StopContext) -> Result<()> {
-            assert!(self.retained.as_ref().unwrap().is_admission_closed());
+            assert!(self.retained.as_ref().unwrap().is_work_admission_closed());
             let deployment = vertx.deployment_id();
             vertx
                 .spawn_blocking(move || {
                     let execution = ExecutionInfo::current().unwrap();
                     assert_eq!(execution.deployment_id, Some(deployment));
-                    assert_eq!(execution.thread, ExecutorThread::Worker);
+                    assert_eq!(execution.executor_thread, ExecutorThread::Worker);
                 })?
                 .await?;
             self.stopped.take().unwrap().send(()).ok();
@@ -53,8 +53,8 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         }
     }
     impl Verticle for Service {
-        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-            self.start_task(vertx.vertx(), vertx.deployment().unwrap())
+        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+            self.start_task(vertx.vertx_handle(), vertx.deployment().unwrap())
         }
 
         async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -63,7 +63,7 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
     }
     impl WorkerVerticle for Service {
         async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
-            self.start_task(vertx.vertx(), vertx.deployment().unwrap())
+            self.start_task(vertx.vertx_handle(), vertx.deployment().unwrap())
         }
 
         async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -80,11 +80,11 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(100),
+            task_drain_timeout: Duration::from_millis(100),
         })
         .build()
         .unwrap();
-    let owner = runtime.vertx().clone();
+    let owner = runtime.vertx_handle().clone();
 
     let (ready, started) = oneshot::channel();
     let (stopped, mut cleaned) = oneshot::channel();
@@ -108,15 +108,15 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         .unwrap()
         .unwrap();
 
-    assert!(!observer.is_admission_closed());
-    let closed = runtime.closed();
+    assert!(!observer.is_work_admission_closed());
+    let closed = runtime.wait_closed();
     drop(runtime);
-    assert!(observer.is_admission_closed());
+    assert!(observer.is_work_admission_closed());
     tokio::time::timeout(timeout, closed)
         .await
         .unwrap()
         .unwrap();
-    deployment.stopped().await.unwrap();
+    deployment.wait_stopped().await.unwrap();
     cleaned.try_recv().unwrap();
     drop_notice.try_recv().unwrap();
     thread_exit.try_recv().unwrap();

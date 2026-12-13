@@ -12,7 +12,7 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,
@@ -67,7 +67,7 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let make = || {
         Context::new_worker(
             &vx.inner,
@@ -136,7 +136,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,
@@ -181,7 +181,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     .unwrap();
     assert!(Context::current().is_none());
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics().active_tasks, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     for _ in 0..50 {
         let scope = Arc::new(DeploymentScope::new(
             DeploymentId::next(),
@@ -205,15 +205,13 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let register = std::thread::spawn(move || {
             b.wait();
             let _entered = c.enter();
-            crate::WorkerContext::try_current()?
-                .consumer(&RACE)?
-                .handler(|_| Ok(()))
+            crate::WorkerContext::try_current()?.on_message(&RACE, |_| Ok(()))
         });
         let c = ctx.clone();
         let b = barrier.clone();
         let stop = std::thread::spawn(move || {
             b.wait();
-            c.scope().request_stop();
+            c.scope().begin_stop();
             c.scope().unregister_resources();
         });
         let result = register.join().unwrap();
@@ -225,10 +223,10 @@ async fn registration_and_stop_share_one_admission_transaction() {
         ));
         match result {
             Ok(task) => assert!(matches!(
-                task.closed().await,
-                Err(VertxError::DeploymentTerminated(_))
+                task.wait_closed().await,
+                Err(VertxError::DeploymentUnavailable(_))
             )),
-            Err(crate::VertxError::DeploymentTerminated(_)) => {}
+            Err(crate::VertxError::DeploymentUnavailable(_)) => {}
             _ => panic!("unexpected registration outcome"),
         }
     }
@@ -242,7 +240,7 @@ async fn rejected_dispatch_releases_its_task_registration() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vx.inner.lifetime.scope,
@@ -259,13 +257,13 @@ async fn rejected_dispatch_releases_its_task_registration() {
         ctx.spawn(async { Ok(()) }),
         Err(VertxError::VertxClosed)
     ));
-    scope.work.request_stop();
+    scope.work.begin_stop();
     let drain = scope.work.drain_tasks(std::time::Duration::from_secs(1));
     tokio::pin!(drain);
     assert!(
         futures::poll!(&mut drain).is_ready(),
         "rejected dispatch left pending tracked work"
     );
-    assert_eq!(vx.diagnostics().active_tasks, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
     assert!(vx.inner.executors.workers.shutdown().await.is_empty());
 }

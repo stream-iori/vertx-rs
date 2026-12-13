@@ -80,16 +80,16 @@ impl Trace {
         router: &Router,
         address: &Arc<str>,
         payload: impl FnOnce() -> (T, super::Headers),
-    ) -> (super::Envelope<T>, MessageTrace) {
+    ) -> (super::Message<T>, MessageTrace) {
         let propagate = has_dispatch();
         if !propagate && router.observations.is_none() {
             let (body, headers) = payload();
-            return (super::Envelope::new(body, headers, None), None);
+            return (super::Message::new(body, headers, None), None);
         }
         // Capture the sender and start sampling before a broadcast clones user data.
         let (incoming, observation) = Self::traced(router, address, propagate);
         let (body, headers) = payload();
-        (super::Envelope::new(body, headers, incoming), observation)
+        (super::Message::new(body, headers, incoming), observation)
     }
 
     #[cold]
@@ -220,7 +220,7 @@ impl Trace {
                 instance_id: self.instance,
                 message_id: self.id,
                 address: timing.address.clone(),
-                request: timing.request,
+                is_request: timing.request,
                 stage,
             });
         }

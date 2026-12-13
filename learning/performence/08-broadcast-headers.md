@@ -6,7 +6,7 @@
 
 ## 先按数据结构算一遍
 
-沿 [publish_with](../../src/eventbus/delivery.rs) 找到 [Headers 的定义](../../src/eventbus/options.rs)。
+沿 [publish_with_options](../../src/eventbus/delivery.rs) 找到 [Headers 的定义](../../src/eventbus/options.rs)。
 
 ```rust
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

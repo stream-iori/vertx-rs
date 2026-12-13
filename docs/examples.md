@@ -18,7 +18,7 @@ context_isolation     A 在线程 1 等待 B → B 在线程 1 执行 → A 在�
 spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在原 EventLoop 恢复
 ```
 
-[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vx.task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
+[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vx.new_task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::executor_thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
 
 ### TCP 与 HTTP 示例
 
@@ -39,12 +39,12 @@ let server = vx
     .await?;
 ```
 
-端口 `0` 由系统分配，用 `server.local_addr()` 取得实际地址。处理器写完一行后返回，库关闭这条连接。`server.shutdown(grace).await` 停止服务并等待连接清理。
+端口 `0` 由系统分配，用 `server.local_addr()` 取得实际地址。处理器写完一行后返回，库关闭这条连接。`server.close(grace).await` 停止服务并等待连接清理。
 
 | 示例 | 场景 | 重点 API |
 |---|---|---|
-| [tcp_echo](../examples/tcp_echo.rs) | 内置客户端验证四字节回显 | `serve_tcp`、`shutdown` |
-| [tcp_framed_request](../adapters/codec/examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::shutdown` |
+| [tcp_echo](../examples/tcp_echo.rs) | 内置客户端验证四字节回显 | `serve_tcp`、`close` |
+| [tcp_framed_request](../adapters/codec/examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::close` |
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn` |
 | [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`VertxRuntime::close_with_drain` |
 
@@ -66,7 +66,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 应用 ── request(&PING, ()) ──→ ctx.respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 在 `deploy_fn` 闭包中用 `ctx.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -87,7 +87,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 
 ## request_timeout：超时和迟到回复
 
-[request_timeout](../examples/request_timeout.rs) 使用默认串行的请求处理器。第一条请求进入处理器后通过 `oneshot` 通知应用，再等待放行。此时应用用 `request_with` 发第二条请求，等到 `Timeout` 后放行第一条。第二条请求仍然会执行，处理器通过另一个 `oneshot` 传回迟到回复的结果 `ReplyClosed`。
+[request_timeout](../examples/request_timeout.rs) 使用默认串行的请求处理器。第一条请求进入处理器后通过 `oneshot` 通知应用，再等待放行。此时应用用 `request_with_options` 发第二条请求，等到 `RequestTimeout` 后放行第一条。第二条请求仍然会执行，处理器通过另一个 `oneshot` 传回迟到回复的结果 `ReplyClosed`。
 
 ## pipeline：配置、多实例与背压
 
@@ -101,7 +101,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 - `deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
-- Hasher 用异步 `handler` 在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `handler` 注册同步回调。
+- Hasher 用 `on_message_with_options` 注册异步处理器 在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `on_message_with_options` 注册同步回调。
 - 应用请求 `results.collect`。Collector 攒齐五条结果后回包，应用按 seed 排序并复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
@@ -117,7 +117,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 最终收到 [1, 2]
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `ctx.subscribe_with(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `ctx.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -128,7 +128,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
   2：不再创建
 ```
 
-`deploy_many` 把从 0 开始的序号传给构造闭包。第二个实例故意返回 `StartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `DeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
+`deploy_many` 把从 0 开始的序号传给构造闭包。第二个实例故意返回 `DeploymentStartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `BatchDeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
 示例确认只创建了两个实例、两者 `stop` 各执行一次、地址路由已注销。预期看到错误日志和回滚成员的 ID，最后退出码为 0。
 
 ## nested_deployment 父子部署
@@ -143,37 +143,37 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-[external_dispatch](../examples/external_dispatch.rs) 保存 `vx.task_scope()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
+[external_dispatch](../examples/external_dispatch.rs) 保存 `vx.new_task_scope()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
 
-应用向 `service.blocking` 发请求。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics().threads` 读取任务、线程与运行时长，再放行 Worker。
+应用向 `service.blocking` 发请求。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics_snapshot().active_thread_operations` 读取任务、线程与运行时长，再放行 Worker。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 
 ```text
-业务任务 → oneshot 通知应用 → runtime.request_close() → 任务收到停止信号 → stop → Worker 等待放行
-外部 timeout(..., runtime.closed()) → 等待超时 → 放行清理 → runtime.closed().await
+业务任务 → oneshot 通知应用 → runtime.begin_close() → 任务收到停止信号 → stop → Worker 等待放行
+外部 timeout(..., runtime.wait_closed()) → 等待超时 → 放行清理 → runtime.wait_closed().await
 ```
 
-[graceful_shutdown](../examples/graceful_shutdown.rs) 的业务任务通过 `oneshot` 通知应用发起关闭，收到部署停止信号后退出。应用调用 `runtime.request_close()?`，等待任务发出退出通知和 Worker 发出开始清理的通知。
+[graceful_shutdown](../examples/graceful_shutdown.rs) 的业务任务通过 `oneshot` 通知应用发起关闭，收到部署停止信号后退出。应用调用 `runtime.begin_close()?`，等待任务发出退出通知和 Worker 发出开始清理的通知。
 
-用 `timeout` 限制第一次 `runtime.closed()` 的等待时间。超时后确认实例拒绝新业务，再放行 Worker，第二次等待 `closed()` 完成。示例还检查清理结果为 42，`stop` 只执行一次。应用提前退出时丢弃发送端也会解除示例里的等待。框架无法强制中断任意同步代码。
+用 `timeout` 限制第一次 `runtime.wait_closed()` 的等待时间。超时后确认实例拒绝新业务，再放行 Worker，第二次等待 `wait_closed()` 完成。示例还检查清理结果为 42，`stop` 只执行一次。应用提前退出时丢弃发送端也会解除示例里的等待。框架无法强制中断任意同步代码。
 
 ## deferred_reply：定时延迟回复
 
 ```text
-一条请求 → handler 拆出回复句柄 → 异步等待 100 ms → reply_with()
+一条请求 → on_request 回调拆出回复句柄 → 异步等待 100 ms → reply.send_with_options(...)
 ```
 
-回调从 `Request` 拆出正文、headers 和 `Reply`，保留回复句柄并用 `tokio::time::sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
-调用方用 `bus.request_message_with` 得到 `ResponseMessage`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
+回调从 `Request` 拆出正文、headers 和 `ReplySender`，保留回复句柄并用 `tokio::time::sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
+调用方用 `bus.request_full_with_options` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_bytes 传输字节
 
-两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`，`RequestAdapter::new(...)` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RecipientFailure`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
+两端共享 `RequestAddress<Vec<u8>, Vec<u8>>`，`ByteRequestAdapter::new(...)` 为两端选择字节直通 codec。消费任务内解析四字节大端格式。示例验证 21 的回复解码为 42，三字节的请求返回 `RequestRejected`。在 TCP 边界编解码并直接投递业务类型的写法见 [tcp_framed_request](#tcp_framed_request-tcp-分帧与类型化请求)。
 
 ## eventbus_codec 批量商品报价
 
-适配器通过 `RequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`handler` 调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
+适配器通过 `ByteRequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`on_request` 注册的处理器调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
 ## error_handling 业务结果与异常回调
 
@@ -188,7 +188,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 ```
 
 `serve_tcp` 为每条连接调用一次处理器。处理器用 `Framed` 在连接内循环读帧，每帧发一次 EventBus 请求。帧体为 4 字节，帧头使用大端 `u32` 长度。客户端拆分第一帧的长度前缀，并将余下字节和第二帧一起发送，验证 `21` 和 `7` 得到 `42` 和 `14`。
-客户端退出后用 `server.shutdown(grace).await` 等到套接字和监听登记清理完成。
+客户端退出后用 `server.close(grace).await` 等到套接字和监听登记清理完成。
 
 ## tcp_shared_listener：手动接收 TCP 连接
 
@@ -198,7 +198,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 ## axum_http1：在受管任务中运行 Axum Router
 
-应用用 `serve_axum_with_options` 启动第一个实例级服务。Verticle 在 `start` 中调用 `serve_axum_local` 加入同一地址。内置客户端发起 HTTP/1.1 请求。
+应用用 `serve_axum_with_options` 启动第一个实例级服务。Verticle 在 `start` 中调用 `serve_axum_local_with_options` 加入同一地址。内置客户端发起 HTTP/1.1 请求。
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
 预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `VertxRuntime::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
 
@@ -216,7 +216,7 @@ let server = vertx_rs_axum::serve_axum_with_options(vx, addr, router, options).a
 
 ## 共享状态
 
-`handler` 的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在 `handler` 中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`。异步回调里的 `RefCell` 借用应在 `.await` 前结束。跨部署可用 EventBus 协调。 [本地共享状态](../examples/local_state.rs) · [单任务独占计数器](../examples/counter.rs) · [受管任务](lifecycle.md#受管任务)
+消息处理器的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在回调中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`。异步回调里的 `RefCell` 借用应在 `.await` 前结束。跨部署可用 EventBus 协调。 [本地共享状态](../examples/local_state.rs) · [单任务独占计数器](../examples/counter.rs) · [受管任务](lifecycle.md#受管任务)
 
 ## 相关主题
 

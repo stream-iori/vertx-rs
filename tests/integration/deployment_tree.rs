@@ -27,7 +27,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
                 ThreadingModel::Worker
             );
             assert!(matches!(
-                self.root.stopped().await,
+                self.root.wait_stopped().await,
                 Err(VertxError::WouldDeadlock)
             ));
             Ok(())
@@ -49,7 +49,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         events: Events,
     }
     impl Verticle for Child {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             assert_eq!(std::thread::current().id(), self.thread);
             self.state.set(42);
             Ok(())
@@ -71,14 +71,14 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
 
     struct Parent(Events);
     impl Verticle for Parent {
-        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             let events = self.0.clone();
             let root = vertx.deployment().unwrap();
             vertx.deploy_worker(WorkerChild { root, events }).await?;
             let events = self.0.clone();
             let thread = std::thread::current().id();
             vertx
-                .deploy_local(move || Child {
+                .deploy_with_factory(move || Child {
                     state: Rc::new(Cell::new(0)),
                     thread,
                     events,
@@ -98,13 +98,13 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (events, mut observed) = mpsc::unbounded_channel();
     let root = tokio::time::timeout(Duration::from_secs(2), vx.deploy(Parent(events)))
         .await
         .unwrap()
         .unwrap();
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     assert_eq!(snapshot.deployments.len(), 3);
     assert_eq!(
         snapshot
@@ -127,7 +127,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
     assert!(worker_dropped);
     assert_eq!(child_events, ["child stop", "child dropped"]);
     assert_eq!(observed.try_recv().unwrap(), "parent stop");
-    assert_eq!(vx.diagnostics().active_deployments, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
     runtime.close().await.unwrap();
 }
 
@@ -136,7 +136,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
 #[case::cancelled_start(true)]
 #[tokio::test]
 async fn parent_start_rollback_stops_children(runtime: VertxRuntime, #[case] cancel: bool) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, child) = oneshot::channel();
     let deployment = vx.deploy(local(move |vertx| async move {
         let child = vertx.deploy(local(|_| async { Ok(()) })).await?;
@@ -144,7 +144,9 @@ async fn parent_start_rollback_stops_children(runtime: VertxRuntime, #[case] can
         if cancel {
             std::future::pending::<()>().await;
         }
-        Err(VertxError::StartFailed("parent start failed".into()))
+        Err(VertxError::DeploymentStartFailed(
+            "parent start failed".into(),
+        ))
     }));
     let parent = tokio::spawn(deployment);
     let child = child.await.unwrap();
@@ -153,26 +155,26 @@ async fn parent_start_rollback_stops_children(runtime: VertxRuntime, #[case] can
         assert!(parent.await.unwrap_err().is_cancelled());
     } else {
         assert!(
-            matches!(parent.await.unwrap(), Err(VertxError::StartFailed(reason)) if reason == "parent start failed")
+            matches!(parent.await.unwrap(), Err(VertxError::DeploymentStartFailed(reason)) if reason == "parent start failed")
         );
     }
-    tokio::time::timeout(Duration::from_secs(2), child.stopped())
+    tokio::time::timeout(Duration::from_secs(2), child.wait_stopped())
         .await
         .unwrap()
         .unwrap();
     child.stop().await.unwrap();
 
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics().active_deployments, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
 }
 
 #[tokio::test]
 async fn instance_close_collects_child_cleanup_once() {
     let (runtime, mut reports) = super::support::reporting_runtime();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct BadChild;
     impl Verticle for BadChild {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -192,7 +194,7 @@ async fn instance_close_collects_child_cleanup_once() {
         if matches!(errors.as_slice(), [VertxError::Other(reason)] if reason == "child cleanup failed"))
     );
     assert!(
-        matches!(root.stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
+        matches!(root.wait_stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
     );
     let (info, error) = reports.try_recv().unwrap();
     assert_ne!(info.deployment_id, Some(root.id()));

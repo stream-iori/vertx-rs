@@ -19,16 +19,18 @@ impl WorkerVerticle for Worker {
         let lane = self.0.take().unwrap();
         let mut next = 0;
         let mut done = Some(lane.done);
-        ctx.consumer(&MessageAddress::<usize>::new(&lane.address))?
-            .handler(move |message| {
+        ctx.on_message(
+            &MessageAddress::<usize>::new(&lane.address),
+            move |message| {
                 assert_eq!(message.into_body(), next);
                 next += 1;
                 if next == N {
                     done.take().unwrap().send(()).unwrap();
                 }
                 Ok(())
-            })?;
-        lane.scope.send(ctx.scope()).ok().unwrap();
+            },
+        )?;
+        lane.scope.send(ctx.capture_task_scope()).ok().unwrap();
         Ok(())
     }
 }
@@ -47,7 +49,7 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let bus = vx.event_bus();
     let mut lanes = Vec::new();
     for i in 0..contexts {

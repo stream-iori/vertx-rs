@@ -1,11 +1,11 @@
-use crate::{LocalContext, Result, StopContext, WorkerContext};
+use crate::{EventLoopContext, Result, StopContext, WorkerContext};
 use std::future::{Future, ready};
 
 /// An EventLoop deployment. Construction on the loop and all subsequent
 /// lifecycle polls and destruction use the same OS thread.
 pub trait Verticle: 'static {
     /// Initializes the deployment with its instance. Successful return makes it ready.
-    fn start(&mut self, ctx: &LocalContext) -> impl Future<Output = Result<()>>;
+    fn start(&mut self, ctx: &EventLoopContext) -> impl Future<Output = Result<()>>;
 
     /// Releases application resources after managed work has drained.
     fn stop(&mut self, _ctx: &StopContext) -> impl Future<Output = Result<()>> {

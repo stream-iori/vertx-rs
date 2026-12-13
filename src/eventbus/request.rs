@@ -1,6 +1,6 @@
 use super::ReplyOutcome;
 use super::trace::{Incoming, MessageTrace};
-use super::{DeliveryOptions, Envelope, Headers, ResponseMessage};
+use super::{DeliveryOptions, Headers, Message, Response};
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
 use std::any::TypeId;
@@ -11,19 +11,19 @@ use tokio::sync::oneshot;
 type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// An address shared by requesters and consumers, with one request and reply
-/// type. Pass it to [`super::EventBus::request`] and [`crate::LocalContext::request_consumer`].
+/// type. Pass it to [`super::EventBus::request`] and [`crate::EventLoopContext::on_request`].
 /// Independent declarations are checked at runtime.
 ///
 /// ```
-/// use vertx_rs::{eventbus::RequestAddress, Result, Verticle, LocalContext, VertxRuntime};
+/// use vertx_rs::{eventbus::RequestAddress, Result, Verticle, EventLoopContext, VertxRuntime};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
 /// struct LengthService;
 ///
 /// impl Verticle for LengthService {
-///     async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-///         ctx.request_consumer(&LENGTH)?.handler(|request| {
+///     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+///         ctx.on_request(&LENGTH, |request| {
 ///             let length = request.body().len();
 ///             request.reply(length)
 ///         })?;
@@ -34,7 +34,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
 /// let runtime = VertxRuntime::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// let vertx = runtime.vertx();
+/// let vertx = runtime.vertx_handle();
 /// vertx.deploy(LengthService).await?;
 /// assert_eq!(vertx.event_bus().request(&LENGTH, String::from("rust")).await?, 4);
 /// runtime.close().await
@@ -62,20 +62,20 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use vertx_rs::{LocalContext, eventbus::RequestAddress, Result};
+/// use vertx_rs::{EventLoopContext, eventbus::RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn wrong_reply(bus: &LocalContext) -> Result<()> {
-///     bus.request_consumer(&LENGTH)?.handler(|request| request.reply(String::from("four")))?;
+/// fn wrong_reply(bus: &EventLoopContext) -> Result<()> {
+///     bus.on_request(&LENGTH, |request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }
 /// ```
 ///
-/// ```compile_fail
-/// use vertx_rs::{eventbus::Consumer, LocalContext, eventbus::RequestAddress};
+/// ```compile_fail,E0308
+/// use vertx_rs::{EventLoopContext, eventbus::RequestAddress};
 ///
-/// fn wrong_consumer(bus: &LocalContext, address: &RequestAddress<'_, String, usize>) {
-///     let _ = bus.consumer::<Consumer<String>>(address);
+/// fn wrong_consumer(bus: &EventLoopContext, address: &RequestAddress<'_, String, usize>) {
+///     let _ = bus.on_message(address, |_| Ok(()));
 /// }
 /// ```
 ///
@@ -120,20 +120,20 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
 /// }
 /// ```
 pub struct Request<Req, Resp> {
-    message: Envelope<Req>,
-    reply: Reply<Resp>,
+    message: Message<Req>,
+    reply: ReplySender<Resp>,
 }
 
 impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     pub(super) fn new(
-        message: Envelope<Req>,
-        tx: oneshot::Sender<Result<ResponseMessage<Resp>>>,
+        message: Message<Req>,
+        tx: oneshot::Sender<Result<Response<Resp>>>,
         trace: MessageTrace,
         diagnostics: Arc<Diagnostics>,
     ) -> Self {
         Self {
             message,
-            reply: Reply {
+            reply: ReplySender {
                 tx,
                 trace,
                 diagnostics,
@@ -157,12 +157,12 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
 
     /// Consumes the request and replies with the declared response type.
     pub fn reply(self, response: Resp) -> Result<()> {
-        self.reply.reply(response)
+        self.reply.send(response)
     }
 
     /// Consumes the request and replies with explicit headers.
-    pub fn reply_with(self, response: Resp, options: DeliveryOptions) -> Result<()> {
-        self.reply.reply_with(response, options)
+    pub fn reply_with_options(self, response: Resp, options: DeliveryOptions) -> Result<()> {
+        self.reply.send_with_options(response, options)
     }
 
     /// Consumes the request and sends an application failure.
@@ -171,7 +171,7 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     }
 
     /// Extracts the body, headers and reply handle for independent use.
-    pub fn into_parts(self) -> (Req, Headers, Reply<Resp>) {
+    pub fn into_parts(self) -> (Req, Headers, ReplySender<Resp>) {
         let (body, headers) = self.message.into_parts();
         (body, headers, self.reply)
     }
@@ -181,33 +181,33 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
 /// Dropping it without replying closes the request's reply channel.
 ///
 /// ```compile_fail,E0382
-/// use vertx_rs::eventbus::Reply;
+/// use vertx_rs::eventbus::ReplySender;
 ///
-/// fn reply_twice(reply: Reply<usize>) {
-///     let _ = reply.reply(1);
-///     let _ = reply.reply(2);
+/// fn reply_twice(reply: ReplySender<usize>) {
+///     let _ = reply.send(1);
+///     let _ = reply.send(2);
 /// }
 /// ```
-pub struct Reply<Resp> {
+pub struct ReplySender<Resp> {
     diagnostics: Arc<Diagnostics>,
     trace: MessageTrace,
-    tx: oneshot::Sender<Result<ResponseMessage<Resp>>>,
+    tx: oneshot::Sender<Result<Response<Resp>>>,
 }
 
-impl<Resp: Send + 'static> Reply<Resp> {
+impl<Resp: Send + 'static> ReplySender<Resp> {
     /// Sends a reply with empty headers. A late reply returns `ReplyClosed`.
-    pub fn reply(self, response: Resp) -> Result<()> {
-        self.reply_with(response, DeliveryOptions::new())
+    pub fn send(self, response: Resp) -> Result<()> {
+        self.send_with_options(response, DeliveryOptions::new())
     }
 
     /// Sends a reply with explicit headers.
-    pub fn reply_with(self, response: Resp, options: DeliveryOptions) -> Result<()> {
-        self.complete(Ok(ResponseMessage::new(response, options.into_headers())))
+    pub fn send_with_options(self, response: Resp, options: DeliveryOptions) -> Result<()> {
+        self.complete(Ok(Response::new(response, options.into_headers())))
     }
 
-    /// Sends a `RecipientFailure` to the requester.
+    /// Sends a `RequestRejected` to the requester.
     pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        self.complete(Err(VertxError::RecipientFailure {
+        self.complete(Err(VertxError::RequestRejected {
             code,
             message: message.into(),
         }))
@@ -220,15 +220,15 @@ impl<Resp: Send + 'static> Reply<Resp> {
         }
     }
 
-    fn complete(self, reply: Result<ResponseMessage<Resp>>) -> Result<()> {
+    fn complete(self, reply: Result<Response<Resp>>) -> Result<()> {
         self.deliver(reply, false)
     }
 
-    fn deliver(self, reply: Result<ResponseMessage<Resp>>, automatic: bool) -> Result<()> {
+    fn deliver(self, reply: Result<Response<Resp>>, automatic: bool) -> Result<()> {
         let outcome = if reply.is_ok() {
             ReplyOutcome::Sent
         } else {
-            ReplyOutcome::RecipientFailure
+            ReplyOutcome::RequestRejected
         };
         let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
         if result.is_err() {

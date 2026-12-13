@@ -11,7 +11,7 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
         .run(async |vx| {
-            vx.deploy_fn(async |ctx| {
+            vx.deploy_with_start(async |ctx| {
                 // 进入 EventLoop 后再创建 !Send 状态。
                 let values = Rc::new(RefCell::new(Vec::new()));
                 let writer = Rc::clone(&values);

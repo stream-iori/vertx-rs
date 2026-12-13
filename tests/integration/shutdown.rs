@@ -18,15 +18,15 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_secs(5),
+            task_drain_timeout: Duration::from_secs(5),
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (started, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let task = call_on_context(vx, move |vertx| {
-        let stopping = vertx.stopping();
+        let stopping = vertx.wait_for_stop_signal();
         vertx.spawn(async move {
             started.send(()).unwrap();
             stopping.await;
@@ -44,14 +44,14 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
     );
     release.send(()).unwrap();
     task.await.unwrap();
-    runtime.closed().await.unwrap();
+    runtime.wait_closed().await.unwrap();
 }
 
 #[tokio::test]
 async fn stop_timeout_reports_error_then_cleanup_continues() {
     struct SlowStop(Option<oneshot::Receiver<()>>);
     impl Verticle for SlowStop {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -64,11 +64,11 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
         .event_loop_threads(1)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(15),
+            task_drain_timeout: Duration::from_millis(15),
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (tx, rx) = oneshot::channel();
     let id = vx.deploy(SlowStop(Some(rx))).await.unwrap();
     assert!(
@@ -77,22 +77,22 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
             .is_err()
     );
     tx.send(()).unwrap();
-    id.stopped().await.unwrap();
+    id.wait_stopped().await.unwrap();
     runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn stop_can_execute_blocking_cleanup_during_global_close(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct Cleanup;
     impl Verticle for Cleanup {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
             assert_eq!(vertx.spawn_blocking(|| 42)?.await?, 42);
-            assert!(vertx_rs::LocalContext::try_current().is_err());
+            assert!(vertx_rs::EventLoopContext::try_current().is_err());
 
             Ok(())
         }
@@ -104,13 +104,13 @@ async fn stop_can_execute_blocking_cleanup_during_global_close(runtime: VertxRun
 #[rstest]
 #[tokio::test]
 async fn undeploy_waits_for_detached_blocking_work_from_stop(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct Cleanup {
         release: Option<std::sync::mpsc::Receiver<()>>,
         destroyed: Option<oneshot::Sender<()>>,
     }
     impl Verticle for Cleanup {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
 
@@ -142,7 +142,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(runtime: VertxRunti
     let (destroyed, destruction) = oneshot::channel();
     let (thread, thread_info) = oneshot::channel();
     let id = vx
-        .deploy_local(move || {
+        .deploy_with_factory(move || {
             let _ = thread.send(tokio::runtime::Handle::current());
             Cleanup {
                 release: Some(wait),
@@ -152,14 +152,14 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(runtime: VertxRunti
         .await
         .unwrap();
     let driver = thread_info.await.unwrap();
-    id.request_stop();
+    id.begin_stop();
     destruction.await.unwrap();
     // Let the owning EventLoop finish the poll that destroyed the verticle.
     driver.spawn(async {}).await.unwrap();
 
-    id.request_stop();
+    id.begin_stop();
 
-    let undeploy = id.stopped();
+    let undeploy = id.wait_stopped();
     tokio::pin!(undeploy);
     assert!(futures::poll!(&mut undeploy).is_pending());
     release.send(()).unwrap();
@@ -170,21 +170,21 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(runtime: VertxRunti
 #[rstest]
 #[tokio::test]
 async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const ECHO: RequestAddress<String, String> = RequestAddress::new("echo");
     const EXTERNAL: MessageAddress<()> = MessageAddress::new("external");
     echo(vx, &ECHO).await;
     let bus = vx.event_bus();
     let (external, _) =
         super::support::observe_on_instance(vx, &EXTERNAL, Default::default(), None).await;
-    let wait = vx.until_stopping(std::future::pending::<()>());
+    let wait = vx.run_until_stopping(std::future::pending::<()>());
     let (a, b) = tokio::join!(runtime.close(), runtime.close());
     a.unwrap();
     b.unwrap();
     runtime.close().await.unwrap();
     assert_eq!(wait.await, None);
     assert!(matches!(
-        external.closed().await,
+        external.wait_closed().await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -199,7 +199,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
         bus.request(&ECHO, "x".to_owned()).await,
         Err(VertxError::VertxClosed)
     ));
-    assert!(matches!(vx.task_scope(), Err(VertxError::VertxClosed)));
+    assert!(matches!(vx.new_task_scope(), Err(VertxError::VertxClosed)));
     assert!(matches!(
         vx.deploy(local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxClosed)
@@ -210,7 +210,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
 #[rstest]
 #[tokio::test]
 async fn close_stage_log_panics_leave_owner_drop_cleanup_running(runtime: VertxRuntime) {
-    let vx = runtime.vertx().clone();
+    let vx = runtime.vertx_handle().clone();
     use tracing_subscriber::prelude::*;
 
     struct PanicOnCloseStage(Arc<AtomicUsize>);
@@ -239,7 +239,7 @@ async fn close_stage_log_panics_leave_owner_drop_cleanup_running(runtime: VertxR
     .await
     .unwrap();
 
-    let closed = runtime.closed();
+    let closed = runtime.wait_closed();
     let events = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(PanicOnCloseStage(events.clone()));
     tracing::subscriber::with_default(subscriber, || drop(runtime));
@@ -256,10 +256,10 @@ async fn close_stage_log_panics_leave_owner_drop_cleanup_running(runtime: VertxR
 #[rstest]
 #[tokio::test]
 async fn concurrent_close_requests_run_stop_once(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct CountStops(Arc<AtomicUsize>);
     impl Verticle for CountStops {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
 
@@ -279,12 +279,12 @@ async fn concurrent_close_requests_run_stop_once(runtime: VertxRuntime) {
             runtime.close()
         });
         ready.wait();
-        runtime.request_close().unwrap();
+        runtime.begin_close().unwrap();
         drop(request.join().unwrap());
     });
 
     let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(runtime.closed(), runtime.closed())
+        tokio::join!(runtime.wait_closed(), runtime.wait_closed())
     })
     .await
     .unwrap();
@@ -296,16 +296,16 @@ async fn concurrent_close_requests_run_stop_once(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (tx, rx) = oneshot::channel();
-    let closed = runtime.closed();
+    let closed = runtime.wait_closed();
     let deployment = vx
         .deploy(local(move |vertx| async move {
             let current = vertx.deployment().unwrap();
-            let instance = vertx.scope();
+            let instance = vertx.capture_task_scope();
             vertx.spawn(async move {
                 assert!(matches!(
-                    current.stopped().await,
+                    current.wait_stopped().await,
                     Err(VertxError::WouldDeadlock)
                 ));
                 assert!(matches!(closed.await, Err(VertxError::WouldDeadlock)));
@@ -313,10 +313,10 @@ async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(runtime: VertxRu
                     current.stop().await,
                     Err(VertxError::WouldDeadlock)
                 ));
-                current.request_stop();
+                current.begin_stop();
                 assert!(matches!(
                     instance.spawn(async {}),
-                    Err(VertxError::DeploymentTerminated(_))
+                    Err(VertxError::DeploymentUnavailable(_))
                 ));
                 tx.send(()).ok();
             })?;
@@ -328,15 +328,15 @@ async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(runtime: VertxRu
         .await
         .unwrap()
         .unwrap();
-    deployment.stopped().await.unwrap();
-    assert!(!vx.is_admission_closed());
+    deployment.wait_stopped().await.unwrap();
+    assert!(!vx.is_work_admission_closed());
     runtime.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn close_during_start_cancels_deploy_without_cleanup_error(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (tx, rx) = oneshot::channel();
     let owner = vx.clone();
     let deployment = tokio::spawn(async move {
@@ -351,19 +351,19 @@ async fn close_during_start_cancels_deploy_without_cleanup_error(runtime: VertxR
     runtime.close().await.unwrap();
     assert!(matches!(
         deployment.await.unwrap(),
-        Err(VertxError::DeploymentTerminated(_))
+        Err(VertxError::DeploymentUnavailable(_))
     ));
 }
 
 #[rstest]
 #[tokio::test]
 async fn stop_error_is_returned_and_resources_still_close(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const BAD_STOP: MessageAddress<()> = MessageAddress::new("bad-stop");
     struct BadStop;
     impl Verticle for BadStop {
-        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-            vertx.consumer(&BAD_STOP)?.handler(|_| Ok(()))?;
+        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+            vertx.on_message(&BAD_STOP, |_| Ok(()))?;
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -376,7 +376,7 @@ async fn stop_error_is_returned_and_resources_still_close(runtime: VertxRuntime)
         runtime.close().await,
         Err(VertxError::CleanupFailed(_))
     ));
-    assert!(vx.is_admission_closed());
+    assert!(vx.is_work_admission_closed());
     assert!(matches!(
         bus.send(&BAD_STOP, ()).await,
         Err(VertxError::VertxClosed)
@@ -390,14 +390,14 @@ async fn stop_error_is_returned_and_resources_still_close(runtime: VertxRuntime)
 #[rstest]
 #[tokio::test]
 async fn concurrent_undeploy_runs_stop_exactly_once(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct OnceStop {
         count: Arc<AtomicUsize>,
         release: Option<oneshot::Receiver<()>>,
         started: Option<oneshot::Sender<()>>,
     }
     impl Verticle for OnceStop {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -422,8 +422,8 @@ async fn concurrent_undeploy_runs_stop_exactly_once(runtime: VertxRuntime) {
     let a = id.clone();
     let first = tokio::spawn(async move { a.stop().await });
     started.await.unwrap();
-    id.request_stop();
-    let second = id.stopped();
+    id.begin_stop();
+    let second = id.wait_stopped();
     tokio::pin!(second);
     assert!(futures::poll!(&mut second).is_pending());
     tx.send(()).unwrap();
@@ -436,10 +436,10 @@ async fn concurrent_undeploy_runs_stop_exactly_once(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn cancelled_close_waiter_does_not_cancel_cleanup(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct Gate(Option<oneshot::Receiver<()>>);
     impl Verticle for Gate {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -449,29 +449,29 @@ async fn cancelled_close_waiter_does_not_cancel_cleanup(runtime: VertxRuntime) {
     }
     let (tx, rx) = oneshot::channel();
     vx.deploy(Gate(Some(rx))).await.unwrap();
-    runtime.request_close().unwrap();
-    let close = runtime.closed();
-    assert!(vx.is_admission_closed());
+    runtime.begin_close().unwrap();
+    let close = runtime.wait_closed();
+    assert!(vx.is_work_admission_closed());
     drop(close);
     tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), runtime.closed())
+    tokio::time::timeout(Duration::from_secs(3), runtime.wait_closed())
         .await
         .unwrap()
         .unwrap();
-    assert!(vx.is_admission_closed());
+    assert!(vx.is_work_admission_closed());
 }
 
 #[rstest]
 #[tokio::test]
 async fn blocking_admitted_during_stop_can_be_awaited_by_an_external_task(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     type Blocking = vertx_rs::task::JoinHandle<u32>;
     struct Retained {
         tx: Option<oneshot::Sender<Blocking>>,
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for Retained {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -513,7 +513,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
             vertx
                 .spawn_blocking(move || {
                     assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
+                        ExecutionInfo::current().map(|info| info.executor_thread),
                         Some(ExecutorThread::Worker)
                     ));
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
@@ -529,7 +529,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (done, finished) = oneshot::channel();
     vx.deploy_worker(StopWorker(Some(done))).await.unwrap();
     runtime.close().await.unwrap();
@@ -565,7 +565,7 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
     }
     struct Service(Arc<AtomicBool>);
     impl Verticle for Service {
-        async fn start(&mut self, _: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _: &vertx_rs::StopContext) -> Result<()> {
@@ -578,7 +578,7 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
     let subscriber = tracing_subscriber::registry().with(PanicOnce(armed.clone()));
     let _guard = tracing::subscriber::set_default(subscriber);
     let runtime = runtime();
-    let v = runtime.vertx();
+    let v = runtime.vertx_handle();
     let stopped = Arc::new(AtomicBool::new(false));
     let _group = v.deploy(Service(stopped.clone())).await.unwrap();
     armed.store(true, Ordering::SeqCst);
@@ -586,7 +586,7 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
     runtime.close().await.unwrap();
     assert!(!armed.load(Ordering::SeqCst), "fault was not injected");
     assert!(stopped.load(Ordering::SeqCst));
-    let snapshot = v.diagnostics();
+    let snapshot = v.diagnostics_snapshot();
     assert_eq!(
         snapshot.close_stage,
         vertx_rs::diagnostics::CloseStage::Closed
@@ -599,22 +599,24 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
 async fn disabled_close_branches_do_not_change_admission() {
     let runtime = runtime();
     const PING: RequestAddress<(), u32> = RequestAddress::new("keep-alive");
-    let subscription = call_on_context(runtime.vertx(), |ctx| ctx.respond(&PING, |_| async { 42 }))
-        .await
-        .unwrap();
+    let subscription = call_on_context(runtime.vertx_handle(), |ctx| {
+        ctx.respond(&PING, |_| async { 42 })
+    })
+    .await
+    .unwrap();
     let group = runtime
-        .vertx()
+        .vertx_handle()
         .deploy_many(2, |_| local(|_| async { Ok(()) }))
         .await
         .unwrap();
     let deployment = runtime
-        .vertx()
+        .vertx_handle()
         .deploy(local(|_| async { Ok(()) }))
         .await
         .unwrap();
     let server = runtime
-        .vertx()
-        .serve_tcp_with(
+        .vertx_handle()
+        .serve_tcp_with_options(
             "127.0.0.1:0".parse().unwrap(),
             Default::default(),
             async |_| Ok(()),
@@ -625,23 +627,23 @@ async fn disabled_close_branches_do_not_change_admission() {
         _ = std::future::ready(()) => (),
         _ = runtime.close(), if false => unreachable!(),
         _ = runtime.close_with_drain(std::slice::from_ref(&server),Duration::from_secs(1)), if false => unreachable!(),
-        _ = subscription.unregister(), if false => unreachable!(),
+        _ = subscription.unsubscribe(), if false => unreachable!(),
         _ = group.stop(), if false => unreachable!(),
         _ = deployment.stop(), if false => unreachable!(),
-        _ = server.shutdown(Duration::ZERO), if false => unreachable!(),
+        _ = server.close(Duration::ZERO), if false => unreachable!(),
     }
-    assert!(!runtime.vertx().is_admission_closed());
+    assert!(!runtime.vertx_handle().is_work_admission_closed());
     assert_eq!(
         runtime
-            .vertx()
+            .vertx_handle()
             .event_bus()
             .request(&PING, ())
             .await
             .unwrap(),
         42
     );
-    assert!(futures::poll!(Box::pin(group.stopped())).is_pending());
-    assert!(futures::poll!(Box::pin(deployment.stopped())).is_pending());
+    assert!(futures::poll!(Box::pin(group.wait_stopped())).is_pending());
+    assert!(futures::poll!(Box::pin(deployment.wait_stopped())).is_pending());
     tokio::net::TcpStream::connect(server.local_addr())
         .await
         .unwrap();
@@ -661,19 +663,19 @@ async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
     };
     let runtime = Arc::new(build());
     let other = build();
-    let other_wait = other.closed();
+    let other_wait = other.wait_closed();
     let owner = runtime.clone();
     let (release, wait) = std::sync::mpsc::channel();
     let (sent, checked) = oneshot::channel();
     let job = runtime
-        .vertx()
+        .vertx_handle()
         .spawn_blocking(move || {
             wait.recv().unwrap();
             DropGuard::new(owner, move |owner| {
                 // Sending the discarded output drops it on the Worker after leaving Context.
                 assert!(ExecutionInfo::current().is_none());
                 for result in [
-                    owner.closed().now_or_never(),
+                    owner.wait_closed().now_or_never(),
                     owner.close().now_or_never(),
                     owner
                         .close_with_drain(&[], Duration::from_secs(1))
@@ -681,9 +683,9 @@ async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
                 ] {
                     assert!(matches!(result, Some(Err(VertxError::WouldDeadlock))));
                 }
-                assert!(!owner.vertx().is_admission_closed());
+                assert!(!owner.vertx_handle().is_work_admission_closed());
                 assert!(other_wait.now_or_never().is_none());
-                owner.request_close().unwrap();
+                owner.begin_close().unwrap();
                 sent.send(()).unwrap();
             })
         })
@@ -694,6 +696,6 @@ async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
         .await
         .unwrap()
         .unwrap();
-    runtime.closed().await.unwrap();
+    runtime.wait_closed().await.unwrap();
     other.close().await.unwrap();
 }

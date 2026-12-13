@@ -68,7 +68,7 @@ impl DeliveryOptions {
         Self::default()
     }
     /// Appends a header without replacing existing values.
-    pub fn header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.append(key, value);
         self
     }
@@ -116,8 +116,8 @@ impl RequestOptions {
     }
 
     /// Appends a request header, allowing duplicate keys.
-    pub fn header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.delivery = self.delivery.header(key, value);
+    pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.delivery = self.delivery.with_header(key, value);
         self
     }
 
@@ -147,13 +147,13 @@ impl RequestOptions {
 #[must_use = "options take effect only when passed to an operation"]
 pub struct ConsumerOptions {
     capacity: usize,
-    max_in_flight: usize,
+    max_concurrency: usize,
 }
 impl Default for ConsumerOptions {
     fn default() -> Self {
         Self {
             capacity: 256,
-            max_in_flight: 1,
+            max_concurrency: 1,
         }
     }
 }
@@ -163,24 +163,24 @@ impl ConsumerOptions {
         Self::default()
     }
     /// Sets the capacity, validated against Tokio's permit bounds.
-    pub fn with_capacity(mut self, capacity: usize) -> Self {
+    pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
         self
     }
     /// Returns the configured maximum number of queued or reserved messages.
-    pub fn capacity(&self) -> usize {
+    pub fn queue_capacity(&self) -> usize {
         self.capacity
     }
 
     /// Limits overlapping handler Futures. A value of one processes messages serially.
-    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
-        self.max_in_flight = max_in_flight;
+    pub fn with_max_concurrency(mut self, max_concurrency: usize) -> Self {
+        self.max_concurrency = max_concurrency;
         self
     }
 
     /// Returns the configured number of handler Futures that can be active.
-    pub fn max_in_flight(&self) -> usize {
-        self.max_in_flight
+    pub fn max_concurrency(&self) -> usize {
+        self.max_concurrency
     }
 
     pub(crate) fn validate(&self) -> crate::Result<()> {
@@ -188,9 +188,9 @@ impl ConsumerOptions {
             Err(crate::VertxError::InvalidOptions(
                 "consumer capacity must be in 1..=Semaphore::MAX_PERMITS".into(),
             ))
-        } else if self.max_in_flight == 0 {
+        } else if self.max_concurrency == 0 {
             Err(crate::VertxError::InvalidOptions(
-                "consumer max_in_flight must be positive".into(),
+                "consumer max_concurrency must be positive".into(),
             ))
         } else {
             Ok(())

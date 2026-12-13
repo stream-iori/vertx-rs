@@ -95,9 +95,9 @@ pub struct Receiver<M> {
 }
 
 /// Captured sender dispatch and the receiving operation's span.
-pub struct MessageContext(TraceScope);
+pub struct MessageTraceContext(TraceScope);
 
-impl MessageContext {
+impl MessageTraceContext {
     /// Re-enters the sender's dispatch and processing span on each poll and drop.
     /// Execution and error handling stay with the caller.
     pub fn instrument<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
@@ -159,7 +159,7 @@ impl<M> Receiver<M> {
     }
 
     /// Like [`Self::recv`], with explicit tracing for the caller's processing future.
-    pub async fn recv_traced(&mut self) -> Result<Option<(M, MessageContext)>> {
+    pub async fn recv_traced(&mut self) -> Result<Option<(M, MessageTraceContext)>> {
         let Some(mut message) = self.next_message().await? else {
             return Ok(None);
         };
@@ -168,7 +168,7 @@ impl<M> Receiver<M> {
             t.dequeue();
             t.processing(&ctx).0.unwrap_or_else(empty_scope)
         });
-        Ok(Some((message, MessageContext(scope))))
+        Ok(Some((message, MessageTraceContext(scope))))
     }
 
     #[inline]

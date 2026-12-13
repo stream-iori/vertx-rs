@@ -1,7 +1,7 @@
 use vertx_rs::{
     Result, VertxError, VertxRuntime, eventbus::RequestAddress, eventbus::RequestOptions,
 };
-use vertx_rs_codec::{Codec, RequestAdapter, Utf8Codec};
+use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply() {
     let runtime = VertxRuntime::builder()
@@ -9,11 +9,11 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    vx.deploy_fn(async |vertx| {
-        vertx.request_consumer(&ADDRESS)?.handler(|message| {
+    vx.deploy_with_start(async |vertx| {
+        vertx.on_request(&ADDRESS, |message| {
             assert_eq!(message.headers().get("source"), Some("adapter"));
             let reply = message.body().to_uppercase().into_bytes();
             message.reply(reply)
@@ -23,15 +23,15 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     .await
     .unwrap();
 
-    let adapter = RequestAdapter::new(&vx.event_bus(), ADDRESS);
+    let adapter = ByteRequestAdapter::new(&vx.event_bus(), ADDRESS);
     assert!(matches!(
         adapter.request(&[0xff]).await,
         Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
     ));
     let reply = adapter
-        .request_with(
+        .request_with_options(
             "hé".as_bytes(),
-            RequestOptions::new().header("source", "adapter"),
+            RequestOptions::new().with_header("source", "adapter"),
         )
         .await
         .unwrap();
@@ -49,13 +49,17 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         }
     }
 
-    let adapter = RequestAdapter::with_codecs(&vx.event_bus(), ADDRESS, Utf8Codec, ReverseBytes);
+    let adapter =
+        ByteRequestAdapter::with_codecs(&vx.event_bus(), ADDRESS, Utf8Codec, ReverseBytes);
     assert!(matches!(
         adapter.request(&[0xff]).await,
         Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
     ));
     let reply = adapter
-        .request_with(b"hello", RequestOptions::new().header("source", "adapter"))
+        .request_with_options(
+            b"hello",
+            RequestOptions::new().with_header("source", "adapter"),
+        )
         .await
         .unwrap();
     assert_eq!(reply, b"OLLEH");

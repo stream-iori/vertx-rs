@@ -9,7 +9,7 @@
 | P0-1 | 唯一 Worker 在 blocking 中轮询同池尚未完成的 Future | 返回 Pending，持续同步等待会卡住唯一线程 | 立即返回 `JoinError::WouldDeadlock`，原句柄交给外部仍能得到 42 |
 | P0-2 | 批量部署第二个成员时，追踪组件创建 `context_task` span 触发 panic | Worker 提交可直接展开，EventLoop 延迟创建丢失原始错误，部署登记可能残留 | 两种部署均返回原始 panic，已启动成员完成回滚，活跃部署归零，可再次部署并关闭 |
 | P1-1 | 同一 Worker Context 的处理器每次给自己再发一条消息，连续 10,000 条 | 同步、串行异步、并发异步三种情况下，心跳首次执行时已处理 10,000 条 | 三种情况下心跳均在前 64 条内执行，第二次心跳仍能在消费结束前执行 |
-| P1-2 | blocking 返回值在 Worker 上析构，此时已经退出逻辑 Context | 首次轮询关闭会发起关闭并返回 Pending，若同步等到底就会等待自己退出 | 三个等待入口均返回 `VertxError::WouldDeadlock`，实例仍可接收工作，`request_close()` 仍可发起关闭 |
+| P1-2 | blocking 返回值在 Worker 上析构，此时已经退出逻辑 Context | 首次轮询关闭会发起关闭并返回 Pending，若同步等到底就会等待自己退出 | 三个等待入口均返回 `VertxError::WouldDeadlock`，实例仍可接收工作，`begin_close()` 仍可发起关闭 |
 
 ### 判断依据
 

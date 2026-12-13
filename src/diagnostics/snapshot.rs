@@ -46,7 +46,7 @@ pub struct TaskSnapshot {
     /// Scheduling phase at sampling time.
     pub stage: TaskStage,
     /// Time since submission, including asynchronous waits.
-    pub elapsed: Duration,
+    pub elapsed_since_submission: Duration,
 }
 /// One OS thread sampled inside a managed synchronous operation.
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ pub struct QueueSnapshot {
     pub full_events: u64,
 }
 /// Sampling view. Counters include lifecycle drivers and blocking work as tasks;
-/// threads lists only in-progress managed poll/drop/blocking operations.
+/// active_thread_operations lists only in-progress managed poll/drop/blocking operations.
 /// Bare Tokio tasks and time spent waiting for the Worker execution gate are
 /// not monitored. Successful close leaves all active counts at zero.
 #[derive(Debug, Clone, Default)]
@@ -127,23 +127,23 @@ pub struct DiagnosticsSnapshot {
     /// Tasks ready for their next poll.
     pub ready_tasks: usize,
     /// Blocking operations waiting for ordering or a Worker thread.
-    pub blocking_waiting: usize,
+    pub waiting_blocking_tasks: usize,
     /// Blocking operations running on Worker threads.
-    pub blocking_running: usize,
+    pub running_blocking_tasks: usize,
     /// Cumulative count of managed operations completed successfully.
-    pub completed: u64,
+    pub completed_tasks: u64,
     /// Cumulative count of failed managed operations.
-    pub failed: u64,
+    pub failed_tasks: u64,
     /// Cumulative count of cancelled managed operations.
-    pub cancelled: u64,
+    pub cancelled_tasks: u64,
     /// Cumulative count of EventBus requests whose budget expired.
     pub request_timeouts: u64,
     /// Cumulative count of individual broadcast deliveries dropped.
-    pub broadcast_dropped: u64,
+    pub dropped_broadcast_messages: u64,
     /// Active managed message handlers, including those draining after unregister.
-    pub in_flight_messages: usize,
+    pub active_message_handlers: usize,
     /// Individual message observations lost to contention, overflow or reader closure.
-    pub dropped_message_traces: u64,
+    pub dropped_message_observations: u64,
     /// Replies whose requester had already left, including automatic responses.
     pub late_replies: u64,
     /// Automatic replies that could not be delivered to the requester.
@@ -159,7 +159,7 @@ pub struct DiagnosticsSnapshot {
     /// Whether some live tasks are omitted from the details.
     pub task_details_truncated: bool,
     /// Synchronous operations currently executing on managed threads.
-    pub threads: Vec<ThreadSnapshot>,
+    pub active_thread_operations: Vec<ThreadSnapshot>,
     /// Immutable startup records in EventLoop order. Empty when diagnostics are disabled.
     pub event_loop_affinities: Arc<[EventLoopAffinity]>,
 }
@@ -175,8 +175,9 @@ impl Diagnostics {
             let state = self.state.lock().unwrap();
             let mut out = state.summary.clone();
             out.enabled = true;
-            out.in_flight_messages = self.in_flight.load(Ordering::Relaxed);
-            out.dropped_message_traces = self.dropped_message_traces.load(Ordering::Relaxed);
+            out.active_message_handlers = self.in_flight.load(Ordering::Relaxed);
+            out.dropped_message_observations =
+                self.dropped_message_observations.load(Ordering::Relaxed);
             out.queue_full_events = self.full_events.load(Ordering::Relaxed);
             out.rejected_try_sends = self.rejected.load(Ordering::Relaxed);
             out.instance_id = self.instance;
@@ -211,7 +212,7 @@ impl Diagnostics {
         }
         for shard in &self.threads {
             let active = shard.0.lock().unwrap();
-            out.threads
+            out.active_thread_operations
                 .extend(active.values().map(|thread| thread.snapshot.clone()));
         }
         out.task_details_truncated =

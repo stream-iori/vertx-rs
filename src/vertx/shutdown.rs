@@ -23,7 +23,7 @@ struct DrainRequest {
 }
 
 impl VertxInner {
-    pub(super) fn request_shutdown(
+    pub(super) fn begin_close(
         self: &Arc<Self>,
         services: &[TcpServer],
         grace: Duration,
@@ -65,7 +65,7 @@ impl VertxInner {
                 })
             }
         };
-        // Cancellation and tracing may call code that reenters Vertx.
+        // Cancellation and tracing may call code that reenters VertxHandle.
         match &request {
             CloseRequest::Immediate(scopes) => self.stop_work(scopes),
             CloseRequest::Drain(drain) => {
@@ -91,18 +91,18 @@ impl VertxInner {
                 self.stop_work(&self.close_after_drain());
             }
             // No coordinator can drain this work. Stop the pools independently
-            // of any Vertx handles retained by user code.
+            // of any VertxHandle handles retained by user code.
             self.services.event_bus.close();
             self.lifetime.scope.unregister_resources();
             self.lifetime.scope.abort_tasks();
             let deployments: Vec<_> = self.deployments.lock().unwrap().values().cloned().collect();
             for deployment in deployments {
-                deployment.work.request_stop();
+                deployment.work.begin_stop();
                 deployment.work.unregister_resources();
                 deployment.work.abort_tasks();
             }
-            self.executors.workers.request_stop();
-            self.executors.event_loops.request_stop();
+            self.executors.workers.begin_stop();
+            self.executors.event_loops.begin_stop();
             let checker = self.blocked_thread_checker.lock().unwrap().take();
             drop(checker);
             let mut outcome = Err(error);
@@ -128,9 +128,9 @@ impl VertxInner {
             .close_stage(CloseStage::Deployments);
         self.services.tcp.close_admission();
         // Existing EventBus reservations observe this root cancellation.
-        self.lifetime.scope.request_stop();
+        self.lifetime.scope.begin_stop();
         for scope in scopes {
-            scope.work.request_stop();
+            scope.work.begin_stop();
         }
     }
 
@@ -176,7 +176,7 @@ impl VertxInner {
         };
         let (deployment_errors, (), mut errors) = tokio::join!(
             wait_deployments,
-            root.drain_tasks(self.lifetime.shutdown_options.task_drain_grace),
+            root.drain_tasks(self.lifetime.shutdown_options.task_drain_timeout),
             wait_services,
         );
         errors.extend(deployment_errors);
@@ -227,14 +227,15 @@ async fn shutdown_workers(
     executors: &Arc<Executors>,
     cleanup_pool: Result<WorkerPool>,
 ) -> Vec<VertxError> {
-    executors.workers.request_stop();
+    executors.workers.begin_stop();
     let (joined, cleanup_errors) = match cleanup_pool {
         Ok(pool) => {
             let executors = executors.clone();
             let joined = async {
                 let job = pool.spawn_blocking(move || Ok(executors.workers.join_threads()))?;
-                job.await
-                    .map_err(|_| VertxError::Join("worker cleanup result channel closed".into()))?
+                job.await.map_err(|_| {
+                    VertxError::JoinFailed("worker cleanup result channel closed".into())
+                })?
             }
             .await;
             (joined, pool.shutdown().await)
@@ -279,7 +280,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vx = runtime.vertx();
+        let vx = runtime.vertx_handle();
         let executors = &vx.inner.executors;
         let (exit, mut ended) = oneshot::channel();
         executors
@@ -309,7 +310,7 @@ mod tests {
     #[case::dispatch_failure(false)]
     #[case::dispatch_and_handler_cleanup_failure(true)]
     #[tokio::test]
-    async fn request_close_records_dispatch_failure_and_clears_routes(#[case] fail_cleanup: bool) {
+    async fn begin_close_records_dispatch_failure_and_clears_routes(#[case] fail_cleanup: bool) {
         const ADDRESS: MessageAddress<()> = MessageAddress::new("close-dispatch-failure");
         let guard = std::mem::DropGuard::new(fail_cleanup, |fail| {
             assert!(!fail, "handler cleanup failed");
@@ -326,37 +327,38 @@ mod tests {
             })
             .build()
             .unwrap();
-        let vx = runtime.vertx();
+        let vx = runtime.vertx_handle();
 
         vx.spawn(async move {
-            crate::LocalContext::try_current()?
-                .consumer(&ADDRESS)?
-                .handler(|_| Ok(()))?;
+            crate::EventLoopContext::try_current()?.on_message(&ADDRESS, |_| Ok(()))?;
             Ok::<_, VertxError>(())
         })
         .unwrap()
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(vx.diagnostics().active_consumers, 1);
+        assert_eq!(vx.diagnostics_snapshot().active_consumers, 1);
 
         let (done, mut event_loops_exited) = watch::channel(None);
         vx.inner
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
-        let failed = runtime.request_close();
-        assert!(vx.is_admission_closed());
+        let failed = runtime.begin_close();
+        assert!(vx.is_work_admission_closed());
         assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
             vx.inner.executors.workers.spawn_blocking(|| Ok(())),
             Err(VertxError::VertxClosed)
         ));
-        assert_eq!(vx.diagnostics().active_consumers, 0);
-        assert_eq!(vx.diagnostics().close_stage, crate::CloseStage::Failed);
+        assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
+        assert_eq!(
+            vx.diagnostics_snapshot().close_stage,
+            crate::CloseStage::Failed
+        );
 
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(runtime.close(), runtime.closed())
+            tokio::join!(runtime.close(), runtime.wait_closed())
         })
         .await
         .unwrap();

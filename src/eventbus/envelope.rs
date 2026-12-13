@@ -13,19 +13,19 @@ pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 /// A received one-way message with headers.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::{LocalContext, eventbus::MessageAddress, Result};
+/// use vertx_rs::{EventLoopContext, eventbus::MessageAddress, Result};
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-/// fn reply_to_broadcast(bus: &LocalContext) -> Result<()> {
-///     bus.consumer(&NEWS)?.handler(|message| message.reply(2))?;
+/// fn reply_to_broadcast(bus: &EventLoopContext) -> Result<()> {
+///     bus.on_message(&NEWS, |message| message.reply(2))?;
 ///     Ok(())
 /// }
 /// ```
-pub struct Envelope<T> {
+pub struct Message<T> {
     body: T,
     metadata: Option<Box<Metadata>>,
 }
-impl<T> Envelope<T> {
+impl<T> Message<T> {
     pub(super) fn new(body: T, headers: Headers, trace: Option<Incoming>) -> Self {
         let metadata =
             (!headers.is_empty() || trace.is_some()).then(|| Box::new(Metadata { headers, trace }));
@@ -64,25 +64,25 @@ impl<T> Envelope<T> {
 /// The body and headers of a completed EventBus request.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::eventbus::ResponseMessage;
+/// use vertx_rs::eventbus::Response;
 ///
-/// fn reply_again(response: ResponseMessage<u32>) {
+/// fn reply_again(response: Response<u32>) {
 ///     let _ = response.reply(42);
 /// }
 /// ```
 #[derive(Debug)]
-pub struct ResponseMessage<T> {
+pub struct Response<T> {
     body: T,
     headers: Headers,
 }
 
-impl<T> From<T> for ResponseMessage<T> {
+impl<T> From<T> for Response<T> {
     fn from(body: T) -> Self {
         Self::new(body, Headers::new())
     }
 }
 
-impl<T> ResponseMessage<T> {
+impl<T> Response<T> {
     /// Creates a response with the supplied body and headers.
     pub fn new(body: T, headers: Headers) -> Self {
         Self { body, headers }
@@ -112,9 +112,9 @@ impl<T> ResponseMessage<T> {
 #[cfg(all(test, target_pointer_width = "64"))]
 #[test]
 fn plain_mail_is_two_words() {
-    assert_eq!(size_of::<Envelope<usize>>(), 16);
+    assert_eq!(size_of::<Message<usize>>(), 16);
     assert!(
-        Envelope::new(1usize, Headers::new(), None)
+        Message::new(1usize, Headers::new(), None)
             .metadata
             .is_none()
     );

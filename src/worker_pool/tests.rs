@@ -226,7 +226,7 @@ mod shutdown {
             })
             .unwrap();
         started.await.unwrap();
-        pool.request_stop();
+        pool.begin_stop();
         assert!(matches!(
             pool.spawn(TaskId::next(), 2, Handle::current(), async { Ok(()) }),
             Err(VertxError::VertxClosed)

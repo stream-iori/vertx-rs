@@ -30,7 +30,7 @@ async fn draining_honors_grace_and_waits_for_task_exit(#[case] grace: Duration) 
     let probe = Arc::new(AbortProbe::default());
     let task = ManagedTask::<()>::from_channel(id, oneshot::channel().1, probe.clone());
     scope.attach_task(id, task.abort_handle());
-    scope.request_stop();
+    scope.begin_stop();
 
     let drain = scope.drain_tasks(grace);
     tokio::pin!(drain);
@@ -67,7 +67,7 @@ fn instance_closure_reaches_deployment_admission_before_cancellation() {
     assert!(!deployment.try_mark_running());
     assert!(deployment.admit_blocking(true).is_err());
 
-    deployment.request_stop();
+    deployment.begin_stop();
     assert!(deployment.admit_blocking(false).is_err());
     assert!(deployment.admit_blocking(true).is_ok());
 }
@@ -79,7 +79,7 @@ async fn draining_aborts_a_late_handle_but_ignores_completed_tasks() {
     let finished = TaskId::next();
     let registration = scope.register_task(pending).unwrap();
     drop(scope.register_task(finished).unwrap());
-    scope.request_stop();
+    scope.begin_stop();
     let grace = Duration::from_secs(2);
     let drain = scope.drain_tasks(grace);
     tokio::pin!(drain);

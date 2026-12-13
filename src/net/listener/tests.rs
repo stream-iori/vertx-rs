@@ -114,7 +114,7 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
         })
         .unwrap();
 
-    scope.request_stop();
+    scope.begin_stop();
     scope.unregister_resources();
     let done = match registry.state.lock().unwrap().entries.get(&addr) {
         Some(Slot::Closing { done, .. }) => done.clone(),
@@ -141,7 +141,7 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
 async fn stale_registration_from_same_deployment_does_not_close_the_new_listener() {
     struct Rebind;
     impl crate::Verticle for Rebind {
-        async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             let old = vertx.listen_tcp("127.0.0.1:0".parse().unwrap()).await?;
             let addr = old.local_addr();
             let registration = old.registration.clone();
@@ -160,7 +160,7 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
+    let vertx = runtime.vertx_handle();
     vertx.deploy(Rebind).await.unwrap();
     runtime.close().await.unwrap();
 }

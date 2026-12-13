@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
     runtime
         .run(async |vx| {
             // Linux 默认自动绑核。其他平台也保证任务回到同一条 EventLoop 线程。
-            for placement in vx.diagnostics().event_loop_affinities.iter() {
+            for placement in vx.diagnostics_snapshot().event_loop_affinities.iter() {
                 println!(
                     "{} {:?} 绑核状态 {:?}，逻辑 CPU {:?}",
                     placement.event_loop_id,

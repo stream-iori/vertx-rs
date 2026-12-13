@@ -1,4 +1,4 @@
-use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner, VertxRuntime};
+use super::{Executors, InstanceLifetime, InstanceServices, VertxHandle, VertxInner, VertxRuntime};
 
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
@@ -16,31 +16,31 @@ use tokio::sync::watch;
 /// Cooperative task drain options for shutdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownOptions {
-    /// Time to let scoped tasks finish after stopping (default: 500 ms).
+    /// Time for scoped tasks to exit cooperatively after the stop signal (default: 500 ms).
     /// Zero requests immediate task abort. Cleanup still waits for tasks to exit.
-    pub task_drain_grace: Duration,
+    pub task_drain_timeout: Duration,
 }
 
 impl Default for ShutdownOptions {
     fn default() -> Self {
         Self {
-            task_drain_grace: Duration::from_millis(500),
+            task_drain_timeout: Duration::from_millis(500),
         }
     }
 }
 
 /// Configures fixed execution pools and shutdown limits.
 #[must_use = "builder settings take effect only when built"]
-pub struct Builder {
+pub struct VertxBuilder {
     exception_handler: Option<crate::context::ExceptionHandler>,
     event_loop_threads: Option<usize>,
     event_loop_cpu_affinity: CpuAffinity,
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
-    message_tracing: crate::eventbus::MessageTracing,
+    message_observation: crate::eventbus::MessageObservationMode,
 }
-impl Default for Builder {
+impl Default for VertxBuilder {
     fn default() -> Self {
         Self {
             exception_handler: None,
@@ -49,12 +49,12 @@ impl Default for Builder {
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
-            message_tracing: Default::default(),
+            message_observation: Default::default(),
         }
     }
 }
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-impl Builder {
+impl VertxBuilder {
     /// Sets the default synchronous exception handler for this instance.
     ///
     /// Managed task and blocking panics, lifecycle failures, and message or TCP
@@ -82,9 +82,9 @@ impl Builder {
         self.diagnostics = options;
         self
     }
-    /// Selects best-effort message observations for [`VertxRuntime::take_message_traces`].
-    pub fn message_tracing(mut self, mode: crate::eventbus::MessageTracing) -> Self {
-        self.message_tracing = mode;
+    /// Selects best-effort message observations for [`VertxRuntime::take_message_observer`].
+    pub fn message_observation(mut self, mode: crate::eventbus::MessageObservationMode) -> Self {
+        self.message_observation = mode;
         self
     }
 
@@ -175,7 +175,7 @@ impl Builder {
         };
         Ok(Self::assemble(
             self.shutdown_options,
-            self.message_tracing,
+            self.message_observation,
             self.exception_handler,
             diagnostics,
             checker,
@@ -200,7 +200,7 @@ impl Builder {
 
     fn assemble(
         shutdown_options: ShutdownOptions,
-        message_tracing: crate::eventbus::MessageTracing,
+        message_observation: crate::eventbus::MessageObservationMode,
         exception_handler: Option<crate::context::ExceptionHandler>,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
@@ -208,7 +208,7 @@ impl Builder {
         workers: WorkerPool,
     ) -> VertxRuntime {
         let scope = Arc::new(WorkScope::instance());
-        let event_bus = EventBus::new(&scope, diagnostics.clone(), message_tracing);
+        let event_bus = EventBus::new(&scope, diagnostics.clone(), message_observation);
         let inner = Arc::new(VertxInner {
             executors: Arc::new(Executors {
                 event_loops,
@@ -229,7 +229,7 @@ impl Builder {
             blocked_thread_checker: Mutex::new(checker),
         });
         VertxRuntime {
-            vertx: Vertx { inner },
+            vertx: VertxHandle { inner },
         }
     }
 }

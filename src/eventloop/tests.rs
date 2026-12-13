@@ -79,10 +79,10 @@ mod dispatch {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
+        let vertx = runtime.vertx_handle();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
         let sender = admission.lock().unwrap().take();
-        assert!(!vertx.is_admission_closed());
+        assert!(!vertx.is_work_admission_closed());
         assert!(vertx.spawn(async {}).is_err());
         *admission.lock().unwrap() = sender;
         runtime.close().await.unwrap();
@@ -90,7 +90,7 @@ mod dispatch {
             vertx.spawn(async {}),
             Err(VertxError::VertxClosed)
         ));
-        assert_eq!(vertx.diagnostics().active_tasks, 0);
+        assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
     }
 
     #[tokio::test]
@@ -244,7 +244,7 @@ mod shutdown {
         let (stopped, stop) = oneshot::channel();
         let first = pool
             .spawn_pinned(EventLoopId(0), TaskId::next(), move || {
-                target.request_stop();
+                target.begin_stop();
                 stopped.send(()).unwrap();
                 async { Ok(()) }
             })

@@ -29,19 +29,19 @@ pub struct Subscription {
 
 impl Subscription {
     /// Removes the route on first poll and waits for callbacks already running.
-    pub fn unregister(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn unsubscribe(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let subscription = self.clone();
         async move {
             if current_task_id() == Some(subscription.task_id) {
                 return Err(VertxError::WouldDeadlock);
             }
-            subscription.request_unregister();
-            subscription.closed().await
+            subscription.begin_unsubscribe();
+            subscription.wait_closed().await
         }
     }
 
     /// Immediately removes the route and discards buffered messages.
-    pub fn request_unregister(&self) {
+    pub fn begin_unsubscribe(&self) {
         let closure = if self
             .owner
             .scope()
@@ -57,7 +57,7 @@ impl Subscription {
 
     /// Waits for the consumer task's cleanup and returns its recorded outcome.
     /// Returns [`VertxError::WouldDeadlock`] from this subscription's own task.
-    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn wait_closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let id = self.task_id;
         let done = self.done.clone();
         wait_with_context_check(
@@ -75,8 +75,9 @@ impl Subscription {
 
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Register the route with `handler` on the creating context.
-pub struct Consumer<M, C = crate::LocalContext> {
+/// Call `register` on the creating context to activate the route.
+#[must_use = "call register to activate this subscription"]
+pub struct ConsumerBuilder<M, C = crate::EventLoopContext> {
     owner: crate::ContextId,
     _kind: std::marker::PhantomData<fn() -> C>,
     bus: EventBus,
@@ -86,7 +87,7 @@ pub struct Consumer<M, C = crate::LocalContext> {
     extract: Extract<M>,
 }
 
-impl<M: Send + 'static, C> Consumer<M, C> {
+impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
     pub(super) fn new(
         ctx: &Context,
         address: &str,
@@ -134,11 +135,11 @@ impl<M: Send + 'static, C> Consumer<M, C> {
             context,
             ConsumerTask::Handler {
                 id: task_id,
-                serial: self.options.max_in_flight() == 1,
+                serial: self.options.max_concurrency() == 1,
             },
             &self.address,
             self.protocol,
-            self.options.capacity(),
+            self.options.queue_capacity(),
             self.extract,
         )?;
         let subscription = Subscription {
@@ -154,7 +155,7 @@ impl<M: Send + 'static, C> Consumer<M, C> {
     }
 }
 
-impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
+impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// Registers a callback on the current managed Context.
     ///
     /// The callback can return a result directly or through a Future. Messages
@@ -164,11 +165,11 @@ impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(bus: &WorkerContext) -> Result<()> {
-    ///     bus.consumer(&NEWS)?.handler(|message| {
+    ///     bus.consumer_builder(&NEWS)?.register(|message| {
     ///         println!("{}", message.into_body());
     ///         Ok(())
     ///     })?;
-    ///     bus.consumer(&NEWS)?.handler(|message| async move {
+    ///     bus.consumer_builder(&NEWS)?.register(|message| async move {
     ///         tokio::task::yield_now().await;
     ///         println!("{}", message.into_body());
     ///         Ok(())
@@ -181,11 +182,11 @@ impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(bus: &WorkerContext) -> Result<()> {
-    ///     bus.consumer(&NEWS)?.handler(|message| message.into_body())?;
+    ///     bus.consumer_builder(&NEWS)?.register(|message| message.into_body())?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn handler<Output, Mode>(
+    pub fn register<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + Send + 'static,
     ) -> Result<Subscription>
@@ -200,17 +201,17 @@ impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
             inbox,
             WorkerBudget::default(),
             callback,
-            self.options.max_in_flight(),
+            self.options.max_concurrency(),
             Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)
     }
 }
-impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
+impl<M: Send + 'static> ConsumerBuilder<M, crate::EventLoopContext> {
     /// Registers a callback on the current EventLoop.
     ///
     /// The callback and its Future can hold thread-local state.
-    pub fn handler<Output, Mode>(
+    pub fn register<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
@@ -225,7 +226,7 @@ impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
             inbox,
             EventLoopBudget,
             callback,
-            self.options.max_in_flight(),
+            self.options.max_concurrency(),
             Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)
@@ -250,7 +251,7 @@ async fn run_subscription<M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
     mut budget: impl ReceiveBudget,
     mut callback: impl FnMut(M) -> F,
-    max_in_flight: usize,
+    max_concurrency: usize,
     immediate: bool,
 ) -> Result<()>
 where
@@ -266,7 +267,7 @@ where
     };
     let queue = inbox.queue.clone();
     let mut cancel = std::pin::pin!(queue.cancelled());
-    if immediate || max_in_flight == 1 {
+    if immediate || max_concurrency == 1 {
         let result = loop {
             let Some((message, trace)) = receive(&mut inbox, &mut budget, cancel.as_mut()).await
             else {
@@ -323,7 +324,7 @@ where
                 if let Err(error) = result { break Err(error); }
                 continue;
             }
-            envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
+            envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_concurrency => envelope,
         };
         let Some((message, trace)) = envelope else {
             break inbox.cancellation_result();

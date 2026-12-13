@@ -3,11 +3,11 @@
 
 mod support;
 
-use vertx_rs_codec::{Codec, RequestAdapter};
+use vertx_rs_codec::{ByteRequestAdapter, Codec};
 
 use std::collections::HashMap;
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::Request,
     eventbus::RequestAddress,
 };
 
@@ -106,12 +106,11 @@ mod wire {
 struct Catalog;
 
 impl Verticle for Catalog {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let service = QuoteService {
             prices: HashMap::from([(101, 1299), (202, 450)]),
         };
-        ctx.request_consumer(&QUOTE)?
-            .handler(move |request| service.handle(request))?;
+        ctx.on_request(&QUOTE, move |request| service.handle(request))?;
         Ok(())
     }
 }
@@ -124,7 +123,7 @@ impl QuoteService {
     fn handle(&self, request: Request<QuoteRequest, Quote>) -> Result<()> {
         let reply = match self.quote(request.body()) {
             Ok(quote) => request.reply(quote),
-            Err(VertxError::RecipientFailure { code, message }) => request.fail(code, message),
+            Err(VertxError::RequestRejected { code, message }) => request.fail(code, message),
             Err(error) => Err(error),
         };
         support::ignore_late_reply(reply)
@@ -135,13 +134,13 @@ impl QuoteService {
         let mut total_cents = 0;
         for line in &request.lines {
             if line.quantity == 0 {
-                return Err(VertxError::RecipientFailure {
+                return Err(VertxError::RequestRejected {
                     code: 422,
                     message: "quantity must be positive".into(),
                 });
             }
             let Some(&unit_price) = self.prices.get(&line.sku) else {
-                return Err(VertxError::RecipientFailure {
+                return Err(VertxError::RequestRejected {
                     code: 404,
                     message: format!("unknown SKU {}", line.sku),
                 });
@@ -156,10 +155,14 @@ impl QuoteService {
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(Catalog).await?;
-    let adapter =
-        RequestAdapter::with_codecs(&vx.event_bus(), QUOTE, wire::RequestCodec, wire::ReplyCodec);
+    let adapter = ByteRequestAdapter::with_codecs(
+        &vx.event_bus(),
+        QUOTE,
+        wire::RequestCodec,
+        wire::ReplyCodec,
+    );
 
     // Two units of SKU 101 and three units of SKU 202.
     let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];
@@ -194,11 +197,11 @@ async fn run(vx: &Vertx) -> Result<()> {
     ));
     assert!(matches!(
         adapter.request(&[1, 1, 0, 99, 0, 1]).await,
-        Err(VertxError::RecipientFailure { code: 404, .. })
+        Err(VertxError::RequestRejected { code: 404, .. })
     ));
     assert!(matches!(
         adapter.request(&[1, 1, 0, 101, 0, 0]).await,
-        Err(VertxError::RecipientFailure { code: 422, .. })
+        Err(VertxError::RequestRejected { code: 422, .. })
     ));
     println!("wire errors rejected at the boundary; business errors returned by the catalog");
     Ok(())

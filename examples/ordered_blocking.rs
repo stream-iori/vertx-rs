@@ -22,7 +22,7 @@ async fn ordered(scope: &TaskScope) -> Result<()> {
     let mut jobs = Vec::new();
     for n in 1..=3 {
         let send = send.clone();
-        jobs.push(scope.spawn_blocking_ordered(move || send.send(n))?);
+        jobs.push(scope.spawn_ordered_blocking(move || send.send(n))?);
     }
     for job in jobs {
         job.await?.expect("接收端仍在");
@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().worker_threads(2).build()?;
     runtime
         .run(async |vx| {
-            let scope = vx.task_scope()?;
+            let scope = vx.new_task_scope()?;
             parallel(&scope).await?;
             ordered(&scope).await
         })

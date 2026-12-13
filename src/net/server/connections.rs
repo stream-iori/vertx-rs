@@ -39,7 +39,7 @@ impl TcpConnection<'_> {
 
     /// Returns a read-only signal that the service is draining.
     /// The future can be awaited while using the connection for I/O.
-    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+    pub fn wait_for_stop_signal(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.stop.clone().cancelled_owned()
     }
 }

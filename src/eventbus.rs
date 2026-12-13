@@ -17,14 +17,15 @@ mod route;
 mod trace;
 
 pub use bus::EventBus;
-pub use consumer::{Consumer, Subscription};
+pub use consumer::{ConsumerBuilder, Subscription};
 pub use delivery::{PublishReport, Sender, TrySendError};
-pub use envelope::{Envelope, ResponseMessage};
+pub use envelope::{Message, Response};
 pub use message_address::MessageAddress;
 pub use observation::{
-    MessageObservation, MessageStage, MessageTraceReceiver, MessageTracing, ReplyOutcome,
+    MessageObservation, MessageObservationMode, MessageObservationReceiver, MessageStage,
+    ReplyOutcome,
 };
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
-pub use receiver::{MessageContext, Receiver};
-pub use request::{Reply, Request, RequestAddress};
+pub use receiver::{MessageTraceContext, Receiver};
+pub use request::{ReplySender, Request, RequestAddress};
 pub(crate) use route::SubscriptionRegistration;

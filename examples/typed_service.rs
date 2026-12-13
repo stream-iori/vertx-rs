@@ -17,10 +17,10 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
         .run(async |vx| {
-            vx.deploy_fn(async |ctx| {
+            vx.deploy_with_start(async |ctx| {
                 // 无状态计算可以显式提高并发上限，默认是 1。
-                let options = ConsumerOptions::new().with_max_in_flight(4);
-                ctx.respond_with(&DOUBLE, options, |n| async move {
+                let options = ConsumerOptions::new().with_max_concurrency(4);
+                ctx.respond_with_options(&DOUBLE, options, |n| async move {
                     n.checked_mul(2).ok_or(Overflow)
                 })?;
                 Ok(())

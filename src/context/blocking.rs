@@ -236,7 +236,7 @@ macro_rules! blocking_methods {
                 ($get)(self)?.submit_blocking(f, false)
             }
             /// Submits blocking work in FIFO order within this logical context.
-            pub fn spawn_blocking_ordered<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+            pub fn spawn_ordered_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
             where
                 F: FnOnce() -> T + Send + 'static,
                 T: Send + 'static,
@@ -247,8 +247,8 @@ macro_rules! blocking_methods {
     };
 }
 blocking_methods!(
-    crate::LocalContext,
-    |c: &crate::LocalContext| -> Result<Context> {
+    crate::EventLoopContext,
+    |c: &crate::EventLoopContext| -> Result<Context> {
         c.ctx.check_current()?;
         Ok(c.ctx.clone())
     }

@@ -24,7 +24,7 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (deployment, execution) = if worker {
         capture_worker(vx).await
     } else {

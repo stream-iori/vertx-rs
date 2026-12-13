@@ -226,7 +226,7 @@ pub(crate) struct Diagnostics {
     state: Mutex<State>,
     task_counts: [Arc<task::Counts>; task::SHARDS],
     threads: [task::ThreadShard; task::SHARDS],
-    pub dropped_message_traces: AtomicU64,
+    pub dropped_message_observations: AtomicU64,
     in_flight: AtomicUsize,
     full_events: AtomicU64,
     rejected: AtomicU64,
@@ -236,7 +236,7 @@ impl Diagnostics {
         Arc::new(Self {
             instance,
             options,
-            dropped_message_traces: AtomicU64::new(0),
+            dropped_message_observations: AtomicU64::new(0),
             in_flight: AtomicUsize::new(0),
             full_events: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
@@ -336,7 +336,11 @@ impl Diagnostics {
     }
     pub fn dropped(&self, n: usize) {
         if self.options.enabled {
-            self.state.lock().unwrap().summary.broadcast_dropped += n as u64;
+            self.state
+                .lock()
+                .unwrap()
+                .summary
+                .dropped_broadcast_messages += n as u64;
         }
     }
 }

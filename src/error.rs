@@ -12,11 +12,11 @@ pub enum VertxError {
     /// The address protocol, message body, or reply type differs from the expected one.
     TypeMismatch(String),
     /// The total request budget elapsed during admission or reply waiting.
-    Timeout(std::time::Duration),
+    RequestTimeout(std::time::Duration),
     /// The other end of a one-shot reply channel has gone away.
     ReplyClosed,
     /// A consumer explicitly rejected the request with an application error.
-    RecipientFailure {
+    RequestRejected {
         /// Application-defined failure code.
         code: i32,
         /// Failure explanation supplied by the recipient.
@@ -25,7 +25,7 @@ pub enum VertxError {
     /// The selected consumer queue or a channel used for transfer has closed.
     ChannelClosed(String),
     /// The owning deployment is stopping or has already finished.
-    DeploymentTerminated(crate::DeploymentId),
+    DeploymentUnavailable(crate::DeploymentId),
     /// The specified child deployment attempted to create a child of its own.
     DeploymentDepthExceeded(crate::DeploymentId),
     /// The instance no longer accepts ordinary work.
@@ -59,15 +59,15 @@ pub enum VertxError {
         source: Arc<io::Error>,
     },
     /// Startup ended without a readiness result from the lifecycle driver.
-    StartFailed(String),
+    DeploymentStartFailed(String),
     /// A user callback or task unwound at a framework boundary.
     Panic(String),
     /// A managed task was aborted before producing a result.
     TaskCancelled,
     /// An executor result could not be joined or received.
-    Join(String),
+    JoinFailed(String),
     /// A batch deployment failed and rollback ran for its earlier instances.
-    DeploymentFailed {
+    BatchDeploymentFailed {
         /// Error that stopped the batch.
         cause: Box<VertxError>,
         /// Errors encountered while rolling back earlier instances.
@@ -98,7 +98,7 @@ impl Error for VertxError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(source) | Self::TcpIo { source, .. } => Some(source.as_ref()),
-            Self::DeploymentFailed { cause, .. }
+            Self::BatchDeploymentFailed { cause, .. }
             | Self::DeploymentCleanupFailed { cause, .. }
             | Self::LifecycleFailed { cause, .. } => Some(cause.as_ref()),
             _ => None,
@@ -112,13 +112,13 @@ impl fmt::Display for VertxError {
             Self::Io(error) => write!(f, "I/O error: {error}"),
             Self::NoConsumer(address) => write!(f, "no consumer registered for address: {address}"),
             Self::TypeMismatch(address) => write!(f, "message type mismatch on address: {address}"),
-            Self::Timeout(duration) => write!(f, "request timed out after {duration:?}"),
+            Self::RequestTimeout(duration) => write!(f, "request timed out after {duration:?}"),
             Self::ReplyClosed => f.write_str("reply channel closed before response arrived"),
-            Self::RecipientFailure { code, message } => {
-                write!(f, "recipient failed ({code}): {message}")
+            Self::RequestRejected { code, message } => {
+                write!(f, "request rejected ({code}): {message}")
             }
             Self::ChannelClosed(address) => write!(f, "channel closed: {address}"),
-            Self::DeploymentTerminated(id) => write!(f, "deployment {id} has been terminated"),
+            Self::DeploymentUnavailable(id) => write!(f, "deployment {id} is unavailable"),
             Self::DeploymentDepthExceeded(id) => write!(
                 f,
                 "child deployment {id} cannot create another child deployment"
@@ -144,13 +144,13 @@ impl fmt::Display for VertxError {
                 source,
                 ..
             } => write!(f, "TCP {operation} on {addr} failed: {source}"),
-            Self::StartFailed(message) => write!(f, "verticle start failed: {message}"),
+            Self::DeploymentStartFailed(message) => write!(f, "verticle start failed: {message}"),
             Self::Panic(message) => write!(f, "task panicked: {message}"),
             Self::TaskCancelled => f.write_str("task was cancelled"),
-            Self::Join(message) => write!(f, "join error: {message}"),
-            Self::DeploymentFailed { cause, rollback } => write!(
+            Self::JoinFailed(message) => write!(f, "join error: {message}"),
+            Self::BatchDeploymentFailed { cause, rollback } => write!(
                 f,
-                "deployment failed: {cause}; rollback failures: {rollback:?}"
+                "batch deployment failed: {cause}; rollback failures: {rollback:?}"
             ),
             Self::DeploymentCleanupFailed {
                 deployment_id,
@@ -173,7 +173,7 @@ impl From<tokio::task::JoinError> for VertxError {
         } else if e.is_panic() {
             panic_error(e.into_panic())
         } else {
-            Self::Join(e.to_string())
+            Self::JoinFailed(e.to_string())
         }
     }
 }
@@ -211,11 +211,11 @@ impl VertxError {
         match self {
             Self::NoConsumer(_) => "no_consumer",
             Self::TypeMismatch(_) => "type_mismatch",
-            Self::Timeout(_) => "timeout",
+            Self::RequestTimeout(_) => "request_timeout",
             Self::ReplyClosed => "reply_closed",
-            Self::RecipientFailure { .. } => "recipient_failure",
+            Self::RequestRejected { .. } => "request_rejected",
             Self::ChannelClosed(_) => "channel_closed",
-            Self::DeploymentTerminated(_) => "deployment_terminated",
+            Self::DeploymentUnavailable(_) => "deployment_unavailable",
             Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",
             Self::VertxClosed => "vertx_closed",
             Self::VertxDraining => "vertx_draining",
@@ -225,11 +225,11 @@ impl VertxError {
             Self::InvalidOptions(_) => "invalid_options",
             Self::Io(_) => "io",
             Self::TcpIo { .. } => "tcp_io",
-            Self::StartFailed(_) => "start_failed",
+            Self::DeploymentStartFailed(_) => "deployment_start_failed",
             Self::Panic(_) => "panic",
             Self::TaskCancelled => "task_cancelled",
-            Self::Join(_) => "join",
-            Self::DeploymentFailed { .. } => "deployment_failed",
+            Self::JoinFailed(_) => "join_failed",
+            Self::BatchDeploymentFailed { .. } => "batch_deployment_failed",
             Self::DeploymentCleanupFailed { .. } => "deployment_cleanup_failed",
             Self::LifecycleFailed { .. } => "lifecycle_failed",
             Self::CleanupFailed(_) => "cleanup_failed",

@@ -7,14 +7,14 @@ use std::time::Duration;
 use tokio::{sync::oneshot, time};
 use vertx_rs::{
     Result, VertxRuntime,
-    eventbus::{Envelope, MessageAddress, Receiver},
+    eventbus::{Message, MessageAddress, Receiver},
 };
 
 type Report = oneshot::Sender<u32>;
 const REPORT: MessageAddress<Report> = MessageAddress::new("report");
 
 async fn supervise(
-    mut requests: Receiver<Envelope<Report>>,
+    mut requests: Receiver<Message<Report>>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     tokio::pin!(stop);
@@ -49,9 +49,9 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     support::run_and_close(&mut runtime, async |vx| {
         let deployment = vx
-            .deploy_fn(async |ctx| {
+            .deploy_with_start(async |ctx| {
                 let requests = ctx.subscribe(&REPORT)?;
-                let stop = ctx.stopping();
+                let stop = ctx.wait_for_stop_signal();
                 ctx.spawn(async move {
                     if let Err(error) = supervise(requests, stop).await {
                         tracing::error!(%error, "监控任务退出");

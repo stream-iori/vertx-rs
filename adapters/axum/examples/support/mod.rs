@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo, net::TcpServer,
-    net::TcpServerOptions,
+    EventLoopContext, Result, Verticle, VertxError, VertxHandle, diagnostics::ExecutionInfo,
+    net::TcpServer, net::TcpServerOptions,
 };
 
 struct HttpStartup {
@@ -24,15 +24,20 @@ struct Http {
 }
 
 impl Verticle for Http {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let HttpStartup {
             addr,
             router,
             options,
             ready,
         } = self.startup.take().expect("start called once");
-        let server =
-            vertx_rs_axum::serve_axum_local(ctx, addr, router, options.unwrap_or_default()).await?;
+        let server = vertx_rs_axum::serve_axum_local_with_options(
+            ctx,
+            addr,
+            router,
+            options.unwrap_or_default(),
+        )
+        .await?;
         let execution = ExecutionInfo::current().expect("managed start");
         ready
             .send((server, execution))
@@ -49,7 +54,7 @@ pub fn loopback() -> SocketAddr {
 }
 
 pub async fn deploy(
-    vx: &Vertx,
+    vx: &VertxHandle,
     addr: SocketAddr,
     router: Router,
     options: Option<TcpServerOptions>,

@@ -10,13 +10,13 @@ cargo run --example ping_pong     # ping -> pong
 
 ```text
 runtime.run
-└─ vx                    应用持有的实例句柄
-   ├─ vx.spawn           任务随实例关闭
-   └─ vx.deploy_fn       初始化完成后返回 deployment
-      └─ ctx             部署的 Context
-         ├─ ctx.spawn    任务随部署停止
-         ├─ ctx.respond  注册请求处理器
-         └─ ctx.scope    从其他线程回到这个 Context
+└─ vx                             应用持有的实例句柄
+   ├─ vx.spawn                    任务随实例关闭
+   └─ vx.deploy_with_start        初始化完成后返回 deployment
+      └─ ctx                      部署的 Context
+         ├─ ctx.spawn             任务随部署停止
+         ├─ ctx.respond           注册自动回复处理器
+         └─ ctx.capture_task_scope  从其他线程回到这个 Context
 ```
 
 表中的文件名就是运行命令里的示例名。标有 **单文件** 的示例可以直接[复制到新项目](#复制到新项目)。线程编号、端口和时间每次可能不同，程序会断言需要保持的关系。
@@ -27,9 +27,9 @@ runtime.run
 |---|---|---|
 | [hello_world](hello_world.rs) · 单文件 | 谁持有 `VertxRuntime`，谁打印任务结果 | 打印问候，`run` 等待实例关闭 |
 | [spawn](spawn.rs) · 单文件 | 提交时的 `?` 和等待时的 `await?` | 第一个任务返回 42，第二个得到 `Cancelled` |
-| [ping_pong](ping_pong.rs) · 单文件 | `deploy_fn` 返回后可直接发请求 | `ping -> pong` |
+| [ping_pong](ping_pong.rs) · 单文件 | `deploy_with_start` 返回后可直接发请求 | `ping -> pong` |
 | [local_state](local_state.rs) · 单文件 | 进入 EventLoop 后创建 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
-| [periodic_task](periodic_task.rs) · 单文件 | `ctx.until_stopping` 包住整个 Tokio 周期任务 | 打印 3 个节拍，停止部署后发送端关闭 |
+| [periodic_task](periodic_task.rs) · 单文件 | `ctx.run_until_stopping` 包住整个 Tokio 周期任务 | 打印 3 个节拍，停止部署后发送端关闭 |
 
 ## 02 执行模型
 
@@ -49,10 +49,10 @@ runtime.run
 | 示例 | 适用场景 | 预期结果 |
 |---|---|---|
 | [verticle_to_verticle](verticle_to_verticle.rs) · 单文件 | 同一 EventLoop 上的服务互相调用 | `Hello, VERTX!` |
-| [counter](counter.rs) · 单文件 | 一个任务用 `serve` 和 `recv` 独占状态 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
-| [typed_service](typed_service.rs) · 单文件 | `respond_with` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
+| [counter](counter.rs) · 单文件 | 一个任务用 `subscribe_requests` 和 `recv` 独占状态 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
+| [typed_service](typed_service.rs) · 单文件 | `respond_with_options` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
-| [request_timeout](request_timeout.rs) · 单文件 | 调用方超时后已入队的请求怎么办 | 调用方得到 `Timeout`，处理器回复时得到 `ReplyClosed` |
+| [request_timeout](request_timeout.rs) · 单文件 | 调用方超时后已入队的请求怎么办 | 调用方得到 `RequestTimeout`，处理器回复时得到 `ReplyClosed` |
 | [deferred_reply](deferred_reply.rs) | 异步等待后带关联标头回复 | `job-0: ALPHA` |
 | [timers](timers.rs) | 用 Tokio 定时广播心跳 | 两个订阅者都收到 `[1, 2, 3]` |
 

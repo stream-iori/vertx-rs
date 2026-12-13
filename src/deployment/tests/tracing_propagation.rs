@@ -25,7 +25,7 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (a, first) = capture(vx).with_subscriber(dispatch.clone()).await;
     let (b, second) = capture(vx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
@@ -94,27 +94,28 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
-        use crate::eventbus::{MessageStage, MessageTracing};
+        use crate::eventbus::{MessageObservationMode, MessageStage};
         let runtime = VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
-            .message_tracing(MessageTracing::Full)
+            .message_observation(MessageObservationMode::Full)
             .build()
             .unwrap();
-        let mut records = runtime.take_message_traces().unwrap();
-        let vx = runtime.vertx();
+        let mut records = runtime.take_message_observer().unwrap();
+        let vx = runtime.vertx_handle();
         let bus = vx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
             vx,
             &STAGES,
-            crate::eventbus::ConsumerOptions::new().with_max_in_flight(1),
+            crate::eventbus::ConsumerOptions::new().with_max_concurrency(1),
             Some(gate.clone()),
         )
         .await;
         call_on_context(vx, |vertx| {
-            vertx.request_consumer(&TIMED)?.handler(move |request| {
-                let stopping = vertx.stopping();
+            let scope = vertx.capture_task_scope();
+            vertx.on_request(&TIMED, move |request| {
+                let stopping = scope.wait_for_stop_signal();
                 async move {
                     stopping.await;
                     drop(request);
@@ -132,15 +133,15 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         }
         bus.publish(&STAGES, ()).unwrap();
         let reply = bus
-            .request_with(
+            .request_with_options(
                 &TIMED,
                 (),
                 RequestOptions::new().with_timeout(Duration::from_millis(5)),
             )
             .await;
-        assert!(matches!(reply, Err(VertxError::Timeout(_))));
-        assert_eq!(vx.diagnostics().request_timeouts, 1);
-        assert_eq!(vx.diagnostics().broadcast_dropped, 1);
+        assert!(matches!(reply, Err(VertxError::RequestTimeout(_))));
+        assert_eq!(vx.diagnostics_snapshot().request_timeouts, 1);
+        assert_eq!(vx.diagnostics_snapshot().dropped_broadcast_messages, 1);
         gate.add_permits(1);
         observed.recv().await.unwrap();
         bus.send(&STAGES, ()).await.unwrap();
@@ -156,7 +157,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         );
         runtime.close().await.unwrap();
         let mut stages = Vec::new();
-        while let Some(batch) = records.recv().await {
+        while let Some(batch) = records.recv_batch().await {
             stages.extend(
                 batch
                     .into_iter()
@@ -195,7 +196,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
 #[rstest]
 #[tokio::test]
 async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     use tracing::Instrument;
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
@@ -297,7 +298,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
 async fn message_span_names_receiving_context_separately_from_sender_ancestry(
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     use tracing::instrument::WithSubscriber;
     const TRACE_HOP: RequestAddress<(), ()> = RequestAddress::new("trace-hop");
     let output = TraceOutput::default();
@@ -306,13 +307,11 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(
     vx.deploy(local(move |vertx| async move {
         let id = ExecutionInfo::current().unwrap().context_id;
         send.send(id).ok();
-        vertx
-            .request_consumer(&TRACE_HOP)?
-            .handler(move |request| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                tracing::info!("receiver execution probe");
-                request.reply(())
-            })?;
+        vertx.on_request(&TRACE_HOP, move |request| {
+            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+            tracing::info!("receiver execution probe");
+            request.reply(())
+        })?;
         Ok(())
     }))
     .with_subscriber(dispatch.clone())

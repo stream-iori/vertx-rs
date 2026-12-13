@@ -2,7 +2,7 @@
 //! cargo run --example counter
 
 use vertx_rs::{
-    LocalContext, Result, StopContext, Verticle, VertxError, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxRuntime,
     eventbus::{Receiver, Request, RequestAddress},
     task::JoinHandle,
 };
@@ -35,8 +35,8 @@ struct Counter {
 }
 
 impl Verticle for Counter {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
-        let inbox = ctx.serve(&COUNT)?;
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let inbox = ctx.subscribe_requests(&COUNT)?;
         self.task = Some(ctx.spawn(count(inbox))?);
         Ok(())
     }

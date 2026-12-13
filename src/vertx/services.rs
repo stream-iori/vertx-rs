@@ -1,13 +1,13 @@
-use super::Vertx;
+use super::VertxHandle;
 use crate::context::Context;
 use crate::diagnostics::CloseStage;
 use crate::task::{JoinHandle, TaskScope};
-use crate::{EventBus, Result, TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
+use crate::{EventBus, Result, TcpConnection, TcpListener, TcpServer, TcpServerOptions};
 use std::future::Future;
 use std::mem::DropGuard;
 use std::net::SocketAddr;
 
-impl Vertx {
+impl VertxHandle {
     fn new_context(&self) -> Context {
         Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
     }
@@ -18,7 +18,7 @@ impl Vertx {
     }
 
     /// Creates a stable instance-level destination on a single EventLoop.
-    pub fn task_scope(&self) -> Result<TaskScope> {
+    pub fn new_task_scope(&self) -> Result<TaskScope> {
         self.inner.lifetime.scope.ensure_open()?;
         Ok(TaskScope::new(self.new_context()))
     }
@@ -26,7 +26,7 @@ impl Vertx {
     /// Immediately submits independent instance work. Use a context for deployment work.
     ///
     /// ```compile_fail,E0277
-    /// fn invalid(vx: &vertx_rs::Vertx) {
+    /// fn invalid(vx: &vertx_rs::VertxHandle) {
     ///     let value = std::rc::Rc::new(42);
     ///     vx.spawn(async move { *value }).unwrap();
     /// }
@@ -48,29 +48,29 @@ impl Vertx {
         self.new_context().submit_blocking(f, false)
     }
 
-    /// Returns whether business admission has closed.
-    /// Cleanup and thread joins may still be in progress. Await [`crate::VertxRuntime::closed`]
+    /// Returns whether ordinary work admission has closed. During TCP drain it remains open.
+    /// Cleanup and thread joins may still be in progress. Await [`crate::VertxRuntime::wait_closed`]
     /// to confirm that all executor threads have exited.
-    pub fn is_admission_closed(&self) -> bool {
+    pub fn is_work_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()
     }
 
-    /// Waits for instance shutdown.
-    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+    /// Resolves when the instance signals tasks to stop, before cleanup completes.
+    pub fn wait_for_stop_signal(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.inner.lifetime.scope.cancel.clone().cancelled_owned()
     }
 
     /// Runs a cancellation-safe operation until instance shutdown.
-    pub fn until_stopping<F: Future>(
+    pub fn run_until_stopping<F: Future>(
         &self,
         future: F,
     ) -> impl Future<Output = Option<F::Output>> + use<F> {
-        crate::context::until_stop(self.stopping(), future)
+        crate::context::until_stop(self.wait_for_stop_signal(), future)
     }
 
     /// Samples counters and current operations without dispatching work.
     /// The result is not a globally atomic snapshot.
-    pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
+    pub fn diagnostics_snapshot(&self) -> crate::DiagnosticsSnapshot {
         let mut snapshot = self.inner.services.diagnostics.snapshot();
         if !snapshot.enabled {
             return snapshot;
@@ -87,7 +87,7 @@ impl Vertx {
     }
 
     /// Returns the configured number of EventLoops, each with one OS thread.
-    pub fn event_loop_count(&self) -> usize {
+    pub fn event_loop_thread_count(&self) -> usize {
         self.inner.executors.event_loops.size()
     }
 
@@ -105,7 +105,7 @@ impl Vertx {
     where
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
     {
-        self.serve_tcp_with(addr, TcpServerOptions::default(), handler)
+        self.serve_tcp_with_options(addr, TcpServerOptions::default(), handler)
     }
 
     /// Starts an instance-level service with explicit settings.
@@ -113,17 +113,17 @@ impl Vertx {
     ///
     /// ```compile_fail,E0277
     /// use std::{net::SocketAddr, rc::Rc};
-    /// use vertx_rs::{net::TcpConnection, net::TcpServerOptions, Vertx};
+    /// use vertx_rs::{net::TcpConnection, net::TcpServerOptions, VertxHandle};
     ///
-    /// fn start(vertx: &Vertx, addr: SocketAddr) {
+    /// fn start(vertx: &VertxHandle, addr: SocketAddr) {
     ///     let local = Rc::new(42);
-    ///     let _ = vertx.serve_tcp_with(addr, TcpServerOptions::default(), async move |_: TcpConnection<'_>| {
+    ///     let _ = vertx.serve_tcp_with_options(addr, TcpServerOptions::default(), async move |_: TcpConnection<'_>| {
     ///         assert_eq!(*local, 42);
     ///         Ok(())
     ///     });
     /// }
     /// ```
-    pub fn serve_tcp_with<F>(
+    pub fn serve_tcp_with_options<F>(
         &self,
         addr: SocketAddr,
         options: TcpServerOptions,
@@ -137,7 +137,7 @@ impl Vertx {
     }
 }
 
-impl crate::LocalContext {
+impl crate::EventLoopContext {
     /// Starts a local TCP service with the default connection budget.
     pub fn serve_tcp<F>(
         &self,
@@ -147,11 +147,11 @@ impl crate::LocalContext {
     where
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
     {
-        self.serve_tcp_with(addr, TcpServerOptions::default(), handler)
+        self.serve_tcp_with_options(addr, TcpServerOptions::default(), handler)
     }
 
     /// Starts a TCP service on this EventLoop with explicit options.
-    pub fn serve_tcp_with<F>(
+    pub fn serve_tcp_with_options<F>(
         &self,
         addr: SocketAddr,
         options: TcpServerOptions,
@@ -170,7 +170,7 @@ impl crate::LocalContext {
     pub fn listen_tcp(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<TcpIncoming>> + 'static + use<> {
+    ) -> impl Future<Output = Result<TcpListener>> + 'static + use<> {
         let ctx = self.ctx.clone();
         async move { ctx.listen_tcp(addr).await }
     }
@@ -199,7 +199,7 @@ where
 }
 
 fn startup_ticket(server: TcpServer) -> DropGuard<TcpServer, impl FnOnce(TcpServer)> {
-    DropGuard::new(server, |server| server.request_stop())
+    DropGuard::new(server, |server| server.signal_stop())
 }
 
 #[cfg(test)]
@@ -214,7 +214,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
+        let vertx = runtime.vertx_handle();
 
         let (ticket, server) = vertx
             .spawn(async move {
@@ -236,7 +236,7 @@ mod tests {
         let addr = server.local_addr();
         assert!(std::net::TcpListener::bind(addr).is_err());
         drop(ticket);
-        tokio::time::timeout(Duration::from_secs(3), server.closed())
+        tokio::time::timeout(Duration::from_secs(3), server.wait_closed())
             .await
             .unwrap()
             .unwrap();

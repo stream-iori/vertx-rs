@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
                 server.local_addr(),
                 String::from_utf8_lossy(&reply)
             );
-            server.shutdown(Duration::from_secs(1)).await
+            server.close(Duration::from_secs(1)).await
         })
         .await
 }

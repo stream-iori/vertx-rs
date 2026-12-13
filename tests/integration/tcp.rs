@@ -12,9 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime, deployment::Deployment, diagnostics::EventLoopId,
-    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, net::TcpIncoming,
-    runtime::ShutdownOptions, task::JoinHandle,
+    Result, VertxError, VertxHandle, VertxRuntime, deployment::Deployment,
+    diagnostics::EventLoopId, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
+    net::TcpListener, runtime::ShutdownOptions, task::JoinHandle,
 };
 
 const EPHEMERAL: SocketAddr =
@@ -22,7 +22,7 @@ const EPHEMERAL: SocketAddr =
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 thread_local! {
-    static RETAINED: RefCell<Option<TcpIncoming>> = const { RefCell::new(None) };
+    static RETAINED: RefCell<Option<TcpListener>> = const { RefCell::new(None) };
 }
 
 fn instance(loops: usize) -> VertxRuntime {
@@ -34,12 +34,12 @@ fn instance(loops: usize) -> VertxRuntime {
 }
 
 async fn serve<F, Fut>(
-    vx: &Vertx,
+    vx: &VertxHandle,
     addr: SocketAddr,
     run: F,
 ) -> (Deployment, SocketAddr, JoinHandle<Result<()>>)
 where
-    F: FnOnce(TcpIncoming) -> Fut + Send + 'static,
+    F: FnOnce(TcpListener) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + 'static,
 {
     let (ready, started) = oneshot::channel();
@@ -69,7 +69,10 @@ async fn confirm_pending(mut future: Pin<&mut impl Future>) {
 fn assert_owner(expected: ExecutionInfo, thread: ThreadId) {
     assert_eq!(ExecutionInfo::current(), Some(expected));
     assert_eq!(std::thread::current().id(), thread);
-    assert!(matches!(expected.thread, ExecutorThread::EventLoop(_)));
+    assert!(matches!(
+        expected.executor_thread,
+        ExecutorThread::EventLoop(_)
+    ));
 }
 
 async fn reply(mut socket: TcpStream, tag: u8) {
@@ -89,7 +92,7 @@ async fn request(addr: SocketAddr, tag: u8) {
 }
 
 async fn waiting_echo(
-    mut incoming: TcpIncoming,
+    mut incoming: TcpListener,
     tag: u8,
     ready: oneshot::Sender<(EventLoopId, ThreadId)>,
 ) -> Result<()> {
@@ -112,7 +115,7 @@ async fn waiting_echo(
 #[tokio::test]
 async fn shared_listener_serves_waiters_in_order_on_distinct_event_loops() {
     let runtime = instance(2);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (first_ready, first_waiting) = oneshot::channel();
     let (_, addr, first) = serve(vx, EPHEMERAL, |incoming| {
         waiting_echo(incoming, 0, first_ready)
@@ -138,7 +141,7 @@ async fn shared_listener_serves_waiters_in_order_on_distinct_event_loops() {
 #[tokio::test]
 async fn busy_registration_is_skipped_until_it_waits_again() {
     let runtime = instance(2);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (busy, first_accepted) = oneshot::channel();
     let (resume, finish_first) = oneshot::channel();
     let (_, addr, first) = serve(vx, EPHEMERAL, |mut incoming| async move {
@@ -179,13 +182,13 @@ async fn busy_registration_is_skipped_until_it_waits_again() {
 #[tokio::test]
 async fn cancelling_accept_releases_its_place_and_allows_retry(#[case] cancel_head: bool) {
     let runtime = instance(2);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (candidate_ready, candidate_waiting) = oneshot::channel();
     let (cancel, cancelled) = oneshot::channel();
     let (released, turn_released) = oneshot::channel();
     let (retry, retrying) = oneshot::channel();
     let (peer_ready, peer_waiting) = oneshot::channel();
-    let candidate = |mut incoming: TcpIncoming| async move {
+    let candidate = |mut incoming: TcpListener| async move {
         {
             let mut accept = pin!(incoming.accept());
             confirm_pending(accept.as_mut()).await;
@@ -228,11 +231,11 @@ async fn cancelling_accept_releases_its_place_and_allows_retry(#[case] cancel_he
 #[tokio::test]
 async fn worker_rejects_managed_listener_before_binding() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let reservation = std::net::TcpListener::bind(EPHEMERAL).unwrap();
     let occupied = reservation.local_addr().unwrap();
     vx.deploy_worker(worker(move |_vertx| async move {
-        assert!(vertx_rs::LocalContext::try_current().is_err());
+        assert!(vertx_rs::EventLoopContext::try_current().is_err());
 
         Ok(())
     }))
@@ -247,7 +250,7 @@ async fn worker_rejects_managed_listener_before_binding() {
 #[tokio::test]
 async fn different_context_on_same_event_loop_cannot_accept() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (owner, owning_thread) = oneshot::channel();
     vx.deploy(local(move |vertx| async move {
         retain(vertx.listen_tcp(EPHEMERAL).await?);
@@ -280,7 +283,7 @@ async fn different_context_on_same_event_loop_cannot_accept() {
 #[tokio::test]
 async fn occupied_port_and_duplicate_registration_report_distinct_errors() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let occupied = std::net::TcpListener::bind(EPHEMERAL).unwrap();
     let addr = occupied.local_addr().unwrap();
     vx.deploy(local(move |vertx| async move {
@@ -314,7 +317,7 @@ async fn occupied_port_and_duplicate_registration_report_distinct_errors() {
 #[tokio::test]
 async fn undeploying_first_member_wakes_it_and_keeps_the_listener() {
     let runtime = instance(2);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, waiting) = oneshot::channel();
     let (first_id, addr, first) = serve(vx, EPHEMERAL, |mut incoming| async move {
         let mut accept = pin!(incoming.accept());
@@ -322,7 +325,7 @@ async fn undeploying_first_member_wakes_it_and_keeps_the_listener() {
         ready.send(()).unwrap();
         assert!(matches!(
             accept.await,
-            Err(VertxError::DeploymentTerminated(_))
+            Err(VertxError::DeploymentUnavailable(_))
         ));
         Ok(())
     })
@@ -342,14 +345,14 @@ async fn undeploying_first_member_wakes_it_and_keeps_the_listener() {
     runtime.close().await.unwrap();
 }
 
-fn retain(incoming: TcpIncoming) {
+fn retain(incoming: TcpListener) {
     RETAINED.with(|slot| assert!(slot.borrow_mut().replace(incoming).is_none()));
 }
 
 #[tokio::test]
 async fn thread_local_listener_allows_event_loop_to_exit_after_runtime_drops() {
     let runtime = instance(1);
-    let vx = runtime.vertx().clone();
+    let vx = runtime.vertx_handle().clone();
     let (report, exited) = oneshot::channel();
     let (ready, bound) = oneshot::channel();
     let deployment = vx
@@ -368,16 +371,16 @@ async fn thread_local_listener_allows_event_loop_to_exit_after_runtime_drops() {
 
     tokio::time::timeout(TIMEOUT, exited)
         .await
-        .expect("thread-local TcpIncoming held the EventLoop alive")
+        .expect("thread-local TcpListener held the EventLoop alive")
         .unwrap();
-    deployment.stopped().await.unwrap();
+    deployment.wait_stopped().await.unwrap();
     drop(std::net::TcpListener::bind(addr).expect("the registered port should be released"));
 }
 
 #[tokio::test]
 async fn last_undeploy_releases_port_even_with_retained_receiver() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, bound) = oneshot::channel();
     let id = vx
         .deploy(local(move |vertx| async move {
@@ -400,7 +403,7 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
         let mut stale = RETAINED.take().unwrap();
         assert!(matches!(
             stale.accept().await,
-            Err(VertxError::DeploymentTerminated(id)) if id == owner
+            Err(VertxError::DeploymentUnavailable(id)) if id == owner
         ));
         drop(stale);
         assert!(std::net::TcpListener::bind(replacement.local_addr()).is_err());
@@ -414,7 +417,7 @@ async fn last_undeploy_releases_port_even_with_retained_receiver() {
 #[tokio::test]
 async fn start_panic_releases_listener_even_if_its_handle_is_retained() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, bound) = oneshot::channel();
     let result = vx
         .deploy(local(move |vertx| async move {
@@ -434,7 +437,7 @@ async fn start_panic_releases_listener_even_if_its_handle_is_retained() {
 #[tokio::test]
 async fn failed_start_rolls_back_listener_before_returning() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, bound) = oneshot::channel();
     let result = vx
         .deploy(local(move |vertx| async move {
@@ -442,12 +445,12 @@ async fn failed_start_rolls_back_listener_before_returning() {
             let addr = incoming.local_addr();
             retain(incoming);
             ready.send(addr).unwrap();
-            Err(VertxError::StartFailed(
+            Err(VertxError::DeploymentStartFailed(
                 "injected TCP startup failure".into(),
             ))
         }))
         .await;
-    assert!(matches!(result, Err(VertxError::StartFailed(_))));
+    assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
     let addr = bound.await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
@@ -457,7 +460,7 @@ async fn failed_start_rolls_back_listener_before_returning() {
 #[tokio::test]
 async fn cancelling_deploy_rolls_back_its_registration() {
     let runtime = instance(1);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let owner = vx.clone();
     let (ready, bound) = oneshot::channel();
     let deploy = tokio::spawn(async move {
@@ -474,7 +477,7 @@ async fn cancelling_deploy_rolls_back_its_registration() {
     let (id, addr) = bound.await.unwrap();
     deploy.abort();
     assert!(deploy.await.unwrap_err().is_cancelled());
-    id.stopped().await.unwrap();
+    id.wait_stopped().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
     runtime.close().await.unwrap();
@@ -483,12 +486,12 @@ async fn cancelling_deploy_rolls_back_its_registration() {
 #[tokio::test]
 async fn registration_racing_with_close_leaves_no_bound_port() {
     let runtime = instance(2);
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let barrier = std::sync::Arc::new(Barrier::new(2));
     let (reported, observed) = oneshot::channel();
     let gate = barrier.clone();
     let (_deployment, task) = super::support::start_local(vx, move |vertx| async move {
-        let instance = vertx_rs::LocalContext::try_current()?;
+        let instance = vertx_rs::EventLoopContext::try_current()?;
         let task = vertx.spawn(async move {
             gate.wait().await;
             match instance.listen_tcp(EPHEMERAL).await {
@@ -497,7 +500,7 @@ async fn registration_racing_with_close_leaves_no_bound_port() {
                     retain(incoming);
                     reported.send(Some(addr)).unwrap();
                 }
-                Err(VertxError::VertxClosed | VertxError::DeploymentTerminated(_)) => {
+                Err(VertxError::VertxClosed | VertxError::DeploymentUnavailable(_)) => {
                     reported.send(None).unwrap();
                 }
                 Err(error) => return Err(error),
@@ -529,11 +532,11 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(250),
+            task_drain_timeout: Duration::from_millis(250),
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ready, waiting) = oneshot::channel();
     let (started, holding) = oneshot::channel();
     let (dropped, mut drop_notice) = oneshot::channel();

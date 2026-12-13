@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener as TokioTcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::task_tracker::TaskTrackerToken;
@@ -26,12 +26,12 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 /// Keeping this handle does not keep the owning executors alive.
 ///
 /// ```compile_fail,E0277
-/// use vertx_rs::net::TcpIncoming;
+/// use vertx_rs::net::TcpListener;
 ///
 /// fn require_send<T: Send>() {}
-/// require_send::<TcpIncoming>();
+/// require_send::<TcpListener>();
 /// ```
-pub struct TcpIncoming {
+pub struct TcpListener {
     owner: ResourceOwner,
     instance_admission: InstanceAdmission,
     cancel: CancellationToken,
@@ -47,9 +47,9 @@ impl Context {
     /// A live Worker Context or a different Context returns
     /// [`VertxError::ContextMismatch`]. Registering twice in one deployment
     /// on the same address returns [`VertxError::InvalidOptions`].
-    /// Port zero requests a new address. Use [`TcpIncoming::local_addr`] to
+    /// Port zero requests a new address. Use [`TcpListener::local_addr`] to
     /// get the address that other deployments can register on.
-    pub(crate) async fn listen_tcp(&self, addr: SocketAddr) -> Result<TcpIncoming> {
+    pub(crate) async fn listen_tcp(&self, addr: SocketAddr) -> Result<TcpListener> {
         let (incoming, _) = open_tcp(self, addr, ListenMode::Raw).await?;
         Ok(incoming)
     }
@@ -59,7 +59,7 @@ pub(super) async fn listen_managed(
     ctx: &Context,
     addr: SocketAddr,
     max_connections: NonZeroUsize,
-) -> Result<(TcpIncoming, Arc<PortBudget>)> {
+) -> Result<(TcpListener, Arc<PortBudget>)> {
     let (incoming, budget) = open_tcp(ctx, addr, ListenMode::Managed(max_connections)).await?;
     Ok((
         incoming,
@@ -71,7 +71,7 @@ async fn open_tcp(
     ctx: &Context,
     addr: SocketAddr,
     mode: ListenMode,
-) -> Result<(TcpIncoming, Option<Arc<PortBudget>>)> {
+) -> Result<(TcpListener, Option<Arc<PortBudget>>)> {
     ctx.ensure_current_event_loop_context()?;
     ctx.scope().instance_admission().ensure_open_for_ingress()?;
     if let ListenMode::Managed(limit) = mode {
@@ -84,7 +84,7 @@ async fn open_tcp(
     }
 }
 
-impl TcpIncoming {
+impl TcpListener {
     /// Returns the bound address, including the OS-assigned port.
     pub fn local_addr(&self) -> SocketAddr {
         self.registration.addr
@@ -174,7 +174,7 @@ impl TcpIncoming {
     }
 }
 
-impl Drop for TcpIncoming {
+impl Drop for TcpListener {
     fn drop(&mut self) {
         self.unregister();
     }
@@ -247,7 +247,7 @@ pub(crate) struct ListenerRegistration {
 
 struct BoundListener {
     addr: SocketAddr,
-    socket: Option<TcpListener>,
+    socket: Option<TokioTcpListener>,
     turn: Arc<AsyncMutex<()>>,
     registry: Weak<Mutex<State>>,
     #[cfg(test)]
@@ -304,7 +304,7 @@ impl TcpListeners {
         ctx: &Context,
         requested: SocketAddr,
         mode: ListenMode,
-    ) -> Result<(TcpIncoming, Option<Arc<PortBudget>>)> {
+    ) -> Result<(TcpListener, Option<Arc<PortBudget>>)> {
         loop {
             let binding = self.binding.lock().await;
             ctx.ensure_current_event_loop_context()?;
@@ -316,7 +316,7 @@ impl TcpListeners {
             let registration = match registration {
                 Registration::Unbound => {
                     let socket = match mode {
-                        ListenMode::Raw => TcpListener::bind(requested).await,
+                        ListenMode::Raw => TokioTcpListener::bind(requested).await,
                         ListenMode::Managed(_) => bind_managed(requested),
                     }
                     .map_err(|error| io_error("bind", requested, error))?;
@@ -334,7 +334,7 @@ impl TcpListeners {
                     turn,
                     budget,
                 } => {
-                    let incoming = TcpIncoming {
+                    let incoming = TcpListener {
                         owner: ResourceOwner::new(ctx.id(), ctx.scope()),
                         instance_admission: ctx.scope().instance_admission().clone(),
                         cancel: ctx.scope().cancel.clone(),
@@ -355,7 +355,7 @@ impl TcpListeners {
         ctx: &Context,
         addr: SocketAddr,
         mode: ListenMode,
-        mut socket: Option<TcpListener>,
+        mut socket: Option<TokioTcpListener>,
     ) -> Result<Registration> {
         ctx.ensure_current_event_loop_context()?;
         let scope = ctx.scope();
@@ -487,7 +487,7 @@ impl ListenerRegistration {
     }
 }
 
-fn bind_managed(addr: SocketAddr) -> io::Result<TcpListener> {
+fn bind_managed(addr: SocketAddr) -> io::Result<TokioTcpListener> {
     let socket = match addr {
         SocketAddr::V4(_) => TcpSocket::new_v4()?,
         SocketAddr::V6(_) => TcpSocket::new_v6()?,

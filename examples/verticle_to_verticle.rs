@@ -1,7 +1,9 @@
 //! 应用 → Greeter → Uppercase。两个部署在同一个 EventLoop 上互相请求。
 //! cargo run --example verticle_to_verticle
 
-use vertx_rs::{LocalContext, Result, Verticle, Vertx, VertxRuntime, eventbus::RequestAddress};
+use vertx_rs::{
+    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, eventbus::RequestAddress,
+};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
@@ -9,7 +11,7 @@ const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase
 struct Uppercase;
 
 impl Verticle for Uppercase {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         ctx.respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
         Ok(())
     }
@@ -18,22 +20,22 @@ impl Verticle for Uppercase {
 struct Greeter;
 
 impl Verticle for Greeter {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let bus = ctx.event_bus();
-        ctx.request_consumer(&GREET)?.handler(move |request| {
+        ctx.on_request(&GREET, move |request| {
             let bus = bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
                 let (name, _, reply) = request.into_parts();
                 let uppercase = bus.request(&UPPERCASE, name.trim().to_owned()).await?;
-                reply.reply(format!("Hello, {uppercase}!"))
+                reply.send(format!("Hello, {uppercase}!"))
             }
         })?;
         Ok(())
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(Uppercase).await?;
     vx.deploy(Greeter).await?;
     let bus = vx.event_bus();

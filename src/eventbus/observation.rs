@@ -14,7 +14,7 @@ const FLUSH: Duration = Duration::from_millis(100);
 
 /// Per-instance collection of EventBus timings, independent of span propagation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MessageTracing {
+pub enum MessageObservationMode {
     /// No observation channel or timing records.
     #[default]
     Off,
@@ -33,7 +33,7 @@ pub enum ReplyOutcome {
     /// The service sent a response.
     Sent,
     /// The service sent an explicit failure.
-    RecipientFailure,
+    RequestRejected,
     /// The requester had already left.
     Closed,
     /// The requester received the response.
@@ -62,7 +62,7 @@ pub struct MessageObservation {
     /// Unique for the delivery and shared by all stages of a request.
     pub message_id: u64,
     /// Whether this delivery expects a reply.
-    pub request: bool,
+    pub is_request: bool,
     /// Address as registered on the selected mailbox.
     pub address: Arc<str>,
     /// The observed stage.
@@ -91,13 +91,13 @@ pub(super) struct Observations {
 
 impl Observations {
     pub(super) fn channel(
-        mode: MessageTracing,
+        mode: MessageObservationMode,
         diagnostics: Arc<Diagnostics>,
-    ) -> (Option<Arc<Self>>, Option<MessageTraceReceiver>) {
+    ) -> (Option<Arc<Self>>, Option<MessageObservationReceiver>) {
         let every = match mode {
-            MessageTracing::Off => return (None, None),
-            MessageTracing::Sampled { every } => u64::from(every.get()),
-            MessageTracing::Full => 1,
+            MessageObservationMode::Off => return (None, None),
+            MessageObservationMode::Sampled { every } => u64::from(every.get()),
+            MessageObservationMode::Full => 1,
         };
         let (tx, rx) = mpsc::channel(CAPACITY);
         let shared = Arc::new(Self {
@@ -111,7 +111,7 @@ impl Observations {
         });
         (
             Some(shared.clone()),
-            Some(MessageTraceReceiver {
+            Some(MessageObservationReceiver {
                 shared,
                 rx,
                 deadline: None,
@@ -129,7 +129,7 @@ impl Observations {
 
     fn lost(&self, count: usize) {
         self.diagnostics
-            .dropped_message_traces
+            .dropped_message_observations
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
@@ -176,17 +176,17 @@ impl Observations {
 
 /// Sole application-side reader of batches of at most 64 observations.
 /// Dropping this handle discards buffered observations without stopping the bus.
-pub struct MessageTraceReceiver {
+pub struct MessageObservationReceiver {
     shared: Arc<Observations>,
     rx: mpsc::Receiver<Batch>,
     deadline: Option<Instant>,
 }
 
-impl MessageTraceReceiver {
+impl MessageObservationReceiver {
     /// Receives a batch, flushing partial batches every 100 ms while polled.
     /// After runtime shutdown, drains available batches and then returns None.
     /// Call on a Tokio runtime with time enabled. Cancellation is safe.
-    pub async fn recv(&mut self) -> Option<Vec<MessageObservation>> {
+    pub async fn recv_batch(&mut self) -> Option<Vec<MessageObservation>> {
         loop {
             let deadline = *self.deadline.get_or_insert_with(|| Instant::now() + FLUSH);
             tokio::select! {
@@ -202,7 +202,7 @@ impl MessageTraceReceiver {
     }
 }
 
-impl Drop for MessageTraceReceiver {
+impl Drop for MessageObservationReceiver {
     fn drop(&mut self) {
         self.rx.close();
         self.shared.flush();

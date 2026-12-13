@@ -12,15 +12,15 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (events, mut connection) = mpsc::unbounded_channel();
     let server = vx
-        .serve_tcp_with(
+        .serve_tcp_with_options(
             (Ipv4Addr::LOCALHOST, 0).into(),
             TcpServerOptions::default(),
             async move |socket: TcpConnection<'_>| {
                 events.send(()).unwrap();
-                socket.stopping().await;
+                socket.wait_for_stop_signal().await;
                 events.send(()).unwrap();
                 pending().await
             },
@@ -33,7 +33,7 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
         .await
         .unwrap()
         .unwrap();
-    server.request_shutdown(Duration::from_secs(30)).unwrap();
+    server.begin_close(Duration::from_secs(30)).unwrap();
     tokio::time::timeout(limit, connection.recv())
         .await
         .unwrap()
@@ -43,7 +43,7 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
     let grace = Duration::from_millis(20);
     server.request_instance_drain(Instant::now() + grace, grace);
     assert!(matches!(
-        tokio::time::timeout(limit, server.closed()).await.unwrap(),
+        tokio::time::timeout(limit, server.wait_closed()).await.unwrap(),
         Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
     ));
     runtime.close().await.unwrap();
@@ -53,7 +53,7 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
 fn drain_timeout_is_published_once_alongside_the_original_accept_error() {
     let addr = (Ipv4Addr::LOCALHOST, 8080).into();
     let control = super::Control::new(crate::ContextId(1), addr, 1);
-    control.request_shutdown(Duration::ZERO).unwrap();
+    control.begin_close(Duration::ZERO).unwrap();
     control.expire_drain();
     control.expire_drain();
     assert!(control.force.is_cancelled());
@@ -84,7 +84,7 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let options = TcpServerOptions::default();
 
     let server = vx
@@ -104,7 +104,7 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
     let addr = server.local_addr();
     let deadline = Duration::from_secs(2);
     assert!(
-        matches!(tokio::time::timeout(deadline, server.closed()).await.unwrap(),
+        matches!(tokio::time::timeout(deadline, server.wait_closed()).await.unwrap(),
         Err(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
     );
     assert!(

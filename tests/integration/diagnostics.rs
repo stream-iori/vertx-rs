@@ -24,8 +24,8 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
-    let records = vx.diagnostics().event_loop_affinities;
+    let vx = runtime.vertx_handle();
+    let records = vx.diagnostics_snapshot().event_loop_affinities;
     assert_eq!(records.len(), 2);
     assert_ne!(records[0].thread_id, records[1].thread_id);
     for record in records.iter() {
@@ -58,20 +58,20 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
     runtime.close().await.unwrap();
     assert!(Arc::ptr_eq(
         &records,
-        &vx.diagnostics().event_loop_affinities
+        &vx.diagnostics_snapshot().event_loop_affinities
     ));
 }
 
 #[rstest]
 #[tokio::test]
 async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     struct StopGate {
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for StopGate {
-        async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
@@ -94,7 +94,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
         .unwrap();
     let close = tokio::spawn(runtime.close());
     ready.await.unwrap();
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     release.send(()).unwrap();
     close.await.unwrap().unwrap();
     assert_eq!(snapshot.close_stage, CloseStage::Deployments);
@@ -104,7 +104,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
             .iter()
             .any(|d| d.deployment_id == id.id() && d.stage == DeploymentStage::Stopping)
     );
-    assert!(vx.diagnostics().deployments.is_empty());
+    assert!(vx.diagnostics_snapshot().deployments.is_empty());
 }
 
 #[rstest]
@@ -125,13 +125,13 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let snapshot = call_on_context(vx, |vertx| {
         let bus = vertx.event_bus();
-        vertx.consumer(&A)?.handler(|_| Ok(()))?;
-        vertx.consumer(&B)?.handler(|_| Ok(()))?;
+        vertx.on_message(&A, |_| Ok(()))?;
+        vertx.on_message(&B, |_| Ok(()))?;
         bus.publish(&A, ())?;
-        Ok(vertx.vertx().diagnostics())
+        Ok(vertx.vertx_handle().diagnostics_snapshot())
     })
     .await
     .unwrap();
@@ -142,7 +142,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
     runtime.close().await.unwrap();
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(
         (

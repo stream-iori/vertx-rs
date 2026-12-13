@@ -94,7 +94,7 @@ async fn pipe_ending_policy(
     } else {
         Ok(1)
     };
-    let result = vertx_rs::stream::pipe_to_with(
+    let result = vertx_rs::stream::pipe_to_with_options(
         futures::stream::iter([item]),
         ProbeSink::new(probe.clone()),
         vertx_rs::stream::PipeOptions {
@@ -124,12 +124,12 @@ async fn pipe_can_reuse_sink_when_automatic_ending_is_disabled() {
         close_on_success: false,
         close_on_failure: false,
     };
-    vertx_rs::stream::pipe_to_with(futures::stream::empty(), &mut sink, options)
+    vertx_rs::stream::pipe_to_with_options(futures::stream::empty(), &mut sink, options)
         .await
         .unwrap();
     assert_eq!(*probe.calls.lock().unwrap(), vec!["flush"]);
     sink.send(2).await.unwrap();
-    let result = vertx_rs::stream::pipe_to_with(
+    let result = vertx_rs::stream::pipe_to_with_options(
         futures::stream::iter([Err(VertxError::Other("read".into()))]),
         &mut sink,
         options,

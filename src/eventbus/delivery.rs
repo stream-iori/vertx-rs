@@ -1,8 +1,8 @@
 use super::queue::QueueSender;
 use super::trace::Trace;
 use super::{
-    DeliveryOptions, Envelope, EventBus, Headers, MessageAddress, Request, RequestAddress,
-    RequestOptions, ResponseMessage,
+    DeliveryOptions, EventBus, Headers, Message, MessageAddress, Request, RequestAddress,
+    RequestOptions, Response,
 };
 use crate::{Result, VertxError};
 use std::sync::atomic::Ordering;
@@ -49,7 +49,7 @@ impl<T> TrySendError<T> {
 pub struct Sender<T> {
     bus: EventBus,
     address: Arc<str>,
-    first: Weak<QueueSender<Envelope<T>>>,
+    first: Weak<QueueSender<Message<T>>>,
 }
 
 impl<T> Clone for Sender<T> {
@@ -63,7 +63,7 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T: Send + 'static> Sender<T> {
-    fn select(&self) -> Result<Arc<QueueSender<Envelope<T>>>> {
+    fn select(&self) -> Result<Arc<QueueSender<Message<T>>>> {
         if let Some(sender) = self.first.upgrade()
             && sender.state.sole.load(Ordering::Acquire)
         {
@@ -78,11 +78,11 @@ impl<T: Send + 'static> Sender<T> {
 
     /// Waits for one slot at the selected subscription.
     pub async fn send(&self, body: T) -> Result<()> {
-        self.send_with(body, DeliveryOptions::new()).await
+        self.send_with_options(body, DeliveryOptions::new()).await
     }
 
     /// Sends a message with headers.
-    pub async fn send_with(&self, body: T, options: DeliveryOptions) -> Result<()> {
+    pub async fn send_with_options(&self, body: T, options: DeliveryOptions) -> Result<()> {
         self.bus.deliver(self.select()?, body, options).await
     }
 
@@ -117,7 +117,7 @@ impl EventBus {
 
     fn try_deliver<T: Send + 'static>(
         &self,
-        target: Result<Arc<QueueSender<Envelope<T>>>>,
+        target: Result<Arc<QueueSender<Message<T>>>>,
         body: T,
     ) -> std::result::Result<(), TrySendError<T>> {
         let router = self.router();
@@ -152,10 +152,10 @@ impl EventBus {
         address: &MessageAddress<'_, T>,
         body: T,
     ) -> Result<PublishReport> {
-        self.publish_with(address, body, DeliveryOptions::new())
+        self.publish_with_options(address, body, DeliveryOptions::new())
     }
     /// Broadcasts with headers using the same drop policy as [`Self::publish`].
-    pub fn publish_with<T: Clone + Send + 'static>(
+    pub fn publish_with_options<T: Clone + Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
@@ -163,9 +163,7 @@ impl EventBus {
     ) -> Result<PublishReport> {
         let protocol = address.protocol();
         let address = address.address();
-        let senders = self
-            .router()
-            .subscribers::<Envelope<T>>(address, protocol)?;
+        let senders = self.router().subscribers::<Message<T>>(address, protocol)?;
         let mut headers = options.into_headers();
         let count = senders.len();
         let diagnostics = &self.router().diagnostics;
@@ -222,7 +220,7 @@ impl EventBus {
     }
     /// Waits for admission with headers using [`Self::send`] semantics.
     #[inline]
-    pub async fn send_with<T: Send + 'static>(
+    pub async fn send_with_options<T: Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
@@ -230,14 +228,14 @@ impl EventBus {
     ) -> Result<()> {
         let protocol = address.protocol();
         let address = address.address();
-        let sender = self.router().select::<Envelope<T>>(address, protocol)?;
+        let sender = self.router().select::<Message<T>>(address, protocol)?;
         self.deliver(sender, body, options).await
     }
 
     #[inline]
     async fn deliver<T: Send + 'static>(
         &self,
-        sender: Arc<QueueSender<Envelope<T>>>,
+        sender: Arc<QueueSender<Message<T>>>,
         body: T,
         options: DeliveryOptions,
     ) -> Result<()> {
@@ -250,7 +248,7 @@ impl EventBus {
 
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.
     /// Timeout/cancellation does not retract a queued message; late replies return
-    /// `ReplyClosed`. Business failures remain `RecipientFailure`.
+    /// `ReplyClosed`. Business failures remain `RequestRejected`.
     /// The [`RequestAddress`] supplies the request and reply types.
     /// Selecting the calling serial handler returns [`VertxError::WouldDeadlock`]
     /// before enqueue. Cycles across subscriptions still require a timeout.
@@ -271,12 +269,12 @@ impl EventBus {
         Req: Send + 'static,
         Resp: Send + 'static,
     {
-        self.request_with(address, body, RequestOptions::new())
+        self.request_with_options(address, body, RequestOptions::new())
             .await
     }
     /// Requests a typed body with headers and a timeout covering queueing plus reply.
-    /// Reply headers are discarded; use [`Self::request_message_with`] to retain them.
-    pub async fn request_with<Req, Resp>(
+    /// Reply headers are discarded; use [`Self::request_full_with_options`] to retain them.
+    pub async fn request_with_options<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,
@@ -287,33 +285,33 @@ impl EventBus {
         Resp: Send + 'static,
     {
         Ok(self
-            .request_message_with(address, body, options)
+            .request_full_with_options(address, body, options)
             .await?
             .into_body())
     }
     /// Requests a response with headers using the default 30-second timeout.
     /// The deadline includes queue admission; queued messages are not retracted.
-    pub async fn request_message<Req, Resp>(
+    pub async fn request_full<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,
-    ) -> Result<ResponseMessage<Resp>>
+    ) -> Result<Response<Resp>>
     where
         Req: Send + 'static,
         Resp: Send + 'static,
     {
-        self.request_message_with(address, body, RequestOptions::new())
+        self.request_full_with_options(address, body, RequestOptions::new())
             .await
     }
     /// Requests a full response with explicit headers and timeout.
     /// The timeout covers admission and reply; lifecycle, routing, reply, type and
     /// recipient failures retain their distinct error variants.
-    pub async fn request_message_with<Req, Resp>(
+    pub async fn request_full_with_options<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,
         options: RequestOptions,
-    ) -> Result<ResponseMessage<Resp>>
+    ) -> Result<Response<Resp>>
     where
         Req: Send + 'static,
         Resp: Send + 'static,
@@ -332,7 +330,7 @@ impl EventBus {
             let reservation = sender.reserve().await?;
             let (reply_to, reply) = oneshot::channel();
             let message = Request::new(
-                Envelope::new(body, options.into_headers(), None),
+                Message::new(body, options.into_headers(), None),
                 reply_to,
                 trace.clone(),
                 self.router().diagnostics.clone(),
@@ -358,12 +356,12 @@ impl EventBus {
                     instance_id = diagnostics.instance,
                     address,
                     request_id,
-                    error_kind = "timeout",
+                    error_kind = "request_timeout",
                     ?timeout,
                     "request timed out"
                 );
             }
-            VertxError::Timeout(timeout)
+            VertxError::RequestTimeout(timeout)
         })?
     }
 }

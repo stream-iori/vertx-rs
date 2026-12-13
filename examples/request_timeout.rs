@@ -4,7 +4,7 @@
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime,
+    Result, VertxError, VertxHandle, VertxRuntime,
     eventbus::{Request, RequestAddress, RequestOptions},
 };
 
@@ -27,18 +27,18 @@ async fn handle(request: Request<Lookup, u32>) -> Result<()> {
             resume
                 .await
                 .map_err(|_| VertxError::Other("应用已退出".into()))?;
-            reply.reply(0)
+            reply.send(0)
         }
         Lookup::CheckReply(report) => {
-            let _ = report.send(reply.reply(42));
+            let _ = report.send(reply.send(42));
             Ok(())
         }
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
-    vx.deploy_fn(async |ctx| {
-        ctx.request_consumer(&LOOKUP)?.handler(handle)?;
+async fn run(vx: &VertxHandle) -> Result<()> {
+    vx.deploy_with_start(async |ctx| {
+        ctx.on_request(&LOOKUP, handle)?;
         Ok(())
     })
     .await?;
@@ -55,9 +55,9 @@ async fn run(vx: &Vertx) -> Result<()> {
         let limit = Duration::from_millis(30);
         let options = RequestOptions::new().with_timeout(limit);
         let result = bus
-            .request_with(&LOOKUP, Lookup::CheckReply(report), options)
+            .request_with_options(&LOOKUP, Lookup::CheckReply(report), options)
             .await;
-        assert!(matches!(result, Err(VertxError::Timeout(t)) if t == limit));
+        assert!(matches!(result, Err(VertxError::RequestTimeout(t)) if t == limit));
         println!("第二条请求在队列里超时");
         release
             .send(())

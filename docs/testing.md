@@ -21,7 +21,7 @@
 - 在同一部署内分别用 `vx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
 - 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。验证 `run` 成功、失败、取消和 panic 的回收路径。
 
-- 验证 `until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
+- 验证 `run_until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
@@ -30,16 +30,16 @@
 - 单 Worker 同一 Context 自发送 10,000 条消息，心跳任务应在前 64 条内首次运行。覆盖同步、串行异步、并发异步和途中注销。
 - [消费预算单测](../src/eventbus/budget.rs)直接数唤醒次数和实际读取次数，覆盖连续两批、等待、取消、落选的 `select!` 分支和 EventLoop 直通路径。
 - [部署提交单测](../src/vertx/submission.rs)控制登记与提交之间的时序，覆盖命令丢弃、提交失败、panic、父部署停止和实例关闭。
-- 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`request_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
+- 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`begin_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
 - EventBus 验证同步与异步 handler、本地状态、并发上限、显式回复以及单条异常上报后继续接收。
-- TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `closed()`。
+- TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `wait_closed()`。
 - 验证 Context 优先、实例回退、缺省日志、原线程身份和业务错误直返。覆盖回调内替换、清除、回调 panic、析构失败以及持有作用域时关闭。
 
 - 验证诊断回调重入准入、任务提交失败、abort 句柄迟到和 TCP 同地址重绑后的旧登记。
 - 禁用的 select 分支无副作用。同步请求立即开始清理，异步方法首次 poll 发起。取消等待后仍可读最终结果。自等待在发出请求前被拒绝。
 - 路由注册、清扫和最后订阅注销竞争后不残留路由。`send` 等待选中的满邮箱，`request` 的超时覆盖入队和回复。
-- `send` 投给当前订阅时，满邮箱返回 `WouldDeadlock` 并保持等待数为零。有空位时验证 `send_with` 正常投递并保留 headers。同一 Context 的不同订阅依然可以等待空位。
+- `send` 投给当前订阅时，满邮箱返回 `WouldDeadlock` 并保持等待数为零。有空位时验证 `send_with_options` 正常投递并保留 headers。同一 Context 的不同订阅依然可以等待空位。
 - 业务失败、重复 headers、完整响应、迟到回复和广播报告有回归覆盖。验证诊断关闭时仍能读取本次广播报告，迟到回复后同一个消费者仍能响应下一条请求。
 - Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量和广播。
 - 等空位的 `send` 重复轮询只登记一个等待者。丢弃、超时、受管任务取消、注销和实例关闭会释放等待。publish 先获得许可再 Clone。
@@ -94,7 +94,7 @@ src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
 | [consumer](../tests/integration/eventbus/consumer.rs) | 处理器注册、串行与并发、Worker 调度 |
 | [backpressure](../tests/integration/eventbus/backpressure.rs) | 邮箱满、等待取消和自发送 |
 
-fixture 不使用 `#[once]` 共享 Vertx、Context、runtime 或当前 Dispatch；每例持有独立资源。
+fixture 不使用 `#[once]` 共享 VertxHandle、Context、runtime 或当前 Dispatch；每例持有独立资源。
 fixture 只消除重复创建，时序、消息、断言和清理保留在测试主体，公共帮助放 support；不增加统一动态类型场景执行器。
 `#[rstest]` 放在 `#[tokio::test]` 之前，`start_paused` 等属性继续显式写在 Tokio 入口上。
 保留 barrier/channel 握手、重复 wake 和注册竞争压力循环：它们构成同一个并发场景，不能拆成彼此独立的 case。

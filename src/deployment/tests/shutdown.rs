@@ -22,14 +22,14 @@ async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (deployment, _) = match model {
         ThreadingModel::EventLoop => capture(vx).await,
         ThreadingModel::Worker => capture_worker(vx).await,
     };
-    let mut observer = Box::pin(runtime.closed());
+    let mut observer = Box::pin(runtime.wait_closed());
     assert!(futures::poll!(&mut observer).is_pending());
-    assert!(!vx.is_admission_closed());
+    assert!(!vx.is_work_admission_closed());
 
     let (report, mut exited) = oneshot::channel();
     let vertx = vx.clone();
@@ -40,24 +40,24 @@ async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel
         .spawn(async move {
             assert_eq!(ExecutionInfo::current().unwrap().threading_model, model);
             assert!(matches!(observer.await, Err(VertxError::WouldDeadlock)));
-            assert!(!vertx.is_admission_closed());
+            assert!(!vertx.is_work_admission_closed());
             report_on_thread_exit(report);
             notify.send(()).unwrap();
             Ok(())
         })
         .unwrap();
     requested.await.unwrap();
-    runtime.request_close().unwrap();
-    let closed = runtime.closed();
+    runtime.begin_close().unwrap();
+    let closed = runtime.wait_closed();
     task.await.unwrap();
-    assert!(vx.is_admission_closed());
+    assert!(vx.is_work_admission_closed());
 
     tokio::time::timeout(Duration::from_secs(3), closed)
         .await
         .unwrap()
         .unwrap();
     exited.try_recv().unwrap();
-    runtime.closed().await.unwrap();
+    runtime.wait_closed().await.unwrap();
 }
 
 #[tokio::test]
@@ -66,11 +66,11 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(15),
+            task_drain_timeout: Duration::from_millis(15),
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -86,7 +86,7 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
     let result = tokio::time::timeout(Duration::from_millis(30), runtime.close()).await;
     release.send(()).unwrap();
     assert!(result.is_err());
-    tokio::time::timeout(Duration::from_secs(3), runtime.closed())
+    tokio::time::timeout(Duration::from_secs(3), runtime.wait_closed())
         .await
         .unwrap()
         .unwrap();
@@ -99,10 +99,10 @@ async fn raw_tokio_task_on_owned_eventloop_cannot_wait_for_its_own_close() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture(vx).await;
-    let observer = runtime.closed();
-    let closed = runtime.closed();
+    let observer = runtime.wait_closed();
+    let closed = runtime.wait_closed();
     ctx.context()
         .unwrap()
         .spawn(async move {
@@ -111,7 +111,7 @@ async fn raw_tokio_task_on_owned_eventloop_cannot_wait_for_its_own_close() {
                 assert!(ExecutionInfo::current().is_none());
                 assert_eq!(std::thread::current().id(), thread);
                 assert!(matches!(observer.await, Err(VertxError::WouldDeadlock)));
-                assert!(!runtime.vertx().is_admission_closed());
+                assert!(!runtime.vertx_handle().is_work_admission_closed());
                 assert!(matches!(
                     tokio::time::timeout(Duration::from_secs(3), runtime.close()).await,
                     Ok(Err(VertxError::WouldDeadlock))
@@ -143,7 +143,7 @@ async fn close_joins_every_eventloop_even_with_retained_contexts_and_task_handle
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let exited = Arc::new(AtomicUsize::new(0));
     let mut contexts = Vec::new();
     let mut tasks = Vec::new();
@@ -187,13 +187,13 @@ async fn eventloop_can_await_close_of_a_different_vertx_instance() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let first = first_runtime.vertx();
+    let first = first_runtime.vertx_handle();
     let second_runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let second = second_runtime.vertx().clone();
+    let second = second_runtime.vertx_handle().clone();
     let (ctx, _) = capture(first).await;
     let id = Some(ctx.id());
     let target = second_runtime;
@@ -207,7 +207,7 @@ async fn eventloop_can_await_close_of_a_different_vertx_instance() {
         .unwrap()
         .await
         .unwrap();
-    assert!(second.is_admission_closed());
-    assert!(!first.is_admission_closed());
+    assert!(second.is_work_admission_closed());
+    assert!(!first.is_work_admission_closed());
     first_runtime.close().await.unwrap();
 }

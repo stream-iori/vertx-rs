@@ -101,7 +101,7 @@ impl EventLoopPool {
     // Only for construction rollback: no business tasks have been admitted.
     // Join synchronously so a failed build never leaves startup threads behind.
     fn shutdown_initialization(&self) -> Vec<VertxError> {
-        self.request_stop();
+        self.begin_stop();
         let mut handles = self
             .handles
             .lock()
@@ -171,9 +171,9 @@ impl EventLoopPool {
         sent.map_err(|_| VertxError::VertxClosed)?;
         Ok(handle)
     }
-    pub(crate) fn request_stop(&self) {
+    pub(crate) fn begin_stop(&self) {
         for event_loop in &self.loops {
-            event_loop.request_stop();
+            event_loop.begin_stop();
         }
     }
     // A temporary reaper can join the coordinating EventLoop without self-wait.
@@ -184,7 +184,7 @@ impl EventLoopPool {
         result: watch::Sender<Option<Result<()>>>,
         checker: Option<BlockedThreadChecker>,
     ) {
-        self.request_stop();
+        self.begin_stop();
         let handles = std::mem::take(&mut *self.handles.lock().unwrap());
         let failed_result = result.clone();
         let mut failed_errors = errors.clone();
@@ -217,7 +217,7 @@ impl EventLoopPool {
 }
 impl Drop for EventLoopPool {
     fn drop(&mut self) {
-        self.request_stop();
+        self.begin_stop();
     }
 }
 

@@ -24,15 +24,14 @@ struct Calculator {
 }
 
 impl Verticle for Calculator {
-    async fn start(&mut self, vx: &vertx_rs::LocalContext) -> Result<()> {
+    async fn start(&mut self, vx: &vertx_rs::EventLoopContext) -> Result<()> {
         vx.respond(&HEALTH, |_| async { true })?;
-        let services = vx.scope();
+        let services = vx.capture_task_scope();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
-            .with_capacity(1)
-            .with_max_in_flight(1);
-        vx.request_consumer_with(&DOUBLE, options)?
-            .handler(move |request| {
+            .with_queue_capacity(1)
+            .with_max_concurrency(1);
+        vx.on_request_with_options(&DOUBLE, options, move |request| {
                 let services = services.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
@@ -72,7 +71,7 @@ async fn cycle() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (started, ready) = oneshot::channel();
     let (resume, gate) = oneshot::channel();
     vx.deploy(Calculator {
@@ -83,7 +82,7 @@ async fn cycle() -> Result<()> {
     assert!(bus.request(&HEALTH, ()).await?);
     assert!(matches!(
         bus.request(&DOUBLE, u32::MAX).await,
-        Err(VertxError::RecipientFailure { code: 422, .. })
+        Err(VertxError::RequestRejected { code: 422, .. })
     ));
     let router = Router::new()
         .route("/", get(answer))
@@ -95,28 +94,28 @@ async fn cycle() -> Result<()> {
     // Hold the first handler, fill its one-slot mailbox, then time out at admission.
     ready.await.unwrap();
     let queued = tokio::spawn(http(addr));
-    while vx.diagnostics().queued_messages != 1 {
+    while vx.diagnostics_snapshot().queued_messages != 1 {
         tokio::task::yield_now().await;
     }
     let options = RequestOptions::new().with_timeout(Duration::from_millis(25));
     assert!(matches!(
-        bus.request_with(&DOUBLE, 9, options).await,
-        Err(VertxError::Timeout(_))
+        bus.request_with_options(&DOUBLE, 9, options).await,
+        Err(VertxError::RequestTimeout(_))
     ));
-    assert_eq!(vx.diagnostics().waiting_senders, 0);
-    let (notify, request_shutdown) = oneshot::channel();
+    assert_eq!(vx.diagnostics_snapshot().waiting_senders, 0);
+    let (notify, begin_close) = oneshot::channel();
     vx.spawn(async move {
         notify.send(()).unwrap();
     })?;
-    request_shutdown.await.unwrap();
-    runtime.request_close_with_drain(&[server], LIMIT)?;
-    let closing = runtime.closed();
+    begin_close.await.unwrap();
+    runtime.begin_close_with_drain(&[server], LIMIT)?;
+    let closing = runtime.wait_closed();
     // Both HTTP requests were accepted before drain and still need the Worker pool.
     resume.send(()).unwrap();
     closing.await?;
     first.await.unwrap();
     queued.await.unwrap();
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     assert_eq!(snapshot.close_stage, CloseStage::Closed);
     assert_eq!(
         snapshot.active_deployments + snapshot.active_tasks + snapshot.active_consumers,
@@ -126,7 +125,7 @@ async fn cycle() -> Result<()> {
         snapshot.queued_messages + snapshot.waiting_senders + snapshot.reserved_slots,
         0
     );
-    assert!(snapshot.threads.is_empty());
+    assert!(snapshot.active_thread_operations.is_empty());
     std::net::TcpListener::bind(addr).unwrap();
     Ok(())
 }

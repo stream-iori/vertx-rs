@@ -11,12 +11,12 @@
 | 顺序 | 改动 | 验收 |
 |---|---|---|
 | P0 | 固定基线、执行身份与单线程进度测试 | 单 EventLoop 和单 Worker，IO、定时器、blocking 等待时消息与心跳可运行 |
-| P1 | 同步 request_close、request_stop、request_shutdown、request_unregister 与懒异步等待分离 | 禁用 select 分支无副作用，拒绝自等待，取消等待不中断已发起的清理 |
+| P1 | 同步 `begin_close`、`begin_stop`、`begin_unsubscribe` 与异步等待分离 | 禁用 select 分支无副作用，拒绝自等待，取消等待不中断已发起的清理 |
 | P2 | 任意 Future 输出、JoinHandle、AbortHandle、JoinError | 提交、执行、业务错误分离，分离等待者、取消、panic、析构与结果顺序 |
-| P3 | LocalContext、WorkerContext、StopContext 按能力提供接口 | 本地允许 !Send，Worker 要求 Send，停止只允许清理 |
+| P3 | EventLoopContext、WorkerContext、StopContext 按能力提供接口 | 本地允许 !Send，Worker 要求 Send，停止只允许清理 |
 | P4 | TaskScope 捕获固定执行目标，删除 run_on_context | 跨线程回派保持身份，实例与部署独立，保留句柄不阻止关闭 |
 | P5 | 立即提交 spawn_blocking，显式 ordered 按来源 FIFO | 共享固定池、排队取消、运行不可抢占、重入和自等待检查 |
-| P6 | 单次部署返回 Deployment，批量组迭代，增加 deploy_fn | 根与子归属、就绪、取消回滚、清理权限和错误聚合 |
+| P6 | 单次部署返回 Deployment，批量组迭代，增加 deploy_with_start | 根与子归属、就绪、取消回滚、清理权限和错误聚合 |
 | P7 | I/O 错误链和有界错误流，删除同步异常回调 | 默认 1024、零关闭、单读者、满载计数、关闭排空、业务错误自行处理 |
 | P8 | EventBus 只发送，绑定 Context 注册接收与处理器 | 固定归属，保持背压、追踪、自等待、默认串行与发送性能 |
 | P9 | Runtime.run 独占借用并自动普通关闭 | 成功、失败、取消、panic、聚合错误、显式排空 |
@@ -40,7 +40,7 @@
 | 入门 | [最小接入](../README.md)、[示例索引](../docs/examples.md) |
 
 - 一个 EventLoop 加一个 Worker 时，用通道保持同步 Worker 工作未完成。等待中的 TCP 接收、定时心跳与 EventBus 请求仍有进度。该测试不保证用户在 EventLoop 上执行同步阻塞时仍能推进。
-- 验证禁用的 `select!` 分支不会触发部署、部署组、订阅、TCP 或运行时关闭。同步 `request_*` 可立即发起，取消等待不撤销清理。
+- 验证禁用的 `select!` 分支不会触发部署、部署组、订阅、TCP 或运行时关闭。同步 `begin_*` 可立即发起，取消等待不撤销清理。
 - 有序 blocking 队列需要同时存放不同闭包和返回类型，内部用 `Box<dyn FnOnce(...) + Send>` 统一排队。每个调用者仍通过自己的强类型 `JoinHandle<T>` 取回结果。
 - 克隆后的普通 I/O 和 TCP 绑定错误都能通过 `Error::source` 取得原始 `std::io::Error`，可继续读取系统错误码。
 

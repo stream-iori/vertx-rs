@@ -17,7 +17,7 @@ async fn worker_context_serializes_all_ordinary_executions() {
         .worker_threads(4)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = oneshot::channel();
@@ -66,7 +66,7 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
@@ -95,7 +95,7 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
                 .spawn_blocking(move || {
                     assert_eq!(std::thread::current().id(), thread);
                     assert!(matches!(
-                        ExecutionInfo::current().map(|info| info.thread),
+                        ExecutionInfo::current().map(|info| info.executor_thread),
                         Some(ExecutorThread::Worker)
                     ));
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
@@ -125,7 +125,7 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -169,7 +169,7 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
@@ -212,7 +212,7 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let owner = ctx.clone();
     ctx.context()
@@ -305,7 +305,7 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture_worker(vx).await;
     let (other, _) = capture_worker(vx).await;
     let active = Arc::new(AtomicUsize::new(0));

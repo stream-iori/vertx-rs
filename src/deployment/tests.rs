@@ -36,7 +36,7 @@ struct WorkerDropProbe {
 impl Drop for WorkerDropProbe {
     fn drop(&mut self) {
         assert!(matches!(
-            ExecutionInfo::current().map(|info| info.thread),
+            ExecutionInfo::current().map(|info| info.executor_thread),
             Some(ExecutorThread::Worker)
         ));
         assert_eq!(

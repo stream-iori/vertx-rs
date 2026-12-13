@@ -21,7 +21,7 @@ pub struct ExecutionInfo {
     /// EventLoop assigned to the source context, when it has one.
     pub event_loop_id: Option<EventLoopId>,
     /// Physical thread type, which can differ from the logical model during blocking work.
-    pub thread: ExecutorThread,
+    pub executor_thread: ExecutorThread,
 }
 
 impl ExecutionInfo {

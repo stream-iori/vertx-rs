@@ -7,35 +7,35 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::diagnostics::ExecutionInfo;
 use vertx_rs::eventbus::{
-    ConsumerOptions, Envelope, MessageAddress, PublishReport, RequestAddress, Subscription,
+    ConsumerOptions, Message, MessageAddress, PublishReport, RequestAddress, Subscription,
 };
 use vertx_rs::{VertxError, VertxRuntime};
 
 #[rstest]
 #[tokio::test]
 async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let bus = vx.event_bus();
-    let consumer = call_on_context(vx, |ctx| ctx.consumer(&DROP))
+    let consumer = call_on_context(vx, |ctx| ctx.consumer_builder(&DROP))
         .await
         .unwrap();
-    assert_eq!(vx.diagnostics().active_consumers, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
     assert!(matches!(
         bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     assert_eq!(bus.publish(&DROP, ()).unwrap(), PublishReport::default());
     assert!(matches!(
-        consumer.handler(|_| Ok(())),
+        consumer.register(|_| Ok(())),
         Err(VertxError::ContextMismatch)
     ));
-    assert_eq!(vx.diagnostics().active_consumers, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
     let (task, mut observed) = observe_on_instance(vx, &DROP, Default::default(), None).await;
     bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
-    task.unregister().await.unwrap();
-    assert_eq!(vx.diagnostics().active_consumers, 0);
+    task.unsubscribe().await.unwrap();
+    assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
     assert!(matches!(
         bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
@@ -46,7 +46,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRunt
 #[rstest]
 #[tokio::test]
 async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const SELF: MessageAddress<()> = MessageAddress::new("self-unregister");
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
@@ -60,20 +60,20 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = vertx.consumer(&SELF)?.handler(move |_| {
+        let subscription = vertx.on_message(&SELF, move |_| {
             let (handle, on_drop) = pending.take().expect("exactly one callback");
             async move {
                 let _on_drop = on_drop;
                 let subscription = handle.await.unwrap();
                 assert!(matches!(
-                    subscription.unregister().await,
+                    subscription.unsubscribe().await,
                     Err(VertxError::WouldDeadlock)
                 ));
-                subscription.request_unregister();
+                subscription.begin_unsubscribe();
                 Ok(())
             }
         })?;
-        let waiter = vertx.spawn(subscription.closed())?;
+        let waiter = vertx.spawn(subscription.wait_closed())?;
         Ok((subscription, waiter))
     })
     .await
@@ -86,7 +86,7 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
         .unwrap()
         .unwrap()
         .unwrap();
-    subscription.closed().await.unwrap();
+    subscription.wait_closed().await.unwrap();
     dropped.try_recv().unwrap();
     assert!(matches!(
         bus.send(&SELF, ()).await,
@@ -110,9 +110,9 @@ async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime
     const WORK: RequestAddress<usize, usize> = RequestAddress::new("wake-in-handler");
     let drops = Arc::new(AtomicUsize::new(0));
     let observed = drops.clone();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     vx.deploy(local(move |ctx| async move {
-        ctx.request_consumer(&WORK)?.handler(move |request| {
+        ctx.on_request(&WORK, move |request| {
             let guard = Guard(observed.clone());
             async move {
                 let original = std::ptr::from_ref(&guard);
@@ -147,18 +147,20 @@ async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime
 #[rstest]
 #[tokio::test]
 async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
     vx.deploy(local(move |vertx| async move {
-        let consumer =
-            vertx.request_consumer_with(&WORK, ConsumerOptions::new().with_capacity(1))?;
+        let consumer = vertx.request_consumer_builder_with_options(
+            &WORK,
+            ConsumerOptions::new().with_queue_capacity(1),
+        )?;
         let context_id = ExecutionInfo::current().unwrap().context_id;
         let thread = std::thread::current().id();
-        consumer.handler(move |request| {
+        consumer.register(move |request| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
             assert_eq!(std::thread::current().id(), thread);
             let value = *request.body();
@@ -172,7 +174,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
                 request.reply(value)
             }
         })?;
-        vertx.request_consumer(&CHECK)?.handler(move |request| {
+        vertx.on_request(&CHECK, move |request| {
             assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
             request.reply(())
         })?;
@@ -188,7 +190,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
     tokio::pin!(next);
     assert!(futures::poll!(&mut next).is_pending());
     bus.request(&CHECK, ()).await.unwrap();
-    assert_eq!(vx.diagnostics().queued_messages, 1);
+    assert_eq!(vx.diagnostics_snapshot().queued_messages, 1);
     assert!(matches!(
         started.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
@@ -198,23 +200,25 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
     assert_eq!(started.recv().await.unwrap(), 2);
     gate.add_permits(1);
     assert_eq!(next.await.unwrap(), 2);
-    assert_eq!(vx.diagnostics().queued_messages, 0);
+    assert_eq!(vx.diagnostics_snapshot().queued_messages, 0);
     runtime.close().await.unwrap();
 }
 
 #[rstest]
-#[case::zero_capacity(ConsumerOptions::new().with_capacity(0))]
-#[case::above_semaphore_limit(ConsumerOptions::new().with_capacity(usize::MAX))]
-#[case::zero_in_flight_limit(ConsumerOptions::new().with_max_in_flight(0))]
+#[case::zero_capacity(ConsumerOptions::new().with_queue_capacity(0))]
+#[case::above_semaphore_limit(ConsumerOptions::new().with_queue_capacity(usize::MAX))]
+#[case::zero_in_flight_limit(ConsumerOptions::new().with_max_concurrency(0))]
 #[tokio::test]
 async fn invalid_consumer_options_are_rejected(
     #[case] options: ConsumerOptions,
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
-        call_on_context(vx, move |ctx| ctx.consumer_with(&INVALID, options)).await,
+        call_on_context(vx, move |ctx| ctx
+            .consumer_builder_with_options(&INVALID, options))
+        .await,
         Err(VertxError::InvalidOptions(_))
     ));
     runtime.close().await.unwrap();
@@ -223,7 +227,7 @@ async fn invalid_consumer_options_are_rejected(
 #[rstest]
 #[tokio::test]
 async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("overlapping-work");
     let (report, mut started) = mpsc::unbounded_channel();
     let (release_first, first_gate) = oneshot::channel();
@@ -231,14 +235,12 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     let subscription = call_on_context(vx, move |vertx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
-        vertx
-            .request_consumer_with(
-                &WORK,
-                ConsumerOptions::new()
-                    .with_capacity(1)
-                    .with_max_in_flight(2),
-            )?
-            .handler(move |request| {
+        vertx.on_request_with_options(
+            &WORK,
+            ConsumerOptions::new()
+                .with_queue_capacity(1)
+                .with_max_concurrency(2),
+            move |request| {
                 let report = report.clone();
                 let value = *request.body();
                 let gate = match value {
@@ -258,7 +260,8 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
                     }
                     request.reply(value)
                 }
-            })
+            },
+        )
     })
     .await
     .unwrap();
@@ -285,7 +288,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     assert!(futures::poll!(third.as_mut()).is_pending());
     let mut fourth = Box::pin(bus.request(&WORK, 4));
     assert!(futures::poll!(fourth.as_mut()).is_pending());
-    let diagnostics = vx.diagnostics();
+    let diagnostics = vx.diagnostics_snapshot();
     assert_eq!(
         (diagnostics.queued_messages, diagnostics.waiting_senders),
         (1, 1)
@@ -298,7 +301,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
         3
     );
     assert_eq!(started.recv().await, Some(3));
-    let mut closed = Box::pin(subscription.unregister());
+    let mut closed = Box::pin(subscription.unsubscribe());
     assert!(futures::poll!(closed.as_mut()).is_pending());
     release_first.send(()).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), 1);
@@ -310,7 +313,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
 #[case::sync(true, 1, false)]
 #[case::serial(false, 1, false)]
 #[case::concurrent(false, 4, false)]
-#[case::unregister(true, 1, true)]
+#[case::unsubscribe(true, 1, true)]
 #[tokio::test]
 async fn busy_worker_subscription_shares_the_context(
     #[case] immediate: bool,
@@ -324,57 +327,61 @@ async fn busy_worker_subscription_shares_the_context(
         .worker_threads(1)
         .build()
         .unwrap();
-    let deploy = runtime.vertx().deploy_worker(worker(move |ctx| async move {
-        let count = Arc::new(AtomicUsize::new(0));
-        let processed = count.clone();
-        let sender = ctx.event_bus().sender(&ADDRESS);
-        let (done, finished) = oneshot::channel();
-        let mut done = Some(done);
-        let mut consume = move |message: Envelope<usize>| {
-            let index = message.into_body();
-            assert_eq!(processed.fetch_add(1, Ordering::Relaxed), index);
-            if index + 1 == TOTAL {
-                done.take().unwrap().send(()).unwrap();
+    let deploy = runtime
+        .vertx_handle()
+        .deploy_worker(worker(move |ctx| async move {
+            let count = Arc::new(AtomicUsize::new(0));
+            let processed = count.clone();
+            let sender = ctx.event_bus().sender(&ADDRESS);
+            let (done, finished) = oneshot::channel();
+            let mut done = Some(done);
+            let mut consume = move |message: Message<usize>| {
+                let index = message.into_body();
+                assert_eq!(processed.fetch_add(1, Ordering::Relaxed), index);
+                if index + 1 == TOTAL {
+                    done.take().unwrap().send(()).unwrap();
+                } else {
+                    sender.try_send(index + 1).unwrap();
+                }
+                Ok(())
+            };
+            let consumer = ctx.consumer_builder_with_options(
+                &ADDRESS,
+                ConsumerOptions::new().with_max_concurrency(limit),
+            )?;
+            let subscription = if immediate {
+                consumer.register(consume)?
             } else {
-                sender.try_send(index + 1).unwrap();
+                consumer.register(move |m| std::future::ready(consume(m)))?
+            };
+            ctx.event_bus().try_send(&ADDRESS, 0).unwrap();
+            // Both tasks are queued before the first callback. Only a yield in
+            // the subscription can let this heartbeat run before the last message.
+            let progress = count.clone();
+            let heartbeat = ctx.spawn(async move {
+                let first = progress.load(Ordering::Relaxed);
+                tokio::task::yield_now().await;
+                let second = progress.load(Ordering::Relaxed);
+                if unregister {
+                    subscription.unsubscribe().await.unwrap();
+                }
+                (first, second)
+            })?;
+            let (first, second) = heartbeat.await?;
+            assert!(
+                (1..=64).contains(&first),
+                "first heartbeat after {first} messages"
+            );
+            assert!(first < second && second < TOTAL);
+            if unregister {
+                assert_eq!(count.load(Ordering::Relaxed), second);
+                assert!(finished.await.is_err());
+            } else {
+                finished.await.unwrap();
+                assert_eq!(count.load(Ordering::Relaxed), TOTAL);
             }
             Ok(())
-        };
-        let consumer =
-            ctx.consumer_with(&ADDRESS, ConsumerOptions::new().with_max_in_flight(limit))?;
-        let subscription = if immediate {
-            consumer.handler(consume)?
-        } else {
-            consumer.handler(move |m| std::future::ready(consume(m)))?
-        };
-        ctx.event_bus().try_send(&ADDRESS, 0).unwrap();
-        // Both tasks are queued before the first callback. Only a yield in
-        // the subscription can let this heartbeat run before the last message.
-        let progress = count.clone();
-        let heartbeat = ctx.spawn(async move {
-            let first = progress.load(Ordering::Relaxed);
-            tokio::task::yield_now().await;
-            let second = progress.load(Ordering::Relaxed);
-            if unregister {
-                subscription.unregister().await.unwrap();
-            }
-            (first, second)
-        })?;
-        let (first, second) = heartbeat.await?;
-        assert!(
-            (1..=64).contains(&first),
-            "first heartbeat after {first} messages"
-        );
-        assert!(first < second && second < TOTAL);
-        if unregister {
-            assert_eq!(count.load(Ordering::Relaxed), second);
-            assert!(finished.await.is_err());
-        } else {
-            finished.await.unwrap();
-            assert_eq!(count.load(Ordering::Relaxed), TOTAL);
-        }
-        Ok(())
-    }));
+        }));
     tokio::time::timeout(Duration::from_secs(5), deploy)
         .await
         .unwrap()
@@ -390,7 +397,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
             .event_loop_threads(1)
             .worker_threads(1)
             .shutdown_options(vertx_rs::runtime::ShutdownOptions {
-                task_drain_grace: Duration::ZERO,
+                task_drain_timeout: Duration::ZERO,
             })
             .build()
             .unwrap(),
@@ -398,13 +405,13 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     let count = Arc::new(AtomicUsize::new(0));
     let processed = count.clone();
     let mut owner = Some(runtime.clone());
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     vx.deploy_worker(worker(move |ctx| async move {
-        let scope = ctx.scope();
+        let scope = ctx.capture_task_scope();
         let sender = ctx.event_bus().sender(&ADDRESS);
-        ctx.consumer(&ADDRESS)?.handler(move |message| {
+        ctx.on_message(&ADDRESS, move |message| {
             if let Some(runtime) = owner.take() {
-                scope.spawn(async move { runtime.request_close().unwrap() })?;
+                scope.spawn(async move { runtime.begin_close().unwrap() })?;
             }
             let index = message.into_body();
             processed.fetch_add(1, Ordering::Relaxed);
@@ -418,11 +425,11 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     .await
     .unwrap();
     vx.event_bus().send(&ADDRESS, 0).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), runtime.closed())
+    tokio::time::timeout(Duration::from_secs(3), runtime.wait_closed())
         .await
         .unwrap()
         .unwrap();
     assert!((1..=64).contains(&count.load(Ordering::Relaxed)));
-    assert_eq!(vx.diagnostics().active_consumers, 0);
-    assert_eq!(vx.diagnostics().active_tasks, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
 }

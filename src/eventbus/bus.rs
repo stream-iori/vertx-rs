@@ -2,15 +2,15 @@ use super::Receiver;
 use super::envelope::Extract;
 use super::queue::ConsumerTask;
 use super::route::{Router, SubscriptionOwner};
-use super::{Consumer, ConsumerOptions, Envelope, MessageAddress, Request, RequestAddress};
-use crate::Result;
+use super::{ConsumerBuilder, ConsumerOptions, Message, MessageAddress, Request, RequestAddress};
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
 use crate::scope::{ResourceOwner, ResourceRegistration, WorkScope};
+use crate::{CallbackOutput, Result};
 use std::any::TypeId;
 use std::sync::Arc;
 
-/// Shareable sending side. Register handlers on LocalContext or WorkerContext.
+/// Shareable sending side. Register handlers on EventLoopContext or WorkerContext.
 ///
 /// ```compile_fail,E0599
 /// fn invalid(bus: &vertx_rs::eventbus::EventBus) {
@@ -29,14 +29,14 @@ impl EventBus {
     pub(crate) fn new(
         scope: &WorkScope,
         diagnostics: Arc<Diagnostics>,
-        tracing: super::MessageTracing,
+        tracing: super::MessageObservationMode,
     ) -> Self {
         Self {
             router: Arc::new(Router::new(scope, diagnostics, tracing)),
         }
     }
 
-    pub(crate) fn take_message_traces(&self) -> Option<super::MessageTraceReceiver> {
+    pub(crate) fn take_message_observer(&self) -> Option<super::MessageObservationReceiver> {
         self.router.reader.lock().unwrap().take()
     }
 
@@ -116,73 +116,135 @@ fn automatic<Q, R: Send + 'static, F: FnMut(Q) -> Fut, Fut: Future<Output = R>>(
 macro_rules! registrations {
     ($context:ty $(, $send:ident)?) => {
         impl $context {
-            /// Configures a one-way consumer with a mailbox capacity of 256.
-            /// Calling `handler` registers
-            /// the route in the current managed Context.
-            ///
-            /// ```compile_fail,E0308
-            /// use vertx_rs::LocalContext;
-            /// fn register_without_address_type(bus: &LocalContext) {
-            ///     let _ = bus.consumer("numbers");
-            /// }
-            /// ```
-            pub fn consumer<T: Send + 'static>(
+            /// Registers a one-way handler and returns its active subscription.
+            /// The callback can return a result directly or through a future.
+            /// Messages run serially by default. Worker handlers and their futures
+            /// must be Send. EventLoop handlers can capture thread-local state.
+            pub fn on_message<T, Output, Mode>(
                 &self,
                 address: &MessageAddress<'_, T>,
-            ) -> Result<Consumer<Envelope<T>, Self>> {
-                self.consumer_with(address, ConsumerOptions::default())
+                callback: impl FnMut(Message<T>) -> Output $(+ $send)? + 'static,
+            ) -> Result<super::Subscription>
+            where
+                T: Send + 'static,
+                Output: CallbackOutput<(), Mode>,
+                Output::Future: 'static $(+ $send)?,
+            {
+                self.consumer_builder(address)?.register(callback)
+            }
+
+            /// Registers a one-way handler with explicit queue capacity and concurrency.
+            pub fn on_message_with_options<T, Output, Mode>(
+                &self,
+                address: &MessageAddress<'_, T>,
+                options: ConsumerOptions,
+                callback: impl FnMut(Message<T>) -> Output $(+ $send)? + 'static,
+            ) -> Result<super::Subscription>
+            where
+                T: Send + 'static,
+                Output: CallbackOutput<(), Mode>,
+                Output::Future: 'static $(+ $send)?,
+            {
+                self.consumer_builder_with_options(address, options)?.register(callback)
+            }
+
+            /// Registers a serial handler for explicit replies, failures or deferred replies.
+            /// Use [`Self::respond`] for automatic replies from a body-only callback.
+            pub fn on_request<Q, R, Output, Mode>(
+                &self,
+                address: &RequestAddress<'_, Q, R>,
+                callback: impl FnMut(Request<Q, R>) -> Output $(+ $send)? + 'static,
+            ) -> Result<super::Subscription>
+            where
+                Q: Send + 'static,
+                R: Send + 'static,
+                Output: CallbackOutput<(), Mode>,
+                Output::Future: 'static $(+ $send)?,
+            {
+                self.request_consumer_builder(address)?.register(callback)
+            }
+
+            /// Registers an explicit reply handler with custom queue capacity and concurrency.
+            pub fn on_request_with_options<Q, R, Output, Mode>(
+                &self,
+                address: &RequestAddress<'_, Q, R>,
+                options: ConsumerOptions,
+                callback: impl FnMut(Request<Q, R>) -> Output $(+ $send)? + 'static,
+            ) -> Result<super::Subscription>
+            where
+                Q: Send + 'static,
+                R: Send + 'static,
+                Output: CallbackOutput<(), Mode>,
+                Output::Future: 'static $(+ $send)?,
+            {
+                self.request_consumer_builder_with_options(address, options)?.register(callback)
+            }
+
+            /// Configures a one-way consumer with a mailbox capacity of 256.
+            /// Call `register` on this same Context when ready to receive messages.
+            ///
+            /// ```compile_fail,E0308
+            /// use vertx_rs::EventLoopContext;
+            /// fn register_without_address_type(bus: &EventLoopContext) {
+            ///     let _ = bus.consumer_builder("numbers");
+            /// }
+            /// ```
+            pub fn consumer_builder<T: Send + 'static>(
+                &self,
+                address: &MessageAddress<'_, T>,
+            ) -> Result<ConsumerBuilder<Message<T>, Self>> {
+                self.consumer_builder_with_options(address, ConsumerOptions::default())
             }
 
             /// Configures a one-way consumer with an explicit mailbox capacity.
             /// A capacity outside `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
-            pub fn consumer_with<T: Send + 'static>(
+            pub fn consumer_builder_with_options<T: Send + 'static>(
                 &self,
                 address: &MessageAddress<'_, T>,
                 options: ConsumerOptions,
-            ) -> Result<Consumer<Envelope<T>, Self>> {
-                Consumer::new(
+            ) -> Result<ConsumerBuilder<Message<T>, Self>> {
+                ConsumerBuilder::new(
                     &self.ctx,
                     address.address(),
                     address.protocol(),
                     options,
-                    Envelope::take_trace,
+                    Message::take_trace,
                 )
             }
 
             /// Configures a request consumer with a mailbox capacity of 256.
-            /// Calling `handler` registers
-            /// the route in the current managed Context.
+            /// Call `register` on this same Context when ready to receive messages.
             ///
             /// ```compile_fail,E0308
-            /// use vertx_rs::{LocalContext, eventbus::MessageAddress};
+            /// use vertx_rs::{EventLoopContext, eventbus::MessageAddress};
             /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-            /// fn wrong_consumer(bus: &LocalContext) {
-            ///     let _ = bus.request_consumer(&NEWS);
+            /// fn wrong_consumer(bus: &EventLoopContext) {
+            ///     let _ = bus.request_consumer_builder(&NEWS);
             /// }
             /// ```
-            pub fn request_consumer<Req, Resp>(
+            pub fn request_consumer_builder<Req, Resp>(
                 &self,
                 address: &RequestAddress<'_, Req, Resp>,
-            ) -> Result<Consumer<Request<Req, Resp>, Self>>
+            ) -> Result<ConsumerBuilder<Request<Req, Resp>, Self>>
             where
                 Req: Send + 'static,
                 Resp: Send + 'static,
             {
-                self.request_consumer_with(address, ConsumerOptions::default())
+                self.request_consumer_builder_with_options(address, ConsumerOptions::default())
             }
 
             /// Configures a request consumer with an explicit mailbox capacity.
             /// A capacity outside `1..=Semaphore::MAX_PERMITS` returns `InvalidOptions`.
-            pub fn request_consumer_with<Req, Resp>(
+            pub fn request_consumer_builder_with_options<Req, Resp>(
                 &self,
                 address: &RequestAddress<'_, Req, Resp>,
                 options: ConsumerOptions,
-            ) -> Result<Consumer<Request<Req, Resp>, Self>>
+            ) -> Result<ConsumerBuilder<Request<Req, Resp>, Self>>
             where
                 Req: Send + 'static,
                 Resp: Send + 'static,
             {
-                Consumer::new(
+                ConsumerBuilder::new(
                     &self.ctx,
                     address.address(),
                     address.protocol(),
@@ -205,11 +267,11 @@ macro_rules! registrations {
                 F: FnMut(Q) -> Fut $(+ $send)? + 'static,
                 Fut: Future<Output = R> $(+ $send)? + 'static,
             {
-                self.respond_with(address, ConsumerOptions::default(), f)
+                self.respond_with_options(address, ConsumerOptions::default(), f)
             }
 
             /// Automatically replies using explicit mailbox and concurrency settings.
-            pub fn respond_with<Q, R, F, Fut>(
+            pub fn respond_with_options<Q, R, F, Fut>(
                 &self,
                 address: &RequestAddress<'_, Q, R>,
                 options: ConsumerOptions,
@@ -221,42 +283,41 @@ macro_rules! registrations {
                 F: FnMut(Q) -> Fut $(+ $send)? + 'static,
                 Fut: Future<Output = R> $(+ $send)? + 'static,
             {
-                self.request_consumer_with(address, options)?
-                    .handler(move |req| automatic(req, &mut f))
+                self.on_request_with_options(address, options, move |req| automatic(req, &mut f))
             }
 
             /// Registers a single-reader mailbox on the current Context with capacity 256.
             pub fn subscribe<T: Send + 'static>(
                 &self,
                 address: &MessageAddress<'_, T>,
-            ) -> Result<Receiver<Envelope<T>>> {
-                self.subscribe_with(address, ConsumerOptions::default().capacity())
+            ) -> Result<Receiver<Message<T>>> {
+                self.subscribe_with_capacity(address, ConsumerOptions::default().queue_capacity())
             }
 
             /// Registers a mailbox with an explicit positive bound on queued messages.
-            pub fn subscribe_with<T: Send + 'static>(
+            pub fn subscribe_with_capacity<T: Send + 'static>(
                 &self,
                 address: &MessageAddress<'_, T>,
                 capacity: usize,
-            ) -> Result<Receiver<Envelope<T>>> {
+            ) -> Result<Receiver<Message<T>>> {
                 self.open_receiver(
                     address.address(),
                     address.protocol(),
                     capacity,
-                    Envelope::take_trace,
+                    Message::take_trace,
                 )
             }
 
             /// Receives requests for explicit, possibly deferred replies on the current Context.
-            pub fn serve<Q: Send + 'static, R: Send + 'static>(
+            pub fn subscribe_requests<Q: Send + 'static, R: Send + 'static>(
                 &self,
                 address: &RequestAddress<'_, Q, R>,
             ) -> Result<Receiver<Request<Q, R>>> {
-                self.serve_with(address, ConsumerOptions::default().capacity())
+                self.subscribe_requests_with_capacity(address, ConsumerOptions::default().queue_capacity())
             }
 
             /// Registers a single-reader request mailbox with the specified capacity.
-            pub fn serve_with<Q: Send + 'static, R: Send + 'static>(
+            pub fn subscribe_requests_with_capacity<Q: Send + 'static, R: Send + 'static>(
                 &self,
                 address: &RequestAddress<'_, Q, R>,
                 capacity: usize,
@@ -276,7 +337,7 @@ macro_rules! registrations {
                 capacity: usize,
                 extract: Extract<M>,
             ) -> Result<Receiver<M>> {
-                ConsumerOptions::new().with_capacity(capacity).validate()?;
+                ConsumerOptions::new().with_queue_capacity(capacity).validate()?;
                 self.ctx.check_current()?;
                 self.ctx.instance_event_bus().register_consumer(
                     &self.ctx,
@@ -291,5 +352,5 @@ macro_rules! registrations {
     };
 }
 
-registrations!(crate::LocalContext);
+registrations!(crate::EventLoopContext);
 registrations!(crate::WorkerContext, Send);

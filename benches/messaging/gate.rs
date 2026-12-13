@@ -19,13 +19,13 @@ async fn throughput(path: Path, n: usize) -> f64 {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let bus = vx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, done) = oneshot::channel();
     vx.spawn(async move {
-        let v = vertx_rs::LocalContext::try_current().unwrap();
+        let v = vertx_rs::EventLoopContext::try_current().unwrap();
         let router = &v;
         match path {
             Path::Tokio => {
@@ -51,9 +51,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                 let mut finish = Some(finish);
                 let mut next = 0;
                 router
-                    .consumer(&INPUT)
-                    .unwrap()
-                    .handler(move |m| {
+                    .on_message(&INPUT, move |m| {
                         let expected = next;
                         next += 1;
                         let done = (next == n).then(|| finish.take().unwrap());
@@ -71,9 +69,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                 let mut finish = Some(finish);
                 let mut next = 0;
                 router
-                    .consumer(&INPUT)
-                    .unwrap()
-                    .handler(move |m| {
+                    .on_message(&INPUT, move |m| {
                         assert_eq!(m.into_body(), next);
                         next += 1;
                         if next == n {

@@ -48,16 +48,16 @@ EventLoop 3 → OS 线程 D → CPU 3
 | 入口 | 执行目标 | 归属 |
 |---|---|---|
 | `vx.spawn`、`vx.serve_tcp` | 为此次调用选择实例的 EventLoop | 实例 |
-| `vx.task_scope()?` | 创建固定的新 Context，后续提交复用同一 EventLoop | 实例 |
-| `LocalContext::spawn` | 原 EventLoop，允许 Future 和输出为 `!Send` | 当前 Context |
+| `vx.new_task_scope()?` | 创建固定的新 Context，后续提交复用同一 EventLoop | 实例 |
+| `EventLoopContext::spawn` | 原 EventLoop，允许 Future 和输出为 `!Send` | 当前 Context |
 | `WorkerContext::spawn` | Worker 池，Future 和输出要求 `Send` | 当前 Context |
-| `ctx.scope().spawn` | 原逻辑 Context，可从其他线程提交 `Send` 任务 | 捕获的 Context |
+| `ctx.capture_task_scope().spawn` | 原逻辑 Context，可从其他线程提交 `Send` 任务 | 捕获的 Context |
 | `ctx.spawn_blocking` | 固定 Worker 池，保留来源 ID | 当前 Context |
 | `vx.spawn_blocking` | 固定 Worker 池，独立的来源 ID | 实例 |
 
-通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vx.spawn` 也独立于该部署。`ctx.scope()` 捕获部署时只保留目标的弱引用和停止信号。持有 `TaskScope` 不会阻止部署停止或实例回收线程。
+通过 `ctx.vertx_handle()` 获得实例句柄。即使从部署内调用，`vx.spawn` 也独立于该部署。`ctx.capture_task_scope()` 捕获部署时只保留目标的弱引用和停止信号。持有 `TaskScope` 不会阻止部署停止或实例回收线程。
 
-`LocalContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `TaskScope`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
+`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `TaskScope`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
 ## Context 隔离
 
@@ -81,7 +81,7 @@ blocking 闭包沿用来源 Context，物理线程在 Worker 池上。
 |---|---|---|---|
 | `context_id` | 来源 ID | 同一 ID | 同一 ID |
 | `threading_model` | EventLoop | EventLoop | EventLoop |
-| `thread` | EventLoop | Worker | EventLoop |
+| `executor_thread` | EventLoop | Worker | EventLoop |
 
 EventLoop 在所属线程构造受管包装，并同时校验 poll 与 drop 的线程亲和性。线程私有执行依靠 LocalSet 串行。
 Worker 的执行门覆盖同一 Context 的普通 poll 和 drop。用户析构 panic 时，先恢复 Context、Dispatch、Span 并释放执行门，再由执行器处理 panic。
@@ -108,14 +108,14 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 
 ## 共享 TCP 监听
 
-同一 Vertx 实例对同一个 `SocketAddr` 只绑定一次。常规服务通过 `serve_tcp` 注册处理器，由框架接收连接并派发任务。
+同一 VertxHandle 实例对同一个 `SocketAddr` 只绑定一次。常规服务通过 `serve_tcp` 注册处理器，由框架接收连接并派发任务。
 端口 `0` 每次申请新地址，其他部署用 `incoming.local_addr()` 返回的地址加入。
 每个作用域在同一地址可以登记一次，重复登记返回 `InvalidOptions`。
 
 | 入口 | 适用场景 | 谁持有连接 |
 |---|---|---|
-| `Vertx::serve_tcp` / `LocalContext::serve_tcp` | 需要统一的连接限额、关闭信号和服务句柄 | 框架为每条连接启动受管任务，处理函数借用 `TcpConnection` |
-| `LocalContext::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
+| `VertxHandle::serve_tcp` / `EventLoopContext::serve_tcp` | 需要统一的连接限额、关闭信号和服务句柄 | 框架为每条连接启动受管任务，处理函数借用 `TcpConnection` |
+| `EventLoopContext::listen_tcp` | 需要自己控制何时 `accept()`、如何派发连接 | 应用拿到原生 `TcpStream`，可交给受管任务 |
 | `vertx_rs_axum::serve_axum(&vertx, ...)` | 已有 Axum Router，需要在 EventLoop 提供 HTTP 服务 | TCP 任务持有连接，Hyper 驱动 HTTP/1.1，Axum 执行路由 |
 
 ```text
@@ -125,7 +125,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 等待者轮流独占一次接收。暂时忙的 Verticle 在下一次 `accept()` 时重新排队。没人等时，连接留在操作系统的监听队列。
 - 首次绑定的 EventLoop 驱动监听 socket。领取连接的 EventLoop 驱动已接收的 socket。停止首个注册的部署后，仍注册的 Verticle 可以继续接收。
 - 原始监听要求本实例当前 EventLoop。随后只能在登记时的 Context 里轮询 `accept()`，接收器为 `!Send`。线程或归属不匹配返回 `ContextMismatch`。
-- `TcpIncoming` 保存登记 ID、取消信号和弱引用。保留它时，作用域仍可注销登记，EventLoop 仍可退出。
+- `TcpListener` 保存登记 ID、取消信号和弱引用。保留它时，作用域仍可注销登记，EventLoop 仍可退出。
 - 取消一次 `accept()` 会释放等待位置，接收器仍可再次接收。绑定和接收的系统错误通过 `TcpIo` 返回，包含操作、地址及错误类别。
 
 [可运行示例](../examples/tcp_shared_listener.rs) · [停止部署](lifecycle.md#停止部署)
@@ -139,13 +139,13 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 | [server/connections.rs](../src/net/server/connections.rs) | 领取许可、接收连接、派发和回收连接任务 |
 | [server.rs](../src/net/server.rs) | 启动服务、协调排空期限、发布关闭结果 |
 
-`vx.serve_tcp(addr, handler)` 启动实例服务，处理器须为 `Send`。`ctx.serve_tcp(addr, handler)` 固定在当前 EventLoop，允许处理器捕获 `Rc`。两者都可在本地连接 Future 里持有 `!Send` 状态。显式配置用 `serve_tcp_with(addr, options, handler)`。处理器借用 `TcpConnection` 读写，调用 `stopping()` 等待排空。原始 I/O 错误保存在 `VertxError::TcpIo` 的 source 中。
+`vx.serve_tcp(addr, handler)` 启动实例服务，处理器须为 `Send`。`ctx.serve_tcp(addr, handler)` 固定在当前 EventLoop，允许处理器捕获 `Rc`。两者都可在本地连接 Future 里持有 `!Send` 状态。显式配置用 `serve_tcp_with_options(addr, options, handler)`。处理器借用 `TcpConnection` 读写，调用 `wait_for_stop_signal()` 等待排空。原始 I/O 错误保存在 `VertxError::TcpIo` 的 source 中。
 
 - 同一实例的同一绑定地址共用一个连接上限，默认 1024。服务先拿到许可，再等 `accept()`，许可一直保留到 socket 析构。容量耗尽时，新连接留在系统监听队列。
 - 受管监听调用 `listen(128)` 设置系统监听队列，请求的队列长度还受操作系统限制。`TcpServerOptions::with_max_connections_per_address` 设置框架的按地址连接上限。
 - 同地址的服务必须设置相同上限。原始 `listen_tcp` 和 `serve_tcp` 在同地址互斥，冲突返回 `InvalidOptions`。最后一份注册退出就释放监听 socket，旧连接仍占用该地址的预算，使用相同上限的服务可重新绑定并复用预算。
 - 受管服务沿用同一监听器的 FIFO 等待顺序。领取连接的 EventLoop 负责该连接的 I/O 和处理任务。Axum 适配 crate 为请求提供 `ConnectInfo<SocketAddr>`，路由和中间件在该任务中运行。
-- 连接处理失败时在服务的 Context 上[同步报告异常](diagnostics.md#异常路由)，服务继续接收。绑定错误直接由启动 Future 返回，终止接收错误还可通过 `closed()` 观察。
+- 连接处理失败时在服务的 Context 上[同步报告异常](diagnostics.md#异常路由)，服务继续接收。绑定错误直接由启动 Future 返回，终止接收错误还可通过 `wait_closed()` 观察。
 - 单个服务的连接登记表只由所属 EventLoop 读写，使用 `Rc<RefCell<_>>`。`TcpServer` 可以跨线程传递关闭期限和取消信号，并接收最终结果。同地址的监听登记和连接预算由多个 EventLoop 共享，仍使用同步原语。
 - 实例可用 `close_with_drain(&[TcpServer], grace)` 同时启动指定服务的排空，并在排空后关闭。服务按句柄身份选择，共享端口的其他服务可继续接收，直到实例开始关闭。排空使用统一的单调时钟，过期结果在监听登记与连接完成清理后发布。
 

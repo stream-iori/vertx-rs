@@ -60,7 +60,7 @@ impl EventLoop {
         Ok((event_loop, affinity_error))
     }
 
-    pub(super) fn request_stop(&self) {
+    pub(super) fn begin_stop(&self) {
         let sender = self.admission.lock().unwrap().take();
         drop(sender);
         self.stop.cancel();

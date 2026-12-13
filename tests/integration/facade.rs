@@ -14,23 +14,28 @@ use vertx_rs::{
 async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_independent(
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (owner, (scope, thread, root)) = super::support::start_local(vx, |ctx| async move {
-        let root = ctx.vertx().spawn(async {
+        let root = ctx.vertx_handle().spawn(async {
             let stop = {
-                let local = vertx_rs::LocalContext::try_current().unwrap();
+                let local = vertx_rs::EventLoopContext::try_current().unwrap();
                 assert!(local.deployment().is_none());
-                local.stopping()
+                local.wait_for_stop_signal()
             };
             stop.await;
             42
         })?;
-        Ok((ctx.scope(), std::thread::current().id(), root))
+        let captured = ctx.capture_task_scope();
+        let independent = ctx.vertx_handle().new_task_scope()?;
+        assert_eq!(captured.context_id(), ctx.id());
+        assert_ne!(independent.context_id(), ctx.id());
+        assert_eq!(independent.deployment_id(), None);
+        Ok((captured, std::thread::current().id(), root))
     })
     .await;
     let target = scope.clone();
     let task = std::thread::spawn(move || {
-        assert!(vertx_rs::LocalContext::try_current().is_err());
+        assert!(vertx_rs::EventLoopContext::try_current().is_err());
         target
             .spawn(async move {
                 tokio::task::yield_now().await;
@@ -42,7 +47,7 @@ async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_inde
     .join()
     .unwrap();
     let info = task.await.unwrap();
-    assert_eq!(info.context_id, scope.id());
+    assert_eq!(info.context_id, scope.context_id());
     assert_eq!(info.deployment_id, Some(owner.id()));
     owner.stop().await.unwrap();
     assert!(scope.spawn(async {}).is_err());
@@ -58,7 +63,7 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
         .event_loop_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     const ECHO: vertx_rs::eventbus::RequestAddress<u32, u32> =
         vertx_rs::eventbus::RequestAddress::new("progress");
     let (release, wait) = std::sync::mpsc::channel();
@@ -109,7 +114,7 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
 async fn run_awaits_cleanup_and_combines_failures(mut runtime: VertxRuntime) {
     struct Broken;
     impl Verticle for Broken {
-        async fn start(&mut self, _: &vertx_rs::LocalContext) -> Result<()> {
+        async fn start(&mut self, _: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, _: &vertx_rs::StopContext) -> Result<()> {
@@ -125,7 +130,13 @@ async fn run_awaits_cleanup_and_combines_failures(mut runtime: VertxRuntime) {
     assert!(
         matches!(result,Err(VertxError::LifecycleFailed{cause,cleanup}) if cause.to_string().contains("app")&&!cleanup.is_empty())
     );
-    assert!(runtime.vertx().diagnostics().threads.is_empty());
+    assert!(
+        runtime
+            .vertx_handle()
+            .diagnostics_snapshot()
+            .active_thread_operations
+            .is_empty()
+    );
 }
 
 #[rstest]
@@ -136,7 +147,7 @@ async fn run_joins_before_returning_or_resuming_a_panic(
 ) {
     use futures::FutureExt;
     let result = std::panic::AssertUnwindSafe(runtime.run(async |vx| {
-        vx.deploy_fn(async |_| Ok(())).await?;
+        vx.deploy_with_start(async |_| Ok(())).await?;
         assert!(!panic, "app panic");
         Ok(42)
     }))
@@ -147,7 +158,13 @@ async fn run_joins_before_returning_or_resuming_a_panic(
     } else {
         assert_eq!(result.unwrap().unwrap(), 42)
     }
-    assert!(runtime.vertx().diagnostics().threads.is_empty());
+    assert!(
+        runtime
+            .vertx_handle()
+            .diagnostics_snapshot()
+            .active_thread_operations
+            .is_empty()
+    );
 }
 
 #[rstest]
@@ -156,16 +173,16 @@ async fn dropping_a_polled_run_requests_shutdown(mut runtime: VertxRuntime) {
     let mut app = Box::pin(runtime.run(async |_| pending::<Result<()>>().await));
     assert!(futures::poll!(&mut app).is_pending());
     drop(app);
-    assert!(runtime.vertx().is_admission_closed());
-    runtime.closed().await.unwrap();
+    assert!(runtime.vertx_handle().is_work_admission_closed());
+    runtime.wait_closed().await.unwrap();
 }
 
 #[tokio::test]
 async fn calls_to_another_instance_use_the_destination_lifetime() {
     let origin_runtime = runtime();
-    let origin = origin_runtime.vertx().clone();
+    let origin = origin_runtime.vertx_handle().clone();
     let target_runtime = runtime();
-    let target = target_runtime.vertx().clone();
+    let target = target_runtime.vertx_handle().clone();
     let other = target.clone();
     let (_deployment, (stopping, info)) =
         super::support::start_local(&origin, move |vertx| async move {
@@ -182,11 +199,11 @@ async fn calls_to_another_instance_use_the_destination_lifetime() {
                 })?
                 .await?;
             assert_eq!(ExecutionInfo::current(), Some(execution));
-            Ok((other.stopping(), received))
+            Ok((other.wait_for_stop_signal(), received))
         })
         .await;
 
-    assert!(matches!(info.thread, ExecutorThread::EventLoop(_)));
+    assert!(matches!(info.executor_thread, ExecutorThread::EventLoop(_)));
     assert_eq!(info.deployment_id, None);
     origin_runtime.close().await.unwrap();
     tokio::pin!(stopping);
@@ -207,13 +224,13 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (deployment, _) = capture(vx).await;
     let (ready, registered) = oneshot::channel();
     let mut task = call_on_context(vx, move |vertx| {
         vertx.spawn(async move {
             let consumer = observe(
-                vertx_rs::LocalContext::try_current()?.consumer(&INSTANCE)?,
+                vertx_rs::EventLoopContext::try_current()?.consumer_builder(&INSTANCE)?,
                 None,
             )?;
             let info = ExecutionInfo::current().unwrap();
@@ -225,7 +242,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     .unwrap();
     let ((consumer, mut observed), info) = registered.await.unwrap();
     assert_eq!(info.deployment_id, None);
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     assert!(
         snapshot
             .tasks
@@ -246,13 +263,13 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         Err(vertx_rs::task::JoinError::Cancelled)
     ));
     assert!(matches!(
-        consumer.closed().await,
+        consumer.wait_closed().await,
         Err(VertxError::VertxClosed)
     ));
-    let snapshot = vx.diagnostics();
+    let snapshot = vx.diagnostics_snapshot();
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.active_consumers, 0);
-    assert!(snapshot.threads.is_empty());
+    assert!(snapshot.active_thread_operations.is_empty());
 }
 
 #[tokio::test]
@@ -266,14 +283,16 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
     }
 
     let runtime = runtime();
-    let vx = runtime.vertx().clone();
+    let vx = runtime.vertx_handle().clone();
     let (ready, started) = oneshot::channel();
     let (destroyed, observed) = oneshot::channel();
     let task = call_on_context(&vx, move |vertx| {
-        let instance = vertx.vertx().clone();
+        let instance = vertx.vertx_handle().clone();
         vertx.spawn(async move {
             let _guard = Dropped(Some(destroyed));
-            ready.send((instance.event_bus(), instance.stopping())).ok();
+            ready
+                .send((instance.event_bus(), instance.wait_for_stop_signal()))
+                .ok();
             pending::<Result<()>>().await
         })
     })
@@ -298,7 +317,7 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
         task.await,
         Err(vertx_rs::task::JoinError::Cancelled)
     ));
-    tokio::time::timeout(Duration::from_secs(3), retained.stopped())
+    tokio::time::timeout(Duration::from_secs(3), retained.wait_stopped())
         .await
         .unwrap()
         .unwrap();
@@ -312,11 +331,11 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_runtime_drops()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx().clone();
+    let vx = runtime.vertx_handle().clone();
     let (report, exited) = oneshot::channel();
     let consumer = call_on_context(&vx, move |vertx| {
         report_on_thread_exit(report);
-        vertx.consumer(&RETAINED)?.handler(|_| Ok(()))
+        vertx.on_message(&RETAINED, |_| Ok(()))
     })
     .await
     .unwrap();
@@ -327,7 +346,7 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_runtime_drops()
         .expect("retained handler handle held the EventLoop alive")
         .unwrap();
     assert!(matches!(
-        consumer.closed().await,
+        consumer.wait_closed().await,
         Err(VertxError::VertxClosed)
     ));
 }
@@ -339,9 +358,9 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
 ) {
     let (send, receive) = oneshot::channel();
     let service = runtime
-        .vertx()
+        .vertx_handle()
         .deploy_worker(super::support::worker(move |ctx| async move {
-            send.send((ctx.scope(), ExecutionInfo::current().unwrap()))
+            send.send((ctx.capture_task_scope(), ExecutionInfo::current().unwrap()))
                 .ok();
             Ok(())
         }))
@@ -366,7 +385,7 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
     service.stop().await.unwrap();
     assert!(scope.is_stopping());
     assert!(
-        matches!(scope.spawn(async{}),Err(VertxError::DeploymentTerminated(id)) if id==service.id())
+        matches!(scope.spawn(async{}),Err(VertxError::DeploymentUnavailable(id)) if id==service.id())
     );
     runtime.close().await.unwrap();
 }
@@ -376,10 +395,13 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
 async fn a_service_can_explicitly_start_an_independent_root(runtime: VertxRuntime) {
     let (send, receive) = oneshot::channel();
     let parent = runtime
-        .vertx()
-        .deploy_fn(async move |ctx| {
-            let child = ctx.deploy_fn(async |_| Ok(())).await?;
-            let root = ctx.vertx().deploy_fn(async |_| Ok(())).await?;
+        .vertx_handle()
+        .deploy_with_start(async move |ctx| {
+            let child = ctx.deploy_with_start(async |_| Ok(())).await?;
+            let root = ctx
+                .vertx_handle()
+                .deploy_with_start(async |_| Ok(()))
+                .await?;
             send.send((child, root)).unwrap();
             Ok(())
         })
@@ -387,8 +409,8 @@ async fn a_service_can_explicitly_start_an_independent_root(runtime: VertxRuntim
         .unwrap();
     let (child, root) = receive.await.unwrap();
     parent.stop().await.unwrap();
-    child.stopped().await.unwrap();
-    assert!(futures::poll!(Box::pin(root.stopped())).is_pending());
+    child.wait_stopped().await.unwrap();
+    assert!(futures::poll!(Box::pin(root.wait_stopped())).is_pending());
     root.stop().await.unwrap();
     runtime.close().await.unwrap();
 }
@@ -399,7 +421,7 @@ async fn abort_handle_cancels_a_detached_task_and_notifies_after_drop(runtime: V
     let (ready, started) = oneshot::channel();
     let (notify, dropped) = oneshot::channel();
     let task = runtime
-        .vertx()
+        .vertx_handle()
         .spawn(async move {
             let guard =
                 std::mem::DropGuard::new(notify, |tx| tx.send(ExecutionInfo::current()).unwrap());
@@ -425,7 +447,7 @@ async fn self_join_is_rejected_without_waiting_for_a_timeout(runtime: VertxRunti
     let (send, recv) = oneshot::channel::<vertx_rs::task::JoinHandle<()>>();
     let (report, result) = oneshot::channel();
     let task = runtime
-        .vertx()
+        .vertx_handle()
         .spawn(async move {
             let this = recv.await.unwrap();
             report.send(this.await).unwrap();
@@ -449,10 +471,16 @@ async fn disabled_run_does_nothing_and_a_failed_body_still_closes(mut runtime: V
         _ = std::future::ready(()) => (),
         _ = runtime.run(async |_|Ok(())), if false => unreachable!(),
     }
-    assert!(!runtime.vertx().is_admission_closed());
+    assert!(!runtime.vertx_handle().is_work_admission_closed());
     let result = runtime
         .run(async |_| Err::<(), _>(VertxError::Other("app".into())))
         .await;
     assert!(matches!(result,Err(VertxError::Other(s)) if s=="app"));
-    assert!(runtime.vertx().diagnostics().threads.is_empty());
+    assert!(
+        runtime
+            .vertx_handle()
+            .diagnostics_snapshot()
+            .active_thread_operations
+            .is_empty()
+    );
 }

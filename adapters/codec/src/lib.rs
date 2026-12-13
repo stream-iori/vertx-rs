@@ -78,14 +78,14 @@ impl DefaultCodec for u32 {
 }
 
 /// Byte boundary for one typed address.
-pub struct RequestAdapter<'a, Q, R, In, Out> {
+pub struct ByteRequestAdapter<'a, Q, R, In, Out> {
     bus: EventBus,
     address: RequestAddress<'a, Q, R>,
     request_codec: In,
     reply_codec: Out,
 }
 
-impl<'a, Q, R> RequestAdapter<'a, Q, R, Q::Codec, R::Codec>
+impl<'a, Q, R> ByteRequestAdapter<'a, Q, R, Q::Codec, R::Codec>
 where
     Q: DefaultCodec + Send + 'static,
     R: DefaultCodec + Send + 'static,
@@ -97,7 +97,7 @@ where
 }
 
 impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
-    RequestAdapter<'a, Q, R, In, Out>
+    ByteRequestAdapter<'a, Q, R, In, Out>
 {
     /// Supplies a decoder and an encoder, which can also be built-in codecs.
     pub fn with_codecs(
@@ -115,13 +115,21 @@ impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
     }
     /// Decodes a complete payload, requests a reply and encodes the response body.
     pub async fn request(&self, payload: &[u8]) -> Result<Vec<u8>> {
-        self.request_with(payload, RequestOptions::new()).await
+        self.request_with_options(payload, RequestOptions::new())
+            .await
     }
 
     /// Passes the supplied headers and timeout to the EventBus request.
-    pub async fn request_with(&self, payload: &[u8], options: RequestOptions) -> Result<Vec<u8>> {
+    pub async fn request_with_options(
+        &self,
+        payload: &[u8],
+        options: RequestOptions,
+    ) -> Result<Vec<u8>> {
         let body = self.request_codec.decode(payload)?;
-        let reply = self.bus.request_with(&self.address, body, options).await?;
+        let reply = self
+            .bus
+            .request_with_options(&self.address, body, options)
+            .await?;
         self.reply_codec.encode(reply)
     }
 }

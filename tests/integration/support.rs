@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
+    Result, Verticle, VertxError, VertxHandle, VertxRuntime, WorkerVerticle,
     deployment::Deployment,
     diagnostics::ExecutionInfo,
     eventbus::RequestAddress,
-    eventbus::{Consumer, Envelope, Subscription},
+    eventbus::{ConsumerBuilder, Message, Subscription},
     runtime::ShutdownOptions,
 };
 
@@ -18,12 +18,12 @@ pub(super) fn runtime() -> VertxRuntime {
     runtime_builder().build().unwrap()
 }
 
-fn runtime_builder() -> vertx_rs::runtime::Builder {
+fn runtime_builder() -> vertx_rs::runtime::VertxBuilder {
     VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::from_millis(250),
+            task_drain_timeout: Duration::from_millis(250),
         })
 }
 
@@ -42,16 +42,16 @@ pub(super) fn reporting_runtime() -> (
     (runtime, rx)
 }
 
-type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Envelope<T>>);
+type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Message<T>>);
 
 pub(super) async fn call_on_context<T: Send + 'static>(
-    vx: &Vertx,
-    callback: impl FnOnce(vertx_rs::LocalContext) -> Result<T> + Send + 'static,
+    vx: &VertxHandle,
+    callback: impl FnOnce(vertx_rs::EventLoopContext) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let (report, result) = oneshot::channel();
     vx.spawn(async move {
         report
-            .send(vertx_rs::LocalContext::try_current().and_then(callback))
+            .send(vertx_rs::EventLoopContext::try_current().and_then(callback))
             .ok();
     })?;
     result
@@ -60,11 +60,11 @@ pub(super) async fn call_on_context<T: Send + 'static>(
 }
 
 pub(super) fn observe<T: Send + 'static>(
-    consumer: Consumer<Envelope<T>>,
+    consumer: ConsumerBuilder<Message<T>>,
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
-    let task = consumer.handler(move |message| {
+    let task = consumer.register(move |message| {
         sent.send(message).ok();
         let gate = gate.clone();
         async move {
@@ -78,7 +78,7 @@ pub(super) fn observe<T: Send + 'static>(
 }
 
 pub(super) async fn observe_on_instance<T: Send + 'static>(
-    vx: &Vertx,
+    vx: &VertxHandle,
     address: &vertx_rs::eventbus::MessageAddress<'_, T>,
     options: vertx_rs::eventbus::ConsumerOptions,
     gate: Option<Arc<Semaphore>>,
@@ -86,7 +86,10 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     let name = address.address().to_owned();
     call_on_context(vx, move |ctx| {
         observe(
-            ctx.consumer_with(&vertx_rs::eventbus::MessageAddress::new(&name), options)?,
+            ctx.consumer_builder_with_options(
+                &vertx_rs::eventbus::MessageAddress::new(&name),
+                options,
+            )?,
             gate,
         )
     })
@@ -147,18 +150,18 @@ pub(super) struct Local<F>(Option<F>);
 
 pub(super) fn local<F, Fut>(f: F) -> Local<F>
 where
-    F: FnOnce(vertx_rs::LocalContext) -> Fut,
+    F: FnOnce(vertx_rs::EventLoopContext) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
     Local(Some(f))
 }
 impl<F, Fut> Verticle for Local<F>
 where
-    F: FnOnce(vertx_rs::LocalContext) -> Fut + 'static,
+    F: FnOnce(vertx_rs::EventLoopContext) -> Fut + 'static,
     Fut: Future<Output = Result<()>> + 'static,
 {
-    async fn start(&mut self, _vertx: &vertx_rs::LocalContext) -> Result<()> {
-        self.0.take().unwrap()(vertx_rs::LocalContext::try_current()?).await
+    async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        self.0.take().unwrap()(vertx_rs::EventLoopContext::try_current()?).await
     }
 }
 
@@ -181,10 +184,10 @@ where
     }
 }
 
-pub(super) async fn start_local<T, F, Fut>(vx: &Vertx, setup: F) -> (Deployment, T)
+pub(super) async fn start_local<T, F, Fut>(vx: &VertxHandle, setup: F) -> (Deployment, T)
 where
     T: Send + 'static,
-    F: FnOnce(vertx_rs::LocalContext) -> Fut + Send + 'static,
+    F: FnOnce(vertx_rs::EventLoopContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<T>> + 'static,
 {
     let (report, output) = oneshot::channel();
@@ -198,7 +201,7 @@ where
     (group, output.await.unwrap())
 }
 
-pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
+pub(super) async fn capture(vx: &VertxHandle) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let group = vx
         .deploy(local(move |_| async move {
@@ -212,13 +215,13 @@ pub(super) async fn capture(vx: &Vertx) -> (Deployment, ExecutionInfo) {
 }
 
 pub(super) async fn echo(
-    vx: &Vertx,
+    vx: &VertxHandle,
     address: &'static RequestAddress<'static, String, String>,
 ) -> Deployment {
     vx.deploy(local(move |vertx| async move {
-        vertx.request_consumer(address)?.handler(|env| {
+        vertx.on_request(address, |env| {
             let (body, _, reply) = env.into_parts();
-            reply.reply(body)
+            reply.send(body)
         })?;
         Ok(())
     }))
@@ -226,7 +229,7 @@ pub(super) async fn echo(
     .unwrap()
 }
 
-pub(super) async fn capture_worker(vx: &Vertx) -> (Deployment, ExecutionInfo) {
+pub(super) async fn capture_worker(vx: &VertxHandle) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
     let group = vx
         .deploy_worker(worker(move |_| async move {

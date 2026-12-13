@@ -1,6 +1,6 @@
 //! Pull-based transfers executed by the caller's Future. No tasks or threads
 //! are created here. Await a transfer in the current execution, or submit it
-//! as a local task on an EventLoop with [`crate::LocalContext::spawn`].
+//! as a local task on an EventLoop with [`crate::EventLoopContext::spawn`].
 use crate::VertxError;
 
 /// Transfer and optional cleanup failure without erasing the original type.
@@ -15,7 +15,7 @@ pub enum PipeError<E> {
     Close(#[source] E),
     /// Both transfer and cleanup failed.
     #[error("transfer failed: {cause}, close failed: {close}")]
-    Both {
+    TransferAndClose {
         /// First transfer failure.
         #[source]
         cause: E,
@@ -27,7 +27,7 @@ impl From<PipeError<VertxError>> for VertxError {
     fn from(error: PipeError<VertxError>) -> Self {
         match error {
             PipeError::Transfer(e) | PipeError::Close(e) => e,
-            PipeError::Both { cause, close } => Self::LifecycleFailed {
+            PipeError::TransferAndClose { cause, close } => Self::LifecycleFailed {
                 cause: Box::new(cause),
                 cleanup: vec![close],
             },
@@ -80,14 +80,14 @@ where
     S: Stream<Item = Result<T, E>>,
     K: Sink<T, Error = E>,
 {
-    pipe_to_with(source, sink, PipeOptions::default()).await
+    pipe_to_with_options(source, sink, PipeOptions::default()).await
 }
 /// Transfer with explicit ending policy. Even with close_on_success=false, EOF
 /// waits for flush. If transfer and close fail, preserve both errors.
 /// Cancellation drops an unsent item and reservations; previously admitted
 /// messages/writes are not retracted. Rust panics follow the caller's executor
 /// policy and Drop, rather than asynchronous failure cleanup.
-pub async fn pipe_to_with<T, S, K, E>(
+pub async fn pipe_to_with_options<T, S, K, E>(
     source: S,
     sink: K,
     options: PipeOptions,
@@ -136,7 +136,7 @@ where
         if let Err(error) = poll_fn(|cx| sink.as_mut().poll_close(cx)).await {
             return Err(match outcome {
                 Ok(()) => PipeError::Close(error),
-                Err(cause) => PipeError::Both {
+                Err(cause) => PipeError::TransferAndClose {
                     cause,
                     close: error,
                 },

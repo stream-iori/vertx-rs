@@ -20,7 +20,7 @@ pub(super) async fn drive_local<V: Verticle>(
     let (vertx, ready) = submission.start();
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
-        let service = crate::LocalContext::new(ctx.clone(), vertx);
+        let service = crate::EventLoopContext::new(ctx.clone(), vertx);
         let startup = lifecycle.start(|| verticle.start(&service)).await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
@@ -169,10 +169,10 @@ impl<'a> Lifecycle<'a> {
         match invoke(self.ctx, start, Some(&scope.cancel)).await {
             CallbackOutcome::Returned(Ok(())) if scope.try_mark_running() => Startup::Started,
             CallbackOutcome::Returned(Ok(())) | CallbackOutcome::Cancelled => {
-                Startup::Cancelled(VertxError::DeploymentTerminated(self.scope.id))
+                Startup::Cancelled(VertxError::DeploymentUnavailable(self.scope.id))
             }
             CallbackOutcome::Returned(Err(error)) => {
-                if matches!(error, VertxError::DeploymentTerminated(id) if id == self.scope.id && scope.cancel.is_cancelled())
+                if matches!(error, VertxError::DeploymentUnavailable(id) if id == self.scope.id && scope.cancel.is_cancelled())
                     || matches!(error, VertxError::VertxClosed if self.ctx.instance_admission_closed())
                 {
                     Startup::Cancelled(error)
@@ -205,22 +205,22 @@ impl<'a> Lifecycle<'a> {
         self.stage(DeploymentStage::Running);
         let ready = self.ready.take().expect("readiness sent only once");
         if ready.send(Ok(())).is_err() {
-            self.ctx.scope().request_stop();
+            self.ctx.scope().begin_stop();
         }
     }
 
     async fn quiesce(&mut self) {
         self.stage(DeploymentStage::Quiescing);
         let scope = self.ctx.scope();
-        scope.request_stop();
+        scope.begin_stop();
         let children = scope.take_children();
         for child in &children {
-            child.work.request_stop();
+            child.work.begin_stop();
         }
         scope.unregister_resources();
         let own_work = async {
             scope
-                .drain_tasks(self.ctx.shutdown_options().task_drain_grace)
+                .drain_tasks(self.ctx.shutdown_options().task_drain_timeout)
                 .await;
             scope.wait_blocking().await;
         };
@@ -295,7 +295,9 @@ impl<'a> Lifecycle<'a> {
                     result
                 }
                 (None, Err(error)) => Err(error),
-                (None, Ok(())) => Err(VertxError::StartFailed("startup cancelled".into())),
+                (None, Ok(())) => Err(VertxError::DeploymentStartFailed(
+                    "startup cancelled".into(),
+                )),
             };
             let _ = ready.send(readiness);
         }

@@ -3,7 +3,7 @@
 use super::{Registration, Router, SubscriptionOwner};
 use crate::diagnostics::Diagnostics;
 use crate::scope::WorkScope;
-use crate::{ContextId, EventBus, MessageAddress, TaskId, VertxError, eventbus::Envelope};
+use crate::{ContextId, EventBus, MessageAddress, TaskId, VertxError, eventbus::Message};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,7 +16,7 @@ fn bus() -> EventBus {
     )
 }
 
-fn register(bus: &EventBus, address: &str) -> Registration<Envelope<u32>> {
+fn register(bus: &EventBus, address: &str) -> Registration<Message<u32>> {
     let router = bus.router();
     router
         .register(
@@ -129,7 +129,7 @@ fn a_cached_target_is_revoked_even_if_another_sender_retains_it(bus: EventBus) {
     let route = bus.router();
     let select = || {
         route
-            .select::<Envelope<u32>>(INPUT.address(), INPUT.protocol())
+            .select::<Message<u32>>(INPUT.address(), INPUT.protocol())
             .unwrap()
     };
     let first = register(&bus, INPUT.address());

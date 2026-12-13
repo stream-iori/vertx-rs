@@ -22,10 +22,8 @@ const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self, vertx: &vertx_rs::LocalContext) -> Result<()> {
-        vertx
-            .request_consumer(&WORK)?
-            .handler(|request| request.reply("pong".to_owned()))?;
+    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        vertx.on_request(&WORK, |request| request.reply("pong".to_owned()))?;
         Ok(())
     }
 }
@@ -41,7 +39,7 @@ async fn graceful() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     vx.deploy(Echo).await.unwrap();
     let options =
         TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(8).unwrap());
@@ -98,7 +96,7 @@ async fn graceful() {
         .unwrap();
     assert_ne!(ctx0.event_loop_id, ctx1.event_loop_id);
     let grace = Duration::from_secs(2);
-    let mut closing = std::pin::pin!(first.shutdown(grace));
+    let mut closing = std::pin::pin!(first.close(grace));
     std::future::poll_fn(|cx| {
         assert!(std::future::Future::poll(closing.as_mut(), cx).is_pending());
         std::task::Poll::Ready(())
@@ -115,7 +113,7 @@ async fn graceful() {
 
     let response = support::request(addr).await.unwrap();
     assert_eq!(response, format!("{:?}", ctx1.event_loop_id.unwrap()));
-    second.shutdown(grace).await.unwrap();
+    second.close(grace).await.unwrap();
     runtime.close().await.unwrap();
 }
 
@@ -133,7 +131,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     vx.deploy(Echo).await.unwrap();
     let state = Arc::new(RequestState {
         entered: Semaphore::new(0),
@@ -152,12 +150,12 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                     state.entered.add_permits(1);
                     state.finish.acquire().await.unwrap().forget();
                     let text = vertx.event_bus().request(&WORK, ()).await.unwrap();
-                    let work = vertx_rs::LocalContext::try_current()
+                    let work = vertx_rs::EventLoopContext::try_current()
                         .unwrap()
                         .spawn_blocking(move || {
                             let execution = ExecutionInfo::current().unwrap();
                             assert_eq!(execution.context_id, origin.context_id);
-                            assert_eq!(execution.thread, ExecutorThread::Worker);
+                            assert_eq!(execution.executor_thread, ExecutorThread::Worker);
                             text.to_uppercase()
                         })
                         .unwrap();
@@ -180,17 +178,21 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .unwrap()
         .forget();
     runtime
-        .request_close_with_drain(std::slice::from_ref(&server), deadline)
+        .begin_close_with_drain(std::slice::from_ref(&server), deadline)
         .unwrap();
-    let closing = runtime.closed();
-    assert_eq!(vx.diagnostics().close_stage, CloseStage::Draining);
+    let closing = runtime.wait_closed();
+    assert_eq!(vx.diagnostics_snapshot().close_stage, CloseStage::Draining);
     state.finish.add_permits(1);
     assert_eq!(response.await.unwrap().unwrap(), "PONG");
     tokio::time::timeout(deadline, closing)
         .await
         .unwrap()
         .unwrap();
-    assert!(vx.diagnostics().threads.is_empty());
+    assert!(
+        vx.diagnostics_snapshot()
+            .active_thread_operations
+            .is_empty()
+    );
     drop(std::net::TcpListener::bind(addr).unwrap());
 }
 
@@ -201,7 +203,7 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
+    let vertx = runtime.vertx_handle();
     let router = Router::new().route(
         "/",
         get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
@@ -234,7 +236,7 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
     .await
     .unwrap();
     runtime.close().await.unwrap();
-    server.closed().await.unwrap();
+    server.wait_closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());
 }
 
@@ -253,7 +255,7 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let opts = TcpServerOptions::default();
     let router = Router::new()
         .route("/broken", get(broken))
@@ -273,7 +275,7 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         .unwrap();
     assert!(matches!(event,VertxError::Panic(message) if message=="route failed"));
     assert_eq!(support::request(addr).await.unwrap(), "healthy");
-    server.shutdown(Duration::from_secs(2)).await.unwrap();
+    server.close(Duration::from_secs(2)).await.unwrap();
     runtime.close().await.unwrap();
     assert!(matches!(
         errors.try_recv(),

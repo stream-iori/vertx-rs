@@ -6,7 +6,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    LocalContext, Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress,
+    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, eventbus::MessageAddress,
     eventbus::PublishReport, eventbus::RequestAddress, task::JoinHandle,
 };
 
@@ -19,30 +19,33 @@ const PERIOD: Duration = Duration::from_millis(10);
 struct HeartbeatSubscribers;
 
 impl Verticle for HeartbeatSubscribers {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         subscribe(ctx, &MONITOR)?;
         subscribe(ctx, &AUDIT)
     }
 }
 
-fn subscribe(ctx: &LocalContext, observations: &RequestAddress<'_, (), Vec<u32>>) -> Result<()> {
+fn subscribe(
+    ctx: &EventLoopContext,
+    observations: &RequestAddress<'_, (), Vec<u32>>,
+) -> Result<()> {
     let batch = Arc::new(Batch::new(SEQUENCES.len()));
     let beats = batch.clone();
-    ctx.consumer(&HEARTBEAT)?
-        .handler(move |message| beats.record(message.into_body()))?;
-    ctx.request_consumer(observations)?
-        .handler(move |request| batch.collect(request.into_parts().2))?;
+    ctx.on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
+    ctx.on_request(observations, move |request| {
+        batch.collect(request.into_parts().2)
+    })?;
     Ok(())
 }
 
-fn start_broadcast(vx: &Vertx) -> Result<JoinHandle<Result<()>>> {
+fn start_broadcast(vx: &VertxHandle) -> Result<JoinHandle<Result<()>>> {
     let owner = vx.clone();
     let bus = vx.event_bus();
     vx.spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         for sequence in SEQUENCES {
-            if owner.until_stopping(ticks.tick()).await.is_none() {
+            if owner.run_until_stopping(ticks.tick()).await.is_none() {
                 break;
             }
             let report = bus.publish(&HEARTBEAT, sequence)?;
@@ -58,7 +61,7 @@ fn start_broadcast(vx: &Vertx) -> Result<JoinHandle<Result<()>>> {
     })
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     vx.deploy(HeartbeatSubscribers).await?;
     let heartbeat = start_broadcast(vx)?;
     println!("periodic timer registered");

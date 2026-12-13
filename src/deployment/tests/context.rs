@@ -12,7 +12,7 @@ use vertx_rs::{
 #[rstest]
 #[tokio::test]
 async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, execution) = capture(vx).await;
     let target = ctx.clone();
     let vertx = vx.clone();
@@ -23,7 +23,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
             let id = execution.context_id;
             tokio::spawn(async move {
                 assert!(ExecutionInfo::current().is_none());
-                assert!(crate::LocalContext::try_current().is_err());
+                assert!(crate::EventLoopContext::try_current().is_err());
 
                 assert_eq!(std::thread::current().id(), thread);
                 target
@@ -38,7 +38,10 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
                 call_on_context(&vertx, move |vertx| {
                     assert!(vertx.deployment().is_none());
                     let execution = ExecutionInfo::current().unwrap();
-                    assert!(matches!(execution.thread, ExecutorThread::EventLoop(_)));
+                    assert!(matches!(
+                        execution.executor_thread,
+                        ExecutorThread::EventLoop(_)
+                    ));
                     assert_ne!(execution.context_id, id);
                     Ok(())
                 })
@@ -62,7 +65,7 @@ async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (first, _) = capture(vx).await;
     let (second, _) = capture(vx).await;
     let first_id = Some(first.id());
@@ -105,7 +108,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
     impl Drop for DropCheck {
         fn drop(&mut self) {
             assert!(matches!(
-                ExecutionInfo::current().map(|info| info.thread),
+                ExecutionInfo::current().map(|info| info.executor_thread),
                 Some(ExecutorThread::EventLoop(_))
             ));
             assert_eq!(
@@ -120,7 +123,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (ctx, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -179,7 +182,7 @@ async fn cancel_during_poll_preserves_ready_result(
     >,
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     use std::future::poll_fn;
     use std::task::Poll;
     use std::time::Duration;

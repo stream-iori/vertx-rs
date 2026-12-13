@@ -12,9 +12,9 @@ async fn main() -> Result<()> {
         .run(async |vx| {
             let (send, receive) = oneshot::channel();
             let deployment = vx
-                .deploy_fn(async move |ctx| {
-                    // LocalContext 留在本线程，可以传给外部的是 scope。
-                    send.send((ctx.scope(), thread::current().id()))
+                .deploy_with_start(async move |ctx| {
+                    // EventLoopContext 留在本线程，可以传给外部的是 scope。
+                    send.send((ctx.capture_task_scope(), thread::current().id()))
                         .map_err(|_| VertxError::Other("应用已退出".into()))
                 })
                 .await?;
@@ -27,13 +27,13 @@ async fn main() -> Result<()> {
             })?;
             let (id, actual) = task.await?;
             assert_ne!(caller, home);
-            assert_eq!((id, actual), (scope.id(), home));
+            assert_eq!((id, actual), (scope.context_id(), home));
             println!("应用线程 {caller:?} -> {id} 所在线程 {actual:?}");
 
             deployment.stop().await?;
             assert!(matches!(
                 scope.spawn(async {}),
-                Err(VertxError::DeploymentTerminated(_))
+                Err(VertxError::DeploymentUnavailable(_))
             ));
             println!("部署已停止，scope 拒绝新任务");
             Ok(())

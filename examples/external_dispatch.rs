@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    LocalContext, Result, Vertx, VertxError, VertxRuntime,
+    EventLoopContext, Result, VertxError, VertxHandle, VertxRuntime,
     diagnostics::{ContextId, ExecutionInfo, ThreadOperation},
     eventbus::RequestAddress,
 };
@@ -40,7 +40,7 @@ impl Work {
     }
 }
 
-async fn start(ctx: &LocalContext) -> Result<()> {
+async fn start(ctx: &EventLoopContext) -> Result<()> {
     let home = location();
     ctx.respond(&INSPECT, move |_| async move {
         let here = location();
@@ -48,20 +48,19 @@ async fn start(ctx: &LocalContext) -> Result<()> {
         here
     })?;
 
-    let scope = ctx.scope();
-    ctx.request_consumer(&RUN_BLOCKING)?
-        .handler(move |request| {
-            let scope = scope.clone();
-            async move {
-                let (work, _, reply) = request.into_parts();
-                scope.spawn_blocking(move || work.run())?.await??;
-                support::ignore_late_reply(reply.reply(()))
-            }
-        })?;
+    let scope = ctx.capture_task_scope();
+    ctx.on_request(&RUN_BLOCKING, move |request| {
+        let scope = scope.clone();
+        async move {
+            let (work, _, reply) = request.into_parts();
+            scope.spawn_blocking(move || work.run())?.await??;
+            support::ignore_late_reply(reply.send(()))
+        }
+    })?;
     Ok(())
 }
 
-async fn sample_worker(vx: &Vertx, service: ContextId) -> Result<()> {
+async fn sample_worker(vx: &VertxHandle, service: ContextId) -> Result<()> {
     let (started, ready) = oneshot::channel();
     let (release, resume) = mpsc::channel();
     let bus = vx.event_bus();
@@ -71,9 +70,9 @@ async fn sample_worker(vx: &Vertx, service: ContextId) -> Result<()> {
             .await
             .map_err(|_| support::channel_closed("started"))?;
         assert_eq!(id, service);
-        let snapshot = vx.diagnostics();
+        let snapshot = vx.diagnostics_snapshot();
         let worker = snapshot
-            .threads
+            .active_thread_operations
             .iter()
             .find(|thread| thread.context_id == id && thread.operation == ThreadOperation::Blocking)
             .expect("Worker 正在等待放行");
@@ -91,13 +90,13 @@ async fn sample_worker(vx: &Vertx, service: ContextId) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
-    let deployment = vx.deploy_fn(start).await?;
+async fn run(vx: &VertxHandle) -> Result<()> {
+    let deployment = vx.deploy_with_start(start).await?;
     let bus = vx.event_bus();
 
     // main 的 Tokio 线程没有绑定 Context。复用同一个 scope 让两个回调落在同一处。
     assert!(ExecutionInfo::current().is_none());
-    let scope = vx.task_scope()?;
+    let scope = vx.new_task_scope()?;
     let first = scope.spawn(async { location() })?;
     let second = scope.spawn(async { location() })?;
     let (a, b) = tokio::try_join!(first, second)?;

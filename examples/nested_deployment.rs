@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vertx_rs::{
-    LocalContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime, WorkerContext,
-    WorkerVerticle, eventbus::RequestAddress,
+    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxHandle, VertxRuntime,
+    WorkerContext, WorkerVerticle, eventbus::RequestAddress,
 };
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
@@ -32,7 +32,7 @@ struct Application {
 }
 
 impl Verticle for Application {
-    async fn start(&mut self, ctx: &LocalContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let dropped = self.lookup_dropped.clone();
 
         ctx.deploy_worker(Lookup { dropped }).await?;
@@ -45,7 +45,7 @@ impl Verticle for Application {
     }
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     let application = Application {
         lookup_dropped: Arc::new(AtomicBool::new(false)),
     };

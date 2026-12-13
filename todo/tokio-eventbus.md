@@ -24,9 +24,9 @@ P0 行为和性能基线
 
 ## P1　受管任务
 
-- [x] 新增 `Vertx::spawn(Future<Output = Result<T>>)` -> `Result<TaskHandle<T>>`，Future 和 T 为 Send + 'static。同实例继承当前 Context，外部及跨实例选择目标实例 EventLoop。复用现有准入、异常和回收路径。
-- [x] 保留 spawn_local、run_on_context、stopping。until_stopping(F) 捕获调用时作用域，支持借用、!Send、!Unpin，返回 `Option<F::Output>`。同轮停止优先，丢弃等待中的 Future。
-- [x] 区分协作退出和 TaskHandle::cancel 中止，丢弃任务句柄只分离等待者。验证 Context、析构、异常和取消。
+- [x] `VertxHandle::spawn` 提交独立的实例任务，返回 `Result<JoinHandle<T>>`，Future 和 T 为 Send + 'static。用 `ctx.spawn` 将任务绑定到当前 Context。
+- [x] 通过 `ctx.capture_task_scope()` 回派任务，用 `wait_for_stop_signal()` 等待停止。`run_until_stopping(F)` 捕获调用时作用域，支持借用、!Send、!Unpin，返回 `Option<F::Output>`。同轮停止优先，丢弃等待中的 Future。
+- [x] 区分协作退出和 `JoinHandle::abort` 中止，丢弃任务句柄只分离等待者。验证 Context、析构、异常和取消。
 
 ## P2　时间交回 Tokio
 
@@ -41,25 +41,25 @@ P0 行为和性能基线
 
 ## P4　受管 Receiver
 
-- [x] subscribe / serve 及 _with 版本注册单消费者，分别接收 `Envelope<T>` 与 `Request<Q,R>`。recv 返回 `Result<Option<M>>`。在 start 注册后可交给同 Context 任务，逐次 poll 检查归属，错误环境返回 ContextMismatch，关闭返回 None。
+- [x] subscribe / subscribe_requests 及 _with_capacity 版本注册单消费者，分别接收 `Message<T>` 与 `Request<Q,R>`。recv 返回 `Result<Option<M>>`。在 start 注册后可交给同 Context 任务，逐次 poll 检查归属，错误环境返回 ContextMismatch，关闭返回 None。
 - [x] recv 支持 select! 取消安全。close / Drop / 作用域停止摘路由、关闭准入、唤醒双方、释放排队消息和回复句柄。外部保留 Receiver 不拖住清理。
 - [x] 共用有界 mpsc、许可、诊断及路由。实际消费任务明确后才检查自等待。直接消费由调用方负责错误边界，可显式包装 Future 传播消息追踪。
 
 ## P5　受管 Handler
 
-- [x] 与 Receiver 共用邮箱和注销机制，保留 handler、handler_local、Subscription、单条错误与 panic 隔离、追踪、在途处理收尾。
+- [x] `on_message` 和 `on_request` 返回 `Subscription`，与 Receiver 共用邮箱和注销机制，保留单条错误与 panic 隔离、追踪、在途处理收尾。
 - [x] 默认容量 256、每订阅在途 1。并发显式开启，按出队顺序启动，允许交错完成。多个订阅共享状态时可用单个 select! 循环。
 
 ## P6　发送与回复
 
-- [x] 新增 respond / respond_local 和配置版本，处理器从 Q 返回 `Future<Output=R>`，支持领域 Result。保留 Request、Reply 的一次性回复、转交、延迟回复与 headers。
+- [x] `respond` 和 `respond_with_options` 的处理器从 Q 返回 `Future<Output=R>`，支持领域 Result。保留 Request、ReplySender 的一次性回复、转交、延迟回复与 headers。
 - [x] try_send 满时立即返回，`TrySendError<T>` 保留原消息并区分满、无消费者、协议冲突、关闭。继续轮询选一，不改投。
 - [x] send 等待容量，publish 对满邮箱丢本次新消息、取得许可后才 Clone，报告成功和丢弃数量。无订阅者返回两个零。
 
 ## P7　协议与路由分层
 
 - [x] 地址精简为 `MessageAddress<'a,T>` 和 `RequestAddress<'a,Q,R>`。保留借用地址、协议检查、重绑及可选 headers。移除 LocalTransform 和 Identity，业务使用 From、TryFrom 等转换。
-- [x] 新增独立 workspace crate vertx-rs-codec，迁移字节、UTF-8、大端整数与请求适配器，精简 Builder。核心不依赖适配层，迁移 TCP 和编解码示例。
+- [x] 新增独立 workspace crate vertx-rs-codec，迁移字节、UTF-8、大端整数与请求适配器，精简 VertxBuilder。核心不依赖适配层，迁移 TCP 和编解码示例。
 
 ## P8　API、诊断与文档
 
@@ -80,9 +80,9 @@ P0 行为和性能基线
 | 候选 | 结论 |
 |---|---|
 | `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
-| `run_on_context` | 捕获 `ctx.scope()` 后通过 `TaskScope::spawn` 回派，沿用现有任务取消和等待语义 |
+| `run_on_context` | 捕获 `ctx.capture_task_scope()` 后通过 `TaskScope::spawn` 回派，沿用现有任务取消和等待语义 |
 | Receiver 实现 Stream | 保留 `recv` 和 `recv_traced`。需要先明确 Context 错误后能否继续读取，以及手动追踪如何传递 |
-| Handler 回调简化 | 保留同步和异步共用的 `handler`，本轮只优化串行 Future 的内部轮询 |
+| Handler 回调简化 | 同步和异步回调共用 `on_message` 和 `on_request`，延后注册用 `ConsumerBuilder::register` |
 | 任务名称和调度延迟 | 保留任务 ID 与 `ready_queue_wait`，在基准统计等待分位数，暂不为每个任务保存名称 |
 | 其他路由策略 | 保留轮询和预绑定 Sender。扩大缓存、原子游标在冷地址负载有回退 |
 
@@ -96,9 +96,9 @@ P0 行为和性能基线
 
 | 基线 `5fd2635` | 现在 | 示例 |
 |---|---|---|
-| 专用 Timer、Periodic、TimerHandle 和回调 | `spawn` / `spawn_local` 加 Tokio Time 与 `until_stopping` | [周期广播](../examples/timers.rs) |
+| 专用 Timer、Periodic、TimerHandle 和回调 | `spawn` 加 Tokio Time 与 `run_until_stopping` | [周期广播](../examples/timers.rs) |
 | 单向、请求均在 Handler 中处理 | 可在原 Context 上直接接收，也可交给受管 Handler | [计数器](../examples/counter.rs)、[多事件循环](../examples/supervisor.rs) |
-| 显式的 RequestMessage 和 TypedReplyHandle | `respond` 自动回复，或使用 `eventbus::Request` 和 `Reply` | [类型化回复](../examples/typed_service.rs)、[延迟回复](../examples/deferred_reply.rs) |
+| 显式的 RequestMessage 和 TypedReplyHandle | `respond` 自动回复，或使用 `eventbus::Request` 和 `ReplySender` | [类型化回复](../examples/typed_service.rs)、[延迟回复](../examples/deferred_reply.rs) |
 | 按地址声明转换，核心库提供编解码 | 传递 Rust 值，应用在协议边界转换，Codec 独立 | [字节协议](../adapters/codec/examples/tcp_framed_request.rs) |
 
 ### 基线和回归

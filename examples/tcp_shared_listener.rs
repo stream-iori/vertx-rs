@@ -8,9 +8,9 @@ use tokio::{
     sync::oneshot,
 };
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime,
+    Result, VertxError, VertxHandle, VertxRuntime,
     diagnostics::{EventLoopId, ExecutionInfo},
-    net::TcpIncoming,
+    net::TcpListener,
     task::JoinHandle,
 };
 
@@ -19,7 +19,7 @@ struct BoundEcho {
     exchange: JoinHandle<Result<EventLoopId>>,
 }
 
-async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
+async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
     let (mut socket, _) = incoming.accept().await?;
     let mut byte = [0];
     socket.read_exact(&mut byte).await?;
@@ -30,9 +30,9 @@ async fn echo_once(mut incoming: TcpIncoming) -> Result<EventLoopId> {
     Ok(id)
 }
 
-async fn start_echo(vx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
+async fn start_echo(vx: &VertxHandle, addr: SocketAddr) -> Result<BoundEcho> {
     let (send, receive) = oneshot::channel();
-    vx.deploy_fn(async move |ctx| {
+    vx.deploy_with_start(async move |ctx| {
         let incoming = ctx.listen_tcp(addr).await?;
         let addr = incoming.local_addr();
         let exchange = ctx.spawn(echo_once(incoming))?;
@@ -54,7 +54,7 @@ async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     // 第一个监听器让系统分配端口，第二个使用同一个实际地址。
     let first = start_echo(vx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
     let second = start_echo(vx, first.addr).await?;

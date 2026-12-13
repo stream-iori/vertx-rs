@@ -2,15 +2,15 @@
 //! cargo run --example bounded_mailbox
 
 use tokio::sync::oneshot;
-use vertx_rs::{Result, Vertx, VertxError, VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{Result, VertxError, VertxHandle, VertxRuntime, eventbus::MessageAddress};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
-async fn run(vx: &Vertx) -> Result<()> {
+async fn run(vx: &VertxHandle) -> Result<()> {
     let (release, resume) = oneshot::channel();
     let (send, receive) = oneshot::channel();
-    vx.deploy_fn(async move |ctx| {
-        let mut inbox = ctx.subscribe_with(&MAILBOX, 1)?;
+    vx.deploy_with_start(async move |ctx| {
+        let mut inbox = ctx.subscribe_with_capacity(&MAILBOX, 1)?;
         let task = ctx.spawn(async move {
             // 先暂停读取，让应用填满邮箱。
             resume
@@ -39,7 +39,7 @@ async fn run(vx: &Vertx) -> Result<()> {
     // 先 poll 发送，再观察等待人数，最后放行消费者。
     let send_second = bus.send(&MAILBOX, 2);
     let inspect = async {
-        let waiting = vx.diagnostics().waiting_senders;
+        let waiting = vx.diagnostics_snapshot().waiting_senders;
         assert_eq!(waiting, 1);
         println!("send(2) 等待空位，waiting_senders={waiting}");
         release

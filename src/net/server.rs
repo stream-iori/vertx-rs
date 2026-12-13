@@ -2,7 +2,7 @@
 mod connections;
 
 use super::budget::PortBudget;
-use super::listener::{TcpIncoming, listen_managed};
+use super::listener::{TcpListener, listen_managed};
 use crate::context::Context;
 use crate::error::retain_failure;
 use crate::task::{wait_for_completion, wait_with_context_check};
@@ -67,7 +67,7 @@ pub struct TcpServer {
 }
 
 impl TcpServer {
-    pub(crate) fn request_stop(&self) {
+    pub(crate) fn signal_stop(&self) {
         self.control.stop.cancel();
     }
 
@@ -93,20 +93,20 @@ impl TcpServer {
     }
 
     /// Immediately starts a drain. A zero grace requests immediate cancellation.
-    pub fn request_shutdown(&self, grace: Duration) -> Result<()> {
-        self.control.request_shutdown(grace)
+    pub fn begin_close(&self, grace: Duration) -> Result<()> {
+        self.control.begin_close(grace)
     }
 
     /// Starts draining on first poll, then waits for cleanup.
-    pub fn shutdown(
+    pub fn close(
         &self,
         grace: Duration,
     ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let server = self.clone();
         async move {
             server.check_waiter()?;
-            server.request_shutdown(grace)?;
-            server.closed().await
+            server.begin_close(grace)?;
+            server.wait_closed().await
         }
     }
 
@@ -115,7 +115,7 @@ impl TcpServer {
     /// [`VertxError::TcpDrainTimeout`] if the service reached its drain deadline.
     /// Individual connection failures go to the owning Context's exception handler.
     /// Waiting in the owning Context returns [`VertxError::WouldDeadlock`].
-    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn wait_closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let server = self.clone();
         async move { wait_with_context_check(|| server.check_waiter(), server.wait()).await }
     }
@@ -209,7 +209,7 @@ impl Control {
         }
     }
 
-    fn request_shutdown(&self, grace: Duration) -> Result<()> {
+    fn begin_close(&self, grace: Duration) -> Result<()> {
         if self.drain.borrow().is_none() {
             let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
                 VertxError::InvalidOptions("TCP shutdown deadline is out of range".into())
@@ -268,7 +268,7 @@ impl Control {
 }
 
 struct ServerTask<F> {
-    incoming: Option<TcpIncoming>,
+    incoming: Option<TcpListener>,
     handler: Rc<F>,
     connections: TaskTracker,
     state: Rc<ServerState>,

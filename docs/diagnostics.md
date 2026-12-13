@@ -7,28 +7,28 @@
        ├─ tracing Span + Dispatch：每次 poll / drop 恢复，不跨 await 持有 guard
        └─ Diagnostics：计数 + 当前线程操作 + 可选的有界任务详情
                             ↑
-                  Vertx::diagnostics() 外部直接读取
+                  VertxHandle::diagnostics_snapshot() 外部直接读取
 ```
 
 | 入口 / 数据 | 保证 |
 |---|---|
 | `ExecutionInfo::context_id` / `JoinHandle::id()` | 进程内唯一；任务句柄与对应诊断记录使用相同 TaskId |
-| `runtime::Builder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
+| `runtime::VertxBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
 | `task_details` / `max_task_details` | 详情默认关闭；开启后默认最多 1024 个活跃记录，截断有标记；不保留历史 |
 | `queue_details` / `max_queue_details` | 队列详情默认关闭；开启后快照默认最多 1024 条，queue_details_truncated 标记截断 |
-| `Vertx::diagnostics()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
+| `VertxHandle::diagnostics_snapshot()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
 | 活跃计数 | 部署、任务、就绪任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
-| 累计计数 | 任务成功/失败/取消、请求超时、广播丢弃、队列满事件；用户状态析构后才完成任务记录 |
-| `in_flight_messages` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
+| 累计计数 | `completed_tasks`、`failed_tasks`、`cancelled_tasks`、`request_timeouts`、`dropped_broadcast_messages`、`queue_full_events`；用户状态析构后才完成任务记录 |
+| `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
 | `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
-| `dropped_message_traces` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
+| `dropped_message_observations` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | `event_loop_affinities` | 按 EventLoop 顺序共享启动时的绑定记录，包含空闲线程，关闭实例后仍可读取。诊断关闭时为空 |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `parent_id`。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
 
-用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
+用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `wait_closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
 
 `EventLoopAffinity` 记录 `event_loop_id`、`thread_id`、目标逻辑 CPU `requested_cpu`、成功绑定的 `bound_cpu` 及 `AffinityStatus`。快照不查询线程此刻正在运行的 CPU。
 
@@ -40,9 +40,9 @@
 | `Unsupported` | 非 Linux 平台显式选择了 `Auto` |
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
-任务计数按 TaskId 分片，线程当前操作按执行线程分片。快照分别读取这些分片，任务切换状态时各字段可能来自相邻时刻。等待实例成功关闭后，活动计数归零。
+`TaskSnapshot::elapsed_since_submission` 包括异步等待时间。任务计数按 TaskId 分片，线程当前操作按执行线程分片。快照分别读取这些分片，任务切换状态时各字段可能来自相邻时刻。等待实例成功关闭后，活动计数归零。
 开启任务详情后，任务登记时有空位才采集，按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
-受管 Handler 通过 `message_id` 关联处理耗时。手动接收用 `recv_traced` 和 `MessageContext::instrument` 显式传播追踪。
+受管 Handler 通过 `message_id` 关联处理耗时。手动接收用 `recv_traced` 和 `MessageTraceContext::instrument` 显式传播追踪。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
@@ -73,7 +73,7 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 
 该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。
 
-应用也可直接读 `diagnostics().threads`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [外部采样示例](examples.md#external_dispatch-外部派发)
+应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [外部采样示例](examples.md#external_dispatch-外部派发)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
 错误提供稳定的 `VertxError::kind()`。框架在调用 EventBus 回调及其 Future 的每次 poll 和 drop 时恢复消息 Span，跨线程保留发送方 Dispatch。
@@ -90,22 +90,22 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 ## 事件总线观测
 
 ```text
-默认诊断计数                                → vx.diagnostics()
+默认诊断计数                                → vx.diagnostics_snapshot()
 发送方 Span / Dispatch                     → Handler 或 recv_traced
 可选的投递、接收、处理和回复记录 → 8 个分片 → 有界批次 → 应用 Tokio 任务
 ```
 
-| `eventbus::MessageTracing` | 行为 |
+| `eventbus::MessageObservationMode` | 行为 |
 |---|---|
 | `Off` | 默认。跳过逐条计时和观测通道 |
 | `Sampled { every }` | 每个实例从第一次采样判定起，每隔 `every` 次选一次。请求和对应回复共用一次判定 |
 | `Full` | 每次投递都尝试记录，仍可能丢失观测 |
 
-通过 `VertxRuntime::builder().message_tracing(...)` 开启。应用调用一次 `runtime.take_message_traces()`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
+通过 `VertxRuntime::builder().message_observation(...)` 开启。应用调用一次 `runtime.take_message_observer()` 取得 `MessageObservationReceiver`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv_batch().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
 
 - 每个分片积满 64 条提交一批，通道最多容纳 64 批。读者持续轮询时每 100 ms 尝试提交零散记录，实际时间受运行时调度影响。框架不另开导出线程。格式化、聚合及网络写入由应用负责。
 - 分片争用、通道满或读端关闭时丢弃观测，投递结果不受影响。丢弃读端会丢弃尚未读取的批次。默认诊断会记录损失，关闭诊断时快照里的计数仍为零。
-- 每次投递使用独立的 `message_id`，通过它关联 `MessageObservation`。跨分片的记录可能乱序或缺失，记录里没有正文和 headers。手动接收只测到取出，业务自行统计后续耗时。`MessageStage::Reply` 区分发出、业务失败、请求方离开和收到回复。
+- 每次投递使用独立的 `message_id`，通过它关联 `MessageObservation`，`is_request` 标记是否需要回复。跨分片的记录可能乱序或缺失，记录里没有正文和 headers。手动接收只测到取出，业务自行统计后续耗时。`MessageStage::Reply` 区分发出、业务失败、请求方离开和收到回复。
 - 关闭实例时尝试提交余量，不等待应用导出。应用可以在 `close().await` 后读到 `None` 再结束导出任务。等待导出任务结束前要先发起实例关闭。
 - 采样独立于业务日志。安装 `tracing` subscriber 后，框架仍需捕获发送方 Dispatch、建立消息 span 并在处理期间恢复。subscriber 自己的同步逻辑仍会占用调用线程。
 
@@ -126,17 +126,17 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 |---|---|---|
 | 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
 | `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
-| `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RecipientFailure` | 否 |
+| `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
 | 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
 | 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，在出错的部署报告，父部署汇总时不重复报告 |
 | 消息处理器返回错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
-| TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `closed()` | 是 |
+| TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `LocalContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.scope().spawn` 回派的任务沿用原设置。通过 `vx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
+通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.capture_task_scope().spawn` 回派的任务沿用原设置。通过 `vx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
 
 - 回调类型为 `Fn(&VertxError) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `ExecutionInfo::current()` 读取逻辑 Context、部署和物理线程。多个 blocking 可以同时进入同一回调。
-- 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`stopped()` 或 `closed()`。
+- 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`wait_stopped()` 或 `wait_closed()`。
 - 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原错误和回调失败，避免递归调用。Rust 的 panic hook 仍会先运行。
 - 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
 - [综合示例的日志配置](../examples/support/mod.rs)用 `tracing_appender::non_blocking` 将写入交给后台线程，持有 `WorkerGuard` 直到实例关闭。默认队列满时可丢日志。过滤和格式化仍在调用线程上执行。
@@ -151,7 +151,7 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 |---|---|
 | 原始错误 | 只有一个失败时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
-| `DeploymentFailed { cause, rollback }` | 仅用于多实例部署失败后的回滚 |
+| `BatchDeploymentFailed { cause, rollback }` | 仅用于多实例部署失败后的回滚 |
 | `DeploymentCleanupFailed { deployment_id, cause }` | 组停止或回滚汇总错误时标出失败成员，并保留原始错误 |
 | `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
 

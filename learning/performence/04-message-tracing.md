@@ -21,8 +21,8 @@ WARN 下仍有明显成本。空写入器不能排除过滤、格式化、上下
 改前，只要有发送方订阅器，即使没有命中计时采样，也会创建 `Arc<Trace>`。信封还需分配一份元数据来持有它。无订阅器、无采样、无标头的路径原来就能省掉这两份分配。
 
 ```text
-改前 WARN   Envelope → Box<Metadata> → Arc<Trace> → 发送方 Dispatch
-改后 WARN   Envelope → Box<Metadata> → 发送方 Dispatch
+改前 WARN   Message → Box<Metadata> → Arc<Trace> → 发送方 Dispatch
+改后 WARN   Message → Box<Metadata> → 发送方 Dispatch
 ```
 
 用 2,048 条单向消息对照同步 Handler，先减去同一版本无订阅器进程的固定成本，估算额外分配。

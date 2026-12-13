@@ -14,7 +14,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let (deployment, _) = capture(vx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -47,14 +47,14 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
             false,
         )
         .unwrap();
-    deployment.request_stop();
+    deployment.begin_stop();
     release.send(()).unwrap();
     assert_eq!(first.await.unwrap(), 42);
     assert!(matches!(
         queued.await.map_err(VertxError::from),
         Err(VertxError::TaskCancelled)
     ));
-    deployment.stopped().await.unwrap();
+    deployment.wait_stopped().await.unwrap();
     assert_eq!(executed.load(Ordering::SeqCst), 0);
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     runtime.close().await.unwrap();

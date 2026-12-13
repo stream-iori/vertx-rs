@@ -9,7 +9,7 @@ use vertx_rs::{
     eventbus::EventBus,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
-    eventbus::{ConsumerOptions, DeliveryOptions, MessageTracing},
+    eventbus::{ConsumerOptions, DeliveryOptions, MessageObservationMode},
 };
 
 const N: usize = 150_000;
@@ -38,13 +38,13 @@ enum Case {
 }
 
 impl Case {
-    fn mode(self) -> MessageTracing {
+    fn mode(self) -> MessageObservationMode {
         match self {
-            Self::Sampled => MessageTracing::Sampled {
+            Self::Sampled => MessageObservationMode::Sampled {
                 every: NonZeroU32::new(1024).unwrap(),
             },
-            Self::Full | Self::SlowReader => MessageTracing::Full,
-            _ => MessageTracing::Off,
+            Self::Full | Self::SlowReader => MessageObservationMode::Full,
+            _ => MessageObservationMode::Off,
         }
     }
 }
@@ -55,7 +55,7 @@ impl WorkerVerticle for Worker {
     async fn start(&mut self, vx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        vx.consumer(&INPUT)?.handler(move |message| {
+        vx.on_message(&INPUT, move |message| {
             assert_eq!(next, message.into_body());
             next += 1;
             if next == N {
@@ -115,13 +115,13 @@ async fn produce(bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
         }
         Case::MultiHeaders => {
             for i in 0..N {
-                bus.send_with(
+                bus.send_with_options(
                     &INPUT,
                     i,
                     DeliveryOptions::new()
-                        .header("x", "1")
-                        .header("y", "2")
-                        .header("x", "3"),
+                        .with_header("x", "1")
+                        .with_header("y", "2")
+                        .with_header("x", "3"),
                 )
                 .await
                 .unwrap();
@@ -129,7 +129,7 @@ async fn produce(bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
         }
         Case::Headers => {
             for i in 0..N {
-                bus.send_with(&INPUT, i, DeliveryOptions::new().header("x", "1"))
+                bus.send_with_options(&INPUT, i, DeliveryOptions::new().with_header("x", "1"))
                     .await
                     .unwrap();
             }
@@ -151,18 +151,18 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     let rt = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .message_tracing(case.mode())
+        .message_observation(case.mode())
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let bus = vx.event_bus();
-    let reader = rt.take_message_traces();
+    let reader = rt.take_message_observer();
     let drain = reader.map(|mut reader| {
         tokio::spawn(async move {
             if case == Case::SlowReader {
                 return Some(reader);
             }
-            while reader.recv().await.is_some() {}
+            while reader.recv_batch().await.is_some() {}
             None
         })
     });
@@ -185,7 +185,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     } else {
         let (ready, start) = oneshot::channel();
         vx.spawn(async move {
-            let v = vertx_rs::LocalContext::try_current().unwrap();
+            let v = vertx_rs::EventLoopContext::try_current().unwrap();
             let router = &v;
             let mut confirmations = Vec::new();
             let mut native = Some(rx);
@@ -216,9 +216,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                     }
                     Case::SerialAsync => {
                         router
-                            .consumer(address)
-                            .unwrap()
-                            .handler(move |m| {
+                            .on_message(address, move |m| {
                                 let i = next;
                                 next += 1;
                                 let last = (next == N).then(|| finish.take().unwrap());
@@ -234,9 +232,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                     }
                     Case::Payload1024 => {
                         router
-                            .consumer(&BYTES)
-                            .unwrap()
-                            .handler(move |m| {
+                            .on_message(&BYTES, move |m| {
                                 assert_eq!(m.body()[1023], next as u8);
                                 next += 1;
                                 if next == N {
@@ -249,9 +245,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                     _ => {
                         let mut expected = [0, 1, 2, 3];
                         router
-                            .consumer(address)
-                            .unwrap()
-                            .handler(move |m| {
+                            .on_message(address, move |m| {
                                 let i = *m.body();
                                 if case == Case::FourProducers {
                                     assert_eq!(expected[i % 4], i);
@@ -293,7 +287,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     let now = Instant::now();
     rt.close().await.unwrap();
     let shutdown = now.elapsed().as_secs_f64() * 1e3;
-    let lost = vx.diagnostics().dropped_message_traces;
+    let lost = vx.diagnostics_snapshot().dropped_message_observations;
     if let Some(drain) = drain {
         drop(drain.await.unwrap());
     }
@@ -314,34 +308,32 @@ async fn latency(limit: usize) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let (finish, done) = oneshot::channel();
     let (ready, start) = oneshot::channel();
     vx.spawn(async move {
-        let v = vertx_rs::LocalContext::try_current().unwrap();
+        let v = vertx_rs::EventLoopContext::try_current().unwrap();
         let bus = &v;
-        bus.respond_with(
+        bus.respond_with_options(
             &ECHO,
-            ConsumerOptions::new().with_max_in_flight(limit),
+            ConsumerOptions::new().with_max_concurrency(limit),
             |i| async move { i },
         )
         .unwrap();
         let mut finish = Some(finish);
         let mut times = Vec::with_capacity(N);
-        bus.consumer(&TIMED)
-            .unwrap()
-            .handler(move |m| {
-                times.push(m.into_body().elapsed());
-                if times.len() == N {
-                    finish
-                        .take()
-                        .unwrap()
-                        .send(std::mem::take(&mut times))
-                        .unwrap();
-                }
-                Ok(())
-            })
-            .unwrap();
+        bus.on_message(&TIMED, move |m| {
+            times.push(m.into_body().elapsed());
+            if times.len() == N {
+                finish
+                    .take()
+                    .unwrap()
+                    .send(std::mem::take(&mut times))
+                    .unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
         ready.send(()).unwrap();
     })
     .unwrap();
@@ -471,13 +463,15 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let (tx, rx) = oneshot::channel();
-    vx.deploy_fn(async move |ctx| {
+    vx.deploy_with_start(async move |ctx| {
         let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
         let mut next = 0;
-        ctx.consumer_with(&TIMED, ConsumerOptions::new().with_max_in_flight(limit))?
-            .handler(move |message| {
+        ctx.on_message_with_options(
+            &TIMED,
+            ConsumerOptions::new().with_max_concurrency(limit),
+            move |message| {
                 let (i, start) = message.into_body();
                 assert_eq!(i, next);
                 next += 1;
@@ -501,7 +495,8 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
                     }
                     Ok(())
                 }
-            })?;
+            },
+        )?;
         Ok(())
     })
     .await
@@ -528,7 +523,7 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx();
+    let vx = rt.vertx_handle();
     let bus = vx.event_bus();
     const ENTRIES: [(&str, &str); 3] = [("x", "1"), ("y", "2"), ("x", "3")];
     let entries = &ENTRIES[..headers];
@@ -537,9 +532,9 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
     let drain = vx
         .spawn(async move {
             let mut inboxes = {
-                let ctx = vertx_rs::LocalContext::try_current().unwrap();
+                let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
                 (0..subscribers)
-                    .map(|_| ctx.subscribe_with(&INPUT, n).unwrap())
+                    .map(|_| ctx.subscribe_with_capacity(&INPUT, n).unwrap())
                     .collect::<Vec<_>>()
             };
             ready.send(()).unwrap();
@@ -558,9 +553,9 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
     for i in 0..n {
         let mut options = DeliveryOptions::new();
         for &(key, value) in entries {
-            options = options.header(key, value);
+            options = options.with_header(key, value);
         }
-        let report = bus.publish_with(&INPUT, i, options).unwrap();
+        let report = bus.publish_with_options(&INPUT, i, options).unwrap();
         assert_eq!((report.enqueued, report.dropped), (subscribers, 0));
     }
     finished.send(()).unwrap();

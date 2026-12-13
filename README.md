@@ -4,12 +4,14 @@
 需要 Rust 1.100.0 或更高版本，使用 Edition 2024。
 
 ```text
-VertxRuntime  应用持有，负责创建、排空与关闭
-└─ Vertx      实例级任务、根部署、发送消息
-   ├─ LocalContext   固定 EventLoop 线程，可跨 await 持有 Rc
-   ├─ WorkerContext  共享 Worker 池，同一 Context 的 poll 和析构互斥
-   └─ TaskScope      从其他线程把任务发回选定的 Context
+VertxRuntime             应用持有，负责创建、排空与关闭
+└─ VertxHandle           实例级任务、根部署、发送消息
+   ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
+   ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
+   └─ TaskScope          从其他线程把任务发回选定的 Context
 ```
+
+用 `runtime.vertx_handle()` 或 `ctx.vertx_handle()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。
 
 ## 运行示例
 
@@ -45,7 +47,7 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
 
     runtime.run(async |vx| {
-        let deployment = vx.deploy_fn(async |ctx| {
+        let deployment = vx.deploy_with_start(async |ctx| {
             ctx.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
@@ -57,22 +59,22 @@ async fn main() -> Result<()> {
 }
 ```
 
-部署返回时服务已就绪。需要自己保存状态或做退出清理时，实现 `Verticle` 的 `start(&LocalContext)` 和 `stop(&StopContext)`。后台任务由创建它的实例或部署管理。
+部署返回时服务已就绪。需要自己保存状态或做退出清理时，实现 `Verticle` 的 `start(&EventLoopContext)` 和 `stop(&StopContext)`。后台任务由创建它的实例或部署管理。
 
 ## 如何选 API
 
 | 需求 | 写法 |
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
-| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.scope()` 捕获所属部署的停止信号 |
-| 从外部线程回派 | 复用 `ctx.scope()` 或 `vx.task_scope()?`，调用 `scope.spawn(...)` |
-| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_blocking_ordered(f)?` |
+| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.capture_task_scope()` 捕获所属部署的停止信号 |
+| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vx.new_task_scope()?`，调用 `scope.spawn(...)` |
+| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
-| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.subscribe` 或 `ctx.serve`，在同一 Context 的任务中循环 `recv` |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.subscribe` 或 `ctx.subscribe_requests`，在同一 Context 的任务中循环 `recv` |
 | 重复发送到一个地址 | `let sender = bus.sender(&address);`，循环内用 `sender.send(value).await?` |
-| 批量导出消息耗时 | 启用 `MessageTracing::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 每条消息独立处理 | `ctx.consumer(&address)?.handler(...)` 或自动回复的 `ctx.respond`。每个订阅默认串行，按需设置并发 |
-| 延后回复、返回 headers | `ctx.request_consumer(&address)?.handler(...)` 或 `serve`，取出一次性的 `Reply` |
+| 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
+| 每条消息独立处理 | `ctx.on_message(&address, ...)` 或自动回复的 `ctx.respond`。每个订阅默认串行，按需设置并发 |
+| 延后回复、返回 headers | `ctx.on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
 消息类型从 `vertx_rs::eventbus` 导入。任务、部署、TCP、流、诊断和运行时配置分别在 `task`、`deployment`、`net`、`stream`、`diagnostics`、`runtime` 模块。

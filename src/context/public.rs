@@ -1,7 +1,8 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
 use crate::{
-    ContextId, Deployment, DeploymentId, EventBus, Result, Vertx, VertxError, task::JoinHandle,
+    ContextId, Deployment, DeploymentId, EventBus, Result, VertxError, VertxHandle,
+    task::JoinHandle,
 };
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
 use tokio_util::sync::CancellationToken;
@@ -10,11 +11,11 @@ use tokio_util::sync::CancellationToken;
 ///
 /// ```compile_fail,E0277
 /// fn require_send<T: Send>() {}
-/// require_send::<vertx_rs::LocalContext>();
+/// require_send::<vertx_rs::EventLoopContext>();
 /// ```
-pub struct LocalContext {
+pub struct EventLoopContext {
     pub(crate) ctx: Context,
-    vertx: Vertx,
+    vertx: VertxHandle,
     local: PhantomData<Rc<()>>,
 }
 
@@ -31,9 +32,20 @@ pub struct LocalContext {
 ///     ctx.listen_tcp(addr);
 /// }
 /// ```
+///
+/// ```compile_fail,E0277
+/// use vertx_rs::{WorkerContext, eventbus::MessageAddress};
+/// fn invalid(ctx: &WorkerContext) {
+///     let local = std::rc::Rc::new(42);
+///     let _ = ctx.on_message(&MessageAddress::<()>::new("work"), move |_| {
+///         println!("{local}");
+///         Ok(())
+///     });
+/// }
+/// ```
 pub struct WorkerContext {
     pub(crate) ctx: Context,
-    vertx: Vertx,
+    vertx: VertxHandle,
 }
 
 /// Cleanup privileges borrowed only while a verticle stops.
@@ -55,8 +67,8 @@ impl StopContext {
     }
 }
 
-impl LocalContext {
-    pub(crate) fn new(ctx: Context, vertx: Vertx) -> Self {
+impl EventLoopContext {
+    pub(crate) fn new(ctx: Context, vertx: VertxHandle) -> Self {
         Self {
             ctx,
             vertx,
@@ -68,7 +80,7 @@ impl LocalContext {
     pub fn try_current() -> Result<Self> {
         let ctx = Context::active()?;
         ctx.ensure_current_event_loop_context()?;
-        let vertx = Vertx {
+        let vertx = VertxHandle {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
@@ -86,7 +98,7 @@ impl LocalContext {
 }
 
 impl WorkerContext {
-    pub(crate) fn new(ctx: Context, vertx: Vertx) -> Self {
+    pub(crate) fn new(ctx: Context, vertx: VertxHandle) -> Self {
         Self { ctx, vertx }
     }
 
@@ -97,7 +109,7 @@ impl WorkerContext {
         if !matches!(ctx.data.target, Target::Worker { .. }) {
             return Err(VertxError::ContextMismatch);
         }
-        let vertx = Vertx {
+        let vertx = VertxHandle {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
@@ -135,7 +147,7 @@ macro_rules! context_methods {
             /// Installs or replaces this Context's synchronous exception handler.
             /// Call from the owning Context. The callback runs on the failing thread,
             /// including Workers for blocking jobs, so it must be short and nonblocking.
-            /// It overrides the [instance default](crate::runtime::Builder::exception_handler).
+            /// It overrides the [instance default](crate::runtime::VertxBuilder::exception_handler).
             /// A previously running handler may still finish after replacement.
             /// Returns an error for a different or stopping context. A destructor
             /// panic from the retired callback is returned after the change takes effect.
@@ -154,7 +166,7 @@ macro_rules! context_methods {
             }
 
             /// Explicit access to independent, instance-level services.
-            pub fn vertx(&self) -> &Vertx {
+            pub fn vertx_handle(&self) -> &VertxHandle {
                 &self.vertx
             }
 
@@ -164,12 +176,14 @@ macro_rules! context_methods {
             }
 
             /// Captures this execution target for later submissions from any thread.
-            pub fn scope(&self) -> TaskScope {
+            pub fn capture_task_scope(&self) -> TaskScope {
                 TaskScope::new(self.ctx.clone())
             }
 
             /// Resolves when this context's owner requests stop.
-            pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+            pub fn wait_for_stop_signal(
+                &self,
+            ) -> impl Future<Output = ()> + Send + 'static + use<> {
                 self.ctx.scope().cancel.clone().cancelled_owned()
             }
 
@@ -179,16 +193,16 @@ macro_rules! context_methods {
             }
 
             /// Runs a cancellation-safe operation, giving stop precedence on ties.
-            pub fn until_stopping<F: Future>(
+            pub fn run_until_stopping<F: Future>(
                 &self,
                 future: F,
             ) -> impl Future<Output = Option<F::Output>> + use<F> {
-                until_stop(self.stopping(), future)
+                until_stop(self.wait_for_stop_signal(), future)
             }
         }
     };
 }
-context_methods!(LocalContext);
+context_methods!(EventLoopContext);
 context_methods!(WorkerContext);
 
 pub(crate) async fn until_stop<F: Future>(
@@ -238,12 +252,12 @@ impl TaskScope {
             ScopeTarget::Deployment(id, weak) => weak
                 .upgrade()
                 .map(Context::from_data)
-                .ok_or(VertxError::DeploymentTerminated(*id)),
+                .ok_or(VertxError::DeploymentUnavailable(*id)),
         }
     }
 
     /// Captured logical identity.
-    pub fn id(&self) -> ContextId {
+    pub fn context_id(&self) -> ContextId {
         self.id
     }
 
@@ -265,11 +279,11 @@ impl TaskScope {
     }
 
     /// Runs a cancellation-safe operation until the captured scope stops.
-    pub fn until_stopping<F: Future>(
+    pub fn run_until_stopping<F: Future>(
         &self,
         future: F,
     ) -> impl Future<Output = Option<F::Output>> + use<F> {
-        until_stop(self.stopping(), future)
+        until_stop(self.wait_for_stop_signal(), future)
     }
 
     /// Whether this scope is stopping.
@@ -278,7 +292,7 @@ impl TaskScope {
     }
 
     /// Waits for this scope to begin stopping.
-    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+    pub fn wait_for_stop_signal(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.cancel.clone().cancelled_owned()
     }
 }

@@ -30,34 +30,34 @@ fn default_event_loops() -> usize {
 #[case::explicit(VertxRuntime::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(
-    #[case] builder: vertx_rs::runtime::Builder,
+    #[case] builder: vertx_rs::runtime::VertxBuilder,
     #[case] event_loops: usize,
     #[case] workers: usize,
 ) {
     let runtime = builder.build().unwrap();
-    let vx = runtime.vertx();
-    assert_eq!(vx.event_loop_count(), event_loops);
+    let vx = runtime.vertx_handle();
+    assert_eq!(vx.event_loop_thread_count(), event_loops);
     assert_eq!(vx.worker_thread_count(), workers);
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics().close_stage, CloseStage::Closed);
+    assert_eq!(vx.diagnostics_snapshot().close_stage, CloseStage::Closed);
 }
 
 #[rstest]
 #[tokio::test]
 async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let local_factory = || local(|_| async { Ok(()) });
     let worker_factory = || worker(|_| async { Ok(()) });
     for member in [
         vx.deploy(local_factory()).await,
-        vx.deploy_local(local_factory).await,
+        vx.deploy_with_factory(local_factory).await,
         vx.deploy_worker(worker_factory()).await,
     ] {
         member.unwrap().stop().await.unwrap();
     }
     for group in [
         vx.deploy_many(1, move |_| local_factory()).await,
-        vx.deploy_worker_many(1, move |_| worker_factory()).await,
+        vx.deploy_workers(1, move |_| worker_factory()).await,
     ] {
         let group = group.unwrap();
         assert_eq!(group.len(), 1);
@@ -71,7 +71,7 @@ async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRuntime) {
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
     let local_result = vx
@@ -82,7 +82,7 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
         .await;
     let worker_invoked = invoked.clone();
     let worker_result = vx
-        .deploy_worker_many(0, move |_| {
+        .deploy_workers(0, move |_| {
             worker_invoked.store(true, Ordering::Relaxed);
             worker(|_| async { Ok(()) })
         })
@@ -91,19 +91,19 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
         assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
     }
     assert!(!invoked.load(Ordering::Relaxed));
-    assert_eq!(vx.diagnostics().active_deployments, 0);
+    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
     runtime.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn shutdown_defaults_allow_zero_task_drain_grace() {
     let options = ShutdownOptions::default();
-    assert_eq!(options.task_drain_grace, Duration::from_millis(500));
+    assert_eq!(options.task_drain_timeout, Duration::from_millis(500));
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
-            task_drain_grace: Duration::ZERO,
+            task_drain_timeout: Duration::ZERO,
         })
         .build()
         .unwrap();

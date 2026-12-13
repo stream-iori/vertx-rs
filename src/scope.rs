@@ -28,7 +28,7 @@ impl ScopeOwner {
     pub fn terminated(self) -> VertxError {
         match self {
             Self::Instance => VertxError::VertxClosed,
-            Self::Deployment(id) => VertxError::DeploymentTerminated(id),
+            Self::Deployment(id) => VertxError::DeploymentUnavailable(id),
         }
     }
 }
@@ -214,7 +214,7 @@ impl WorkScope {
         }
     }
 
-    pub fn request_stop(&self) {
+    pub fn begin_stop(&self) {
         {
             let mut state = self.state.lock().unwrap();
             self.stopping.store(true, Ordering::Release);

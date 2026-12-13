@@ -5,7 +5,7 @@ mod services;
 mod shutdown;
 mod submission;
 
-pub use builder::{Builder, ShutdownOptions};
+pub use builder::{ShutdownOptions, VertxBuilder};
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
@@ -58,7 +58,7 @@ pub(crate) struct VertxInner {
 /// ```
 #[must_use = "dropping the runtime requests shutdown"]
 pub struct VertxRuntime {
-    vertx: Vertx,
+    vertx: VertxHandle,
 }
 
 impl VertxRuntime {
@@ -69,27 +69,27 @@ impl VertxRuntime {
     }
 
     /// Starts configuration without creating threads.
-    pub fn builder() -> Builder {
-        Builder::default()
+    pub fn builder() -> VertxBuilder {
+        VertxBuilder::default()
     }
 
     /// Takes the only application reader of message observation batches.
     /// Returns None if disabled or already taken.
-    pub fn take_message_traces(&self) -> Option<crate::eventbus::MessageTraceReceiver> {
-        self.vertx.inner.services.event_bus.take_message_traces()
+    pub fn take_message_observer(&self) -> Option<crate::eventbus::MessageObservationReceiver> {
+        self.vertx.inner.services.event_bus.take_message_observer()
     }
 
     /// Borrows the service handle. Clone it to move it into a task.
-    pub fn vertx(&self) -> &Vertx {
+    pub fn vertx_handle(&self) -> &VertxHandle {
         &self.vertx
     }
 
     /// Drives an application on the caller's executor and awaits ordinary shutdown.
-    /// Dropping the started future requests shutdown. Use closed() to wait again.
+    /// Dropping the started future requests shutdown. Use wait_closed() to wait again.
     /// For a selected TCP drain use close_with_drain directly instead.
     pub async fn run<T>(
         &mut self,
-        app: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<T>,
+        app: impl for<'a> AsyncFnOnce(&'a VertxHandle) -> Result<T>,
     ) -> Result<T> {
         use futures::FutureExt;
         use std::{
@@ -98,7 +98,7 @@ impl VertxRuntime {
         };
         self.vertx.inner.lifetime.scope.ensure_open()?;
         let cancel = DropGuard::new(&*self, |runtime| {
-            let _ = runtime.request_close();
+            let _ = runtime.begin_close();
         });
         let outcome = AssertUnwindSafe(async { app(&self.vertx).await })
             .catch_unwind()
@@ -123,14 +123,15 @@ impl VertxRuntime {
         }
     }
 
-    /// Requests ordinary shutdown immediately. Repeated requests share the first outcome.
-    pub fn request_close(&self) -> Result<()> {
-        self.request_close_with_drain(&[], Duration::ZERO)
+    /// Starts ordinary shutdown immediately. Repeated calls leave the first request in effect.
+    /// Await [`Self::wait_closed`] to observe cleanup errors and thread joins.
+    pub fn begin_close(&self) -> Result<()> {
+        self.begin_close_with_drain(&[], Duration::ZERO)
     }
 
     /// Requests shutdown immediately, draining the selected services before closing.
-    pub fn request_close_with_drain(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
-        self.vertx.inner.request_shutdown(services, grace)
+    pub fn begin_close_with_drain(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
+        self.vertx.inner.begin_close(services, grace)
     }
 
     /// Starts ordinary shutdown on first poll, then waits for all threads to exit.
@@ -150,7 +151,7 @@ impl VertxRuntime {
         async move {
             // Reject self-waits before starting shutdown. The waiter checks again on every poll.
             inner.check_close_waiter()?;
-            inner.request_shutdown(&services, grace)?;
+            inner.begin_close(&services, grace)?;
             inner.wait_closed().await
         }
     }
@@ -159,7 +160,7 @@ impl VertxRuntime {
     /// Success means the instance's executor and checker threads have been joined.
     /// Waiting in this instance's Context or on its EventLoop, Worker or checker threads
     /// returns [`VertxError::WouldDeadlock`].
-    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn wait_closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let inner = self.vertx.inner.clone();
         async move { inner.wait_closed().await }
     }
@@ -167,8 +168,8 @@ impl VertxRuntime {
 
 impl Drop for VertxRuntime {
     fn drop(&mut self) {
-        // Submission failures are observable through a previously created closed() future.
-        let _ = self.request_close();
+        // Submission failures are observable through a previously created wait_closed() future.
+        let _ = self.begin_close();
     }
 }
 
@@ -178,12 +179,12 @@ impl Drop for VertxRuntime {
 /// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::Vertx;
-/// fn stop_instance(services: &Vertx) {
+/// use vertx_rs::VertxHandle;
+/// fn stop_instance(services: &VertxHandle) {
 ///     drop(services.close());
 /// }
 /// ```
 #[derive(Clone)]
-pub struct Vertx {
+pub struct VertxHandle {
     pub(crate) inner: Arc<VertxInner>,
 }

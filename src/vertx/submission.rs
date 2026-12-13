@@ -1,6 +1,6 @@
 //! Own a deployment registration until the lifecycle driver takes over.
 //! Both the submitting thread and a deferred EventLoop command can fail first.
-use super::{Vertx, VertxInner};
+use super::{VertxHandle, VertxInner};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
 use crate::error::panic_error;
@@ -29,7 +29,7 @@ impl VertxInner {
             let scope = if let Some(parent_id) = parent_id {
                 let parent = deployments
                     .get(&parent_id)
-                    .ok_or(VertxError::DeploymentTerminated(parent_id))?;
+                    .ok_or(VertxError::DeploymentUnavailable(parent_id))?;
                 let child = Arc::new(DeploymentScope::new_child(id, parent)?);
                 parent.work.register_child(&child)?;
                 child
@@ -81,7 +81,7 @@ impl Submission {
             .inspect_err(|error| self.fail(error))
     }
 
-    pub(super) fn start(self: Arc<Self>) -> (Vertx, ReadySender) {
+    pub(super) fn start(self: Arc<Self>) -> (VertxHandle, ReadySender) {
         let ready = self
             .ready
             .lock()
@@ -89,7 +89,7 @@ impl Submission {
             .take()
             .expect("driver starts once");
         (
-            Vertx {
+            VertxHandle {
                 inner: self.instance.clone(),
             },
             ready,
@@ -115,7 +115,7 @@ impl Drop for Submission {
     fn drop(&mut self) {
         // A queued command can be discarded before the driver's first poll.
         if self.ready.get_mut().unwrap().is_some() {
-            self.fail(&VertxError::StartFailed(
+            self.fail(&VertxError::DeploymentStartFailed(
                 "lifecycle driver never started".into(),
             ));
         }
@@ -129,9 +129,9 @@ pub(super) struct PendingDeployment {
 
 impl PendingDeployment {
     pub(super) async fn wait_ready(mut self) -> Result<Deployment> {
-        (&mut self.ready)
-            .await
-            .map_err(|_| VertxError::StartFailed("lifecycle driver terminated".into()))??;
+        (&mut self.ready).await.map_err(|_| {
+            VertxError::DeploymentStartFailed("lifecycle driver terminated".into())
+        })??;
         Ok(self
             .deployment
             .take()
@@ -142,7 +142,7 @@ impl PendingDeployment {
 impl Drop for PendingDeployment {
     fn drop(&mut self) {
         if let Some(deployment) = &self.deployment {
-            deployment.request_stop();
+            deployment.begin_stop();
         }
     }
 }
@@ -159,7 +159,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vx = runtime.vertx();
+        let vx = runtime.vertx_handle();
         let mut outstanding = None;
         let pending = vx
             .inner
@@ -169,13 +169,13 @@ mod tests {
                 Ok(ctx.deployment().unwrap())
             })
             .unwrap();
-        assert_eq!(vx.diagnostics().active_deployments, 1);
+        assert_eq!(vx.diagnostics_snapshot().active_deployments, 1);
         drop(outstanding);
         assert!(matches!(
             pending.wait_ready().await,
-            Err(VertxError::StartFailed(_))
+            Err(VertxError::DeploymentStartFailed(_))
         ));
-        assert_eq!(vx.diagnostics().active_deployments, 0);
+        assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
         runtime.close().await.unwrap();
     }
 
@@ -189,7 +189,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
+        let vertx = runtime.vertx_handle();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
@@ -207,7 +207,7 @@ mod tests {
         let closed = runtime.close();
         tokio::pin!(closed);
         assert!(futures::poll!(&mut closed).is_pending());
-        assert_eq!(vertx.diagnostics().active_deployments, 1);
+        assert_eq!(vertx.diagnostics_snapshot().active_deployments, 1);
         fail.send(()).unwrap();
         let failure = submission.join().unwrap().err().unwrap();
         assert!(matches!(
@@ -219,7 +219,7 @@ mod tests {
                 if matches!(errors.as_slice(), [VertxError::Other(error) | VertxError::Panic(error)] if error == "executor rejected submission")
             )
         );
-        assert_eq!(vertx.diagnostics().active_deployments, 0);
+        assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     }
 
     #[rstest::rstest]
@@ -229,7 +229,7 @@ mod tests {
     async fn parent_stop_covers_child_registered_before_executor_submission(#[case] panics: bool) {
         struct Parent;
         impl Verticle for Parent {
-            async fn start(&mut self, _vertx: &crate::LocalContext) -> Result<()> {
+            async fn start(&mut self, _vertx: &crate::EventLoopContext) -> Result<()> {
                 Ok(())
             }
         }
@@ -239,7 +239,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
+        let vertx = runtime.vertx_handle();
         let parent = vertx.deploy(Parent).await.unwrap();
         let id = parent.id();
         let (registered, ready) = oneshot::channel();
@@ -268,7 +268,7 @@ mod tests {
         assert!(
             matches!(stopped.await, Err(VertxError::Other(reason) | VertxError::Panic(reason)) if reason == "child submission failed")
         );
-        assert_eq!(vertx.diagnostics().active_deployments, 0);
+        assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
         runtime.close().await.unwrap();
     }
 }

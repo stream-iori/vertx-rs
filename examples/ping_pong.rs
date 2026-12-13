@@ -11,13 +11,13 @@ async fn main() -> Result<()> {
     runtime
         .run(async |vx| {
             let deployment = vx
-                .deploy_fn(async |ctx| {
+                .deploy_with_start(async |ctx| {
                     ctx.respond(&PING, |_| async { "pong" })?;
                     Ok(())
                 })
                 .await?;
 
-            // deploy_fn 返回时，处理器已经就绪。
+            // deploy_with_start 返回时，处理器已经就绪。
             let bus = vx.event_bus();
             let reply = bus.request(&PING, ()).await?;
             assert_eq!(reply, "pong");

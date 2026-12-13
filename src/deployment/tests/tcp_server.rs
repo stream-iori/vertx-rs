@@ -22,7 +22,7 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
     }
 
     let runtime = instance();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let dropped = Arc::new(AtomicBool::new(false));
     let ready = Arc::new(Semaphore::new(0));
     let (ctx, server) = start(vx, ephemeral(), options(1), {
@@ -43,7 +43,7 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
         .unwrap()
         .spawn(async move {
             assert!(matches!(
-                copy.closed().await,
+                copy.wait_closed().await,
                 Err(VertxError::WouldDeadlock)
             ));
             Ok(())
@@ -58,13 +58,13 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
         .unwrap()
         .forget();
     let grace = Duration::from_millis(50);
-    server.request_shutdown(grace).unwrap();
-    server.request_shutdown(GRACE).unwrap();
+    server.begin_close(grace).unwrap();
+    server.begin_close(GRACE).unwrap();
     assert!(
-        matches!(tokio::time::timeout(DEADLINE, server.closed()).await.unwrap(),
+        matches!(tokio::time::timeout(DEADLINE, server.wait_closed()).await.unwrap(),
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace)
     );
-    assert!(matches!(server.shutdown(GRACE).await,
+    assert!(matches!(server.close(GRACE).await,
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace));
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
@@ -74,7 +74,7 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
 #[tokio::test]
 async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain() {
     let runtime = instance();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let entered = Arc::new(Semaphore::new(0));
     let draining = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));
@@ -85,7 +85,7 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
         move || {
             async move |mut connection: TcpConnection<'_>| {
                 entered.add_permits(1);
-                connection.stopping().await;
+                connection.wait_for_stop_signal().await;
                 draining.add_permits(1);
                 release.acquire().await.unwrap().forget();
                 connection.write_u8(42).await.unwrap();
@@ -97,7 +97,7 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
     .unwrap();
 
     assert!(matches!(
-        server.shutdown(Duration::MAX).await,
+        server.close(Duration::MAX).await,
         Err(VertxError::InvalidOptions(_))
     ));
     let mut client = TcpStream::connect(server.local_addr()).await.unwrap();
@@ -112,10 +112,10 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
         .context()
         .unwrap()
         .spawn(async move {
-            owned.request_shutdown(GRACE).unwrap();
-            let shutdown = owned.closed();
+            owned.begin_close(GRACE).unwrap();
+            let shutdown = owned.wait_closed();
             assert!(matches!(
-                owned.closed().await,
+                owned.wait_closed().await,
                 Err(VertxError::WouldDeadlock)
             ));
             Ok(shutdown)
@@ -128,7 +128,7 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
         .unwrap()
         .unwrap()
         .forget();
-    let closed = server.closed();
+    let closed = server.wait_closed();
     tokio::pin!(closed);
     assert!(futures::poll!(&mut closed).is_pending());
 
@@ -154,7 +154,7 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
 #[tokio::test]
 async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
     let runtime = instance();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let entered = Arc::new(Semaphore::new(0));
     let (deployment, server) = start(vx, ephemeral(), options(1), {
         let entered = entered.clone();
@@ -189,13 +189,13 @@ async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
         .unwrap()
         .unwrap();
     let result =
-        tokio::time::timeout(Duration::from_millis(25), server.shutdown(Duration::ZERO)).await;
+        tokio::time::timeout(Duration::from_millis(25), server.close(Duration::ZERO)).await;
     release.send(()).unwrap();
     assert!(result.is_err(), "the caller's timeout should elapse first");
     owner.await.unwrap();
 
     assert!(matches!(
-        tokio::time::timeout(DEADLINE, server.closed()).await.unwrap(),
+        tokio::time::timeout(DEADLINE, server.wait_closed()).await.unwrap(),
         Err(VertxError::TcpDrainTimeout { grace, .. }) if grace.is_zero()
     ));
     assert_eq!(
@@ -212,7 +212,7 @@ async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
 #[tokio::test]
 async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     let runtime = instance();
-    let vx = runtime.vertx();
+    let vx = runtime.vertx_handle();
     let reserve = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = reserve.local_addr().unwrap();
     let opts = options(2);
@@ -236,7 +236,7 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     id.context()
         .unwrap()
         .spawn(async move {
-            let listener = crate::LocalContext::try_current()?.listen_tcp(addr);
+            let listener = crate::EventLoopContext::try_current()?.listen_tcp(addr);
             assert!(matches!(listener.await, Err(VertxError::InvalidOptions(_))));
 
             Ok(())
@@ -245,7 +245,7 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
         .await
         .unwrap();
     id.stop().await.unwrap();
-    server.closed().await.unwrap();
+    server.wait_closed().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
     runtime.close().await.unwrap();
@@ -254,9 +254,9 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
 #[tokio::test]
 async fn instance_server_is_independent_of_foreign_deployment() {
     let origin_runtime = instance();
-    let origin = origin_runtime.vertx().clone();
+    let origin = origin_runtime.vertx_handle().clone();
     let poller_runtime = instance();
-    let poller = poller_runtime.vertx().clone();
+    let poller = poller_runtime.vertx_handle().clone();
     let (deployment, execution) = capture(&origin).await;
     let server = poller
         .serve_tcp(
@@ -283,7 +283,7 @@ async fn instance_server_is_independent_of_foreign_deployment() {
     );
 
     deployment.stop().await.unwrap();
-    server.shutdown(DEADLINE).await.unwrap();
+    server.close(DEADLINE).await.unwrap();
     origin_runtime.close().await.unwrap();
     poller_runtime.close().await.unwrap();
 }
