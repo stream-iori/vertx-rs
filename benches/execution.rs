@@ -15,7 +15,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let task_scope = vertx.new_task_scope().unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
         let now = Instant::now();
@@ -23,9 +23,9 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
             .map(|i| {
                 match kind {
                     0 => vertx.spawn(async move { i }),
-                    1 => task_scope.spawn(async move { i }),
-                    2 => task_scope.spawn_blocking(move || i),
-                    _ => task_scope.spawn_ordered_blocking(move || i),
+                    1 => context_handle.spawn(async move { i }),
+                    2 => context_handle.spawn_blocking(move || i),
+                    _ => context_handle.spawn_ordered_blocking(move || i),
                 }
                 .unwrap()
             })
@@ -121,7 +121,7 @@ async fn profile(kind: &str) {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let task_scope = vertx.new_task_scope().unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let jobs: Vec<_> = if kind == "local" {
         vertx
             .spawn(async {
@@ -138,9 +138,9 @@ async fn profile(kind: &str) {
             .map(|i| {
                 match kind {
                     "instance" => vertx.spawn(async move { i }),
-                    "scope" => task_scope.spawn(async move { i }),
-                    "blocking" => task_scope.spawn_blocking(move || i),
-                    "ordered" => task_scope.spawn_ordered_blocking(move || i),
+                    "scope" => context_handle.spawn(async move { i }),
+                    "blocking" => context_handle.spawn_blocking(move || i),
+                    "ordered" => context_handle.spawn_ordered_blocking(move || i),
                     _ => panic!("unknown task profile {kind}"),
                 }
                 .unwrap()

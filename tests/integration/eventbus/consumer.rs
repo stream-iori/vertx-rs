@@ -419,13 +419,13 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     let vertx = runtime.vertx();
     vertx
         .deploy_worker(worker(move |ctx| async move {
-            let task_scope = ctx.capture_task_scope();
+            let context_handle = ctx.handle();
             let sender = ctx.vertx().event_bus().sender(&ADDRESS);
             ctx.vertx()
                 .event_bus()
                 .on_message(&ADDRESS, move |message| {
                     if let Some(runtime) = owner.take() {
-                        task_scope.spawn(async move { runtime.begin_close().unwrap() })?;
+                        context_handle.spawn(async move { runtime.begin_close().unwrap() })?;
                     }
                     let index = message.into_body();
                     processed.fetch_add(1, Ordering::Relaxed);

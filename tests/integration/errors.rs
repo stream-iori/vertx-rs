@@ -291,7 +291,7 @@ async fn raw_tokio_tasks_cannot_change_a_context_handler() {
 }
 
 #[tokio::test]
-async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_scope() {
+async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_context_handle() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -311,12 +311,12 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
         .unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(dropped.try_recv().unwrap(), "deployment");
-    let task_scope = vertx.new_task_scope().unwrap();
-    task_scope
+    let context_handle = vertx.new_context().unwrap();
+    context_handle
         .spawn(async move {
             let ctx = EventLoopContext::try_current().unwrap();
-            let guard = OnDrop(Some(move || tx.send("scope").unwrap()));
-            let captured = ctx.capture_task_scope();
+            let guard = OnDrop(Some(move || tx.send("context").unwrap()));
+            let captured = ctx.handle();
             ctx.set_exception_handler(move |_| {
                 let _ = (&guard, &captured);
             })
@@ -327,8 +327,8 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
         .unwrap();
     assert!(dropped.try_recv().is_err());
     runtime.close().await.unwrap();
-    assert_eq!(dropped.try_recv().unwrap(), "scope");
-    assert!(task_scope.is_stopping());
+    assert_eq!(dropped.try_recv().unwrap(), "context");
+    assert!(context_handle.is_stopping());
 }
 
 #[tokio::test]
@@ -502,12 +502,12 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     let vertx = runtime.vertx();
     vertx
         .deploy(local(|ctx| async move {
-            let task_scope = ctx.capture_task_scope();
+            let context_handle = ctx.handle();
             ctx.vertx().event_bus().on_request(&CHECK, move |request| {
-                let services = task_scope.clone();
+                let context_handle = context_handle.clone();
                 async move {
                     if *request.body() {
-                        let child = services.spawn(std::future::pending::<()>())?;
+                        let child = context_handle.spawn(std::future::pending::<()>())?;
                         child.abort();
                         child.await?;
                     }

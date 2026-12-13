@@ -197,7 +197,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 注册需要同一 Vertx 实例的受管 Context。跨实例、裸 Tokio 任务或同步 blocking 中的注册会返回 `ContextMismatch`。`ConsumerBuilder` 绑定创建时的 Context，必须回到同一 Context 激活。即便在同一条 OS 线程，换一个 Context 也会得到 `ContextMismatch`。手动接收的 `recv` 同样检查归属。
 
-要让订阅跟随实例，在 `vertx.spawn(...)` 或 `vertx.new_task_scope()?.spawn(...)` 的任务内通过 `event_bus` 注册。
+要让订阅跟随实例，在 `vertx.spawn(...)` 或 `vertx.new_context()?.spawn(...)` 的任务内通过 `event_bus` 注册。
 
 在 Verticle 的 `start` 中注册消费者，应用侧用 `deploy(...).await?` 确认注册完成，再发送第一条消息。调用某个业务可复用同一地址，由 `send` 或 `request` 轮询选择一个消费者。需要命中指定实例时，为它配置独立地址，例如 `inventory.warehouse-42`，调用方按同一名称构造类型化地址。该实例完成停止且地址无其他消费者时，新请求得到 `NoConsumer`。 [外部派发示例](examples.md#external_dispatch-外部派发)
 

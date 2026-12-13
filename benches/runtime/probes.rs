@@ -134,11 +134,11 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
         .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();
-    let task_scope = runtime.vertx().new_task_scope().unwrap();
+    let context_handle = runtime.vertx().new_context().unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
-    let monitor = task_scope
+    let monitor = context_handle
         .spawn(async move {
             let io = socket().await;
             let mut timer = interval(Duration::from_millis(1));
@@ -159,13 +159,13 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let start = Instant::now();
     let mut senders = Vec::new();
     for _ in 0..producers {
-        let task_scope = task_scope.clone();
+        let context_handle = context_handle.clone();
         senders.push(std::thread::spawn(move || {
             let mut jobs = Vec::new();
             for i in 0..N / producers {
                 let submit = Instant::now();
                 jobs.push(
-                    task_scope
+                    context_handle
                         .spawn(async move { (i, submit.elapsed()) })
                         .unwrap(),
                 );

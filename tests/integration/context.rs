@@ -37,16 +37,16 @@ async fn verticle_pinned_to_single_thread(runtime: VertxRuntime) {
                 .unwrap()
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
-            let instance = ctx.capture_task_scope();
+            let context_handle = ctx.handle();
             ctx.vertx()
                 .event_bus()
                 .on_request_local(&AFFINITY, move |request| {
-                    let (samples, count, instance) =
-                        (samples.clone(), count.clone(), instance.clone());
+                    let (samples, count, context_handle) =
+                        (samples.clone(), count.clone(), context_handle.clone());
                     async move {
                         samples.lock().unwrap().push(std::thread::current().id());
                         tokio::task::yield_now().await;
-                        instance.spawn_blocking(|| 42)?.await?;
+                        context_handle.spawn_blocking(|| 42)?.await?;
                         samples.lock().unwrap().push(std::thread::current().id());
                         count.set(count.get() + 1);
                         request.reply(count.get())

@@ -10,7 +10,7 @@ pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_i
 pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
 pub(crate) use public::until_stop;
-pub use public::{EventLoopContext, StopContext, TaskScope, WorkerContext};
+pub use public::{ContextHandle, EventLoopContext, StopContext, WorkerContext};
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;

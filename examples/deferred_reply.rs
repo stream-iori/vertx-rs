@@ -5,11 +5,10 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxRuntime,
+    ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxRuntime,
     eventbus::EventBus,
     eventbus::RequestAddress,
     eventbus::{DeliveryOptions, Request, RequestOptions, Response},
-    task::TaskScope,
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
@@ -20,18 +19,21 @@ struct Transformer;
 
 impl Verticle for Transformer {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let task_scope = ctx.capture_task_scope();
+        let context_handle = ctx.handle();
         ctx.vertx()
             .event_bus()
             .on_request(&TRANSFORM, move |request| {
-                let task_scope = task_scope.clone();
-                async move { handle_transform(&task_scope, request).await }
+                let context_handle = context_handle.clone();
+                async move { handle_transform(&context_handle, request).await }
             })?;
         Ok(())
     }
 }
 
-async fn handle_transform(task_scope: &TaskScope, request: Request<String, String>) -> Result<()> {
+async fn handle_transform(
+    context_handle: &ContextHandle,
+    request: Request<String, String>,
+) -> Result<()> {
     let (body, headers, reply_sender) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
         return support::ignore_late_reply(reply_sender.fail(400, "missing correlation-id"));
@@ -39,7 +41,7 @@ async fn handle_transform(task_scope: &TaskScope, request: Request<String, Strin
 
     let event_loop_thread = std::thread::current().id();
     // 处理器保留 reply_sender，等待期间 EventLoop 可以运行其他任务。
-    if task_scope
+    if context_handle
         .run_until_stopping(tokio::time::sleep(REPLY_DELAY))
         .await
         .is_none()

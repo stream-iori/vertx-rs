@@ -78,7 +78,7 @@ handle.await       → Result<T, JoinError>                运行
 T                  → 可为业务自己的 Result               业务
 ```
 
-- `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.capture_task_scope()` 捕获目标，支持跨线程回派。`task_scope.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
+- `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.handle()` 返回可跨线程提交任务的 `ContextHandle`。`context_handle.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
@@ -89,6 +89,7 @@ T                  → 可为业务自己的 Result               业务
 |---|---|---|
 | `VertxRuntime` | 发起关闭，析构期间不等待线程退出 | 丢弃前用 `close().await` 或 `run(...).await` |
 | `Vertx` | 释放这份实例句柄，运行时由应用持有 | 用 `runtime.close().await` |
+| `ContextHandle` | 释放这份句柄，已提交的任务继续受原作用域管理 | 等待任务的 `JoinHandle`，或停止所属部署、关闭实例 |
 | `Deployment` / `DeploymentGroup` | 部署由所属作用域继续管理 | `stop().await` |
 | `Subscription` | 路由继续接收消息，所属作用域停止时自动注销 | `unsubscribe().await` |
 | `JoinHandle` | 任务继续运行，调用方放弃结果 | 用 `abort()` 请求取消，再等待句柄 |

@@ -7,7 +7,7 @@
   └─ Vertx                 实例任务、根部署、共享 EventBus
        ├─ EventLoopContext  普通部署，绑定一条 EventLoop 线程
        └─ WorkerContext    Worker 部署，普通 poll 和析构按 Context 串行
-            两种 Context 都可以创建子部署、捕获 TaskScope 和执行消息回调
+            两种 Context 都能通过 ctx.handle() 取得可跨线程使用的 ContextHandle
 停止阶段传入 StopContext，关闭整个实例由应用负责
 ```
 
@@ -50,7 +50,7 @@
 | [`VertxRuntime` 的创建、运行与关闭](../src/vertx.rs) | [创建线程池](../src/vertx/builder.rs) · [排空服务和回收线程](../src/vertx/shutdown.rs) |
 | [`Vertx` 的实例服务](../src/vertx/services.rs) | [提交异步任务](../src/context/spawn.rs) · [提交 blocking 任务](../src/context/blocking.rs) |
 | [`Vertx` 和 Context 的部署入口](../src/vertx/deploy.rs) | [登记与提交](../src/vertx/submission.rs) · [驱动 start 和 stop](../src/vertx/lifecycle.rs) |
-| [`EventLoopContext`、`WorkerContext` 和 `TaskScope`](../src/context/public.rs) | [检查当前执行身份](../src/context/current.rs) · [每次 poll 和析构时恢复 Context](../src/context/future.rs) |
+| [`EventLoopContext`、`WorkerContext` 和 `ContextHandle`](../src/context/public.rs) | [检查当前执行身份](../src/context/current.rs) · [每次 poll 和析构时恢复 Context](../src/context/future.rs) |
 | [`EventBus::respond` 等注册方法](../src/eventbus/registration.rs) | [运行处理器](../src/eventbus/consumer.rs) · [投递消息](../src/eventbus/delivery.rs) |
 
 ## 维护约定

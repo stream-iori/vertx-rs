@@ -11,11 +11,9 @@ use vertx_rs::{
 
 #[rstest]
 #[tokio::test]
-async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_independent(
-    runtime: VertxRuntime,
-) {
+async fn context_handle_returns_to_the_original_event_loop(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
-    let (owner, (task_scope, thread, root)) =
+    let (owner, (context_handle, thread, root)) =
         super::support::start_local(vertx, |ctx| async move {
             let root = ctx.vertx().spawn(async {
                 let stop = {
@@ -26,15 +24,13 @@ async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_inde
                 stop.await;
                 42
             })?;
-            let captured = ctx.capture_task_scope();
-            let independent = ctx.vertx().new_task_scope()?;
-            assert_eq!(captured.context_id(), ctx.id());
-            assert_ne!(independent.context_id(), ctx.id());
-            assert_eq!(independent.deployment_id(), None);
+            let captured = ctx.handle();
+            assert_eq!(captured.id(), ctx.id());
+            assert_eq!(captured.deployment_id(), ctx.deployment_id());
             Ok((captured, std::thread::current().id(), root))
         })
         .await;
-    let target = task_scope.clone();
+    let target = context_handle.clone();
     let task = std::thread::spawn(move || {
         assert!(vertx_rs::EventLoopContext::try_current().is_err());
         target
@@ -48,13 +44,44 @@ async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_inde
     .join()
     .unwrap();
     let info = task.await.unwrap();
-    assert_eq!(info.context_id, task_scope.context_id());
+    assert_eq!(info.context_id, context_handle.id());
     assert_eq!(info.deployment_id, Some(owner.id()));
     owner.stop().await.unwrap();
-    assert!(task_scope.spawn(async {}).is_err());
+    assert!(context_handle.spawn(async {}).is_err());
     assert!(!root.is_finished());
     runtime.close().await.unwrap();
     assert_eq!(root.await.unwrap(), 42);
+}
+
+#[rstest]
+#[tokio::test]
+async fn new_context_handle_outlives_the_creating_deployment(runtime: VertxRuntime) {
+    let (deployment, independent) =
+        super::support::start_local(runtime.vertx(), |ctx| async move {
+            let independent = ctx.vertx().new_context()?;
+            assert_ne!(independent.id(), ctx.id());
+            assert_eq!(independent.deployment_id(), None);
+            Ok(independent)
+        })
+        .await;
+    let context_handle = independent.clone();
+    drop(independent);
+    deployment.stop().await.unwrap();
+
+    assert!(!context_handle.is_stopping());
+    let task = context_handle
+        .spawn(async { ExecutionInfo::current().unwrap() })
+        .unwrap();
+    let execution = task.await.unwrap();
+    assert_eq!(execution.context_id, context_handle.id());
+    assert_eq!(execution.deployment_id, None);
+
+    runtime.close().await.unwrap();
+    assert!(context_handle.is_stopping());
+    assert!(matches!(
+        context_handle.spawn(async {}),
+        Err(VertxError::VertxClosed)
+    ));
 }
 
 #[tokio::test]
@@ -356,21 +383,21 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_runtime_drops()
 
 #[rstest]
 #[tokio::test]
-async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment(
+async fn worker_context_handle_preserves_identity_without_extending_the_deployment(
     runtime: VertxRuntime,
 ) {
     let (send, receive) = oneshot::channel();
     let service = runtime
         .vertx()
         .deploy_worker(super::support::worker(move |ctx| async move {
-            send.send((ctx.capture_task_scope(), ExecutionInfo::current().unwrap()))
+            send.send((ctx.handle(), ExecutionInfo::current().unwrap()))
                 .ok();
             Ok(())
         }))
         .await
         .unwrap();
-    let (task_scope, execution) = receive.await.unwrap();
-    let incoming = task_scope.clone();
+    let (context_handle, execution) = receive.await.unwrap();
+    let incoming = context_handle.clone();
     let job = std::thread::spawn(move || {
         incoming
             .spawn(async move {
@@ -386,9 +413,9 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
     .unwrap();
     assert_eq!(job.await.unwrap(), 42);
     service.stop().await.unwrap();
-    assert!(task_scope.is_stopping());
+    assert!(context_handle.is_stopping());
     assert!(
-        matches!(task_scope.spawn(async{}),Err(VertxError::DeploymentUnavailable(id)) if id==service.id())
+        matches!(context_handle.spawn(async{}),Err(VertxError::DeploymentUnavailable(id)) if id==service.id())
     );
     runtime.close().await.unwrap();
 }

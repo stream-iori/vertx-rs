@@ -1,4 +1,3 @@
-pub use crate::context::TaskScope;
 use crate::{Result, VertxError};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};

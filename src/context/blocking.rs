@@ -1,9 +1,9 @@
 //! Blocking jobs share Worker threads. Only the head of each ordered lane
 //! reaches the pool. Neither admission nor ordering needs a helper task.
-use super::{Context, ErrorSource};
+use super::{Context, ContextHandle, ErrorSource};
 use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
 use crate::error::panic_error;
-use crate::task::{JoinHandle, TaskControl, TaskScope};
+use crate::task::{JoinHandle, TaskControl};
 use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -264,4 +264,4 @@ blocking_methods!(
     crate::StopContext,
     |c: &crate::StopContext| -> Result<Context> { Ok(c.0.clone()) }
 );
-blocking_methods!(TaskScope, TaskScope::resolve);
+blocking_methods!(ContextHandle, ContextHandle::resolve);

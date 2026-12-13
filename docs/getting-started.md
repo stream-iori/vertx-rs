@@ -7,7 +7,7 @@
 ```sh
 cargo run --example ping_pong
 cargo run --example local_state
-cargo run --example task_scope
+cargo run --example context_handle
 ```
 
 [全部示例和预期输出](../examples/README.md) · [复制到新项目](../examples/README.md#复制到新项目)
@@ -37,9 +37,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 | 任务 | 写法 | 停止时机 |
 |---|---|---|
 | 服务内维护 `Rc` 状态 | `ctx.spawn(async move { ... })?` | 部署停止 |
-| 在外部线程向服务提交工作 | 提前保存 `ctx.capture_task_scope()`，之后调用 `task_scope.spawn(...)` | 原部署停止 |
+| 在外部线程向服务提交工作 | [保存原 Context 的句柄](../examples/context_handle.rs) `let context_handle = ctx.handle();`，之后调用 `context_handle.spawn(...)` | 原部署停止 |
 | 跨服务共享后台任务 | `vertx.spawn(...)` | 实例关闭 |
-| 一组实例任务复用同一线程和 Context | 保存 `vertx.new_task_scope()?` | 实例关闭 |
+| 一组实例任务复用同一线程和 Context | 复用 `vertx.new_context()?` 返回的 `ContextHandle` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
 `ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。通过 `vertx.event_bus()` 获取总线，注册时自动绑定当前 Context。回调捕获 `Rc` 时在 EventLoop 上用 `respond_local`，见[本地状态](../examples/local_state.rs)。

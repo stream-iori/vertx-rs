@@ -112,7 +112,7 @@ impl WorkerContext {
     }
 }
 
-macro_rules! context_methods {
+macro_rules! impl_common_context_methods {
     ($ty:ty) => {
         impl $ty {
             /// This execution's logical identity.
@@ -156,9 +156,10 @@ macro_rules! context_methods {
                 &self.vertx
             }
 
-            /// Captures this execution target for later submissions from any thread.
-            pub fn capture_task_scope(&self) -> TaskScope {
-                TaskScope::new(self.ctx.clone())
+            /// Returns a cloneable handle for submitting Send tasks to this Context from any thread.
+            /// The handle keeps the same identity and does not extend the deployment.
+            pub fn handle(&self) -> ContextHandle {
+                ContextHandle::new(self.ctx.clone())
             }
 
             /// Resolves when this context's owner requests stop.
@@ -183,8 +184,8 @@ macro_rules! context_methods {
         }
     };
 }
-context_methods!(EventLoopContext);
-context_methods!(WorkerContext);
+impl_common_context_methods!(EventLoopContext);
+impl_common_context_methods!(WorkerContext);
 
 pub(crate) async fn until_stop<F: Future>(
     stop: impl Future<Output = ()>,
@@ -197,40 +198,60 @@ pub(crate) async fn until_stop<F: Future>(
     }
 }
 
-/// Transferable task destination. Cloning does not create a new context or extend a deployment.
+/// A cloneable handle for submitting work to one logical Context from any thread.
+///
+/// [`EventLoopContext::handle`] and [`WorkerContext::handle`] reuse the original
+/// Context. [`Vertx::new_context`] creates an independent instance-level Context.
+/// Clones share the target and stop signal. Dropping a handle does not stop
+/// existing tasks, and retaining one does not keep a deployment alive.
+///
+/// ```
+/// use vertx_rs::{ContextHandle, EventLoopContext, Result};
+///
+/// fn capture(ctx: &EventLoopContext) -> Result<ContextHandle> {
+///     let context_handle = ctx.handle();
+///     assert_eq!(context_handle.id(), ctx.id());
+///     context_handle.spawn(async { tokio::task::yield_now().await })?;
+///     Ok(context_handle)
+/// }
+/// ```
+///
+/// Both the submitted future and its output must be Send, even for an EventLoop.
+/// Use [`EventLoopContext::spawn`] directly for non-Send tasks.
 ///
 /// ```compile_fail,E0277
-/// fn invalid(scope: &vertx_rs::task::TaskScope) {
-///     scope.spawn(async { std::rc::Rc::new(1) }).unwrap();
+/// fn invalid(context_handle: &vertx_rs::ContextHandle) {
+///     context_handle.spawn(async { std::rc::Rc::new(1) }).unwrap();
 /// }
 /// ```
 #[derive(Clone)]
-pub struct TaskScope {
-    target: ScopeTarget,
+pub struct ContextHandle {
+    target: HandleTarget,
     cancel: CancellationToken,
     id: ContextId,
 }
 
 #[derive(Clone)]
-enum ScopeTarget {
+enum HandleTarget {
     Instance(Context),
     Deployment(DeploymentId, Weak<ContextData>),
 }
 
-impl TaskScope {
+impl ContextHandle {
     pub(crate) fn new(ctx: Context) -> Self {
         let id = ctx.id();
         let cancel = ctx.scope().cancel.clone();
         let target = match ctx.deployment_id() {
-            Some(id) => ScopeTarget::Deployment(id, ctx.downgrade()),
-            None => ScopeTarget::Instance(ctx),
+            Some(id) => HandleTarget::Deployment(id, ctx.downgrade()),
+            None => HandleTarget::Instance(ctx),
         };
         Self { target, cancel, id }
     }
+
     pub(crate) fn resolve(&self) -> Result<Context> {
         match &self.target {
-            ScopeTarget::Instance(ctx) => Ok(ctx.clone()),
-            ScopeTarget::Deployment(id, weak) => weak
+            HandleTarget::Instance(ctx) => Ok(ctx.clone()),
+            HandleTarget::Deployment(id, weak) => weak
                 .upgrade()
                 .map(Context::from_data)
                 .ok_or(VertxError::DeploymentUnavailable(*id)),
@@ -238,19 +259,21 @@ impl TaskScope {
     }
 
     /// Captured logical identity.
-    pub fn context_id(&self) -> ContextId {
+    pub fn id(&self) -> ContextId {
         self.id
     }
 
     /// Captured deployment, if any.
     pub fn deployment_id(&self) -> Option<DeploymentId> {
         match self.target {
-            ScopeTarget::Instance(_) => None,
-            ScopeTarget::Deployment(id, _) => Some(id),
+            HandleTarget::Instance(_) => None,
+            HandleTarget::Deployment(id, _) => Some(id),
         }
     }
 
-    /// Queues a task on the captured context, without selecting another EventLoop.
+    /// Queues a task on this Context. An EventLoop keeps its thread, while a Worker
+    /// may resume on a different thread in the same pool.
+    /// Returns [`VertxError::DeploymentUnavailable`] after the deployment stops.
     pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,

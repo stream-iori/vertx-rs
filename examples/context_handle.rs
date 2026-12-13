@@ -1,5 +1,5 @@
-//! 应用线程通过 TaskScope 把回调送回原部署，部署停止后不能再提交。
-//! cargo run --example task_scope
+//! 应用线程通过 ContextHandle 把回调送回原部署，部署停止后不能再提交。
+//! cargo run --example context_handle
 
 use std::thread;
 use tokio::sync::oneshot;
@@ -13,29 +13,31 @@ async fn main() -> Result<()> {
             let (send, receive) = oneshot::channel();
             let deployment = vertx
                 .deploy_with_start(async move |ctx| {
-                    // EventLoopContext 留在本线程，可以传给外部的是 task_scope。
-                    send.send((ctx.capture_task_scope(), thread::current().id()))
+                    // EventLoopContext 留在本线程，把可跨线程的句柄交给应用。
+                    send.send((ctx.handle(), thread::current().id()))
                         .map_err(|_| VertxError::Other("应用已退出".into()))
                 })
                 .await?;
 
-            let (task_scope, home) = receive.await.expect("部署启动时已发送任务作用域");
+            let (context_handle, home) = receive.await.expect("部署启动时已发送 Context 句柄");
+            assert_eq!(context_handle.deployment_id(), Some(deployment.id()));
             let caller = thread::current().id();
-            let task = task_scope.spawn(async {
+            let task = context_handle.spawn(async {
                 let info = ExecutionInfo::current().expect("在回调内");
                 (info.context_id, thread::current().id())
             })?;
             let (id, actual) = task.await?;
             assert_ne!(caller, home);
-            assert_eq!((id, actual), (task_scope.context_id(), home));
+            assert_eq!((id, actual), (context_handle.id(), home));
             println!("应用线程 {caller:?} -> {id} 所在线程 {actual:?}");
 
             deployment.stop().await?;
+            assert!(context_handle.is_stopping());
             assert!(matches!(
-                task_scope.spawn(async {}),
+                context_handle.spawn(async {}),
                 Err(VertxError::DeploymentUnavailable(_))
             ));
-            println!("部署已停止，任务作用域拒绝新任务");
+            println!("部署已停止，Context 句柄拒绝新任务");
             Ok(())
         })
         .await

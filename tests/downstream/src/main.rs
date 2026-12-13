@@ -28,7 +28,7 @@ impl Verticle for Calculator {
         ctx.vertx()
             .event_bus()
             .respond(&HEALTH, |_| async { true })?;
-        let task_scope = ctx.capture_task_scope();
+        let context_handle = ctx.handle();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -38,7 +38,7 @@ impl Verticle for Calculator {
             .request_consumer(&DOUBLE)?
             .options(options)
             .register(move |request| {
-                let task_scope = task_scope.clone();
+                let context_handle = context_handle.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
                 async move {
@@ -46,7 +46,10 @@ impl Verticle for Calculator {
                         started.send(()).unwrap();
                         resume.await.unwrap();
                     }
-                    match task_scope.spawn_blocking(move || n.checked_mul(2))?.await? {
+                    match context_handle
+                        .spawn_blocking(move || n.checked_mul(2))?
+                        .await?
+                    {
                         Some(value) => request.reply(value),
                         None => request.fail(422, "overflow"),
                     }

@@ -18,13 +18,13 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
     };
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
-    let task_scope = crate::task::TaskScope::new(owner.context().unwrap());
+    let context_handle = crate::ContextHandle::new(owner.context().unwrap());
     let task = owner
         .context()
         .unwrap()
         .spawn(async move {
-            let scope = task_scope.clone();
-            task_scope.spawn(async move {
+            let timer_context = context_handle.clone();
+            context_handle.spawn(async move {
                 let guard = std::mem::DropGuard::new(destroyed, move |tx| {
                     assert_eq!(ExecutionInfo::current(), Some(execution));
                     tx.send(()).unwrap();
@@ -33,7 +33,7 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
                 assert_eq!(ExecutionInfo::current(), Some(execution));
                 started.send(()).unwrap();
                 assert!(
-                    scope
+                    timer_context
                         .run_until_stopping(tokio::time::sleep(Duration::from_secs(60)))
                         .await
                         .is_none()

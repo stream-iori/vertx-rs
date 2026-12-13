@@ -1,14 +1,16 @@
 use super::Vertx;
 use crate::context::Context;
 use crate::diagnostics::CloseStage;
-use crate::task::{JoinHandle, TaskScope};
-use crate::{EventBus, Result, TcpConnection, TcpListener, TcpServer, TcpServerOptions};
+use crate::task::JoinHandle;
+use crate::{
+    ContextHandle, EventBus, Result, TcpConnection, TcpListener, TcpServer, TcpServerOptions,
+};
 use std::future::Future;
 use std::mem::DropGuard;
 use std::net::SocketAddr;
 
 impl Vertx {
-    fn new_context(&self) -> Context {
+    fn create_event_loop_context(&self) -> Context {
         Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
     }
 
@@ -18,10 +20,13 @@ impl Vertx {
         self.inner.services.event_bus.clone()
     }
 
-    /// Creates a stable instance-level destination on a single EventLoop.
-    pub fn new_task_scope(&self) -> Result<TaskScope> {
+    /// Creates an independent Context on one EventLoop and returns its handle.
+    /// All submissions through the handle share a Context ID. Even when called from
+    /// a deployment, the new Context belongs to the instance and stops with it.
+    /// Returns [`crate::VertxError::VertxClosed`] if the instance rejects new work.
+    pub fn new_context(&self) -> Result<ContextHandle> {
         self.inner.lifetime.scope.ensure_open()?;
-        Ok(TaskScope::new(self.new_context()))
+        Ok(ContextHandle::new(self.create_event_loop_context()))
     }
 
     /// Immediately submits independent instance work. Use a context for deployment work.
@@ -37,7 +42,7 @@ impl Vertx {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.new_context().submit(future)
+        self.create_event_loop_context().submit(future)
     }
 
     /// Immediately submits independent blocking work to the fixed Worker pool.
@@ -46,7 +51,7 @@ impl Vertx {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.new_context().submit_blocking(f, false)
+        self.create_event_loop_context().submit_blocking(f, false)
     }
 
     /// Returns whether ordinary work admission has closed. During TCP drain it remains open.
@@ -133,7 +138,7 @@ impl Vertx {
     where
         F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
     {
-        let ctx = self.new_context();
+        let ctx = self.create_event_loop_context();
         serve_tcp(ctx, addr, options, handler)
     }
 }

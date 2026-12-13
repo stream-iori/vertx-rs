@@ -14,11 +14,14 @@
 
 ```text
 event_loop_affinity   A 在线程 1 等待 Tokio sleep → A 在线程 1 恢复
+context_handle        应用线程提交任务 → 原部署的 Context 执行 → 部署停止后拒绝提交
 context_isolation     A 在线程 1 等待 B → B 在线程 1 执行 → A 在线程 1 恢复
 spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在原 EventLoop 恢复
 ```
 
-[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vertx.new_task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::executor_thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
+[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vertx.new_context()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::executor_thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
+
+[跨线程回派](../examples/context_handle.rs)在部署启动时用 `ctx.handle()` 获取句柄，通过 `oneshot` 交给应用线程。应用线程用 `context_handle.spawn(...)?` 提交任务，检查任务的 Context ID 和线程 ID 与原部署一致。部署停止后，`context_handle.is_stopping()` 返回 `true`，再次提交得到 `DeploymentUnavailable`。
 
 ### TCP 与 HTTP 示例
 
@@ -139,11 +142,11 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ## external_dispatch 外部派发
 
 ```text
-外部 OS 线程 ── task_scope.spawn × 2 ─→ 复用同一实例级 Context 和 EventLoop
+外部 OS 线程 ── context_handle.spawn × 2 ─→ 复用同一实例级 Context 和 EventLoop
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-[external_dispatch](../examples/external_dispatch.rs) 保存 `vertx.new_task_scope()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
+[external_dispatch](../examples/external_dispatch.rs) 保存 `vertx.new_context()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
 
 应用向 `service.blocking` 发请求。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics_snapshot().active_thread_operations` 读取任务、线程与运行时长，再放行 Worker。
 

@@ -1,4 +1,4 @@
-//! 在应用线程复用 TaskScope，向另一个部署发请求，并观察它提交的 blocking 工作。
+//! 在应用线程复用 ContextHandle，向另一个部署发请求，并观察它提交的 blocking 工作。
 //! cargo run --example external_dispatch
 
 mod support;
@@ -49,12 +49,12 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
         here
     })?;
 
-    let task_scope = ctx.capture_task_scope();
+    let context_handle = ctx.handle();
     event_bus.on_request(&RUN_BLOCKING, move |request| {
-        let task_scope = task_scope.clone();
+        let context_handle = context_handle.clone();
         async move {
             let (work, _, reply_sender) = request.into_parts();
-            task_scope.spawn_blocking(move || work.run())?.await??;
+            context_handle.spawn_blocking(move || work.run())?.await??;
             support::ignore_late_reply(reply_sender.send(()))
         }
     })?;
@@ -95,11 +95,11 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let deployment = vertx.deploy_with_start(start).await?;
     let event_bus = vertx.event_bus();
 
-    // main 的 Tokio 线程没有绑定 Context。复用同一个 task_scope 让两个回调落在同一处。
+    // main 的 Tokio 线程没有绑定 Context。复用同一个句柄，让两个任务在同一 Context 上执行。
     assert!(ExecutionInfo::current().is_none());
-    let task_scope = vertx.new_task_scope()?;
-    let first = task_scope.spawn(async { location() })?;
-    let second = task_scope.spawn(async { location() })?;
+    let context_handle = vertx.new_context()?;
+    let first = context_handle.spawn(async { location() })?;
+    let second = context_handle.spawn(async { location() })?;
     let (a, b) = tokio::try_join!(first, second)?;
     assert_eq!(a, b);
     assert_ne!(a.1, thread::current().id());

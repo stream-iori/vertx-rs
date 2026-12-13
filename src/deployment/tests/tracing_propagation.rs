@@ -113,9 +113,9 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         )
         .await;
         call_on_context(vertx, |ctx| {
-            let task_scope = ctx.capture_task_scope();
+            let context_handle = ctx.handle();
             ctx.vertx().event_bus().on_request(&TIMED, move |request| {
-                let stopping = task_scope.wait_for_stop_signal();
+                let stopping = context_handle.wait_for_stop_signal();
                 async move {
                     stopping.await;
                     drop(request);

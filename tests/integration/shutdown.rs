@@ -199,10 +199,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
         event_bus.request(&ECHO, "x".to_owned()).await,
         Err(VertxError::VertxClosed)
     ));
-    assert!(matches!(
-        vertx.new_task_scope(),
-        Err(VertxError::VertxClosed)
-    ));
+    assert!(matches!(vertx.new_context(), Err(VertxError::VertxClosed)));
     assert!(matches!(
         vertx.deploy(local(|_| async { Ok(()) })).await,
         Err(VertxError::VertxClosed)
@@ -308,7 +305,7 @@ async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(runtime: VertxRu
     let deployment = vertx
         .deploy(local(move |ctx| async move {
             let current = ctx.deployment().unwrap();
-            let instance = ctx.capture_task_scope();
+            let context_handle = ctx.handle();
             ctx.spawn(async move {
                 assert!(matches!(
                     current.wait_stopped().await,
@@ -321,7 +318,7 @@ async fn own_context_can_start_stop_but_cannot_wait_for_cleanup(runtime: VertxRu
                 ));
                 current.begin_stop();
                 assert!(matches!(
-                    instance.spawn(async {}),
+                    context_handle.spawn(async {}),
                     Err(VertxError::DeploymentUnavailable(_))
                 ));
                 tx.send(()).ok();

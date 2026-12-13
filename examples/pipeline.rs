@@ -6,9 +6,9 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext, WorkerVerticle,
+    ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext,
+    WorkerVerticle,
     eventbus::{EventBus, MessageAddress, RequestAddress},
-    task::TaskScope,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,28 +46,28 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let salt = self.salt;
-        let task_scope = ctx.capture_task_scope();
+        let context_handle = ctx.handle();
         let event_bus = ctx.vertx().event_bus();
         event_bus
             .consumer(&HASH)?
             .queue_capacity(1)
             .max_concurrency(1)
             .register(move |message| {
-                let task_scope = task_scope.clone();
+                let context_handle = context_handle.clone();
                 let event_bus = event_bus.clone();
-                async move { hash_seed(&task_scope, &event_bus, message.into_body(), salt).await }
+                async move { hash_seed(&context_handle, &event_bus, message.into_body(), salt).await }
             })?;
         Ok(())
     }
 }
 
 async fn hash_seed(
-    task_scope: &TaskScope,
+    context_handle: &ContextHandle,
     event_bus: &EventBus,
     seed: u64,
     salt: u64,
 ) -> Result<()> {
-    let checksum = task_scope
+    let checksum = context_handle
         .spawn_blocking(move || checksum(seed ^ salt))?
         .await?;
 

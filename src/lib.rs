@@ -31,7 +31,7 @@ pub mod runtime {
 }
 pub(crate) use callback::CallbackOutput;
 pub(crate) use context::ContextId;
-pub use context::{EventLoopContext, StopContext, WorkerContext};
+pub use context::{ContextHandle, EventLoopContext, StopContext, WorkerContext};
 pub(crate) use deployment::{Deployment, DeploymentId};
 pub(crate) use deployment_group::DeploymentGroup;
 pub(crate) use diagnostics::{DiagnosticsOptions, DiagnosticsSnapshot};

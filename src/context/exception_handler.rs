@@ -25,7 +25,7 @@ struct Handlers {
 }
 
 // A runtime without any custom handlers never allocates or locks a registry.
-// The runtime can also release handlers that capture their own instance TaskScope.
+// The runtime can also release handlers that capture their own instance ContextHandle.
 #[derive(Default)]
 pub(crate) struct ExceptionHandlers(OnceLock<Mutex<Handlers>>);
 

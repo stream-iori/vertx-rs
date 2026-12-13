@@ -48,16 +48,28 @@ EventLoop 3 → OS 线程 D → CPU 3
 | 入口 | 执行目标 | 归属 |
 |---|---|---|
 | `vertx.spawn`、`vertx.serve_tcp` | 为此次调用选择实例的 EventLoop | 实例 |
-| `vertx.new_task_scope()?` | 创建固定的新 Context，后续提交复用同一 EventLoop | 实例 |
+| `vertx.new_context()?` | 创建独立的 EventLoop Context，返回 `ContextHandle` | 实例 |
 | `EventLoopContext::spawn` | 原 EventLoop，允许 Future 和输出为 `!Send` | 当前 Context |
 | `WorkerContext::spawn` | Worker 池，Future 和输出要求 `Send` | 当前 Context |
-| `ctx.capture_task_scope().spawn` | 原逻辑 Context，可从其他线程提交 `Send` 任务 | 捕获的 Context |
+| `ctx.handle().spawn` | 从任意线程向原 Context 提交任务，Future 和输出都要求 `Send` | 原 Context |
 | `ctx.spawn_blocking` | 固定 Worker 池，保留来源 ID | 当前 Context |
 | `vertx.spawn_blocking` | 固定 Worker 池，独立的来源 ID | 实例 |
 
-通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。`ctx.capture_task_scope()` 捕获部署时只保留目标的弱引用和停止信号。持有 `TaskScope` 不会阻止部署停止或实例回收线程。
+通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
 
-`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `TaskScope`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
+### 复用 Context 和新建 Context
+
+```text
+ctx.handle()          → ContextHandle → 原 Context，沿用原归属
+vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管理
+```
+
+- `ctx.handle().id() == ctx.id()`。克隆句柄保留同一 ID 和停止信号。EventLoop 回派保持原 OS 线程，Worker 回派保持逻辑 Context，执行线程可能改变。
+- 在部署中取得的 `ContextHandle` 通过弱引用访问原 Context。持有句柄不会延长部署寿命，部署停止后提交任务返回 `DeploymentUnavailable`。见[跨线程回派示例](../examples/context_handle.rs)。
+- `vertx.new_context()?` 每次创建新的逻辑 Context，`deployment_id()` 为 `None`。同一个句柄可反复提交任务。两个独立 Context 也可能在同一条 EventLoop 线程上执行，见[隔离示例](../examples/context_isolation.rs)。
+- `context_handle.spawn(future)?` 返回单个任务的 `JoinHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在 Worker 池执行，保留来源 Context 的 ID。
+
+`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `ContextHandle`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
 ## Context 隔离
 

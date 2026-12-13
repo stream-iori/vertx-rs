@@ -8,7 +8,7 @@ VertxRuntime             应用持有，负责创建、排空与关闭
 └─ Vertx                 实例级任务、根部署、发送消息
    ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
    ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
-   └─ TaskScope          从其他线程把任务发回选定的 Context
+   └─ ContextHandle      从任意线程向指定 Context 提交任务
 ```
 
 用 `runtime.vertx()` 或 `ctx.vertx()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。各类句柄的释放行为见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
@@ -70,8 +70,9 @@ async fn main() -> Result<()> {
 | 需求 | 写法 |
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
-| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.capture_task_scope()` 捕获所属部署的停止信号 |
-| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `task_scope.spawn(...)` |
+| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
+| 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
+| 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.subscribe` 或 `event_bus.subscribe_requests`，在同一 Context 的任务中循环 `recv` |
@@ -81,6 +82,8 @@ async fn main() -> Result<()> {
 | 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上使用 `on_message_local`、`on_request_local` 或 `respond_local` |
 | 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
+
+`ContextHandle` 从 `vertx_rs` 根目录导入。通过句柄提交的 Future 和输出都需要 `Send`。在 EventLoop 上使用 `Rc` 等本地状态时，直接用 `ctx.spawn(...)`。
 
 消息类型从 `vertx_rs::eventbus` 导入。任务、部署、TCP、流、诊断和运行时配置分别在 `task`、`deployment`、`net`、`stream`、`diagnostics`、`runtime` 模块。
 

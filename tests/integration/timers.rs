@@ -15,11 +15,15 @@ async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors()
         let state = Rc::new(Cell::new(0));
         let thread = std::thread::current().id();
         let context = ExecutionInfo::current();
-        let task_scope = ctx.capture_task_scope();
+        let context_handle = ctx.handle();
         ctx.spawn(async move {
             let mut ticks = time::interval(Duration::from_secs(60));
             let mut notify = Some(notify);
-            while task_scope.run_until_stopping(ticks.tick()).await.is_some() {
+            while context_handle
+                .run_until_stopping(ticks.tick())
+                .await
+                .is_some()
+            {
                 state.set(state.get() + 1);
                 assert_eq!(thread, std::thread::current().id());
                 assert_eq!(context, ExecutionInfo::current());

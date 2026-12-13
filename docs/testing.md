@@ -17,7 +17,7 @@
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
-- 从外部线程复用 `TaskScope`，校验相同 Context 和线程身份。Worker 与裸 Tokio 任务不能取得本地执行权限。
+- 从外部线程复用 `ctx.handle()` 返回的 `ContextHandle`，检查 EventLoop 的 Context ID 和线程 ID，以及 Worker 的逻辑 Context ID。验证 `vertx.new_context()?` 返回的句柄在创建它的部署停止后仍可提交任务，实例关闭后拒绝提交。Worker 与裸 Tokio 任务不能取得本地执行权限。
 - 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
 - 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。验证 `run` 成功、失败、取消和 panic 的回收路径。
 
@@ -192,7 +192,7 @@ cargo bench --bench messaging_load
 
 ```sh
 VERTX_BENCH_PROFILE=wake cargo bench --bench runtime -- drivers
-# 另可选 local、instance、ordered、blocking
+# scope 测量 ContextHandle::spawn，另可选 local、instance、ordered、blocking
 VERTX_BENCH_PROFILE=scope cargo bench --bench execution
 # 另可选 tokio、receiver、ready
 VERTX_BENCH_LOG=warn VERTX_BENCH_PROFILE=handler cargo bench --bench messaging -- explore

@@ -14,7 +14,7 @@
 | P1 | 同步 `begin_close`、`begin_stop`、`begin_unsubscribe` 与异步等待分离 | 禁用 select 分支无副作用，拒绝自等待，取消等待不中断已发起的清理 |
 | P2 | 任意 Future 输出、JoinHandle、AbortHandle、JoinError | 提交、执行、业务错误分离，分离等待者、取消、panic、析构与结果顺序 |
 | P3 | EventLoopContext、WorkerContext、StopContext 按能力提供接口 | 本地允许 !Send，Worker 要求 Send，停止只允许清理 |
-| P4 | TaskScope 捕获固定执行目标，删除 run_on_context | 跨线程回派保持身份，实例与部署独立，保留句柄不阻止关闭 |
+| P4 | ContextHandle 捕获固定执行目标，删除 run_on_context | 跨线程回派保持身份，实例与部署独立，保留句柄不阻止关闭 |
 | P5 | 立即提交 spawn_blocking，显式 ordered 按来源 FIFO | 共享固定池、排队取消、运行不可抢占、重入和自等待检查 |
 | P6 | 单次部署返回 Deployment，批量组迭代，增加 deploy_with_start | 根与子归属、就绪、取消回滚、清理权限和错误聚合 |
 | P7 | I/O 错误链和有界错误流，删除同步异常回调 | 默认 1024、零关闭、单读者、满载计数、关闭排空、业务错误自行处理 |
@@ -32,7 +32,7 @@
 
 | 项目 | 实现和验证入口 |
 |---|---|
-| 亲和、跨线程、生命周期 | [Context 和 TaskScope](../src/context/public.rs)、[执行测试](../tests/integration/facade.rs)、[生命周期](../docs/lifecycle.md) |
+| 亲和、跨线程、生命周期 | [Context 和 ContextHandle](../src/context/public.rs)、[执行测试](../tests/integration/facade.rs)、[生命周期](../docs/lifecycle.md) |
 | 任务与 blocking | [JoinHandle](../src/task.rs)、[共享 Worker 池](../src/context/blocking.rs)、[等待与取消测试](../tests/integration/blocking.rs) |
 | 关闭和清理 | [关闭实现](../src/vertx/shutdown.rs)、[未轮询、取消、自等待与清理](../tests/integration/shutdown.rs) |
 | 消息和诊断 | [注册与投递](../docs/eventbus.md)、[当前异常路由](../src/context/exception_handler.rs)、[错误隔离测试](../tests/integration/errors.rs) |
@@ -75,7 +75,7 @@
 
 `cargo bench --bench execution` 对比不同线程数。每组预热一次，取七轮中位数，单位为每项摊销微秒。最后一列包含消息投递、同步失败与错误流读取。
 
-| EventLoop / Worker | 实例任务 | 固定 Scope | 并行 blocking | 有序 blocking | 部署加停止 | 失败消息 |
+| EventLoop / Worker | 实例任务 | 固定 Context | 并行 blocking | 有序 blocking | 部署加停止 | 失败消息 |
 |---|---:|---:|---:|---:|---:|---:|
 | 1 / 1 | 1.165 | 1.124 | 0.569 | 0.475 | 11.227 | 0.280 |
 | 2 / 2 | 1.111 | 1.084 | 0.896 | 0.585 | 10.099 | 0.279 |

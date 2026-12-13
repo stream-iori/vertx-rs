@@ -10,7 +10,7 @@
 |---|---|---|
 | EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
 | 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，普通部署和 Worker 分别使用 `EventLoopContext`、`WorkerContext` |
-| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | 通过 `ctx.capture_task_scope()` 捕获原目标，或用 `vertx.new_task_scope()?` 新建目标，`task_scope.spawn` 返回任务句柄 |
+| 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | `ctx.handle()` 复用原 Context，`vertx.new_context()?` 创建独立 Context。两者都返回 `ContextHandle`，调用 `spawn` 提交 `Send` 任务并取得 `JoinHandle` |
 | Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
 | blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。显式 `spawn_ordered_blocking` 按同 Context FIFO |
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |

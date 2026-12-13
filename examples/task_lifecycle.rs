@@ -17,10 +17,10 @@ struct Counter;
 impl Verticle for Counter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let event_bus = ctx.vertx().event_bus();
-        let task_scope = ctx.capture_task_scope();
+        let context_handle = ctx.handle();
         event_bus.on_request(&DETACH_TASK, move |request| {
             let (_, _, reply_sender) = request.into_parts();
-            let task = task_scope.spawn(async move {
+            let task = context_handle.spawn(async move {
                 if let Err(error) = support::ignore_late_reply(reply_sender.send(())) {
                     tracing::error!(%error, "分离任务回复失败");
                 }

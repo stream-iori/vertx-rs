@@ -29,9 +29,11 @@ record::Item → storage::Item → crate::Item
 
 `crate` 指当前正在编译的 crate。集成测试各自是独立 crate，只能使用库的公开 API。库源码内部的 `#[cfg(test)]` 模块仍属于该库，可以访问 `pub(crate)` 项。
 
+项目里的 `ContextHandle` 也走这条路径。它定义在 [context/public.rs](../src/context/public.rs)，经 [context.rs](../src/context.rs) 和 [lib.rs](../src/lib.rs) 重导出。业务代码直接写 `use vertx_rs::ContextHandle;`，见[有序 blocking 示例](../examples/ordered_blocking.rs)。
+
 ## 内联子模块与 Java 内部类
 
-[报价示例](../examples/eventbus_codec.rs#L26)用 `mod wire { ... }` 把字节协议和编解码实现放在同一个命名空间。模块就写在当前文件里，因此叫内联模块。
+[报价示例](../adapters/codec/examples/eventbus_codec.rs#L30)用 `mod wire { ... }` 把字节协议和编解码实现放在同一个命名空间。模块就写在当前文件里，因此叫内联模块。
 
 | 示例里的写法 | 含义 |
 |---|---|
@@ -39,7 +41,7 @@ record::Item → storage::Item → crate::Item
 | `use super::{LineItem, Quote, QuoteRequest}` | 从父模块引入业务类型。这里的 `super` 指模块层级，和 Java 用 `super` 访问父类属于不同概念 |
 | `pub(super) struct RequestCodec;` | 把 codec 的可见范围设为父模块及其子模块。这里的父模块是这个示例的 crate 根 |
 | `const VERSION` | 保持默认私有，定义在 `wire`，供模块内部使用 |
-| `.request_codec(wire::RequestCodec)` | 通过模块路径找到并传入 `RequestCodec` 的值。它是[单元结构体](rust-unit-struct.md) |
+| `ByteRequestAdapter::with_codecs(..., wire::RequestCodec, wire::ReplyCodec)` | 通过模块路径找到并传入 `RequestCodec` 的值。它是[单元结构体](rust-unit-struct.md) |
 
 | 写法 | 承担什么职责 | 是否依附外部类实例 |
 |---|---|---|

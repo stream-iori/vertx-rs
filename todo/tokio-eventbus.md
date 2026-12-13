@@ -25,7 +25,7 @@ P0 行为和性能基线
 ## P1　受管任务
 
 - [x] `Vertx::spawn` 提交独立的实例任务，返回 `Result<JoinHandle<T>>`，Future 和 T 为 Send + 'static。用 `ctx.spawn` 将任务绑定到当前 Context。
-- [x] 通过 `ctx.capture_task_scope()` 回派任务，用 `wait_for_stop_signal()` 等待停止。`run_until_stopping(F)` 捕获调用时作用域，支持借用、!Send、!Unpin，返回 `Option<F::Output>`。同轮停止优先，丢弃等待中的 Future。
+- [x] 通过 `ctx.handle()` 回派任务，用 `wait_for_stop_signal()` 等待停止。`run_until_stopping(F)` 捕获调用时作用域，支持借用、!Send、!Unpin，返回 `Option<F::Output>`。同轮停止优先，丢弃等待中的 Future。
 - [x] 区分协作退出和 `JoinHandle::abort` 中止，丢弃任务句柄只分离等待者。验证 Context、析构、异常和取消。
 
 ## P2　时间交回 Tokio
@@ -80,7 +80,7 @@ P0 行为和性能基线
 | 候选 | 结论 |
 |---|---|
 | `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
-| `run_on_context` | 捕获 `ctx.capture_task_scope()` 后通过 `TaskScope::spawn` 回派，沿用现有任务取消和等待语义 |
+| `run_on_context` | 捕获 `ctx.handle()` 后通过 `ContextHandle::spawn` 回派，沿用现有任务取消和等待语义 |
 | Receiver 实现 Stream | 保留 `recv` 和 `recv_traced`。需要先明确 Context 错误后能否继续读取，以及手动追踪如何传递 |
 | Handler 回调简化 | 同步和异步回调共用 `on_message` 和 `on_request`，延后注册用 `ConsumerBuilder::register` |
 | 任务名称和调度延迟 | 保留任务 ID 与 `ready_queue_wait`，在基准统计等待分位数，暂不为每个任务保存名称 |

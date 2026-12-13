@@ -13,10 +13,11 @@ runtime.run
 └─ vertx                              应用持有的实例句柄
    ├─ vertx.event_bus()               共享总线，注册时绑定当前 Context
    ├─ vertx.spawn                     任务随实例关闭
+   ├─ vertx.new_context()             创建独立 Context，返回 ContextHandle
    └─ vertx.deploy_with_start         初始化完成后返回 deployment
       └─ ctx                          部署的 Context
          ├─ ctx.spawn                 任务随部署停止
-         └─ ctx.capture_task_scope    从其他线程回到这个 Context
+         └─ ctx.handle()               获取原 Context 的句柄，可跨线程提交任务
 ```
 
 表中的文件名就是运行命令里的示例名。标有 **单文件** 的示例可以直接[复制到新项目](#复制到新项目)。线程编号、端口和时间每次可能不同，程序会断言需要保持的关系。
@@ -40,7 +41,7 @@ runtime.run
 | [worker](worker.rs) · 单文件 | 普通任务和 Worker 服务分别在哪执行 | 分别显示 `EventLoop` 和 `Worker` |
 | [spawn_blocking](spawn_blocking.rs) · 单文件 | 同步库调用放在哪里 | 同一个 Context，执行位置为 EventLoop → Worker → EventLoop |
 | [ordered_blocking](ordered_blocking.rs) · 单文件 | 什么时候要显式保序 | 普通工作可并行，保序工作依次记录 `[1, 2, 3]` |
-| [task_scope](task_scope.rs) · 单文件 | 外部线程如何回到一个部署 | 回调落在原线程和 Context，停止后拒绝提交 |
+| [context_handle](context_handle.rs) · 单文件 | 外部线程如何回到一个部署 | 回调落在原线程和 Context，停止后拒绝提交 |
 
 试着把 `event_loop_affinity` 中的 `sleep` 换成 `tokio::task::yield_now().await`，再看两次输出。线程亲和性由轮询任务的执行器保证。裸 `tokio::spawn` 不会继承受管 Context。
 

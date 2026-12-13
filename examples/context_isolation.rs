@@ -3,9 +3,8 @@
 
 use std::thread::{self, ThreadId};
 use vertx_rs::{
-    Result, VertxRuntime,
+    ContextHandle, Result, VertxRuntime,
     diagnostics::{ContextId, ExecutionInfo},
-    task::TaskScope,
 };
 
 fn location() -> (ContextId, ThreadId) {
@@ -13,7 +12,7 @@ fn location() -> (ContextId, ThreadId) {
     (info.context_id, thread::current().id())
 }
 
-async fn visit(other: TaskScope) -> Result<[(ContextId, ThreadId); 3]> {
+async fn visit(other: ContextHandle) -> Result<[(ContextId, ThreadId); 3]> {
     let before = location();
     let inside = other.spawn(async { location() })?.await?;
     Ok([before, inside, location()])
@@ -24,8 +23,8 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().event_loop_threads(1).build()?;
     runtime
         .run(async |vertx| {
-            let a = vertx.new_task_scope()?;
-            let b = vertx.new_task_scope()?;
+            let a = vertx.new_context()?;
+            let b = vertx.new_context()?;
             let [before, inside, after] = a.spawn(visit(b))?.await??;
 
             println!("A {before:?} -> B {inside:?} -> A {after:?}");

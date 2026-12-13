@@ -2,14 +2,14 @@
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxRuntime, WorkerContext, WorkerVerticle, eventbus::MessageAddress, task::TaskScope,
+    ContextHandle, Result, VertxRuntime, WorkerContext, WorkerVerticle, eventbus::MessageAddress,
 };
 
 const N: usize = 1500;
 
 struct Lane {
     address: String,
-    task_scope: oneshot::Sender<TaskScope>,
+    handle_sender: oneshot::Sender<ContextHandle>,
     done: oneshot::Sender<()>,
 }
 
@@ -30,7 +30,7 @@ impl WorkerVerticle for Worker {
                 Ok(())
             },
         )?;
-        lane.task_scope.send(ctx.capture_task_scope()).ok().unwrap();
+        lane.handle_sender.send(ctx.handle()).ok().unwrap();
         Ok(())
     }
 }
@@ -54,12 +54,12 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     let mut lanes = Vec::new();
     for i in 0..contexts {
         let address = format!("lane-{i}");
-        let (task_scope, ready) = oneshot::channel();
+        let (handle_sender, ready) = oneshot::channel();
         let (done, end) = oneshot::channel();
         vertx
             .deploy_worker(Worker(Some(Lane {
                 address: address.clone(),
-                task_scope,
+                handle_sender,
                 done,
             })))
             .await
@@ -70,7 +70,7 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     let mut waits = vec![Vec::with_capacity(N); contexts];
     let start = Instant::now();
     for i in 0..N {
-        for (task_scope, address, _) in &lanes {
+        for (context_handle, address, _) in &lanes {
             if case == Case::Consumer {
                 event_bus
                     .send(&MessageAddress::new(address), i)
@@ -80,9 +80,9 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
             }
             let submitted = Instant::now();
             let task = if case == Case::Mixed && i % 16 == 0 {
-                task_scope.spawn_blocking(move || (i, submitted.elapsed()))
+                context_handle.spawn_blocking(move || (i, submitted.elapsed()))
             } else {
-                task_scope.spawn(async move {
+                context_handle.spawn(async move {
                     let delay = submitted.elapsed();
                     if case == Case::Wake {
                         tokio::task::yield_now().await;
