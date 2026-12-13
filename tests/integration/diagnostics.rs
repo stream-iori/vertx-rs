@@ -24,12 +24,12 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let records = vx.diagnostics_snapshot().event_loop_affinities;
+    let vertx = runtime.vertx();
+    let records = vertx.diagnostics_snapshot().event_loop_affinities;
     assert_eq!(records.len(), 2);
     assert_ne!(records[0].thread_id, records[1].thread_id);
     for record in records.iter() {
-        let location = vx
+        let location = vertx
             .spawn(async {
                 let info = ExecutionInfo::current().unwrap();
                 (info.event_loop_id.unwrap(), std::thread::current().id())
@@ -58,23 +58,23 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
     runtime.close().await.unwrap();
     assert!(Arc::ptr_eq(
         &records,
-        &vx.diagnostics_snapshot().event_loop_affinities
+        &vertx.diagnostics_snapshot().event_loop_affinities
     ));
 }
 
 #[rstest]
 #[tokio::test]
 async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     struct StopGate {
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
     }
     impl Verticle for StopGate {
-        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             self.entered.take().unwrap().send(()).ok();
             self.release
                 .take()
@@ -85,7 +85,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
     }
     let (entered, ready) = oneshot::channel();
     let (release, wait) = oneshot::channel();
-    let id = vx
+    let id = vertx
         .deploy(StopGate {
             entered: Some(entered),
             release: Some(wait),
@@ -94,7 +94,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
         .unwrap();
     let close = tokio::spawn(runtime.close());
     ready.await.unwrap();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     release.send(()).unwrap();
     close.await.unwrap().unwrap();
     assert_eq!(snapshot.close_stage, CloseStage::Deployments);
@@ -104,7 +104,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
             .iter()
             .any(|d| d.deployment_id == id.id() && d.stage == DeploymentStage::Stopping)
     );
-    assert!(vx.diagnostics_snapshot().deployments.is_empty());
+    assert!(vertx.diagnostics_snapshot().deployments.is_empty());
 }
 
 #[rstest]
@@ -125,13 +125,13 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let snapshot = call_on_context(vx, |vertx| {
-        let bus = vertx.event_bus();
-        vertx.on_message(&A, |_| Ok(()))?;
-        vertx.on_message(&B, |_| Ok(()))?;
+    let vertx = runtime.vertx();
+    let snapshot = call_on_context(vertx, |ctx| {
+        let bus = ctx.event_bus();
+        ctx.on_message(&A, |_| Ok(()))?;
+        ctx.on_message(&B, |_| Ok(()))?;
         bus.publish(&A, ())?;
-        Ok(vertx.vertx_handle().diagnostics_snapshot())
+        Ok(ctx.vertx().diagnostics_snapshot())
     })
     .await
     .unwrap();
@@ -142,7 +142,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
     runtime.close().await.unwrap();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(
         (

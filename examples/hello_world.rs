@@ -8,8 +8,8 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     // 闭包结束后，run 会等待实例关闭。
     runtime
-        .run(async |vx| {
-            let greeting = vx.spawn(async { "Hello, Vertx!" })?;
+        .run(async |vertx| {
+            let greeting = vertx.spawn(async { "Hello, Vertx!" })?;
             println!("{}", greeting.await?);
             Ok(())
         })

@@ -19,70 +19,71 @@ async fn throughput(path: Path, n: usize) -> f64 {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let bus = vx.event_bus();
+    let vertx = rt.vertx();
+    let bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, done) = oneshot::channel();
-    vx.spawn(async move {
-        let v = vertx_rs::EventLoopContext::try_current().unwrap();
-        let router = &v;
-        match path {
-            Path::Tokio => {
-                v.spawn(async move {
-                    for i in 0..n {
-                        assert_eq!(rx.recv().await, Some(i));
-                    }
-                    finish.send(()).unwrap();
-                })
-                .unwrap();
-            }
-            Path::Receiver => {
-                let mut inbox = router.subscribe(&INPUT).unwrap();
-                v.spawn(async move {
-                    for i in 0..n {
-                        assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
-                    }
-                    finish.send(()).unwrap();
-                })
-                .unwrap();
-            }
-            Path::Ready => {
-                let mut finish = Some(finish);
-                let mut next = 0;
-                router
-                    .on_message(&INPUT, move |m| {
-                        let expected = next;
-                        next += 1;
-                        let done = (next == n).then(|| finish.take().unwrap());
-                        async move {
-                            assert_eq!(m.into_body(), expected);
-                            if let Some(done) = done {
-                                done.send(()).unwrap();
+    vertx
+        .spawn(async move {
+            let v = vertx_rs::EventLoopContext::try_current().unwrap();
+            let router = &v;
+            match path {
+                Path::Tokio => {
+                    v.spawn(async move {
+                        for i in 0..n {
+                            assert_eq!(rx.recv().await, Some(i));
+                        }
+                        finish.send(()).unwrap();
+                    })
+                    .unwrap();
+                }
+                Path::Receiver => {
+                    let mut inbox = router.subscribe(&INPUT).unwrap();
+                    v.spawn(async move {
+                        for i in 0..n {
+                            assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
+                        }
+                        finish.send(()).unwrap();
+                    })
+                    .unwrap();
+                }
+                Path::Ready => {
+                    let mut finish = Some(finish);
+                    let mut next = 0;
+                    router
+                        .on_message(&INPUT, move |m| {
+                            let expected = next;
+                            next += 1;
+                            let done = (next == n).then(|| finish.take().unwrap());
+                            async move {
+                                assert_eq!(m.into_body(), expected);
+                                if let Some(done) = done {
+                                    done.send(()).unwrap();
+                                }
+                                Ok(())
+                            }
+                        })
+                        .unwrap();
+                }
+                Path::Handler => {
+                    let mut finish = Some(finish);
+                    let mut next = 0;
+                    router
+                        .on_message(&INPUT, move |m| {
+                            assert_eq!(m.into_body(), next);
+                            next += 1;
+                            if next == n {
+                                finish.take().unwrap().send(()).unwrap();
                             }
                             Ok(())
-                        }
-                    })
-                    .unwrap();
+                        })
+                        .unwrap();
+                }
             }
-            Path::Handler => {
-                let mut finish = Some(finish);
-                let mut next = 0;
-                router
-                    .on_message(&INPUT, move |m| {
-                        assert_eq!(m.into_body(), next);
-                        next += 1;
-                        if next == n {
-                            finish.take().unwrap().send(()).unwrap();
-                        }
-                        Ok(())
-                    })
-                    .unwrap();
-            }
-        }
-        ready.send(()).unwrap();
-    })
-    .unwrap();
+            ready.send(()).unwrap();
+        })
+        .unwrap();
     start.await.unwrap();
     let now = Instant::now();
     match path {

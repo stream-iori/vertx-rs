@@ -35,29 +35,29 @@ async fn fallible_builder_creates_a_closable_instance(
     #[case] workers: usize,
 ) {
     let runtime = builder.build().unwrap();
-    let vx = runtime.vertx_handle();
-    assert_eq!(vx.event_loop_thread_count(), event_loops);
-    assert_eq!(vx.worker_thread_count(), workers);
+    let vertx = runtime.vertx();
+    assert_eq!(vertx.event_loop_thread_count(), event_loops);
+    assert_eq!(vertx.worker_thread_count(), workers);
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics_snapshot().close_stage, CloseStage::Closed);
+    assert_eq!(vertx.diagnostics_snapshot().close_stage, CloseStage::Closed);
 }
 
 #[rstest]
 #[tokio::test]
 async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let local_factory = || local(|_| async { Ok(()) });
     let worker_factory = || worker(|_| async { Ok(()) });
     for member in [
-        vx.deploy(local_factory()).await,
-        vx.deploy_with_factory(local_factory).await,
-        vx.deploy_worker(worker_factory()).await,
+        vertx.deploy(local_factory()).await,
+        vertx.deploy_with_factory(local_factory).await,
+        vertx.deploy_worker(worker_factory()).await,
     ] {
         member.unwrap().stop().await.unwrap();
     }
     for group in [
-        vx.deploy_many(1, move |_| local_factory()).await,
-        vx.deploy_workers(1, move |_| worker_factory()).await,
+        vertx.deploy_many(1, move |_| local_factory()).await,
+        vertx.deploy_workers(1, move |_| worker_factory()).await,
     ] {
         let group = group.unwrap();
         assert_eq!(group.len(), 1);
@@ -71,17 +71,17 @@ async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
-    let local_result = vx
+    let local_result = vertx
         .deploy_many(0, move |_| {
             local_invoked.store(true, Ordering::Relaxed);
             local(|_| async { Ok(()) })
         })
         .await;
     let worker_invoked = invoked.clone();
-    let worker_result = vx
+    let worker_result = vertx
         .deploy_workers(0, move |_| {
             worker_invoked.store(true, Ordering::Relaxed);
             worker(|_| async { Ok(()) })
@@ -91,7 +91,7 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
         assert!(matches!(result, Err(VertxError::InvalidOptions(_))));
     }
     assert!(!invoked.load(Ordering::Relaxed));
-    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     runtime.close().await.unwrap();
 }
 

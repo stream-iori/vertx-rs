@@ -33,10 +33,10 @@ impl WorkerVerticle for Service {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            vx.deploy_worker(Service).await?;
-            let ordinary = vx.spawn(async { here().executor_thread })?.await?;
-            let worker = vx.event_bus().request(&WHERE, ()).await?;
+        .run(async |vertx| {
+            vertx.deploy_worker(Service).await?;
+            let ordinary = vertx.spawn(async { here().executor_thread })?.await?;
+            let worker = vertx.event_bus().request(&WHERE, ()).await?;
             println!("普通任务 {ordinary:?}\nWorker 服务 {worker:?}");
             assert!(matches!(ordinary, ExecutorThread::EventLoop(_)));
             assert_eq!(worker, ExecutorThread::Worker);

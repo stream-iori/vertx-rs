@@ -17,40 +17,41 @@ async fn worker_context_serializes_all_ordinary_executions() {
         .worker_threads(4)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = oneshot::channel();
     let (a, m) = (active.clone(), maximum.clone());
-    vx.deploy_worker(worker(move |vertx| async move {
-        let id = ExecutionInfo::current().unwrap().deployment_id;
-        let deployment = vertx.deployment().unwrap();
-        let mut handles = Vec::new();
-        for _ in 0..32 {
-            let (a, m) = (a.clone(), m.clone());
-            handles.push(deployment.context().unwrap().spawn(async move {
-                for _ in 0..5 {
-                    let n = a.fetch_add(1, Ordering::SeqCst) + 1;
-                    m.fetch_max(n, Ordering::SeqCst);
-                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
-                    std::thread::sleep(Duration::from_micros(100));
-                    a.fetch_sub(1, Ordering::SeqCst);
-                    tokio::task::yield_now().await;
-                }
-                Ok(())
-            })?);
-        }
-        deployment.context().unwrap().spawn(async move {
-            for handle in handles {
-                handle.await?;
+    vertx
+        .deploy_worker(worker(move |ctx| async move {
+            let id = ExecutionInfo::current().unwrap().deployment_id;
+            let deployment = ctx.deployment().unwrap();
+            let mut handles = Vec::new();
+            for _ in 0..32 {
+                let (a, m) = (a.clone(), m.clone());
+                handles.push(deployment.context().unwrap().spawn(async move {
+                    for _ in 0..5 {
+                        let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+                        m.fetch_max(n, Ordering::SeqCst);
+                        assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                        std::thread::sleep(Duration::from_micros(100));
+                        a.fetch_sub(1, Ordering::SeqCst);
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(())
+                })?);
             }
-            tx.send(()).ok();
+            deployment.context().unwrap().spawn(async move {
+                for handle in handles {
+                    handle.await?;
+                }
+                tx.send(()).ok();
+                Ok(())
+            })?;
             Ok(())
-        })?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
+        }))
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(3), rx)
         .await
         .unwrap()
@@ -66,8 +67,8 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture_worker(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture_worker(vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let id = Some(ctx.id());
@@ -125,11 +126,11 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture_worker(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture_worker(vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let blocker = vx
+    let blocker = vertx
         .spawn_blocking(move || {
             entered.send(()).ok();
             wait.recv().unwrap();
@@ -169,8 +170,8 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture_worker(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture_worker(vertx).await;
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
         id: ctx.id(),
@@ -212,8 +213,8 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture_worker(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture_worker(vertx).await;
     let owner = ctx.clone();
     ctx.context()
         .unwrap()
@@ -305,9 +306,9 @@ async fn worker_cancellation_destructor_serializes_with_ordinary_polls() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture_worker(vx).await;
-    let (other, _) = capture_worker(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture_worker(vertx).await;
+    let (other, _) = capture_worker(vertx).await;
     let active = Arc::new(AtomicUsize::new(0));
     let (entered, dropping) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();

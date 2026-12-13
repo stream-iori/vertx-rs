@@ -52,10 +52,10 @@ impl Case {
 struct Worker(Option<oneshot::Sender<()>>);
 
 impl WorkerVerticle for Worker {
-    async fn start(&mut self, vx: &vertx_rs::WorkerContext) -> Result<()> {
+    async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        vx.on_message(&INPUT, move |message| {
+        vertx.on_message(&INPUT, move |message| {
             assert_eq!(next, message.into_body());
             next += 1;
             if next == N {
@@ -154,8 +154,8 @@ async fn sample(case: Case) -> (f64, f64, u64) {
         .message_observation(case.mode())
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let bus = vx.event_bus();
+    let vertx = rt.vertx();
+    let bus = vertx.event_bus();
     let reader = rt.take_message_observer();
     let drain = reader.map(|mut reader| {
         tokio::spawn(async move {
@@ -181,101 +181,104 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     if case == Case::Worker {
         let (end, done) = oneshot::channel();
         confirmations.push(done);
-        vx.deploy_worker(Worker(Some(end))).await.unwrap();
+        vertx.deploy_worker(Worker(Some(end))).await.unwrap();
     } else {
         let (ready, start) = oneshot::channel();
-        vx.spawn(async move {
-            let v = vertx_rs::EventLoopContext::try_current().unwrap();
-            let router = &v;
-            let mut confirmations = Vec::new();
-            let mut native = Some(rx);
-            for index in 0..count {
-                let (end, done) = oneshot::channel();
-                confirmations.push(done);
-                let mut finish = Some(end);
-                let mut next = index;
-                let name = format!("route-{index}");
-                let cold = MessageAddress::new(&name);
-                let address = if case == Case::Cold {
-                    &cold
-                } else if matches!(case, Case::Alternating | Case::AlternatingBound) && index == 1 {
-                    &OTHER
-                } else {
-                    &INPUT
-                };
-                match case {
-                    Case::Mpsc => {
-                        let mut rx = native.take().unwrap();
-                        v.spawn(async move {
-                            for i in 0..N {
-                                assert_eq!(rx.recv().await, Some(i));
-                            }
-                            finish.take().unwrap().send(()).unwrap();
-                        })
-                        .unwrap();
-                    }
-                    Case::SerialAsync => {
-                        router
-                            .on_message(address, move |m| {
-                                let i = next;
-                                next += 1;
-                                let last = (next == N).then(|| finish.take().unwrap());
-                                async move {
-                                    assert_eq!(m.into_body(), i);
-                                    if let Some(done) = last {
-                                        done.send(()).unwrap();
+        vertx
+            .spawn(async move {
+                let v = vertx_rs::EventLoopContext::try_current().unwrap();
+                let router = &v;
+                let mut confirmations = Vec::new();
+                let mut native = Some(rx);
+                for index in 0..count {
+                    let (end, done) = oneshot::channel();
+                    confirmations.push(done);
+                    let mut finish = Some(end);
+                    let mut next = index;
+                    let name = format!("route-{index}");
+                    let cold = MessageAddress::new(&name);
+                    let address = if case == Case::Cold {
+                        &cold
+                    } else if matches!(case, Case::Alternating | Case::AlternatingBound)
+                        && index == 1
+                    {
+                        &OTHER
+                    } else {
+                        &INPUT
+                    };
+                    match case {
+                        Case::Mpsc => {
+                            let mut rx = native.take().unwrap();
+                            v.spawn(async move {
+                                for i in 0..N {
+                                    assert_eq!(rx.recv().await, Some(i));
+                                }
+                                finish.take().unwrap().send(()).unwrap();
+                            })
+                            .unwrap();
+                        }
+                        Case::SerialAsync => {
+                            router
+                                .on_message(address, move |m| {
+                                    let i = next;
+                                    next += 1;
+                                    let last = (next == N).then(|| finish.take().unwrap());
+                                    async move {
+                                        assert_eq!(m.into_body(), i);
+                                        if let Some(done) = last {
+                                            done.send(()).unwrap();
+                                        }
+                                        Ok(())
+                                    }
+                                })
+                                .unwrap();
+                        }
+                        Case::Payload1024 => {
+                            router
+                                .on_message(&BYTES, move |m| {
+                                    assert_eq!(m.body()[1023], next as u8);
+                                    next += 1;
+                                    if next == N {
+                                        finish.take().unwrap().send(()).unwrap();
                                     }
                                     Ok(())
-                                }
-                            })
-                            .unwrap();
-                    }
-                    Case::Payload1024 => {
-                        router
-                            .on_message(&BYTES, move |m| {
-                                assert_eq!(m.body()[1023], next as u8);
-                                next += 1;
-                                if next == N {
-                                    finish.take().unwrap().send(()).unwrap();
-                                }
-                                Ok(())
-                            })
-                            .unwrap();
-                    }
-                    _ => {
-                        let mut expected = [0, 1, 2, 3];
-                        router
-                            .on_message(address, move |m| {
-                                let i = *m.body();
-                                if case == Case::FourProducers {
-                                    assert_eq!(expected[i % 4], i);
-                                    expected[i % 4] += 4;
-                                } else {
-                                    assert_eq!(next, i);
-                                }
-                                if case == Case::Headers {
-                                    assert_eq!(m.headers().get("x"), Some("1"));
-                                }
-                                if case == Case::MultiHeaders {
-                                    assert!(m.headers().iter().eq([
-                                        ("x", "1"),
-                                        ("y", "2"),
-                                        ("x", "3")
-                                    ]));
-                                }
-                                next += count;
-                                if next >= N {
-                                    finish.take().unwrap().send(()).unwrap();
-                                }
-                                Ok(())
-                            })
-                            .unwrap();
+                                })
+                                .unwrap();
+                        }
+                        _ => {
+                            let mut expected = [0, 1, 2, 3];
+                            router
+                                .on_message(address, move |m| {
+                                    let i = *m.body();
+                                    if case == Case::FourProducers {
+                                        assert_eq!(expected[i % 4], i);
+                                        expected[i % 4] += 4;
+                                    } else {
+                                        assert_eq!(next, i);
+                                    }
+                                    if case == Case::Headers {
+                                        assert_eq!(m.headers().get("x"), Some("1"));
+                                    }
+                                    if case == Case::MultiHeaders {
+                                        assert!(m.headers().iter().eq([
+                                            ("x", "1"),
+                                            ("y", "2"),
+                                            ("x", "3")
+                                        ]));
+                                    }
+                                    next += count;
+                                    if next >= N {
+                                        finish.take().unwrap().send(()).unwrap();
+                                    }
+                                    Ok(())
+                                })
+                                .unwrap();
+                        }
                     }
                 }
-            }
-            ready.send(confirmations).unwrap();
-        })
-        .unwrap();
+                ready.send(confirmations).unwrap();
+            })
+            .unwrap();
         confirmations = start.await.unwrap();
     }
     let now = Instant::now();
@@ -287,7 +290,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     let now = Instant::now();
     rt.close().await.unwrap();
     let shutdown = now.elapsed().as_secs_f64() * 1e3;
-    let lost = vx.diagnostics_snapshot().dropped_message_observations;
+    let lost = vertx.diagnostics_snapshot().dropped_message_observations;
     if let Some(drain) = drain {
         drop(drain.await.unwrap());
     }
@@ -308,37 +311,38 @@ async fn latency(limit: usize) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
+    let vertx = rt.vertx();
     let (finish, done) = oneshot::channel();
     let (ready, start) = oneshot::channel();
-    vx.spawn(async move {
-        let v = vertx_rs::EventLoopContext::try_current().unwrap();
-        let bus = &v;
-        bus.respond_with_options(
-            &ECHO,
-            ConsumerOptions::new().with_max_concurrency(limit),
-            |i| async move { i },
-        )
-        .unwrap();
-        let mut finish = Some(finish);
-        let mut times = Vec::with_capacity(N);
-        bus.on_message(&TIMED, move |m| {
-            times.push(m.into_body().elapsed());
-            if times.len() == N {
-                finish
-                    .take()
-                    .unwrap()
-                    .send(std::mem::take(&mut times))
-                    .unwrap();
-            }
-            Ok(())
+    vertx
+        .spawn(async move {
+            let v = vertx_rs::EventLoopContext::try_current().unwrap();
+            let bus = &v;
+            bus.respond_with_options(
+                &ECHO,
+                ConsumerOptions::new().with_max_concurrency(limit),
+                |i| async move { i },
+            )
+            .unwrap();
+            let mut finish = Some(finish);
+            let mut times = Vec::with_capacity(N);
+            bus.on_message(&TIMED, move |m| {
+                times.push(m.into_body().elapsed());
+                if times.len() == N {
+                    finish
+                        .take()
+                        .unwrap()
+                        .send(std::mem::take(&mut times))
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+            ready.send(()).unwrap();
         })
         .unwrap();
-        ready.send(()).unwrap();
-    })
-    .unwrap();
     start.await.unwrap();
-    let bus = &vx.event_bus();
+    let bus = &vertx.event_bus();
     for _ in 0..N {
         bus.send(&TIMED, Instant::now()).await.unwrap();
     }
@@ -463,45 +467,46 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
+    let vertx = rt.vertx();
     let (tx, rx) = oneshot::channel();
-    vx.deploy_with_start(async move |ctx| {
-        let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
-        let mut next = 0;
-        ctx.on_message_with_options(
-            &TIMED,
-            ConsumerOptions::new().with_max_concurrency(limit),
-            move |message| {
-                let (i, start) = message.into_body();
-                assert_eq!(i, next);
-                next += 1;
-                let state = state.clone();
-                async move {
-                    let mut remaining = pending;
-                    std::future::poll_fn(|cx| {
-                        if remaining == 0 {
-                            return Poll::Ready(());
+    vertx
+        .deploy_with_start(async move |ctx| {
+            let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
+            let mut next = 0;
+            ctx.on_message_with_options(
+                &TIMED,
+                ConsumerOptions::new().with_max_concurrency(limit),
+                move |message| {
+                    let (i, start) = message.into_body();
+                    assert_eq!(i, next);
+                    next += 1;
+                    let state = state.clone();
+                    async move {
+                        let mut remaining = pending;
+                        std::future::poll_fn(|cx| {
+                            if remaining == 0 {
+                                return Poll::Ready(());
+                            }
+                            remaining -= 1;
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
+                        })
+                        .await;
+                        let mut state = state.borrow_mut();
+                        state.0.push(start.elapsed());
+                        if state.0.len() == N {
+                            let tx = state.1.take().unwrap();
+                            tx.send(std::mem::take(&mut state.0)).unwrap();
                         }
-                        remaining -= 1;
-                        cx.waker().wake_by_ref();
-                        Poll::Pending
-                    })
-                    .await;
-                    let mut state = state.borrow_mut();
-                    state.0.push(start.elapsed());
-                    if state.0.len() == N {
-                        let tx = state.1.take().unwrap();
-                        tx.send(std::mem::take(&mut state.0)).unwrap();
+                        Ok(())
                     }
-                    Ok(())
-                }
-            },
-        )?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    let bus = vx.event_bus();
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let bus = vertx.event_bus();
     let start = Instant::now();
     for i in 0..N {
         bus.send(&TIMED, (i, Instant::now())).await.unwrap();
@@ -523,13 +528,13 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let bus = vx.event_bus();
+    let vertx = rt.vertx();
+    let bus = vertx.event_bus();
     const ENTRIES: [(&str, &str); 3] = [("x", "1"), ("y", "2"), ("x", "3")];
     let entries = &ENTRIES[..headers];
     let (ready, start) = oneshot::channel();
     let (finished, wait) = oneshot::channel();
-    let drain = vx
+    let drain = vertx
         .spawn(async move {
             let mut inboxes = {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();

@@ -33,12 +33,12 @@ struct Runner {
 }
 
 impl Verticle for Runner {
-    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+    async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
         let address = ControlAddress::new(&self.address);
 
         let (ready, wait) = (self.ready.clone(), self.wait.clone());
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
-        vertx.on_request(&address, move |request| {
+        ctx.on_request(&address, move |request| {
             let ctx = vertx_rs::EventLoopContext::try_current()?;
             let handles = match *request.body() {
                 Command::StartTasks(count) => (0..count)
@@ -100,7 +100,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
         .diagnostics(options)
         .build()
         .unwrap();
-    let vertx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let ready = Arc::new(Semaphore::new(0));
     let (release, wait) = watch::channel(false);
     let sampling = Arc::new(Semaphore::new(0));

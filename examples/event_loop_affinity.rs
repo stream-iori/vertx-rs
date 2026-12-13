@@ -19,9 +19,9 @@ fn location() -> (ContextId, ThreadId) {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().event_loop_threads(2).build()?;
     runtime
-        .run(async |vx| {
+        .run(async |vertx| {
             // Linux 默认自动绑核。其他平台也保证任务回到同一条 EventLoop 线程。
-            for placement in vx.diagnostics_snapshot().event_loop_affinities.iter() {
+            for placement in vertx.diagnostics_snapshot().event_loop_affinities.iter() {
                 println!(
                     "{} {:?} 绑核状态 {:?}，逻辑 CPU {:?}",
                     placement.event_loop_id,
@@ -30,7 +30,7 @@ async fn main() -> Result<()> {
                     placement.bound_cpu
                 );
             }
-            let task = vx.spawn(async {
+            let task = vertx.spawn(async {
                 let before = location();
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 (before, location())

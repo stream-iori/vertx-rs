@@ -22,9 +22,9 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture(vx).await;
-    let before = vx.diagnostics_snapshot();
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture(vertx).await;
+    let before = vertx.diagnostics_snapshot();
     let ok = ctx.context().unwrap().spawn(async { Ok(()) }).unwrap();
     ok.await.unwrap();
     let err = ctx
@@ -52,7 +52,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
                 .unwrap(),
         );
     }
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_tasks, before.active_tasks + 4);
     assert_eq!(snapshot.tasks.len(), 2);
     assert!(snapshot.task_details_truncated);
@@ -60,13 +60,13 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
         handle.abort();
         assert!(matches!(handle.await, Err(VertxError::TaskCancelled)));
     }
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_tasks, before.active_tasks);
     assert_eq!(snapshot.completed_tasks, before.completed_tasks + 1);
     assert_eq!(snapshot.failed_tasks, before.failed_tasks + 2);
     assert_eq!(snapshot.cancelled_tasks, before.cancelled_tasks + 4);
     runtime.close().await.unwrap();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_tasks, 0);
     assert!(snapshot.tasks.is_empty());
     assert!(snapshot.active_thread_operations.is_empty());
@@ -101,8 +101,8 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
             .build()
             .unwrap()
     });
-    let vx = runtime.vertx_handle();
-    let (ctx, execution) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, execution) = capture(vertx).await;
     let (entered, ready) = oneshot::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let task = tracing::dispatcher::with_default(&dispatch, || {
@@ -114,7 +114,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     })
     .unwrap();
     ready.await.unwrap();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     let task_id = task.id();
     let task_field = format!("task_id={task_id}");
     let is_task = |line: &str| line.split_ascii_whitespace().any(|part| part == task_field);
@@ -126,7 +126,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     // A second warning proves the checker sampled again while the first poll
     // was still blocked. Both managed executors are busy during this scan.
     let (release_worker, worker_gate) = std::sync::mpsc::channel();
-    let worker = vx
+    let worker = vertx
         .spawn_blocking(move || {
             worker_gate.recv().unwrap();
         })
@@ -190,15 +190,15 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (deployment, execution) = if matches!(submission, TaskSubmission::Worker) {
-        capture_worker(vx).await
+        capture_worker(vertx).await
     } else {
-        capture(vx).await
+        capture(vertx).await
     };
     let (report, observed) = oneshot::channel();
     let (release, wait) = oneshot::channel();
-    let owner = vx.clone();
+    let owner = vertx.clone();
     let task = async move {
         let thread = std::thread::current().id();
         let operation = owner
@@ -241,7 +241,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     assert_eq!(operation.task_id, handle.id());
     assert_eq!(operation.context_id, execution.context_id);
     assert_eq!(operation.operation, ThreadOperation::FuturePoll);
-    assert!(vx.diagnostics_snapshot().tasks.iter().any(|record| {
+    assert!(vertx.diagnostics_snapshot().tasks.iter().any(|record| {
         record.task_id == handle.id()
             && record.context_id == execution.context_id
             && record.deployment_id == Some(deployment.id())
@@ -275,8 +275,8 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
             })
             .build()
             .unwrap();
-        let vx = runtime.vertx_handle();
-        let (ctx, _) = capture(vx).await;
+        let vertx = runtime.vertx();
+        let (ctx, _) = capture(vertx).await;
         let (entered, ready) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
         let context = ctx.context().unwrap();
@@ -293,7 +293,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let second = context.submit_blocking(|| (), true).unwrap();
         let third = context.submit_blocking(|| (), false).unwrap();
 
-        let snapshot = vx.diagnostics_snapshot();
+        let snapshot = vertx.diagnostics_snapshot();
         release.send(()).unwrap();
         first.await.unwrap();
         second.await.unwrap();
@@ -311,8 +311,8 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
             );
         }
         runtime.close().await.unwrap();
-        assert_eq!(vx.diagnostics_snapshot().running_blocking_tasks, 0);
-        assert_eq!(vx.diagnostics_snapshot().waiting_blocking_tasks, 0);
+        assert_eq!(vertx.diagnostics_snapshot().running_blocking_tasks, 0);
+        assert_eq!(vertx.diagnostics_snapshot().waiting_blocking_tasks, 0);
     }
     .with_subscriber(dispatch)
     .await;
@@ -332,16 +332,16 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
 async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture(vertx).await;
     let (send, ready) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let vertx = vx.clone();
+    let task_vertx = vertx.clone();
     let task = ctx
         .context()
         .unwrap()
         .spawn(async move {
-            vertx
+            task_vertx
                 .spawn_blocking(move || {
                     send.send(()).ok();
                     wait.recv().unwrap();
@@ -353,17 +353,17 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
     ready.await.unwrap();
     task.abort();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     release.send(()).unwrap();
     runtime.close().await.unwrap();
     assert_eq!(snapshot.running_blocking_tasks, 1);
-    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }
 
 #[tokio::test]
 async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
     let (runtime, mut events) = super::support::reporting_runtime();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     struct DropPanic;
     impl Future for DropPanic {
         type Output = Result<()>;
@@ -379,12 +379,12 @@ async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
             panic!("diagnostic drop panic");
         }
     }
-    let (ctx, _) = capture(vx).await;
-    let before = vx.diagnostics_snapshot().failed_tasks;
+    let (ctx, _) = capture(vertx).await;
+    let before = vertx.diagnostics_snapshot().failed_tasks;
 
     let result = ctx.context().unwrap().spawn(DropPanic).unwrap().await;
     assert!(matches!(result, Err(VertxError::Panic(_))));
-    assert_eq!(vx.diagnostics_snapshot().failed_tasks, before + 1);
+    assert_eq!(vertx.diagnostics_snapshot().failed_tasks, before + 1);
     assert!(matches!(events.try_recv().unwrap().1, VertxError::Panic(_)));
     assert!(events.try_recv().is_err());
     runtime.close().await.unwrap();

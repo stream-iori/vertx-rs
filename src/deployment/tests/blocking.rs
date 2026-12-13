@@ -14,8 +14,8 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (deployment, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (deployment, _) = capture(vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let context = deployment.context().unwrap();

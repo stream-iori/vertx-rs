@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::EventBus,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::EventBus,
     eventbus::RequestAddress, net::TcpConnection, net::TcpServerOptions,
 };
 
@@ -89,16 +89,16 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(Doubler).await?;
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(Doubler).await?;
 
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();
     let options = TcpServerOptions::default();
     let handler =
         async move |connection: TcpConnection<'_>| serve_connection(&bus, connection).await;
 
-    let server = vx.serve_tcp_with_options(addr, options, handler).await?;
+    let server = vertx.serve_tcp_with_options(addr, options, handler).await?;
 
     check_client(server.local_addr()).await?;
 

@@ -54,9 +54,9 @@ impl Verticle for Counter {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            let deployment = vx.deploy(Counter::default()).await?;
-            let bus = vx.event_bus();
+        .run(async |vertx| {
+            let deployment = vertx.deploy(Counter::default()).await?;
+            let bus = vertx.event_bus();
             let first = bus.request(&COUNT, Command::Add(3)).await?;
             let second = bus.request(&COUNT, Command::Add(4)).await?;
             let total = bus.request(&COUNT, Command::Read).await?;

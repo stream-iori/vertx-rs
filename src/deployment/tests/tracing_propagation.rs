@@ -25,9 +25,9 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (a, first) = capture(vx).with_subscriber(dispatch.clone()).await;
-    let (b, second) = capture(vx).with_subscriber(dispatch.clone()).await;
+    let vertx = runtime.vertx();
+    let (a, first) = capture(vertx).with_subscriber(dispatch.clone()).await;
+    let (b, second) = capture(vertx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let alpha = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("alpha"));
     let beta = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("beta"));
@@ -102,19 +102,19 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
             .build()
             .unwrap();
         let mut records = runtime.take_message_observer().unwrap();
-        let vx = runtime.vertx_handle();
-        let bus = vx.event_bus();
+        let vertx = runtime.vertx();
+        let bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
-            vx,
+            vertx,
             &STAGES,
             crate::eventbus::ConsumerOptions::new().with_max_concurrency(1),
             Some(gate.clone()),
         )
         .await;
-        call_on_context(vx, |vertx| {
-            let scope = vertx.capture_task_scope();
-            vertx.on_request(&TIMED, move |request| {
+        call_on_context(vertx, |ctx| {
+            let scope = ctx.capture_task_scope();
+            ctx.on_request(&TIMED, move |request| {
                 let stopping = scope.wait_for_stop_signal();
                 async move {
                     stopping.await;
@@ -140,12 +140,12 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
             )
             .await;
         assert!(matches!(reply, Err(VertxError::RequestTimeout(_))));
-        assert_eq!(vx.diagnostics_snapshot().request_timeouts, 1);
-        assert_eq!(vx.diagnostics_snapshot().dropped_broadcast_messages, 1);
+        assert_eq!(vertx.diagnostics_snapshot().request_timeouts, 1);
+        assert_eq!(vertx.diagnostics_snapshot().dropped_broadcast_messages, 1);
         gate.add_permits(1);
         observed.recv().await.unwrap();
         bus.send(&STAGES, ()).await.unwrap();
-        let (ctx, _) = capture(vx).await;
+        let (ctx, _) = capture(vertx).await;
 
         assert!(
             ctx.context()
@@ -196,13 +196,13 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
 #[rstest]
 #[tokio::test]
 async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     use tracing::Instrument;
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
-    let ctx = vx
+    let ctx = vertx
         .deploy_worker(worker(move |_| async move {
             send.send(ExecutionInfo::current().unwrap()).ok();
             Ok(())
@@ -259,14 +259,15 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
     for _ in 0..2 {
         let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
         jobs.push(
-            vx.spawn_blocking(move || {
-                barrier.wait();
-                if std::thread::current().id() == first {
-                    blocked.lock().unwrap().take().unwrap().send(()).ok();
-                    wait.lock().unwrap().recv().unwrap();
-                }
-            })
-            .unwrap(),
+            vertx
+                .spawn_blocking(move || {
+                    barrier.wait();
+                    if std::thread::current().id() == first {
+                        blocked.lock().unwrap().take().unwrap().send(()).ok();
+                        wait.lock().unwrap().recv().unwrap();
+                    }
+                })
+                .unwrap(),
         );
     }
     blocking.await.unwrap();
@@ -298,29 +299,30 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
 async fn message_span_names_receiving_context_separately_from_sender_ancestry(
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     use tracing::instrument::WithSubscriber;
     const TRACE_HOP: RequestAddress<(), ()> = RequestAddress::new("trace-hop");
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     let (send, receive) = oneshot::channel();
-    vx.deploy(local(move |vertx| async move {
-        let id = ExecutionInfo::current().unwrap().context_id;
-        send.send(id).ok();
-        vertx.on_request(&TRACE_HOP, move |request| {
-            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-            tracing::info!("receiver execution probe");
-            request.reply(())
-        })?;
-        Ok(())
-    }))
-    .with_subscriber(dispatch.clone())
-    .await
-    .unwrap();
+    vertx
+        .deploy(local(move |ctx| async move {
+            let id = ExecutionInfo::current().unwrap().context_id;
+            send.send(id).ok();
+            ctx.on_request(&TRACE_HOP, move |request| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("receiver execution probe");
+                request.reply(())
+            })?;
+            Ok(())
+        }))
+        .with_subscriber(dispatch.clone())
+        .await
+        .unwrap();
     let receiver_id = receive.await.unwrap();
-    let (source, execution) = capture(vx).with_subscriber(dispatch.clone()).await;
+    let (source, execution) = capture(vertx).with_subscriber(dispatch.clone()).await;
     assert_ne!(execution.context_id, receiver_id);
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     let task = async {
         source
             .context()

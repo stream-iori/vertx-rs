@@ -58,7 +58,7 @@ pub(crate) struct VertxInner {
 /// ```
 #[must_use = "dropping the runtime requests shutdown"]
 pub struct VertxRuntime {
-    vertx: VertxHandle,
+    vertx: Vertx,
 }
 
 impl VertxRuntime {
@@ -80,7 +80,7 @@ impl VertxRuntime {
     }
 
     /// Borrows the service handle. Clone it to move it into a task.
-    pub fn vertx_handle(&self) -> &VertxHandle {
+    pub fn vertx(&self) -> &Vertx {
         &self.vertx
     }
 
@@ -89,7 +89,7 @@ impl VertxRuntime {
     /// For a selected TCP drain use close_with_drain directly instead.
     pub async fn run<T>(
         &mut self,
-        app: impl for<'a> AsyncFnOnce(&'a VertxHandle) -> Result<T>,
+        app: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<T>,
     ) -> Result<T> {
         use futures::FutureExt;
         use std::{
@@ -179,12 +179,12 @@ impl Drop for VertxRuntime {
 /// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
 ///
 /// ```compile_fail,E0599
-/// use vertx_rs::VertxHandle;
-/// fn stop_instance(services: &VertxHandle) {
+/// use vertx_rs::Vertx;
+/// fn stop_instance(services: &Vertx) {
 ///     drop(services.close());
 /// }
 /// ```
 #[derive(Clone)]
-pub struct VertxHandle {
+pub struct Vertx {
     pub(crate) inner: Arc<VertxInner>,
 }

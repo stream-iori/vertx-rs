@@ -46,7 +46,7 @@ async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
         let ready = barrier.clone();
         let mut wait = wait.clone();
         tasks.push(
-            rt.vertx_handle()
+            rt.vertx()
                 .spawn(async move {
                     let io = if matches!(work, Work::Io) {
                         Some(socket().await)
@@ -135,7 +135,7 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
         })
         .build()
         .unwrap();
-    let scope = rt.vertx_handle().new_task_scope().unwrap();
+    let scope = rt.vertx().new_task_scope().unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
@@ -202,7 +202,7 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let closing = closing.unwrap_or_else(Instant::now);
     rt.close().await.unwrap();
     let closed = closing.elapsed();
-    assert_eq!(rt.vertx_handle().diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(rt.vertx().diagnostics_snapshot().active_tasks, 0);
     if !close_early {
         assert_eq!(delays.len(), N);
         assert!(ticks > 0);

@@ -15,16 +15,16 @@ cargo run --example task_scope
 ## 1. 等服务就绪
 
 ```rust
-use vertx_rs::{Result, VertxHandle, eventbus::RequestAddress};
+use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    let deployment = vx.deploy_with_start(async |ctx| {
+async fn run(vertx: &Vertx) -> Result<()> {
+    let deployment = vertx.deploy_with_start(async |ctx| {
         ctx.respond(&DOUBLE, |n| async move { n * 2 })?;
         Ok(())
     }).await?;
-    assert_eq!(vx.event_bus().request(&DOUBLE, 21).await?, 42);
+    assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await?, 42);
     deployment.stop().await
 }
 ```
@@ -37,11 +37,11 @@ async fn run(vx: &VertxHandle) -> Result<()> {
 |---|---|---|
 | 服务内维护 `Rc` 状态 | `ctx.spawn(async move { ... })?` | 部署停止 |
 | 在外部线程向服务提交工作 | 提前保存 `ctx.capture_task_scope()`，之后调用 `scope.spawn(...)` | 原部署停止 |
-| 跨服务共享后台任务 | `vx.spawn(...)` | 实例关闭 |
-| 一组实例任务复用同一线程和 Context | 保存 `vx.new_task_scope()?` | 实例关闭 |
+| 跨服务共享后台任务 | `vertx.spawn(...)` | 实例关闭 |
+| 一组实例任务复用同一线程和 Context | 保存 `vertx.new_task_scope()?` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
-`ctx.vertx_handle()` 显式访问实例。`vx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。只需发消息时保存 `ctx.event_bus()` 即可。
+`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。只需发消息时保存 `ctx.event_bus()` 即可。
 
 ## 3. 处理任务结果
 
@@ -60,6 +60,6 @@ async fn compute(ctx: &EventLoopContext) -> Result<u32> {
 
 ## 4. 正常关闭
 
-普通应用用 `runtime.run(async |vx| { ... }).await`。退出由应用决定，业务可以通过 `oneshot` [通知应用关闭](../examples/graceful_shutdown.rs)。需要排空指定 TCP 服务时，应用自己保留所有者并等待 `runtime.close_with_drain(&[server], grace)`。
+普通应用用 `runtime.run(async |vertx| { ... }).await`。退出由应用决定，业务可以通过 `oneshot` [通知应用关闭](../examples/graceful_shutdown.rs)。需要排空指定 TCP 服务时，应用自己保留所有者并等待 `runtime.close_with_drain(&[server], grace)`。
 
 [线程模型](execution-model.md) · [消息](eventbus.md) · [生命周期](lifecycle.md) · [示例](examples.md)

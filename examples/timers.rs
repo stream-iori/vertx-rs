@@ -6,7 +6,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, eventbus::MessageAddress,
+    EventLoopContext, Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress,
     eventbus::PublishReport, eventbus::RequestAddress, task::JoinHandle,
 };
 
@@ -38,10 +38,10 @@ fn subscribe(
     Ok(())
 }
 
-fn start_broadcast(vx: &VertxHandle) -> Result<JoinHandle<Result<()>>> {
-    let owner = vx.clone();
-    let bus = vx.event_bus();
-    vx.spawn(async move {
+fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
+    let owner = vertx.clone();
+    let bus = vertx.event_bus();
+    vertx.spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         for sequence in SEQUENCES {
@@ -61,11 +61,11 @@ fn start_broadcast(vx: &VertxHandle) -> Result<JoinHandle<Result<()>>> {
     })
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(HeartbeatSubscribers).await?;
-    let heartbeat = start_broadcast(vx)?;
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(HeartbeatSubscribers).await?;
+    let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     assert_eq!(bus.request(&MONITOR, ()).await?, SEQUENCES);
     assert_eq!(bus.request(&AUDIT, ()).await?, SEQUENCES);
 

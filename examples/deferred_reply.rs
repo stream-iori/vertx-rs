@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime,
+    EventLoopContext, Result, Verticle, Vertx, VertxRuntime,
     eventbus::EventBus,
     eventbus::RequestAddress,
     eventbus::{DeliveryOptions, Request, RequestOptions, Response},
@@ -64,9 +64,9 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(Transformer).await?;
-    let bus = vx.event_bus();
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(Transformer).await?;
+    let bus = vertx.event_bus();
 
     request_transform(&bus, "alpha").await
 }

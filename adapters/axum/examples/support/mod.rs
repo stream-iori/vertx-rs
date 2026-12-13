@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxError, VertxHandle, diagnostics::ExecutionInfo,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo,
     net::TcpServer, net::TcpServerOptions,
 };
 
@@ -54,7 +54,7 @@ pub fn loopback() -> SocketAddr {
 }
 
 pub async fn deploy(
-    vx: &VertxHandle,
+    vertx: &Vertx,
     addr: SocketAddr,
     router: Router,
     options: Option<TcpServerOptions>,
@@ -70,7 +70,7 @@ pub async fn deploy(
         startup: Some(startup),
     };
 
-    vx.deploy(http).await?;
+    vertx.deploy(http).await?;
 
     started.await.map_err(|_| startup_channel_closed())
 }

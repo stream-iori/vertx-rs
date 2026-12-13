@@ -141,12 +141,12 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
 async fn stale_registration_from_same_deployment_does_not_close_the_new_listener() {
     struct Rebind;
     impl crate::Verticle for Rebind {
-        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
-            let old = vertx.listen_tcp("127.0.0.1:0".parse().unwrap()).await?;
+        async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+            let old = ctx.listen_tcp("127.0.0.1:0".parse().unwrap()).await?;
             let addr = old.local_addr();
             let registration = old.registration.clone();
             drop(old);
-            let mut current = vertx.listen_tcp(addr).await?;
+            let mut current = ctx.listen_tcp(addr).await?;
             assert_ne!(current.registration.id, registration.id);
             assert!(registration.unregister().is_none());
             let (client, accepted) = tokio::join!(TcpStream::connect(addr), current.accept());
@@ -160,7 +160,7 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     vertx.deploy(Rebind).await.unwrap();
     runtime.close().await.unwrap();
 }

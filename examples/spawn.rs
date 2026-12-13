@@ -8,14 +8,14 @@ use vertx_rs::{Result, VertxRuntime, task::JoinError};
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            let task = vx.spawn(async { 21 * 2 })?;
+        .run(async |vertx| {
+            let task = vertx.spawn(async { 21 * 2 })?;
             let answer = task.await?;
             assert_eq!(answer, 42);
             println!("任务返回 {answer}");
 
             // 丢弃句柄只会放弃等待。abort 发出取消请求，await 确认任务结束。
-            let waiting = vx.spawn(pending::<()>())?;
+            let waiting = vertx.spawn(pending::<()>())?;
             waiting.abort();
             assert!(matches!(waiting.await, Err(JoinError::Cancelled)));
             println!("第二个任务已取消");

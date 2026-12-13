@@ -12,9 +12,9 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (events, mut connection) = mpsc::unbounded_channel();
-    let server = vx
+    let server = vertx
         .serve_tcp_with_options(
             (Ipv4Addr::LOCALHOST, 0).into(),
             TcpServerOptions::default(),
@@ -84,10 +84,10 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let options = TcpServerOptions::default();
 
-    let server = vx
+    let server = vertx
         .spawn(async move {
             let ctx = Context::current().unwrap();
             let server = ctx

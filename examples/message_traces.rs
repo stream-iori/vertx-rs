@@ -6,16 +6,16 @@ mod support;
 use std::num::NonZeroU32;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxHandle, VertxRuntime,
+    Result, Vertx, VertxRuntime,
     eventbus::{MessageAddress, MessageObservationMode},
 };
 
 const INPUT: MessageAddress<usize> = MessageAddress::new("readings");
 const COUNT: usize = 4096;
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     let (finish, done) = oneshot::channel();
-    let deployment = vx
+    let deployment = vertx
         .deploy_with_start(async move |ctx| {
             let mut finish = Some(finish);
             let mut next = 0;
@@ -31,7 +31,7 @@ async fn run(vx: &VertxHandle) -> Result<()> {
         })
         .await?;
 
-    let sender = vx.event_bus().sender(&INPUT);
+    let sender = vertx.event_bus().sender(&INPUT);
     for value in 0..COUNT {
         sender.send(value).await?;
     }
@@ -73,7 +73,7 @@ async fn main() -> Result<()> {
     println!(
         "exported={exported} lost={}",
         runtime
-            .vertx_handle()
+            .vertx()
             .diagnostics_snapshot()
             .dropped_message_observations
     );

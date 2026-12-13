@@ -14,15 +14,15 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let scope = vx.new_task_scope().unwrap();
+    let vertx = runtime.vertx();
+    let scope = vertx.new_task_scope().unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
         let now = Instant::now();
         let tasks: Vec<_> = (0..N)
             .map(|i| {
                 match kind {
-                    0 => vx.spawn(async move { i }),
+                    0 => vertx.spawn(async move { i }),
                     1 => scope.spawn(async move { i }),
                     2 => scope.spawn_blocking(move || i),
                     _ => scope.spawn_ordered_blocking(move || i),
@@ -37,7 +37,8 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     }
     let now = Instant::now();
     for _ in 0..100 {
-        vx.deploy_with_start(async |_| Ok(()))
+        vertx
+            .deploy_with_start(async |_| Ok(()))
             .await
             .unwrap()
             .stop()
@@ -47,22 +48,23 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     result[4] = now.elapsed().as_secs_f64() * 1e6 / 100.;
     // Serial delivery makes the sentinel a barrier after all N failed callbacks.
     let (done, finished) = tokio::sync::oneshot::channel();
-    vx.deploy_with_start(async move |ctx| {
-        let mut done = Some(done);
-        let mut processed = 0;
-        ctx.on_message(&FAIL, move |message| {
-            if message.into_body() == N {
-                done.take().unwrap().send(processed).unwrap();
-                return Ok(());
-            }
-            processed += 1;
-            Err(VertxError::Other("expected".into()))
-        })?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    let bus = vx.event_bus();
+    vertx
+        .deploy_with_start(async move |ctx| {
+            let mut done = Some(done);
+            let mut processed = 0;
+            ctx.on_message(&FAIL, move |message| {
+                if message.into_body() == N {
+                    done.take().unwrap().send(processed).unwrap();
+                    return Ok(());
+                }
+                processed += 1;
+                Err(VertxError::Other("expected".into()))
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let bus = vertx.event_bus();
     let now = Instant::now();
     for i in 0..N {
         bus.send(&FAIL, i).await.unwrap();
@@ -118,23 +120,24 @@ async fn profile(kind: &str) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let scope = vx.new_task_scope().unwrap();
+    let vertx = rt.vertx();
+    let scope = vertx.new_task_scope().unwrap();
     let jobs: Vec<_> = if kind == "local" {
-        vx.spawn(async {
-            let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-            (0..N)
-                .map(|i| ctx.spawn(async move { i }).unwrap())
-                .collect()
-        })
-        .unwrap()
-        .await
-        .unwrap()
+        vertx
+            .spawn(async {
+                let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
+                (0..N)
+                    .map(|i| ctx.spawn(async move { i }).unwrap())
+                    .collect()
+            })
+            .unwrap()
+            .await
+            .unwrap()
     } else {
         (0..N)
             .map(|i| {
                 match kind {
-                    "instance" => vx.spawn(async move { i }),
+                    "instance" => vertx.spawn(async move { i }),
                     "scope" => scope.spawn(async move { i }),
                     "blocking" => scope.spawn_blocking(move || i),
                     "ordered" => scope.spawn_ordered_blocking(move || i),

@@ -7,7 +7,7 @@ use vertx_rs_codec::{ByteRequestAdapter, Codec};
 
 use std::collections::HashMap;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::Request,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
     eventbus::RequestAddress,
 };
 
@@ -155,10 +155,10 @@ impl QuoteService {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(Catalog).await?;
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(Catalog).await?;
     let adapter = ByteRequestAdapter::with_codecs(
-        &vx.event_bus(),
+        &vertx.event_bus(),
         QUOTE,
         wire::RequestCodec,
         wire::ReplyCodec,

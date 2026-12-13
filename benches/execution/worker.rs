@@ -49,20 +49,21 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let bus = vx.event_bus();
+    let vertx = rt.vertx();
+    let bus = vertx.event_bus();
     let mut lanes = Vec::new();
     for i in 0..contexts {
         let address = format!("lane-{i}");
         let (scope, ready) = oneshot::channel();
         let (done, end) = oneshot::channel();
-        vx.deploy_worker(Worker(Some(Lane {
-            address: address.clone(),
-            scope,
-            done,
-        })))
-        .await
-        .unwrap();
+        vertx
+            .deploy_worker(Worker(Some(Lane {
+                address: address.clone(),
+                scope,
+                done,
+            })))
+            .await
+            .unwrap();
         lanes.push((ready.await.unwrap(), address, end));
     }
     let mut tasks = Vec::with_capacity(N * contexts);

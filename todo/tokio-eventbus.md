@@ -24,7 +24,7 @@ P0 行为和性能基线
 
 ## P1　受管任务
 
-- [x] `VertxHandle::spawn` 提交独立的实例任务，返回 `Result<JoinHandle<T>>`，Future 和 T 为 Send + 'static。用 `ctx.spawn` 将任务绑定到当前 Context。
+- [x] `Vertx::spawn` 提交独立的实例任务，返回 `Result<JoinHandle<T>>`，Future 和 T 为 Send + 'static。用 `ctx.spawn` 将任务绑定到当前 Context。
 - [x] 通过 `ctx.capture_task_scope()` 回派任务，用 `wait_for_stop_signal()` 等待停止。`run_until_stopping(F)` 捕获调用时作用域，支持借用、!Send、!Unpin，返回 `Option<F::Output>`。同轮停止优先，丢弃等待中的 Future。
 - [x] 区分协作退出和 `JoinHandle::abort` 中止，丢弃任务句柄只分离等待者。验证 Context、析构、异常和取消。
 

@@ -65,7 +65,7 @@ impl VertxInner {
                 })
             }
         };
-        // Cancellation and tracing may call code that reenters VertxHandle.
+        // Cancellation and tracing may call code that reenters Vertx.
         match &request {
             CloseRequest::Immediate(scopes) => self.stop_work(scopes),
             CloseRequest::Drain(drain) => {
@@ -91,7 +91,7 @@ impl VertxInner {
                 self.stop_work(&self.close_after_drain());
             }
             // No coordinator can drain this work. Stop the pools independently
-            // of any VertxHandle handles retained by user code.
+            // of any Vertx handles retained by user code.
             self.services.event_bus.close();
             self.lifetime.scope.unregister_resources();
             self.lifetime.scope.abort_tasks();
@@ -280,8 +280,8 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vx = runtime.vertx_handle();
-        let executors = &vx.inner.executors;
+        let vertx = runtime.vertx();
+        let executors = &vertx.inner.executors;
         let (exit, mut ended) = oneshot::channel();
         executors
             .workers
@@ -327,33 +327,35 @@ mod tests {
             })
             .build()
             .unwrap();
-        let vx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
 
-        vx.spawn(async move {
-            crate::EventLoopContext::try_current()?.on_message(&ADDRESS, |_| Ok(()))?;
-            Ok::<_, VertxError>(())
-        })
-        .unwrap()
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(vx.diagnostics_snapshot().active_consumers, 1);
+        vertx
+            .spawn(async move {
+                crate::EventLoopContext::try_current()?.on_message(&ADDRESS, |_| Ok(()))?;
+                Ok::<_, VertxError>(())
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(vertx.diagnostics_snapshot().active_consumers, 1);
 
         let (done, mut event_loops_exited) = watch::channel(None);
-        vx.inner
+        vertx
+            .inner
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
         let failed = runtime.begin_close();
-        assert!(vx.is_work_admission_closed());
-        assert!(vx.inner.blocked_thread_checker.lock().unwrap().is_none());
+        assert!(vertx.is_work_admission_closed());
+        assert!(vertx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
-            vx.inner.executors.workers.spawn_blocking(|| Ok(())),
+            vertx.inner.executors.workers.spawn_blocking(|| Ok(())),
             Err(VertxError::VertxClosed)
         ));
-        assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
+        assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
         assert_eq!(
-            vx.diagnostics_snapshot().close_stage,
+            vertx.diagnostics_snapshot().close_stage,
             crate::CloseStage::Failed
         );
 
@@ -383,6 +385,6 @@ mod tests {
                 .as_ref(),
             Some(Ok(()))
         ));
-        assert!(vx.inner.executors.workers.shutdown().await.is_empty());
+        assert!(vertx.inner.executors.workers.shutdown().await.is_empty());
     }
 }

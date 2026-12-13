@@ -47,7 +47,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 | 调用者 | 结果 |
 |---|---|
-| 任意位置的 `VertxHandle`，或实例级 Context | 在目标实例创建根部署 |
+| 任意位置的 `Vertx`，或实例级 Context | 在目标实例创建根部署 |
 | 根部署的 `EventLoopContext` / `WorkerContext` | 创建直接子部署 |
 | 子部署的 Context | 返回 `DeploymentDepthExceeded` |
 
@@ -78,7 +78,7 @@ handle.await       → Result<T, JoinError>                运行
 T                  → 可为业务自己的 Result               业务
 ```
 
-- `ctx.spawn` 绑定当前 Context，`vx.spawn` 独立于部署。`ctx.capture_task_scope()` 捕获目标，支持跨线程回派。`scope.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
+- `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.capture_task_scope()` 捕获目标，支持跨线程回派。`scope.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
@@ -120,8 +120,8 @@ T                  → 可为业务自己的 Result               业务
 
 ### 应用所有权和停止信号
 
-`VertxRuntime` 由应用持有。`runtime.vertx_handle()` 借出可克隆的实例句柄。应用需要结束时，可以等待业务提供的 `oneshot` 或外部退出信号。
+`VertxRuntime` 由应用持有。`runtime.vertx()` 借出可克隆的实例句柄。应用需要结束时，可以等待业务提供的 `oneshot` 或外部退出信号。
 
-`runtime.run(async |vx| { ... })` 独占借用运行时。应用成功或失败都会等待普通关闭。业务和关闭都失败时，`LifecycleFailed` 保留两者。应用 panic 时先等待关闭再继续展开。取消已轮询的 `run` 会请求关闭，应用仍可等待 `runtime.wait_closed()` 确认回收。未轮询的 `run` 无副作用。
+`runtime.run(async |vertx| { ... })` 独占借用运行时。应用成功或失败都会等待普通关闭。业务和关闭都失败时，`LifecycleFailed` 保留两者。应用 panic 时先等待关闭再继续展开。取消已轮询的 `run` 会请求关闭，应用仍可等待 `runtime.wait_closed()` 确认回收。未轮询的 `run` 无副作用。
 
 丢弃运行时只请求关闭。要排空选定服务，使用显式关闭入口。参考[关闭示例](../examples/graceful_shutdown.rs)和[独立应用](../tests/downstream/src/main.rs)。

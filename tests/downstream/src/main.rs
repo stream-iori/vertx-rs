@@ -24,14 +24,14 @@ struct Calculator {
 }
 
 impl Verticle for Calculator {
-    async fn start(&mut self, vx: &vertx_rs::EventLoopContext) -> Result<()> {
-        vx.respond(&HEALTH, |_| async { true })?;
-        let services = vx.capture_task_scope();
+    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        vertx.respond(&HEALTH, |_| async { true })?;
+        let services = vertx.capture_task_scope();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
-        vx.on_request_with_options(&DOUBLE, options, move |request| {
+        vertx.on_request_with_options(&DOUBLE, options, move |request| {
                 let services = services.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
@@ -71,14 +71,14 @@ async fn cycle() -> Result<()> {
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (started, ready) = oneshot::channel();
     let (resume, gate) = oneshot::channel();
-    vx.deploy(Calculator {
+    vertx.deploy(Calculator {
         gate: Some((started, gate)),
     })
     .await?;
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     assert!(bus.request(&HEALTH, ()).await?);
     assert!(matches!(
         bus.request(&DOUBLE, u32::MAX).await,
@@ -87,14 +87,14 @@ async fn cycle() -> Result<()> {
     let router = Router::new()
         .route("/", get(answer))
         .with_state(bus.clone());
-    let server = vertx_rs_axum::serve_axum(vx, "127.0.0.1:0".parse().unwrap(), router).await?;
+    let server = vertx_rs_axum::serve_axum(vertx, "127.0.0.1:0".parse().unwrap(), router).await?;
     let addr = server.local_addr();
     let first = tokio::spawn(http(addr));
 
     // Hold the first handler, fill its one-slot mailbox, then time out at admission.
     ready.await.unwrap();
     let queued = tokio::spawn(http(addr));
-    while vx.diagnostics_snapshot().queued_messages != 1 {
+    while vertx.diagnostics_snapshot().queued_messages != 1 {
         tokio::task::yield_now().await;
     }
     let options = RequestOptions::new().with_timeout(Duration::from_millis(25));
@@ -102,9 +102,9 @@ async fn cycle() -> Result<()> {
         bus.request_with_options(&DOUBLE, 9, options).await,
         Err(VertxError::RequestTimeout(_))
     ));
-    assert_eq!(vx.diagnostics_snapshot().waiting_senders, 0);
+    assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);
     let (notify, begin_close) = oneshot::channel();
-    vx.spawn(async move {
+    vertx.spawn(async move {
         notify.send(()).unwrap();
     })?;
     begin_close.await.unwrap();
@@ -115,7 +115,7 @@ async fn cycle() -> Result<()> {
     closing.await?;
     first.await.unwrap();
     queued.await.unwrap();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.close_stage, CloseStage::Closed);
     assert_eq!(
         snapshot.active_deployments + snapshot.active_tasks + snapshot.active_consumers,

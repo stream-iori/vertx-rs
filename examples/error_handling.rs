@@ -18,32 +18,33 @@ async fn main() -> Result<()> {
         .exception_handler(|error| tracing::error!(%error, "instance failure"))
         .build()?;
 
-    support::run_and_close(&mut runtime, async |vx| {
+    support::run_and_close(&mut runtime, async |vertx| {
         let failures = Arc::new(AtomicUsize::new(0));
         let count = failures.clone();
-        vx.deploy_with_start(async move |ctx| {
-            // 在出错的线程上执行，只做轻量操作。
-            ctx.set_exception_handler(move |_| {
-                count.fetch_add(1, Ordering::Relaxed);
-            })?;
-            ctx.on_request(&INPUT, |request| {
-                let value = *request.body();
-                if value == 0 {
-                    return Err(VertxError::Other("invalid reading".into()));
-                }
-                request.reply(value)
-            })?;
+        vertx
+            .deploy_with_start(async move |ctx| {
+                // 在出错的线程上执行，只做轻量操作。
+                ctx.set_exception_handler(move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                })?;
+                ctx.on_request(&INPUT, |request| {
+                    let value = *request.body();
+                    if value == 0 {
+                        return Err(VertxError::Other("invalid reading".into()));
+                    }
+                    request.reply(value)
+                })?;
 
-            let output = ctx
-                .spawn(async { Err::<(), _>("missing reading") })?
-                .await?;
-            assert_eq!(output, Err("missing reading"));
-            Ok(())
-        })
-        .await?;
+                let output = ctx
+                    .spawn(async { Err::<(), _>("missing reading") })?
+                    .await?;
+                assert_eq!(output, Err("missing reading"));
+                Ok(())
+            })
+            .await?;
 
         assert_eq!(failures.load(Ordering::Relaxed), 0);
-        let bus = vx.event_bus();
+        let bus = vertx.event_bus();
         assert!(matches!(
             bus.request(&INPUT, 0).await,
             Err(VertxError::ReplyClosed)

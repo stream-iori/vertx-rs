@@ -10,21 +10,21 @@ use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo};
 #[case::worker(true)]
 #[tokio::test]
 async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (owner, execution) = if on_worker {
-        capture_worker(vx).await
+        capture_worker(vertx).await
     } else {
-        capture(vx).await
+        capture(vertx).await
     };
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
-    let vertx = crate::task::TaskScope::new(owner.context().unwrap());
+    let task_scope = crate::task::TaskScope::new(owner.context().unwrap());
     let task = owner
         .context()
         .unwrap()
         .spawn(async move {
-            let scope = vertx.clone();
-            vertx.spawn(async move {
+            let scope = task_scope.clone();
+            task_scope.spawn(async move {
                 let guard = std::mem::DropGuard::new(destroyed, move |tx| {
                     assert_eq!(ExecutionInfo::current(), Some(execution));
                     tx.send(()).unwrap();

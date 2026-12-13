@@ -12,12 +12,12 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
-        &vx.inner.lifetime.scope,
+        &vertx.inner.lifetime.scope,
     ));
-    let ctx = Context::new_worker(&vx.inner, scope);
+    let ctx = Context::new_worker(&vertx.inner, scope);
     let id = ctx.deployment_id();
     let mut polls = 0;
     let mut future = Box::pin(
@@ -67,13 +67,13 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let make = || {
         Context::new_worker(
-            &vx.inner,
+            &vertx.inner,
             Arc::new(DeploymentScope::new(
                 DeploymentId::next(),
-                &vx.inner.lifetime.scope,
+                &vertx.inner.lifetime.scope,
             )),
         )
     };
@@ -136,15 +136,15 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
-        &vx.inner.lifetime.scope,
+        &vertx.inner.lifetime.scope,
     ));
     let ctx = if worker {
-        Context::new_worker(&vx.inner, scope)
+        Context::new_worker(&vertx.inner, scope)
     } else {
-        Context::new_event_loop(EventLoopId(0), &vx.inner, Some(scope))
+        Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope))
     };
     let (ready, started) = tokio::sync::oneshot::channel();
     let probe = PanicDrop {
@@ -181,7 +181,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     .unwrap();
     assert!(Context::current().is_none());
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }
 
 #[tokio::test]
@@ -192,13 +192,13 @@ async fn registration_and_stop_share_one_admission_transaction() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     for _ in 0..50 {
         let scope = Arc::new(DeploymentScope::new(
             DeploymentId::next(),
-            &vx.inner.lifetime.scope,
+            &vertx.inner.lifetime.scope,
         ));
-        let ctx = Context::new_worker(&vx.inner, scope.clone());
+        let ctx = Context::new_worker(&vertx.inner, scope.clone());
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let c = ctx.clone();
         let b = barrier.clone();
@@ -218,7 +218,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         stop.join().unwrap();
         // Check the route before awaiting the handler or dropping its handle.
         assert!(matches!(
-            vx.event_bus().send(&RACE, ()).await,
+            vertx.event_bus().send(&RACE, ()).await,
             Err(crate::VertxError::NoConsumer(_))
         ));
         match result {
@@ -240,14 +240,15 @@ async fn rejected_dispatch_releases_its_task_registration() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
-        &vx.inner.lifetime.scope,
+        &vertx.inner.lifetime.scope,
     ));
-    let ctx = Context::new_event_loop(EventLoopId(0), &vx.inner, Some(scope.clone()));
+    let ctx = Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope.clone()));
     let (completion, mut joined) = tokio::sync::watch::channel(None);
-    vx.inner
+    vertx
+        .inner
         .executors
         .event_loops
         .finish_shutdown(Vec::new(), completion, None);
@@ -264,6 +265,6 @@ async fn rejected_dispatch_releases_its_task_registration() {
         futures::poll!(&mut drain).is_ready(),
         "rejected dispatch left pending tracked work"
     );
-    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
-    assert!(vx.inner.executors.workers.shutdown().await.is_empty());
+    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
+    assert!(vertx.inner.executors.workers.shutdown().await.is_empty());
 }

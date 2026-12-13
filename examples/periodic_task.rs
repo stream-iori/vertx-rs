@@ -21,9 +21,9 @@ async fn heartbeat(send: mpsc::Sender<u32>) {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
+        .run(async |vertx| {
             let (send, mut receive) = mpsc::channel(1);
-            let deployment = vx
+            let deployment = vertx
                 .deploy_with_start(async move |ctx| {
                     // 停止时可以取消等待中的 tick 或发送，允许丢弃最后一个节拍。
                     ctx.spawn(ctx.run_until_stopping(heartbeat(send)))?;

@@ -3,7 +3,7 @@
 pub mod batch;
 
 use std::time::Duration;
-use vertx_rs::{Result, VertxError, VertxHandle, VertxRuntime};
+use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
 
 // 持有 guard 直到实例关闭，避免标准错误的慢写入阻塞 EventLoop。
 pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
@@ -24,12 +24,12 @@ pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
 #[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]
 pub async fn run_and_close(
     runtime: &mut VertxRuntime,
-    scenario: impl for<'a> AsyncFnOnce(&'a VertxHandle) -> Result<()>,
+    scenario: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<()>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
     runtime
-        .run(async move |vx| {
-            tokio::time::timeout(limit, scenario(vx))
+        .run(async move |vertx| {
+            tokio::time::timeout(limit, scenario(vertx))
                 .await
                 .unwrap_or_else(|_| {
                     Err(VertxError::Other(format!(
@@ -38,7 +38,7 @@ pub async fn run_and_close(
                 })
         })
         .await?;
-    assert_closed(runtime.vertx_handle());
+    assert_closed(runtime.vertx());
     Ok(())
 }
 
@@ -55,8 +55,8 @@ pub fn channel_closed(name: &str) -> VertxError {
     VertxError::Other(format!("{name} channel closed"))
 }
 
-fn assert_closed(vx: &VertxHandle) {
-    let snapshot = vx.diagnostics_snapshot();
+fn assert_closed(vertx: &Vertx) {
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.ready_tasks, 0);

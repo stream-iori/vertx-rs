@@ -68,26 +68,27 @@ impl BlockingCleanup {
 }
 
 async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (request, requested) = oneshot::channel();
     let (exited, task_done) = oneshot::channel();
     let (started, cleaning) = oneshot::channel();
     let (release, resume) = mpsc::channel();
     let stop_count = Arc::new(AtomicUsize::new(0));
 
-    vx.deploy(Service {
-        request: Some(request),
-        exited: Some(exited),
-        cleanup: Some(BlockingCleanup { started, resume }),
-        stop_count: stop_count.clone(),
-    })
-    .await?;
+    vertx
+        .deploy(Service {
+            request: Some(request),
+            exited: Some(exited),
+            cleanup: Some(BlockingCleanup { started, resume }),
+            stop_count: stop_count.clone(),
+        })
+        .await?;
 
     requested
         .await
         .map_err(|_| support::channel_closed("shutdown request"))?;
     runtime.begin_close()?;
-    vx.wait_for_stop_signal().await;
+    vertx.wait_for_stop_signal().await;
     task_done
         .await
         .map_err(|_| support::channel_closed("task exit"))?;
@@ -98,7 +99,7 @@ async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
     // 只限制这一次等待。清理仍在 Worker 上运行。
     let wait = tokio::time::timeout(Duration::from_millis(50), runtime.wait_closed()).await;
     assert!(wait.is_err());
-    assert!(vx.is_work_admission_closed());
+    assert!(vertx.is_work_admission_closed());
     println!("等待超时，业务任务已退出，Worker 仍在清理");
 
     release
@@ -135,7 +136,7 @@ async fn main() -> Result<()> {
     runtime.wait_closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert_eq!(
-        runtime.vertx_handle().diagnostics_snapshot().close_stage,
+        runtime.vertx().diagnostics_snapshot().close_stage,
         CloseStage::Closed
     );
     println!("清理执行一次，全部执行器线程已退出");

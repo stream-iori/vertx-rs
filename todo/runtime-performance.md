@@ -109,8 +109,8 @@
 
 ## P5 精简受管任务分配和注册
 
-- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](../src/worker_pool/task.rs)，区分 `ctx.spawn`、`scope.spawn`、`vx.spawn` 及两种 blocking 的分配和锁等待。
-- [x] 根据分配栈尝试合并控制状态、减少重复装箱。高频回派可复用显式 TaskScope，保留 `vx.spawn` 每次选择新 Context 的语义。
+- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](../src/worker_pool/task.rs)，区分 `ctx.spawn`、`scope.spawn`、`vertx.spawn` 及两种 blocking 的分配和锁等待。
+- [x] 根据分配栈尝试合并控制状态、减少重复装箱。高频回派可复用显式 TaskScope，保留 `vertx.spawn` 每次选择新 Context 的语义。
 - [x] 若注册表竞争仍明显，对比分片和带代际标识的槽位。覆盖任务先完成后绑定句柄、停止与登记并发、旧句柄迟到取消和槽位复用。
 
 **验收**　记录每任务分配次数和字节数、首次 poll 等待、1000/10000 个任务提交及回收时间、关闭耗时。验证 `!Send` 状态、异常、分离、取消和用户析构顺序。见[受管任务](../docs/lifecycle.md#受管任务)。

@@ -7,7 +7,7 @@
        ├─ tracing Span + Dispatch：每次 poll / drop 恢复，不跨 await 持有 guard
        └─ Diagnostics：计数 + 当前线程操作 + 可选的有界任务详情
                             ↑
-                  VertxHandle::diagnostics_snapshot() 外部直接读取
+                  Vertx::diagnostics_snapshot() 外部直接读取
 ```
 
 | 入口 / 数据 | 保证 |
@@ -16,7 +16,7 @@
 | `runtime::VertxBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
 | `task_details` / `max_task_details` | 详情默认关闭；开启后默认最多 1024 个活跃记录，截断有标记；不保留历史 |
 | `queue_details` / `max_queue_details` | 队列详情默认关闭；开启后快照默认最多 1024 条，queue_details_truncated 标记截断 |
-| `VertxHandle::diagnostics_snapshot()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
+| `Vertx::diagnostics_snapshot()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
 | 活跃计数 | 部署、任务、就绪任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
 | 累计计数 | `completed_tasks`、`failed_tasks`、`cancelled_tasks`、`request_timeouts`、`dropped_broadcast_messages`、`queue_full_events`；用户状态析构后才完成任务记录 |
 | `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
@@ -90,7 +90,7 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 ## 事件总线观测
 
 ```text
-默认诊断计数                                → vx.diagnostics_snapshot()
+默认诊断计数                                → vertx.diagnostics_snapshot()
 发送方 Span / Dispatch                     → Handler 或 recv_traced
 可选的投递、接收、处理和回复记录 → 8 个分片 → 有界批次 → 应用 Tokio 任务
 ```
@@ -133,7 +133,7 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.capture_task_scope().spawn` 回派的任务沿用原设置。通过 `vx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
+通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.capture_task_scope().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
 
 - 回调类型为 `Fn(&VertxError) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `ExecutionInfo::current()` 读取逻辑 Context、部署和物理线程。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`wait_stopped()` 或 `wait_closed()`。

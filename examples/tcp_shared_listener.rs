@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 use vertx_rs::{
-    Result, VertxError, VertxHandle, VertxRuntime,
+    Result, Vertx, VertxError, VertxRuntime,
     diagnostics::{EventLoopId, ExecutionInfo},
     net::TcpListener,
     task::JoinHandle,
@@ -30,16 +30,17 @@ async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
     Ok(id)
 }
 
-async fn start_echo(vx: &VertxHandle, addr: SocketAddr) -> Result<BoundEcho> {
+async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
     let (send, receive) = oneshot::channel();
-    vx.deploy_with_start(async move |ctx| {
-        let incoming = ctx.listen_tcp(addr).await?;
-        let addr = incoming.local_addr();
-        let exchange = ctx.spawn(echo_once(incoming))?;
-        send.send(BoundEcho { addr, exchange })
-            .map_err(|_| VertxError::Other("应用已退出".into()))
-    })
-    .await?;
+    vertx
+        .deploy_with_start(async move |ctx| {
+            let incoming = ctx.listen_tcp(addr).await?;
+            let addr = incoming.local_addr();
+            let exchange = ctx.spawn(echo_once(incoming))?;
+            send.send(BoundEcho { addr, exchange })
+                .map_err(|_| VertxError::Other("应用已退出".into()))
+        })
+        .await?;
     receive
         .await
         .map_err(|_| VertxError::Other("监听器已退出".into()))
@@ -54,10 +55,10 @@ async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     // 第一个监听器让系统分配端口，第二个使用同一个实际地址。
-    let first = start_echo(vx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
-    let second = start_echo(vx, first.addr).await?;
+    let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
+    let second = start_echo(vertx, first.addr).await?;
     assert_eq!(first.addr, second.addr);
 
     check_echo(first.addr, 41).await?;

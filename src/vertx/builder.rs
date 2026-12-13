@@ -1,4 +1,4 @@
-use super::{Executors, InstanceLifetime, InstanceServices, VertxHandle, VertxInner, VertxRuntime};
+use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner, VertxRuntime};
 
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
@@ -229,7 +229,7 @@ impl VertxBuilder {
             blocked_thread_checker: Mutex::new(checker),
         });
         VertxRuntime {
-            vertx: VertxHandle { inner },
+            vertx: Vertx { inner },
         }
     }
 }

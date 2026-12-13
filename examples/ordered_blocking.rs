@@ -37,8 +37,8 @@ async fn ordered(scope: &TaskScope) -> Result<()> {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().worker_threads(2).build()?;
     runtime
-        .run(async |vx| {
-            let scope = vx.new_task_scope()?;
+        .run(async |vertx| {
+            let scope = vertx.new_task_scope()?;
             parallel(&scope).await?;
             ordered(&scope).await
         })

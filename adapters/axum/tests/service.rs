@@ -22,8 +22,8 @@ const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
-        vertx.on_request(&WORK, |request| request.reply("pong".to_owned()))?;
+    async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+        ctx.on_request(&WORK, |request| request.reply("pong".to_owned()))?;
         Ok(())
     }
 }
@@ -39,15 +39,15 @@ async fn graceful() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    vx.deploy(Echo).await.unwrap();
+    let vertx = runtime.vertx();
+    vertx.deploy(Echo).await.unwrap();
     let options =
         TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(8).unwrap());
     let request_state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     let router = Router::new()
         .route(
             "/",
@@ -70,7 +70,7 @@ async fn graceful() {
             ),
         )
         .with_state(request_state.clone());
-    let (first, ctx0) = support::deploy(vx, support::loopback(), router, Some(options.clone()))
+    let (first, ctx0) = support::deploy(vertx, support::loopback(), router, Some(options.clone()))
         .await
         .unwrap();
     let addr = first.local_addr();
@@ -91,7 +91,7 @@ async fn graceful() {
             )
         }),
     );
-    let (second, ctx1) = support::deploy(vx, addr, router, Some(options))
+    let (second, ctx1) = support::deploy(vertx, addr, router, Some(options))
         .await
         .unwrap();
     assert_ne!(ctx0.event_loop_id, ctx1.event_loop_id);
@@ -131,14 +131,14 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    vx.deploy(Echo).await.unwrap();
+    let vertx = runtime.vertx();
+    vertx.deploy(Echo).await.unwrap();
     let state = Arc::new(RequestState {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
     let request_state = state.clone();
-    let instance = vx.clone();
+    let instance = vertx.clone();
     let router = Router::new()
         .route(
             "/",
@@ -166,7 +166,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
             }),
         )
         .with_state(request_state);
-    let server = vertx_rs_axum::serve_axum(vx, support::loopback(), router)
+    let server = vertx_rs_axum::serve_axum(vertx, support::loopback(), router)
         .await
         .unwrap();
     let addr = server.local_addr();
@@ -181,7 +181,10 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .begin_close_with_drain(std::slice::from_ref(&server), deadline)
         .unwrap();
     let closing = runtime.wait_closed();
-    assert_eq!(vx.diagnostics_snapshot().close_stage, CloseStage::Draining);
+    assert_eq!(
+        vertx.diagnostics_snapshot().close_stage,
+        CloseStage::Draining
+    );
     state.finish.add_permits(1);
     assert_eq!(response.await.unwrap().unwrap(), "PONG");
     tokio::time::timeout(deadline, closing)
@@ -189,7 +192,8 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
         .unwrap()
         .unwrap();
     assert!(
-        vx.diagnostics_snapshot()
+        vertx
+            .diagnostics_snapshot()
             .active_thread_operations
             .is_empty()
     );
@@ -203,7 +207,7 @@ async fn application_can_serve_a_router_without_deploying_a_verticle() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let router = Router::new().route(
         "/",
         get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
@@ -255,12 +259,12 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         })
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let opts = TcpServerOptions::default();
     let router = Router::new()
         .route("/broken", get(broken))
         .route("/", get(|| async { "healthy" }));
-    let server = vertx_rs_axum::serve_axum_with_options(vx, support::loopback(), router, opts)
+    let server = vertx_rs_axum::serve_axum_with_options(vertx, support::loopback(), router, opts)
         .await
         .unwrap();
     let addr = server.local_addr();

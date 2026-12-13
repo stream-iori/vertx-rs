@@ -9,7 +9,7 @@ use hyper_util::{
 };
 use std::{future::Future, net::SocketAddr, pin::pin, time::Duration};
 use vertx_rs::{
-    Result, VertxError, VertxHandle, net::TcpConnection, net::TcpServer, net::TcpServerOptions,
+    Result, Vertx, VertxError, net::TcpConnection, net::TcpServer, net::TcpServerOptions,
 };
 
 /// Serve a router on the owning EventLoop with the default TCP options.
@@ -17,15 +17,15 @@ use vertx_rs::{
 /// ```
 /// use axum::{Router, routing::get};
 /// use std::net::SocketAddr;
-/// use vertx_rs::{Result, net::TcpServer, VertxHandle};
+/// use vertx_rs::{Result, net::TcpServer, Vertx};
 ///
-/// async fn start(vertx: &VertxHandle, addr: SocketAddr) -> Result<TcpServer> {
+/// async fn start(vertx: &Vertx, addr: SocketAddr) -> Result<TcpServer> {
 ///     let router = Router::new().route("/", get(|| async { "hello" }));
 ///     vertx_rs_axum::serve_axum(vertx, addr, router).await
 /// }
 /// ```
 pub fn serve_axum(
-    vertx: &VertxHandle,
+    vertx: &Vertx,
     addr: SocketAddr,
     router: Router,
 ) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<> {
@@ -38,7 +38,7 @@ pub fn serve_axum(
 /// [`TcpServer::close`] before closing the runtime. In-flight requests can
 /// continue using application services while draining.
 pub fn serve_axum_with_options(
-    vertx: &VertxHandle,
+    vertx: &Vertx,
     addr: SocketAddr,
     router: Router,
     options: TcpServerOptions,

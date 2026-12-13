@@ -16,18 +16,19 @@ const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            vx.deploy_with_start(async |ctx| {
-                // 无状态计算可以显式提高并发上限，默认是 1。
-                let options = ConsumerOptions::new().with_max_concurrency(4);
-                ctx.respond_with_options(&DOUBLE, options, |n| async move {
-                    n.checked_mul(2).ok_or(Overflow)
-                })?;
-                Ok(())
-            })
-            .await?;
+        .run(async |vertx| {
+            vertx
+                .deploy_with_start(async |ctx| {
+                    // 无状态计算可以显式提高并发上限，默认是 1。
+                    let options = ConsumerOptions::new().with_max_concurrency(4);
+                    ctx.respond_with_options(&DOUBLE, options, |n| async move {
+                        n.checked_mul(2).ok_or(Overflow)
+                    })?;
+                    Ok(())
+                })
+                .await?;
 
-            let bus = vx.event_bus();
+            let bus = vertx.event_bus();
             // ? 传播路由、超时等请求错误，两个业务结果仍交给调用方。
             let (normal, overflow) =
                 tokio::try_join!(bus.request(&DOUBLE, 21), bus.request(&DOUBLE, u32::MAX))?;

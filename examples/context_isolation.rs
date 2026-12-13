@@ -23,9 +23,9 @@ async fn visit(other: TaskScope) -> Result<[(ContextId, ThreadId); 3]> {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder().event_loop_threads(1).build()?;
     runtime
-        .run(async |vx| {
-            let a = vx.new_task_scope()?;
-            let b = vx.new_task_scope()?;
+        .run(async |vertx| {
+            let a = vertx.new_task_scope()?;
+            let b = vertx.new_task_scope()?;
             let [before, inside, after] = a.spawn(visit(b))?.await??;
 
             println!("A {before:?} -> B {inside:?} -> A {after:?}");

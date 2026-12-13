@@ -5,7 +5,7 @@ use std::ops::AsyncFn;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxError, VertxHandle, VertxRuntime, deployment::Deployment, net::TcpConnection,
+    Result, Vertx, VertxError, VertxRuntime, deployment::Deployment, net::TcpConnection,
     net::TcpServer, net::TcpServerOptions, runtime::ShutdownOptions,
 };
 
@@ -32,7 +32,7 @@ pub(super) fn instance() -> VertxRuntime {
 }
 
 pub(super) async fn start<F, H>(
-    vx: &VertxHandle,
+    vertx: &Vertx,
     addr: SocketAddr,
     opts: TcpServerOptions,
     factory: F,
@@ -42,9 +42,9 @@ where
     H: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    let group = vx
-        .deploy(local(move |vertx| async move {
-            let server = vertx.serve_tcp_with_options(addr, opts, factory()).await?;
+    let group = vertx
+        .deploy(local(move |ctx| async move {
+            let server = ctx.serve_tcp_with_options(addr, opts, factory()).await?;
             tx.send(server).map_err(|_| VertxError::ReplyClosed)
         }))
         .await?;

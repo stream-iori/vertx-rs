@@ -9,21 +9,22 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    vx.deploy_with_start(async |vertx| {
-        vertx.on_request(&ADDRESS, |message| {
-            assert_eq!(message.headers().get("source"), Some("adapter"));
-            let reply = message.body().to_uppercase().into_bytes();
-            message.reply(reply)
-        })?;
-        Ok(())
-    })
-    .await
-    .unwrap();
+    vertx
+        .deploy_with_start(async |ctx| {
+            ctx.on_request(&ADDRESS, |message| {
+                assert_eq!(message.headers().get("source"), Some("adapter"));
+                let reply = message.body().to_uppercase().into_bytes();
+                message.reply(reply)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
 
-    let adapter = ByteRequestAdapter::new(&vx.event_bus(), ADDRESS);
+    let adapter = ByteRequestAdapter::new(&vertx.event_bus(), ADDRESS);
     assert!(matches!(
         adapter.request(&[0xff]).await,
         Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
@@ -50,7 +51,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     }
 
     let adapter =
-        ByteRequestAdapter::with_codecs(&vx.event_bus(), ADDRESS, Utf8Codec, ReverseBytes);
+        ByteRequestAdapter::with_codecs(&vertx.event_bus(), ADDRESS, Utf8Codec, ReverseBytes);
     assert!(matches!(
         adapter.request(&[0xff]).await,
         Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")

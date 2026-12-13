@@ -2,35 +2,36 @@
 //! cargo run --example bounded_mailbox
 
 use tokio::sync::oneshot;
-use vertx_rs::{Result, VertxError, VertxHandle, VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{Result, Vertx, VertxError, VertxRuntime, eventbus::MessageAddress};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     let (release, resume) = oneshot::channel();
     let (send, receive) = oneshot::channel();
-    vx.deploy_with_start(async move |ctx| {
-        let mut inbox = ctx.subscribe_with_capacity(&MAILBOX, 1)?;
-        let task = ctx.spawn(async move {
-            // 先暂停读取，让应用填满邮箱。
-            resume
-                .await
-                .map_err(|_| VertxError::Other("应用已退出".into()))?;
-            let mut values = Vec::new();
-            while values.len() < 2 {
-                let Some(message) = inbox.recv().await? else {
-                    break;
-                };
-                values.push(message.into_body());
-            }
-            Ok::<_, VertxError>(values)
-        })?;
-        send.send(task)
-            .map_err(|_| VertxError::Other("应用已退出".into()))
-    })
-    .await?;
+    vertx
+        .deploy_with_start(async move |ctx| {
+            let mut inbox = ctx.subscribe_with_capacity(&MAILBOX, 1)?;
+            let task = ctx.spawn(async move {
+                // 先暂停读取，让应用填满邮箱。
+                resume
+                    .await
+                    .map_err(|_| VertxError::Other("应用已退出".into()))?;
+                let mut values = Vec::new();
+                while values.len() < 2 {
+                    let Some(message) = inbox.recv().await? else {
+                        break;
+                    };
+                    values.push(message.into_body());
+                }
+                Ok::<_, VertxError>(values)
+            })?;
+            send.send(task)
+                .map_err(|_| VertxError::Other("应用已退出".into()))
+        })
+        .await?;
 
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     bus.send(&MAILBOX, 1).await?;
     let report = bus.publish(&MAILBOX, 99)?;
     assert_eq!((report.enqueued, report.dropped), (0, 1));
@@ -39,7 +40,7 @@ async fn run(vx: &VertxHandle) -> Result<()> {
     // 先 poll 发送，再观察等待人数，最后放行消费者。
     let send_second = bus.send(&MAILBOX, 2);
     let inspect = async {
-        let waiting = vx.diagnostics_snapshot().waiting_senders;
+        let waiting = vertx.diagnostics_snapshot().waiting_senders;
         assert_eq!(waiting, 1);
         println!("send(2) 等待空位，waiting_senders={waiting}");
         release

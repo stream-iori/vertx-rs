@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Result, Verticle, VertxError, VertxHandle, VertxRuntime, WorkerVerticle,
+    Result, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
     deployment::Deployment,
     diagnostics::ExecutionInfo,
     eventbus::RequestAddress,
@@ -45,11 +45,11 @@ pub(super) fn reporting_runtime() -> (
 type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Message<T>>);
 
 pub(super) async fn call_on_context<T: Send + 'static>(
-    vx: &VertxHandle,
+    vertx: &Vertx,
     callback: impl FnOnce(vertx_rs::EventLoopContext) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let (report, result) = oneshot::channel();
-    vx.spawn(async move {
+    vertx.spawn(async move {
         report
             .send(vertx_rs::EventLoopContext::try_current().and_then(callback))
             .ok();
@@ -78,13 +78,13 @@ pub(super) fn observe<T: Send + 'static>(
 }
 
 pub(super) async fn observe_on_instance<T: Send + 'static>(
-    vx: &VertxHandle,
+    vertx: &Vertx,
     address: &vertx_rs::eventbus::MessageAddress<'_, T>,
     options: vertx_rs::eventbus::ConsumerOptions,
     gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
     let name = address.address().to_owned();
-    call_on_context(vx, move |ctx| {
+    call_on_context(vertx, move |ctx| {
         observe(
             ctx.consumer_builder_with_options(
                 &vertx_rs::eventbus::MessageAddress::new(&name),
@@ -160,7 +160,7 @@ where
     F: FnOnce(vertx_rs::EventLoopContext) -> Fut + 'static,
     Fut: Future<Output = Result<()>> + 'static,
 {
-    async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+    async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
         self.0.take().unwrap()(vertx_rs::EventLoopContext::try_current()?).await
     }
 }
@@ -179,21 +179,21 @@ where
     F: FnOnce(vertx_rs::WorkerContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    async fn start(&mut self, _vertx: &vertx_rs::WorkerContext) -> Result<()> {
+    async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
         self.0.take().unwrap()(vertx_rs::WorkerContext::try_current()?).await
     }
 }
 
-pub(super) async fn start_local<T, F, Fut>(vx: &VertxHandle, setup: F) -> (Deployment, T)
+pub(super) async fn start_local<T, F, Fut>(vertx: &Vertx, setup: F) -> (Deployment, T)
 where
     T: Send + 'static,
     F: FnOnce(vertx_rs::EventLoopContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<T>> + 'static,
 {
     let (report, output) = oneshot::channel();
-    let group = vx
-        .deploy(local(move |vertx| async move {
-            let value = setup(vertx).await?;
+    let group = vertx
+        .deploy(local(move |ctx| async move {
+            let value = setup(ctx).await?;
             report.send(value).map_err(|_| VertxError::ReplyClosed)
         }))
         .await
@@ -201,9 +201,9 @@ where
     (group, output.await.unwrap())
 }
 
-pub(super) async fn capture(vx: &VertxHandle) -> (Deployment, ExecutionInfo) {
+pub(super) async fn capture(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let group = vx
+    let group = vertx
         .deploy(local(move |_| async move {
             tx.send(ExecutionInfo::current().expect("managed start"))
                 .ok();
@@ -215,23 +215,24 @@ pub(super) async fn capture(vx: &VertxHandle) -> (Deployment, ExecutionInfo) {
 }
 
 pub(super) async fn echo(
-    vx: &VertxHandle,
+    vertx: &Vertx,
     address: &'static RequestAddress<'static, String, String>,
 ) -> Deployment {
-    vx.deploy(local(move |vertx| async move {
-        vertx.on_request(address, |env| {
-            let (body, _, reply) = env.into_parts();
-            reply.send(body)
-        })?;
-        Ok(())
-    }))
-    .await
-    .unwrap()
+    vertx
+        .deploy(local(move |ctx| async move {
+            ctx.on_request(address, |env| {
+                let (body, _, reply) = env.into_parts();
+                reply.send(body)
+            })?;
+            Ok(())
+        }))
+        .await
+        .unwrap()
 }
 
-pub(super) async fn capture_worker(vx: &VertxHandle) -> (Deployment, ExecutionInfo) {
+pub(super) async fn capture_worker(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let group = vx
+    let group = vertx
         .deploy_worker(worker(move |_| async move {
             tx.send(ExecutionInfo::current().expect("managed start"))
                 .ok();

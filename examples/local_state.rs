@@ -10,28 +10,29 @@ const READ: RequestAddress<(), Vec<u32>> = RequestAddress::new("read");
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            vx.deploy_with_start(async |ctx| {
-                // 进入 EventLoop 后再创建 !Send 状态。
-                let values = Rc::new(RefCell::new(Vec::new()));
-                let writer = Rc::clone(&values);
-                let task = ctx.spawn(async move {
-                    writer.borrow_mut().push(1);
-                    // 上一行的可变借用已经结束，跨 await 保留的是 Rc。
-                    tokio::task::yield_now().await;
-                    writer.borrow_mut().push(2);
-                })?;
-                task.await?;
+        .run(async |vertx| {
+            vertx
+                .deploy_with_start(async |ctx| {
+                    // 进入 EventLoop 后再创建 !Send 状态。
+                    let values = Rc::new(RefCell::new(Vec::new()));
+                    let writer = Rc::clone(&values);
+                    let task = ctx.spawn(async move {
+                        writer.borrow_mut().push(1);
+                        // 上一行的可变借用已经结束，跨 await 保留的是 Rc。
+                        tokio::task::yield_now().await;
+                        writer.borrow_mut().push(2);
+                    })?;
+                    task.await?;
 
-                ctx.respond(&READ, move |_| {
-                    let snapshot = values.borrow().clone();
-                    async move { snapshot }
-                })?;
-                Ok(())
-            })
-            .await?;
+                    ctx.respond(&READ, move |_| {
+                        let snapshot = values.borrow().clone();
+                        async move { snapshot }
+                    })?;
+                    Ok(())
+                })
+                .await?;
 
-            let values = vx.event_bus().request(&READ, ()).await?;
+            let values = vertx.event_bus().request(&READ, ()).await?;
             assert_eq!(values, [1, 2]);
             println!("处理器读到 {values:?}");
             Ok(())

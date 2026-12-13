@@ -10,9 +10,9 @@ cargo run --example ping_pong     # ping -> pong
 
 ```text
 runtime.run
-└─ vx                             应用持有的实例句柄
-   ├─ vx.spawn                    任务随实例关闭
-   └─ vx.deploy_with_start        初始化完成后返回 deployment
+└─ vertx                             应用持有的实例句柄
+   ├─ vertx.spawn                    任务随实例关闭
+   └─ vertx.deploy_with_start        初始化完成后返回 deployment
       └─ ctx                      部署的 Context
          ├─ ctx.spawn             任务随部署停止
          ├─ ctx.respond           注册自动回复处理器

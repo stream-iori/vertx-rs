@@ -30,8 +30,8 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
         })
         .build()
         .unwrap();
-    let vx = rt.vertx_handle();
-    let bus = vx.event_bus();
+    let vertx = rt.vertx();
+    let bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, mut done) = mpsc::unbounded_channel();
@@ -39,66 +39,67 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let release = Arc::new(Notify::new());
     let gate = release.clone();
     let blocked = entered.clone();
-    vx.spawn(async move {
-        let v = vertx_rs::EventLoopContext::try_current().unwrap();
-        let router = &v;
-        let complete = finish.clone();
-        v.spawn(async move {
-            for i in 0..N {
-                assert_eq!(rx.recv().await, Some(i));
-            }
-            complete.send(()).unwrap();
-        })
-        .unwrap();
-        // Pull consumer
-        let mut inbox = router.subscribe(&PULL).unwrap();
-        let complete = finish.clone();
-        v.spawn(async move {
-            for i in 0..N {
-                assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
-            }
-            complete.send(()).unwrap();
-        })
-        .unwrap();
-        // Managed consumer
-        let serial = ConsumerOptions::new().with_max_concurrency(1);
-        let mut next = 0;
-        router
-            .on_message_with_options(&HANDLER, serial.clone(), move |m| {
-                assert_eq!(next, m.into_body());
-                next += 1;
-                if next == N {
-                    finish.send(()).unwrap();
+    vertx
+        .spawn(async move {
+            let v = vertx_rs::EventLoopContext::try_current().unwrap();
+            let router = &v;
+            let complete = finish.clone();
+            v.spawn(async move {
+                for i in 0..N {
+                    assert_eq!(rx.recv().await, Some(i));
                 }
-                Ok(())
+                complete.send(()).unwrap();
             })
             .unwrap();
-        router
-            .on_request_with_options(
-                &ECHO,
-                ConsumerOptions::new().with_max_concurrency(limit),
-                |q| {
-                    let n = *q.body();
-                    q.reply(n)
-                },
-            )
+            // Pull consumer
+            let mut inbox = router.subscribe(&PULL).unwrap();
+            let complete = finish.clone();
+            v.spawn(async move {
+                for i in 0..N {
+                    assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
+                }
+                complete.send(()).unwrap();
+            })
             .unwrap();
-        router
-            .on_message_with_options(&BLOCKED, serial.with_queue_capacity(1), move |m| {
-                let gate = gate.clone();
-                let entered = blocked.clone();
-                async move {
-                    if m.into_body() == 0 {
-                        entered.notify_one();
-                        gate.notified().await;
+            // Managed consumer
+            let serial = ConsumerOptions::new().with_max_concurrency(1);
+            let mut next = 0;
+            router
+                .on_message_with_options(&HANDLER, serial.clone(), move |m| {
+                    assert_eq!(next, m.into_body());
+                    next += 1;
+                    if next == N {
+                        finish.send(()).unwrap();
                     }
                     Ok(())
-                }
-            })
-            .unwrap();
-        ready.send(()).unwrap();
-    })
-    .unwrap();
+                })
+                .unwrap();
+            router
+                .on_request_with_options(
+                    &ECHO,
+                    ConsumerOptions::new().with_max_concurrency(limit),
+                    |q| {
+                        let n = *q.body();
+                        q.reply(n)
+                    },
+                )
+                .unwrap();
+            router
+                .on_message_with_options(&BLOCKED, serial.with_queue_capacity(1), move |m| {
+                    let gate = gate.clone();
+                    let entered = blocked.clone();
+                    async move {
+                        if m.into_body() == 0 {
+                            entered.notify_one();
+                            gate.notified().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            ready.send(()).unwrap();
+        })
+        .unwrap();
     start.await.unwrap();
     let started = Instant::now();
     for i in 0..N {
@@ -139,7 +140,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
         assert!(futures::poll!(&mut waiting).is_pending());
     }
     let cancel = started.elapsed().as_secs_f64() * 1e9 / N as f64;
-    let stats = vx.diagnostics_snapshot();
+    let stats = vertx.diagnostics_snapshot();
     assert_eq!(stats.reserved_slots + stats.waiting_senders, 0);
     release.notify_one();
     rt.close().await.unwrap();

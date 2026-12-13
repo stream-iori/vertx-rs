@@ -12,10 +12,10 @@ use vertx_rs::{
 #[rstest]
 #[tokio::test]
 async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
-    let (ctx, execution) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, execution) = capture(vertx).await;
     let target = ctx.clone();
-    let vertx = vx.clone();
+    let task_vertx = vertx.clone();
     ctx.context()
         .unwrap()
         .spawn(async move {
@@ -35,8 +35,8 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
                         Ok(())
                     })?
                     .await?;
-                call_on_context(&vertx, move |vertx| {
-                    assert!(vertx.deployment().is_none());
+                call_on_context(&task_vertx, move |ctx| {
+                    assert!(ctx.deployment().is_none());
                     let execution = ExecutionInfo::current().unwrap();
                     assert!(matches!(
                         execution.executor_thread,
@@ -65,9 +65,9 @@ async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (first, _) = capture(vx).await;
-    let (second, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (first, _) = capture(vertx).await;
+    let (second, _) = capture(vertx).await;
     let first_id = Some(first.id());
     let second_id = Some(second.id());
     let ran = Arc::new(AtomicUsize::new(0));
@@ -123,8 +123,8 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (ctx, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (ctx, _) = capture(vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let blocker = ctx
@@ -182,7 +182,7 @@ async fn cancel_during_poll_preserves_ready_result(
     >,
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     use std::future::poll_fn;
     use std::task::Poll;
     use std::time::Duration;
@@ -207,11 +207,17 @@ async fn cancel_during_poll_preserves_ready_result(
         }
     });
     let handle = match submission {
-        Submission::Local => call_on_context(vx, move |vertx| vertx.ctx.spawn_local(task))
+        Submission::Local => call_on_context(vertx, move |ctx| ctx.ctx.spawn_local(task))
             .await
             .unwrap(),
-        Submission::CrossThread => capture(vx).await.0.context().unwrap().spawn(task).unwrap(),
-        Submission::Worker => capture_worker(vx)
+        Submission::CrossThread => capture(vertx)
+            .await
+            .0
+            .context()
+            .unwrap()
+            .spawn(task)
+            .unwrap(),
+        Submission::Worker => capture_worker(vertx)
             .await
             .0
             .context()

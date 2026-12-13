@@ -19,9 +19,9 @@ async fn echo(mut connection: TcpConnection<'_>) -> Result<()> {
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
+        .run(async |vertx| {
             // 端口 0 让系统选择可用端口。serve_tcp 返回时已经可以连接。
-            let server = vx.serve_tcp(([127, 0, 0, 1], 0).into(), echo).await?;
+            let server = vertx.serve_tcp(([127, 0, 0, 1], 0).into(), echo).await?;
             let mut client = TcpStream::connect(server.local_addr()).await?;
             client.write_all(b"ping").await?;
             let mut reply = [0; 4];

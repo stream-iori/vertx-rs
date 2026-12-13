@@ -5,13 +5,13 @@
 
 ```text
 VertxRuntime             应用持有，负责创建、排空与关闭
-└─ VertxHandle           实例级任务、根部署、发送消息
+└─ Vertx                 实例级任务、根部署、发送消息
    ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
    ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
    └─ TaskScope          从其他线程把任务发回选定的 Context
 ```
 
-用 `runtime.vertx_handle()` 或 `ctx.vertx_handle()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。
+用 `runtime.vertx()` 或 `ctx.vertx()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。
 
 ## 运行示例
 
@@ -46,13 +46,13 @@ const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
 
-    runtime.run(async |vx| {
-        let deployment = vx.deploy_with_start(async |ctx| {
+    runtime.run(async |vertx| {
+        let deployment = vertx.deploy_with_start(async |ctx| {
             ctx.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
 
-        let reply = vx.event_bus().request(&PING, ()).await?;
+        let reply = vertx.event_bus().request(&PING, ()).await?;
         println!("{reply}");
         deployment.stop().await
     }).await
@@ -67,7 +67,7 @@ async fn main() -> Result<()> {
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.capture_task_scope()` 捕获所属部署的停止信号 |
-| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vx.new_task_scope()?`，调用 `scope.spawn(...)` |
+| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `scope.spawn(...)` |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.subscribe` 或 `ctx.subscribe_requests`，在同一 Context 的任务中循环 `recv` |
@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
 
 ## 试用时注意
 
-- `vx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
+- `vertx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
 - 应用负责关闭。业务需要退出时通过应用提供的通道通知外层。`run` 自动等待普通关闭，指定 TCP 服务排空时由应用显式等待 `close_with_drain`。丢弃所有者只发起关闭。
 - 普通任务返回的业务错误交给等待者处理，分离的后台任务自行处理业务错误。
 - 框架捕获异常时优先调用 `ctx.set_exception_handler(...)?` 注册的回调，缺省时调用 `VertxRuntime::builder().exception_handler(...)` 配置的实例回调。两者都没设置时用 `tracing` 记日志。[同步回调](docs/diagnostics.md#异常路由)在出错的线程上执行，必须快速返回。

@@ -11,12 +11,12 @@ async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors()
     let (runtime, mut errors) = super::support::reporting_runtime();
 
     let (notify, started) = oneshot::channel();
-    let (owner, handle) = start_local(runtime.vertx_handle(), move |vx| async move {
+    let (owner, handle) = start_local(runtime.vertx(), move |vertx| async move {
         let state = Rc::new(Cell::new(0));
         let thread = std::thread::current().id();
         let context = ExecutionInfo::current();
-        let scope = vx.capture_task_scope();
-        vx.spawn(async move {
+        let scope = vertx.capture_task_scope();
+        vertx.spawn(async move {
             let mut ticks = time::interval(Duration::from_secs(60));
             let mut notify = Some(notify);
             while scope.run_until_stopping(ticks.tick()).await.is_some() {
@@ -43,13 +43,13 @@ async fn captured_scope_wins_a_tie_even_when_first_polled_elsewhere() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let (first, wait) = start_local(vx, |v| async move {
+    let vertx = runtime.vertx();
+    let (first, wait) = start_local(vertx, |v| async move {
         Ok(v.run_until_stopping(async { panic!("operation polled after stop") }))
     })
     .await;
     let (_, other) = start_local(
-        vx,
+        vertx,
         |v| async move { Ok(v.run_until_stopping(async { 42 })) },
     )
     .await;
@@ -62,10 +62,10 @@ async fn captured_scope_wins_a_tie_even_when_first_polled_elsewhere() {
 #[rstest]
 #[tokio::test(start_paused = true)]
 async fn deadline_and_missed_tick_policy_are_chosen_by_the_caller(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let period = Duration::from_millis(100);
     let start = Instant::now();
-    let wait = vx.run_until_stopping(time::sleep_until(start + period));
+    let wait = vertx.run_until_stopping(time::sleep_until(start + period));
     time::advance(period * 3).await;
     assert_eq!(wait.await, Some(()));
     for (policy, next) in [
@@ -77,9 +77,9 @@ async fn deadline_and_missed_tick_policy_are_chosen_by_the_caller(runtime: Vertx
         let mut ticks = time::interval_at(start, period);
         ticks.set_missed_tick_behavior(policy);
         time::advance(Duration::from_millis(350)).await;
-        assert_eq!(vx.run_until_stopping(ticks.tick()).await, Some(start));
+        assert_eq!(vertx.run_until_stopping(ticks.tick()).await, Some(start));
         assert_eq!(
-            vx.run_until_stopping(ticks.tick()).await,
+            vertx.run_until_stopping(ticks.tick()).await,
             Some(start + Duration::from_millis(next))
         );
     }
@@ -90,11 +90,11 @@ async fn deadline_and_missed_tick_policy_are_chosen_by_the_caller(runtime: Vertx
 #[rstest]
 #[tokio::test]
 async fn external_spawn_is_managed_and_can_finish_the_current_iteration(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (entered, ready) = oneshot::channel();
     let (release, resume) = oneshot::channel();
-    let services = vx.clone();
-    let task = vx
+    let services = vertx.clone();
+    let task = vertx
         .spawn(async move {
             let ctx = ExecutionInfo::current().unwrap();
             assert_eq!(ctx.deployment_id, None);
@@ -113,7 +113,10 @@ async fn external_spawn_is_managed_and_can_finish_the_current_iteration(runtime:
     release.send(()).unwrap();
     close.await.unwrap();
     assert_eq!(task.await.unwrap(), 42);
-    assert!(matches!(vx.spawn(async {}), Err(VertxError::VertxClosed)));
+    assert!(matches!(
+        vertx.spawn(async {}),
+        Err(VertxError::VertxClosed)
+    ));
 }
 
 #[rstest]
@@ -126,13 +129,13 @@ async fn cross_instance_spawn_tracks_the_target_and_a_private_signal_finishes_th
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = target.vertx_handle().clone();
+    let vertx = target.vertx().clone();
     let (quit, finish) = oneshot::channel();
     let (entered, running) = oneshot::channel();
     let (release, resume) = oneshot::channel();
-    let (source, task) = start_local(runtime.vertx_handle(), move |_| async move {
-        let stop = vx.wait_for_stop_signal();
-        vx.spawn(async move {
+    let (source, task) = start_local(runtime.vertx(), move |_| async move {
+        let stop = vertx.wait_for_stop_signal();
+        vertx.spawn(async move {
             assert_eq!(ExecutionInfo::current().unwrap().deployment_id, None);
             tokio::pin!(stop, finish);
             let mut ticks = time::interval(Duration::from_secs(60));
@@ -176,7 +179,7 @@ async fn cancelling_a_timed_task_drops_user_state_before_completion(runtime: Ver
     let (entered, ready) = oneshot::channel();
     let (notify, mut dropped) = oneshot::channel();
     let task = runtime
-        .vertx_handle()
+        .vertx()
         .spawn(async move {
             let execution = ExecutionInfo::current().unwrap();
             let _guard = std::mem::DropGuard::new(notify, move |report| {

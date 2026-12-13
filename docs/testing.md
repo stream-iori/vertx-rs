@@ -18,7 +18,7 @@
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
 - 从外部线程复用 `TaskScope`，校验相同 Context 和线程身份。Worker 与裸 Tokio 任务不能取得本地执行权限。
-- 在同一部署内分别用 `vx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
+- 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
 - 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。验证 `run` 成功、失败、取消和 panic 的回收路径。
 
 - 验证 `run_until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
@@ -94,7 +94,7 @@ src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
 | [consumer](../tests/integration/eventbus/consumer.rs) | 处理器注册、串行与并发、Worker 调度 |
 | [backpressure](../tests/integration/eventbus/backpressure.rs) | 邮箱满、等待取消和自发送 |
 
-fixture 不使用 `#[once]` 共享 VertxHandle、Context、runtime 或当前 Dispatch；每例持有独立资源。
+fixture 不使用 `#[once]` 共享 Vertx、Context、runtime 或当前 Dispatch；每例持有独立资源。
 fixture 只消除重复创建，时序、消息、断言和清理保留在测试主体，公共帮助放 support；不增加统一动态类型场景执行器。
 `#[rstest]` 放在 `#[tokio::test]` 之前，`start_paused` 等属性继续显式写在 Tokio 入口上。
 保留 barrier/channel 握手、重复 wake 和注册竞争压力循环：它们构成同一个并发场景，不能拆成彼此独立的 case。

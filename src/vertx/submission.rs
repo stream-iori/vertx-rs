@@ -1,6 +1,6 @@
 //! Own a deployment registration until the lifecycle driver takes over.
 //! Both the submitting thread and a deferred EventLoop command can fail first.
-use super::{VertxHandle, VertxInner};
+use super::{Vertx, VertxInner};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
 use crate::error::panic_error;
@@ -81,7 +81,7 @@ impl Submission {
             .inspect_err(|error| self.fail(error))
     }
 
-    pub(super) fn start(self: Arc<Self>) -> (VertxHandle, ReadySender) {
+    pub(super) fn start(self: Arc<Self>) -> (Vertx, ReadySender) {
         let ready = self
             .ready
             .lock()
@@ -89,7 +89,7 @@ impl Submission {
             .take()
             .expect("driver starts once");
         (
-            VertxHandle {
+            Vertx {
                 inner: self.instance.clone(),
             },
             ready,
@@ -159,23 +159,23 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
         let mut outstanding = None;
-        let pending = vx
+        let pending = vertx
             .inner
             .submit_deployment(None, |scope, submission| {
                 outstanding = Some(submission);
-                let ctx = crate::context::Context::new_worker(&vx.inner, scope);
+                let ctx = crate::context::Context::new_worker(&vertx.inner, scope);
                 Ok(ctx.deployment().unwrap())
             })
             .unwrap();
-        assert_eq!(vx.diagnostics_snapshot().active_deployments, 1);
+        assert_eq!(vertx.diagnostics_snapshot().active_deployments, 1);
         drop(outstanding);
         assert!(matches!(
             pending.wait_ready().await,
             Err(VertxError::DeploymentStartFailed(_))
         ));
-        assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
+        assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
         runtime.close().await.unwrap();
     }
 
@@ -189,7 +189,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
@@ -239,7 +239,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
         let parent = vertx.deploy(Parent).await.unwrap();
         let id = parent.id();
         let (registered, ready) = oneshot::channel();

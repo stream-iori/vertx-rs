@@ -26,9 +26,9 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
     let rt = observed(MessageObservationMode::Full);
     let mut reader = rt.take_message_observer().unwrap();
     assert!(rt.take_message_observer().is_none());
-    let vx = rt.vertx_handle();
-    let (_, _inbox) = start_local(vx, |v| async move { v.subscribe(&IN) }).await;
-    vx.event_bus().send(&IN, 1).await.unwrap();
+    let vertx = rt.vertx();
+    let (_, _inbox) = start_local(vertx, |v| async move { v.subscribe(&IN) }).await;
+    vertx.event_bus().send(&IN, 1).await.unwrap();
     assert!(futures::poll!(std::pin::pin!(reader.recv_batch())).is_pending());
     tokio::time::advance(Duration::from_millis(99)).await;
     assert!(futures::poll!(std::pin::pin!(reader.recv_batch())).is_pending());
@@ -41,7 +41,10 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
     assert!(matches!(batch[0].stage, MessageStage::Enqueued(_)));
     assert_eq!(&*batch[0].address, IN.address());
     assert!(!batch[0].is_request);
-    assert_eq!(batch[0].instance_id, vx.diagnostics_snapshot().instance_id);
+    assert_eq!(
+        batch[0].instance_id,
+        vertx.diagnostics_snapshot().instance_id
+    );
     tokio::time::resume();
     rt.close().await.unwrap();
     assert!(reader.recv_batch().await.is_none());
@@ -53,12 +56,12 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
         every: NonZeroU32::new(3).unwrap(),
     });
     let mut reader = rt.take_message_observer().unwrap();
-    let vx = rt.vertx_handle();
-    let service = call_on_context(vx, |v| v.respond(&ECHO, |i| async move { i }))
+    let vertx = rt.vertx();
+    let service = call_on_context(vertx, |v| v.respond(&ECHO, |i| async move { i }))
         .await
         .unwrap();
     for i in 0..7 {
-        assert_eq!(vx.event_bus().request(&ECHO, i).await.unwrap(), i);
+        assert_eq!(vertx.event_bus().request(&ECHO, i).await.unwrap(), i);
     }
     service.unsubscribe().await.unwrap();
     rt.close().await.unwrap();
@@ -73,7 +76,7 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
                 .push(record.stage);
         }
     }
-    assert_eq!(vx.diagnostics_snapshot().dropped_message_observations, 0);
+    assert_eq!(vertx.diagnostics_snapshot().dropped_message_observations, 0);
     assert_eq!(chains.len(), 3);
     for stages in chains.values() {
         assert_eq!(stages.len(), 5);
@@ -102,23 +105,22 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
     const COUNT: usize = 6000;
     let rt = observed(MessageObservationMode::Full);
     let mut reader = rt.take_message_observer().unwrap();
-    let vx = rt.vertx_handle();
-    let (_, inbox) = start_local(
-        vx,
-        |v| async move { v.subscribe_with_capacity(&IN, COUNT + 1) },
-    )
+    let vertx = rt.vertx();
+    let (_, inbox) = start_local(vertx, |v| async move {
+        v.subscribe_with_capacity(&IN, COUNT + 1)
+    })
     .await;
-    let sender = vx.event_bus().sender(&IN);
+    let sender = vertx.event_bus().sender(&IN);
     for i in 0..COUNT {
         sender.try_send(i).unwrap();
     }
-    let stats = vx.diagnostics_snapshot();
+    let stats = vertx.diagnostics_snapshot();
     assert_eq!(stats.queued_messages, COUNT);
     assert!(stats.dropped_message_observations > 0);
     assert_eq!(reader.recv_batch().await.unwrap().len(), 64);
     drop(reader);
     sender.send(COUNT).await.unwrap();
-    let stats = vx.diagnostics_snapshot();
+    let stats = vertx.diagnostics_snapshot();
     assert_eq!(stats.dropped_message_observations, (COUNT + 1 - 64) as u64);
     assert_eq!(stats.queued_messages, COUNT + 1);
     assert_eq!(stats.rejected_try_sends, 0);
@@ -130,10 +132,14 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
 async fn a_full_trace_channel_cannot_hold_shutdown_open() {
     let rt = observed(MessageObservationMode::Full);
     let mut reader = rt.take_message_observer().unwrap();
-    let vx = rt.vertx_handle();
-    let (_, inbox) = start_local(vx, |v| async move { v.subscribe_with_capacity(&IN, 5000) }).await;
+    let vertx = rt.vertx();
+    let (_, inbox) = start_local(
+        vertx,
+        |v| async move { v.subscribe_with_capacity(&IN, 5000) },
+    )
+    .await;
     for i in 0..5000 {
-        vx.event_bus().send(&IN, i).await.unwrap();
+        vertx.event_bus().send(&IN, i).await.unwrap();
     }
     tokio::time::timeout(Duration::from_secs(3), rt.close())
         .await
@@ -146,7 +152,7 @@ async fn a_full_trace_channel_cannot_hold_shutdown_open() {
     }
     assert_eq!(count, 64 * 64);
     assert_eq!(
-        count as u64 + vx.diagnostics_snapshot().dropped_message_observations,
+        count as u64 + vertx.diagnostics_snapshot().dropped_message_observations,
         5000
     );
     drop(inbox);

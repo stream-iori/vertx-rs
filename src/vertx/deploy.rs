@@ -1,6 +1,6 @@
 use super::lifecycle::{drive_local, drive_worker};
 use super::submission::PendingDeployment;
-use super::{VertxHandle, VertxInner};
+use super::{Vertx, VertxInner};
 use crate::context::Context;
 use crate::deployment_group::{begin_stop_all, cleanup_failures};
 use crate::{
@@ -101,7 +101,7 @@ macro_rules! deployment_methods {
         }
     };
 }
-impl VertxHandle {
+impl Vertx {
     fn deployment_target(&self) -> DeploymentTarget {
         DeploymentTarget {
             instance: Arc::downgrade(&self.inner),
@@ -114,7 +114,7 @@ macro_rules! child_target {
         impl $ty {
             fn deployment_target(&self) -> DeploymentTarget {
                 DeploymentTarget {
-                    instance: Arc::downgrade(&self.vertx_handle().inner),
+                    instance: Arc::downgrade(&self.vertx().inner),
                     parent: self.deployment_id(),
                 }
             }
@@ -123,7 +123,7 @@ macro_rules! child_target {
 }
 child_target!(crate::EventLoopContext);
 child_target!(crate::WorkerContext);
-deployment_methods!(VertxHandle);
+deployment_methods!(Vertx);
 deployment_methods!(crate::EventLoopContext);
 deployment_methods!(crate::WorkerContext);
 

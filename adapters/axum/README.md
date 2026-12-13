@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
     let runtime = VertxRuntime::builder().event_loop_threads(1).worker_threads(2).build()?;
     let router = Router::new().route("/", get(|| async { "hello" }));
     let addr = ([127, 0, 0, 1], 0).into();
-    let server = vertx_rs_axum::serve_axum(runtime.vertx_handle(), addr, router).await?;
+    let server = vertx_rs_axum::serve_axum(runtime.vertx(), addr, router).await?;
     println!("http://{}/", server.local_addr());
     // 接入长期运行的应用时，在这里等待应用自己的退出信号。
     runtime.close_with_drain(&[server], Duration::from_secs(5)).await

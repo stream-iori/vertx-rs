@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxHandle, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
     WorkerContext, WorkerVerticle, eventbus::RequestAddress,
 };
 
@@ -45,13 +45,13 @@ impl Verticle for Application {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     let application = Application {
         lookup_dropped: Arc::new(AtomicBool::new(false)),
     };
 
-    let deployment = vx.deploy(application).await?;
-    let bus = vx.event_bus();
+    let deployment = vertx.deploy(application).await?;
+    let bus = vertx.event_bus();
 
     assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
 

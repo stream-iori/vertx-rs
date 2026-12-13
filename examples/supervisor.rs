@@ -47,8 +47,8 @@ async fn supervise(
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
     let mut runtime = VertxRuntime::try_new()?;
-    support::run_and_close(&mut runtime, async |vx| {
-        let deployment = vx
+    support::run_and_close(&mut runtime, async |vertx| {
+        let deployment = vertx
             .deploy_with_start(async |ctx| {
                 let requests = ctx.subscribe(&REPORT)?;
                 let stop = ctx.wait_for_stop_signal();
@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
             .await?;
 
         let (send, report) = oneshot::channel();
-        vx.event_bus().send(&REPORT, send).await?;
+        vertx.event_bus().send(&REPORT, send).await?;
         let tick = report
             .await
             .map_err(|_| support::channel_closed("report"))?;

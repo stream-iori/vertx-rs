@@ -9,8 +9,8 @@ const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
-            let deployment = vx
+        .run(async |vertx| {
+            let deployment = vertx
                 .deploy_with_start(async |ctx| {
                     ctx.respond(&PING, |_| async { "pong" })?;
                     Ok(())
@@ -18,7 +18,7 @@ async fn main() -> Result<()> {
                 .await?;
 
             // deploy_with_start 返回时，处理器已经就绪。
-            let bus = vx.event_bus();
+            let bus = vertx.event_bus();
             let reply = bus.request(&PING, ()).await?;
             assert_eq!(reply, "pong");
             println!("ping -> {reply}");

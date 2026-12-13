@@ -1,4 +1,4 @@
-use super::VertxHandle;
+use super::Vertx;
 use crate::context::Context;
 use crate::diagnostics::CloseStage;
 use crate::task::{JoinHandle, TaskScope};
@@ -7,7 +7,7 @@ use std::future::Future;
 use std::mem::DropGuard;
 use std::net::SocketAddr;
 
-impl VertxHandle {
+impl Vertx {
     fn new_context(&self) -> Context {
         Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
     }
@@ -26,9 +26,9 @@ impl VertxHandle {
     /// Immediately submits independent instance work. Use a context for deployment work.
     ///
     /// ```compile_fail,E0277
-    /// fn invalid(vx: &vertx_rs::VertxHandle) {
+    /// fn invalid(vertx: &vertx_rs::Vertx) {
     ///     let value = std::rc::Rc::new(42);
-    ///     vx.spawn(async move { *value }).unwrap();
+    ///     vertx.spawn(async move { *value }).unwrap();
     /// }
     /// ```
     pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
@@ -113,9 +113,9 @@ impl VertxHandle {
     ///
     /// ```compile_fail,E0277
     /// use std::{net::SocketAddr, rc::Rc};
-    /// use vertx_rs::{net::TcpConnection, net::TcpServerOptions, VertxHandle};
+    /// use vertx_rs::{net::TcpConnection, net::TcpServerOptions, Vertx};
     ///
-    /// fn start(vertx: &VertxHandle, addr: SocketAddr) {
+    /// fn start(vertx: &Vertx, addr: SocketAddr) {
     ///     let local = Rc::new(42);
     ///     let _ = vertx.serve_tcp_with_options(addr, TcpServerOptions::default(), async move |_: TcpConnection<'_>| {
     ///         assert_eq!(*local, 42);
@@ -214,7 +214,7 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
 
         let (ticket, server) = vertx
             .spawn(async move {

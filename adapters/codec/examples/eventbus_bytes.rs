@@ -6,7 +6,7 @@ mod support;
 use vertx_rs_codec::ByteRequestAdapter;
 
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime, eventbus::Request,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
     eventbus::RequestAddress,
 };
 
@@ -40,9 +40,9 @@ fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
     support::ignore_late_reply(reply)
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(Double).await?;
-    let adapter = ByteRequestAdapter::new(&vx.event_bus(), DOUBLE);
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(Double).await?;
+    let adapter = ByteRequestAdapter::new(&vertx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));
 

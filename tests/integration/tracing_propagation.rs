@@ -44,18 +44,19 @@ async fn span_creation_can_reenter_deployment_admission() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let reentries = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Probe {
         reentries: reentries.clone(),
     }))
     .unwrap();
-    vx.deploy(local(|vertx| async move {
-        vertx.spawn(async {})?.await?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
+    vertx
+        .deploy(local(|ctx| async move {
+            ctx.spawn(async {})?.await?;
+            Ok(())
+        }))
+        .await
+        .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
     runtime.close().await.unwrap();
 }
@@ -65,7 +66,7 @@ async fn span_creation_can_reenter_deployment_admission() {
 async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_receiver_dispatch(
     runtime: VertxRuntime,
 ) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     use tracing::instrument::WithSubscriber;
     const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
     struct DropProbe(vertx_rs::diagnostics::ContextId);
@@ -78,26 +79,28 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     let receiver = TraceOutput::default();
     let sender = TraceOutput::default();
     let (send, ready) = oneshot::channel();
-    vx.deploy(local(move |vertx| async move {
-        let id = ExecutionInfo::current().unwrap().context_id;
-        let mut send = Some(send);
-        vertx.on_message(&DROP_TRACE, move |_| {
-            assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-            tracing::info!("message callback probe");
-            let send = send.take().unwrap();
-            async move {
-                let _probe = DropProbe(id);
-                send.send(()).ok();
-                futures::future::pending::<()>().await;
-                Ok(())
-            }
-        })?;
-        Ok(())
-    }))
-    .with_subscriber(receiver.dispatch())
-    .await
-    .unwrap();
-    vx.event_bus()
+    vertx
+        .deploy(local(move |ctx| async move {
+            let id = ExecutionInfo::current().unwrap().context_id;
+            let mut send = Some(send);
+            ctx.on_message(&DROP_TRACE, move |_| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("message callback probe");
+                let send = send.take().unwrap();
+                async move {
+                    let _probe = DropProbe(id);
+                    send.send(()).ok();
+                    futures::future::pending::<()>().await;
+                    Ok(())
+                }
+            })?;
+            Ok(())
+        }))
+        .with_subscriber(receiver.dispatch())
+        .await
+        .unwrap();
+    vertx
+        .event_bus()
         .send(&DROP_TRACE, ())
         .with_subscriber(sender.dispatch())
         .await
@@ -159,27 +162,29 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
-    vx.deploy(local(move |vertx| async move {
-        let mut signals = Some((entered, gate));
-        vertx.on_message(&ADDRESS, move |_| {
-            let (entered, gate) = signals.take().unwrap();
-            async move {
-                entered.send(()).unwrap();
-                gate.await.unwrap();
-                Ok(())
-            }
-        })?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
+    vertx
+        .deploy(local(move |ctx| async move {
+            let mut signals = Some((entered, gate));
+            ctx.on_message(&ADDRESS, move |_| {
+                let (entered, gate) = signals.take().unwrap();
+                async move {
+                    entered.send(()).unwrap();
+                    gate.await.unwrap();
+                    Ok(())
+                }
+            })?;
+            Ok(())
+        }))
+        .await
+        .unwrap();
 
     let (report, mut events) = tokio::sync::mpsc::unbounded_channel();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpanProbe(report)));
-    vx.event_bus()
+    vertx
+        .event_bus()
         .send(&ADDRESS, ())
         .with_subscriber(dispatch.clone())
         .await
@@ -209,31 +214,33 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
 ) {
     use tracing::instrument::WithSubscriber;
     const INPUT: MessageAddress<()> = MessageAddress::new("trace.pull");
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let receiver = TraceOutput::default();
     let sender = TraceOutput::default();
     let (finish, done) = oneshot::channel();
-    vx.deploy(local(move |v| async move {
-        let mut inbox = v.subscribe(&INPUT)?;
-        v.spawn(async move {
-            let (_, trace) = inbox.recv_traced().await?.unwrap();
-            let mut work = Box::pin(trace.instrument(async {
-                let _guard = std::mem::DropGuard::new((), |()| tracing::info!("pull drop"));
-                tracing::info!("pull poll");
-                std::future::pending::<()>().await;
-            }));
-            assert!(futures::poll!(&mut work).is_pending());
-            drop(work);
-            tracing::info!("outside pull");
-            finish.send(()).unwrap();
-            Ok::<_, vertx_rs::VertxError>(())
-        })?;
-        Ok(())
-    }))
-    .with_subscriber(receiver.dispatch())
-    .await
-    .unwrap();
-    vx.event_bus()
+    vertx
+        .deploy(local(move |v| async move {
+            let mut inbox = v.subscribe(&INPUT)?;
+            v.spawn(async move {
+                let (_, trace) = inbox.recv_traced().await?.unwrap();
+                let mut work = Box::pin(trace.instrument(async {
+                    let _guard = std::mem::DropGuard::new((), |()| tracing::info!("pull drop"));
+                    tracing::info!("pull poll");
+                    std::future::pending::<()>().await;
+                }));
+                assert!(futures::poll!(&mut work).is_pending());
+                drop(work);
+                tracing::info!("outside pull");
+                finish.send(()).unwrap();
+                Ok::<_, vertx_rs::VertxError>(())
+            })?;
+            Ok(())
+        }))
+        .with_subscriber(receiver.dispatch())
+        .await
+        .unwrap();
+    vertx
+        .event_bus()
         .send(&INPUT, ())
         .with_subscriber(sender.dispatch())
         .await
@@ -255,13 +262,13 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
 ) {
     use tracing::{Instrument, instrument::WithSubscriber};
     const INPUT: MessageAddress<Arc<()>> = MessageAddress::new("trace.rollback");
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let sender = TraceOutput::default().dispatch();
     let receiver = TraceOutput::default().dispatch();
     let (escape, retained) = oneshot::channel();
     let item = Arc::new(());
     let value = item.clone();
-    let result = vx
+    let result = vertx
         .deploy(local(move |v| async move {
             let bus = v.event_bus();
             assert!(escape.send(v.subscribe(&INPUT)?).is_ok());
@@ -282,7 +289,7 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
         Err(vertx_rs::VertxError::DeploymentStartFailed(_))
     ));
     assert_eq!(Arc::strong_count(&item), 1);
-    assert_eq!(vx.diagnostics_snapshot().active_consumers, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     drop(retained.await.unwrap());
     runtime.close().await.unwrap();
 }
@@ -310,38 +317,39 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let sender = TraceOutput::default();
     let receiver = TraceOutput::default();
     let send_dispatch = warn(&sender);
     let (tx, done) = oneshot::channel();
     let (pulled, pull_done) = oneshot::channel();
-    vx.deploy_with_start(async move |ctx| {
-        let mut tx = Some(tx);
-        ctx.on_message(&PUSH, move |_| {
-            tracing::warn!("push sender");
-            tx.take().unwrap().send(()).unwrap();
+    vertx
+        .deploy_with_start(async move |ctx| {
+            let mut tx = Some(tx);
+            ctx.on_message(&PUSH, move |_| {
+                tracing::warn!("push sender");
+                tx.take().unwrap().send(()).unwrap();
+                Ok(())
+            })?;
+            let mut inbox = ctx.subscribe(&PULL)?;
+            ctx.spawn(async move {
+                let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
+                trace
+                    .instrument(async {
+                        tokio::task::yield_now().await;
+                        tracing::warn!("pull sender");
+                    })
+                    .await;
+                tracing::warn!("pull restored");
+                pulled.send(()).unwrap();
+            })?;
             Ok(())
-        })?;
-        let mut inbox = ctx.subscribe(&PULL)?;
-        ctx.spawn(async move {
-            let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
-            trace
-                .instrument(async {
-                    tokio::task::yield_now().await;
-                    tracing::warn!("pull sender");
-                })
-                .await;
-            tracing::warn!("pull restored");
-            pulled.send(()).unwrap();
-        })?;
-        Ok(())
-    })
-    .with_subscriber(warn(&receiver))
-    .await
-    .unwrap();
+        })
+        .with_subscriber(warn(&receiver))
+        .await
+        .unwrap();
     assert!(tracing::level_filters::LevelFilter::current() < tracing::Level::DEBUG);
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     async {
         bus.try_send(&PUSH, ()).unwrap();
         bus.send(&PULL, ()).await.unwrap();
@@ -398,13 +406,15 @@ async fn check_span_rollback(on_worker: bool) {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 1));
     let result = async {
         if on_worker {
-            vx.deploy_workers(2, |_| worker(|_| async { Ok(()) })).await
+            vertx
+                .deploy_workers(2, |_| worker(|_| async { Ok(()) }))
+                .await
         } else {
-            vx.deploy_many(2, |_| local(|_| async { Ok(()) })).await
+            vertx.deploy_many(2, |_| local(|_| async { Ok(()) })).await
         }
     }
     .with_subscriber(dispatch)
@@ -415,7 +425,7 @@ async fn check_span_rollback(on_worker: bool) {
             && rollback.is_empty()),
         "{result:?}"
     );
-    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     // The driver owns an unstarted Verticle. Its destructor may fail too.
     let cleanup = std::mem::DropGuard::new((), |_| panic!("unstarted cleanup failed"));
     let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 0));
@@ -425,9 +435,9 @@ async fn check_span_rollback(on_worker: bool) {
     };
     let failure = async {
         if on_worker {
-            vx.deploy_worker(worker(move |_| cleanup)).await
+            vertx.deploy_worker(worker(move |_| cleanup)).await
         } else {
-            vx.deploy(local(move |_| cleanup)).await
+            vertx.deploy(local(move |_| cleanup)).await
         }
     }
     .with_subscriber(dispatch)
@@ -438,11 +448,11 @@ async fn check_span_rollback(on_worker: bool) {
             if matches!(cause.as_ref(), VertxError::Panic(msg) if msg == "deployment span failed")
             && matches!(&cleanup[..], [VertxError::Panic(msg)] if msg == "unstarted cleanup failed"))
     );
-    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
-    vx.deploy(local(|_| async { Ok(()) })).await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
+    vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), runtime.close())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(vx.diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }

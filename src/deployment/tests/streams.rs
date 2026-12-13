@@ -25,9 +25,9 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
-    let a = capture(vx).with_subscriber(dispatch.clone()).await;
-    let b = capture(vx).with_subscriber(dispatch.clone()).await;
+    let vertx = runtime.vertx();
+    let a = capture(vertx).with_subscriber(dispatch.clone()).await;
+    let b = capture(vertx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let mut tasks = Vec::new();
     for (ctx, execution) in [a, b] {
@@ -101,7 +101,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
 #[rstest]
 #[tokio::test]
 async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const BLOCKED_SEND: MessageAddress<u32> = MessageAddress::new("blocked-send");
     struct DropContext {
         expected: vertx_rs::diagnostics::ContextId,
@@ -113,11 +113,11 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let (ctx, execution) = capture(vx).await;
-    let bus = vx.event_bus();
+    let (ctx, execution) = capture(vertx).await;
+    let bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
-        vx,
+        vertx,
         &BLOCKED_SEND,
         ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -147,11 +147,11 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
         })
         .unwrap();
     waiting.await.unwrap();
-    assert_eq!(vx.diagnostics_snapshot().waiting_senders, 1);
+    assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
     task.abort();
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    assert_eq!(vx.diagnostics_snapshot().waiting_senders, 0);
+    assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);
     tokio::time::pause();
     {
         let mut sending = std::pin::pin!(tokio::time::timeout(
@@ -159,15 +159,15 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
             bus.send(&BLOCKED_SEND, 3),
         ));
         assert!(futures::poll!(sending.as_mut()).is_pending());
-        assert_eq!(vx.diagnostics_snapshot().waiting_senders, 1);
+        assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
         assert!(sending.await.is_err());
     }
     tokio::time::resume();
-    let snapshot = vx.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
     gate.add_permits(1);
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
-    assert_eq!(vx.diagnostics_snapshot().queued_messages, 0);
+    assert_eq!(vertx.diagnostics_snapshot().queued_messages, 0);
     gate.add_permits(1);
     runtime.close().await.unwrap();
 }
@@ -178,12 +178,12 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
 #[tokio::test]
 async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] same_scope: bool) {
     let (runtime, mut events) = super::support::reporting_runtime();
-    let vx = runtime.vertx_handle();
-    let (owner, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (owner, _) = capture(vertx).await;
     let source = if same_scope {
         owner.clone()
     } else {
-        capture(vx).await.0
+        capture(vertx).await.0
     };
     let stopping = source
         .context()
@@ -201,7 +201,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] sam
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
 
-    let before = vx.diagnostics_snapshot();
+    let before = vertx.diagnostics_snapshot();
     let sink = ProbeSink::new(probe.clone());
     let task = owner
         .context()
@@ -227,7 +227,7 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] sam
     );
     assert!(events.try_recv().is_err());
     assert_eq!(*probe.calls.lock().unwrap(), vec!["close"]);
-    let after = vx.diagnostics_snapshot();
+    let after = vertx.diagnostics_snapshot();
     assert_eq!(
         after.failed_tasks - before.failed_tasks,
         u64::from(!same_scope)

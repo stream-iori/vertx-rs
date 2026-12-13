@@ -82,24 +82,21 @@ impl CallbackFault {
 }
 
 impl Verticle for CallbackFault {
-    fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> impl Future<Output = Result<()>> {
-        self.start_callback(vertx.on_message(&CALLBACK_FAULT, |_| Ok(())).unwrap())
+    fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> impl Future<Output = Result<()>> {
+        self.start_callback(ctx.on_message(&CALLBACK_FAULT, |_| Ok(())).unwrap())
     }
 
-    fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> {
+    fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> {
         self.stop_callback()
     }
 }
 
 impl WorkerVerticle for CallbackFault {
-    fn start(
-        &mut self,
-        vertx: &vertx_rs::WorkerContext,
-    ) -> impl Future<Output = Result<()>> + Send {
-        self.start_callback(vertx.on_message(&CALLBACK_FAULT, |_| Ok(())).unwrap())
+    fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> impl Future<Output = Result<()>> + Send {
+        self.start_callback(ctx.on_message(&CALLBACK_FAULT, |_| Ok(())).unwrap())
     }
 
-    fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> + Send {
+    fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> + Send {
         self.stop_callback()
     }
 }
@@ -118,7 +115,7 @@ async fn lifecycle_contains_panics_outside_future_poll(
     #[case] batch: bool,
     #[values(false, true)] worker: bool,
 ) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let stops = Arc::new(AtomicUsize::new(0));
     let count = stops.clone();
     let factory = move || CallbackFault {
@@ -127,13 +124,13 @@ async fn lifecycle_contains_panics_outside_future_poll(
         stops: count.clone(),
     };
     let deployment = match (worker, batch) {
-        (false, false) => vx.deploy(factory()).await,
-        (true, false) => vx.deploy_worker(factory()).await,
-        (false, true) => vx
+        (false, false) => vertx.deploy(factory()).await,
+        (true, false) => vertx.deploy_worker(factory()).await,
+        (false, true) => vertx
             .deploy_many(1, move |_| factory())
             .await
             .map(|g| g.members()[0].clone()),
-        (true, true) => vx
+        (true, true) => vertx
             .deploy_workers(1, move |_| factory())
             .await
             .map(|g| g.members()[0].clone()),
@@ -144,13 +141,13 @@ async fn lifecycle_contains_panics_outside_future_poll(
     };
     assert!(matches!(result, Err(VertxError::Panic(actual)) if actual == message));
     assert_eq!(stops.load(Ordering::SeqCst), expected_stops);
-    assert_eq!(vx.diagnostics_snapshot().active_deployments, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     assert!(matches!(
-        vx.event_bus().send(&CALLBACK_FAULT, ()).await,
+        vertx.event_bus().send(&CALLBACK_FAULT, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
-    assert_eq!(vx.diagnostics_snapshot().failed_tasks, 1);
+    assert_eq!(vertx.diagnostics_snapshot().failed_tasks, 1);
 }
 
 #[rstest]
@@ -159,14 +156,14 @@ async fn lifecycle_contains_panics_outside_future_poll(
 #[tokio::test]
 async fn a_live_start_reports_deployment_terminated_as_failure(#[case] own: bool) {
     let (runtime, mut reports) = super::support::reporting_runtime();
-    let vx = runtime.vertx_handle();
-    let (foreign, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (foreign, _) = capture(vertx).await;
     foreign.stop().await.unwrap();
     let foreign = foreign.id();
-    let result = vx
-        .deploy(local(move |vertx| async move {
+    let result = vertx
+        .deploy(local(move |ctx| async move {
             let id = if own {
-                vertx.deployment().unwrap().id()
+                ctx.deployment().unwrap().id()
             } else {
                 foreign
             };
@@ -180,7 +177,7 @@ async fn a_live_start_reports_deployment_terminated_as_failure(#[case] own: bool
         matches!(error, VertxError::DeploymentUnavailable(id) if (Some(id) == info.deployment_id) == own)
     );
     assert!(reports.try_recv().is_err());
-    assert_eq!(vx.diagnostics_snapshot().failed_tasks, 1);
+    assert_eq!(vertx.diagnostics_snapshot().failed_tasks, 1);
 }
 
 struct Lifecycle {
@@ -188,12 +185,12 @@ struct Lifecycle {
     stopped: Arc<AtomicUsize>,
 }
 impl Verticle for Lifecycle {
-    async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+    async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
         tokio::task::yield_now().await;
         self.started.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+    async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
         self.stopped.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -202,11 +199,11 @@ impl Verticle for Lifecycle {
 #[rstest]
 #[tokio::test]
 async fn deploy_starts_an_existing_verticle_and_undeploy_stops_it(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let started = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicUsize::new(0));
     let (a, b) = (started.clone(), stopped.clone());
-    let id = vx
+    let id = vertx
         .deploy(Lifecycle {
             started: a,
             stopped: b,
@@ -223,8 +220,8 @@ async fn deploy_starts_an_existing_verticle_and_undeploy_stops_it(runtime: Vertx
 #[rstest]
 #[tokio::test]
 async fn stopped_deployment_retains_its_completion(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
-    let (deployment, _) = capture(vx).await;
+    let vertx = runtime.vertx();
+    let (deployment, _) = capture(vertx).await;
     deployment.begin_stop();
     let stopped = deployment.wait_stopped();
     drop(stopped);
@@ -237,12 +234,12 @@ async fn stopped_deployment_retains_its_completion(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn undeploy_aborts_misbehaving_child(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let (tx, rx) = oneshot::channel();
-    let id = vx
-        .deploy(local(move |vertx| async move {
+    let id = vertx
+        .deploy(local(move |ctx| async move {
             let (entered, started) = oneshot::channel();
-            let handle = vertx.spawn(async move {
+            let handle = ctx.spawn(async move {
                 entered.send(()).ok();
                 std::future::pending::<()>().await;
             })?;
@@ -265,11 +262,12 @@ async fn undeploy_aborts_misbehaving_child(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn undeploy_unregisters_bound_consumers(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const ECHO: RequestAddress<String, String> = RequestAddress::new("echo");
-    let id = echo(vx, &ECHO).await;
+    let id = echo(vertx, &ECHO).await;
     assert_eq!(
-        vx.event_bus()
+        vertx
+            .event_bus()
             .request(&ECHO, "hi".to_owned())
             .await
             .unwrap(),
@@ -277,7 +275,7 @@ async fn undeploy_unregisters_bound_consumers(runtime: VertxRuntime) {
     );
     id.stop().await.unwrap();
     assert!(matches!(
-        vx.event_bus().request(&ECHO, "x".to_owned()).await,
+        vertx.event_bus().request(&ECHO, "x".to_owned()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -286,16 +284,16 @@ async fn undeploy_unregisters_bound_consumers(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn deploy_many_passes_member_indexes_and_supports_shared_config(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const CONFIGURED: RequestAddress<String, String> = RequestAddress::new("configured");
     let prefix = Arc::new("P".to_owned());
     let (started, mut indexes) = tokio::sync::mpsc::unbounded_channel();
-    let ids = vx
+    let ids = vertx
         .deploy_many(3, move |index| {
             let prefix = prefix.clone();
             let started = started.clone();
-            local(move |vertx| async move {
-                vertx.on_request(&CONFIGURED, move |env| {
+            local(move |ctx| async move {
+                ctx.on_request(&CONFIGURED, move |env| {
                     let body = format!("{}:{}", prefix, env.body());
                     env.reply(body)
                 })?;
@@ -311,7 +309,8 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(runtime: V
     }
     for _ in 0..6 {
         assert_eq!(
-            vx.event_bus()
+            vertx
+                .event_bus()
                 .request(&CONFIGURED, "x".to_owned())
                 .await
                 .unwrap(),
@@ -324,21 +323,21 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(runtime: V
 #[rstest]
 #[tokio::test]
 async fn start_failure_and_factory_panic_clean_resources(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const FAILED: MessageAddress<()> = MessageAddress::new("failed");
     const PANIC: MessageAddress<()> = MessageAddress::new("panic");
-    let result = vx
-        .deploy(local(|vertx| async move {
-            vertx.on_message(&FAILED, |_| Ok(()))?;
+    let result = vertx
+        .deploy(local(|ctx| async move {
+            ctx.on_message(&FAILED, |_| Ok(()))?;
             Err(VertxError::DeploymentStartFailed("expected".into()))
         }))
         .await;
     assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
     assert!(matches!(
-        vx.event_bus().send(&FAILED, ()).await,
+        vertx.event_bus().send(&FAILED, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let result = vx
+    let result = vertx
         .deploy_with_factory::<_, Local<fn(vertx_rs::EventLoopContext) -> std::future::Ready<Result<()>>>>(
             move || {
                 let _c = vertx_rs::EventLoopContext::try_current()
@@ -351,7 +350,7 @@ async fn start_failure_and_factory_panic_clean_resources(runtime: VertxRuntime) 
         .await;
     assert!(matches!(result, Err(VertxError::Panic(_))));
     assert!(matches!(
-        vx.event_bus().send(&PANIC, ()).await,
+        vertx.event_bus().send(&PANIC, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -367,21 +366,21 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
         dropped: Arc<AtomicBool>,
     }
     impl Verticle for PanicStart {
-        async fn start(&mut self, _vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             panic!("start panicked");
         }
 
-        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             self.stopped.store(true, Ordering::SeqCst);
             Ok(())
         }
     }
     impl WorkerVerticle for PanicStart {
-        async fn start(&mut self, _vertx: &vertx_rs::WorkerContext) -> Result<()> {
+        async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
             panic!("start panicked");
         }
 
-        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             self.stopped.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -398,7 +397,7 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
         .worker_threads(1)
         .build()
         .unwrap();
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     let stopped = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
     let verticle = PanicStart {
@@ -406,9 +405,9 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
         dropped: dropped.clone(),
     };
     let result = if worker {
-        vx.deploy_worker(verticle).await
+        vertx.deploy_worker(verticle).await
     } else {
-        vx.deploy(verticle).await
+        vertx.deploy(verticle).await
     };
     assert!(matches!(result, Err(VertxError::Panic(message)) if message == "start panicked"));
     assert!(!stopped.load(Ordering::SeqCst));
@@ -416,9 +415,9 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
 
     // The next start on the same executor follows the failed driver's final poll.
     if worker {
-        capture_worker(vx).await;
+        capture_worker(vertx).await;
     } else {
-        capture(vx).await;
+        capture(vertx).await;
     }
     runtime.close().await.unwrap();
 }
@@ -426,14 +425,14 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
 #[rstest]
 #[tokio::test]
 async fn cancellation_of_pending_deploy_cleans_startup(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const STARTUP: MessageAddress<()> = MessageAddress::new("startup");
     let (tx, rx) = oneshot::channel();
-    let v = vx.clone();
+    let v = vertx.clone();
     let deploy = tokio::spawn(async move {
-        v.deploy(local(move |vertx| async move {
-            vertx.on_message(&STARTUP, |_| Ok(()))?;
-            tx.send(vertx.deployment().unwrap()).ok();
+        v.deploy(local(move |ctx| async move {
+            ctx.on_message(&STARTUP, |_| Ok(()))?;
+            tx.send(ctx.deployment().unwrap()).ok();
             std::future::pending::<Result<()>>().await
         }))
         .await
@@ -448,7 +447,7 @@ async fn cancellation_of_pending_deploy_cleans_startup(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const GROUP: MessageAddress<()> = MessageAddress::new("group");
     struct Instance {
         index: usize,
@@ -456,19 +455,19 @@ async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRu
         started: Arc<Mutex<Vec<DeploymentId>>>,
     }
     impl Verticle for Instance {
-        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
+        async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             if self.index == 2 {
                 return Err(VertxError::DeploymentStartFailed("third instance".into()));
             }
             self.started
                 .lock()
                 .unwrap()
-                .push(vertx.deployment().unwrap().id());
-            vertx.on_message(&GROUP, |_| Ok(()))?;
+                .push(ctx.deployment().unwrap().id());
+            ctx.on_message(&GROUP, |_| Ok(()))?;
             Ok(())
         }
 
-        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             match self.index {
                 0 => self.second_stopping.notified().await,
                 1 => {
@@ -486,7 +485,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRu
     let second_stopping = Arc::new(tokio::sync::Notify::new());
     let started = Arc::new(Mutex::new(Vec::new()));
     let recorded = started.clone();
-    let result = vx
+    let result = vertx
         .deploy_many(4, move |index| {
             created.fetch_add(1, Ordering::SeqCst);
             Instance {
@@ -511,7 +510,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRu
     ));
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert!(matches!(
-        vx.event_bus().send(&GROUP, ()).await,
+        vertx.event_bus().send(&GROUP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -520,7 +519,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRu
 #[rstest]
 #[tokio::test]
 async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const HANG: MessageAddress<()> = MessageAddress::new("hang");
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -532,9 +531,9 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
             assert!(ExecutionInfo::current().is_some());
         }
     }
-    let id = vx
-        .deploy(local(move |vertx| async move {
-            vertx.on_message_with_options(
+    let id = vertx
+        .deploy(local(move |ctx| async move {
+            ctx.on_message_with_options(
                 &HANG,
                 vertx_rs::eventbus::ConsumerOptions::new().with_max_concurrency(2),
                 move |_| {
@@ -551,8 +550,8 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
         }))
         .await
         .unwrap();
-    vx.event_bus().send(&HANG, ()).await.unwrap();
-    vx.event_bus().send(&HANG, ()).await.unwrap();
+    vertx.event_bus().send(&HANG, ()).await.unwrap();
+    vertx.event_bus().send(&HANG, ()).await.unwrap();
     for _ in 0..2 {
         tokio::time::timeout(std::time::Duration::from_secs(2), started_rx.recv())
             .await
@@ -567,11 +566,11 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
 #[rstest]
 #[tokio::test]
 async fn worker_failed_start_waits_for_its_resource_cleanup(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const WORKER_START: MessageAddress<()> = MessageAddress::new("worker-start");
-    let result = vx
-        .deploy_worker(worker(|vertx| async move {
-            vertx.on_message(&WORKER_START, |_| Ok(()))?;
+    let result = vertx
+        .deploy_worker(worker(|ctx| async move {
+            ctx.on_message(&WORKER_START, |_| Ok(()))?;
             Err(VertxError::DeploymentStartFailed(
                 "worker startup failed".into(),
             ))
@@ -579,7 +578,7 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(runtime: VertxRuntim
         .await;
     assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
     assert!(matches!(
-        vx.event_bus().send(&WORKER_START, ()).await,
+        vertx.event_bus().send(&WORKER_START, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -588,7 +587,7 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(runtime: VertxRuntim
 #[rstest]
 #[tokio::test]
 async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const CANCEL_GROUP: MessageAddress<()> = MessageAddress::new("cancel-group");
     struct Instance {
         index: usize,
@@ -596,8 +595,8 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
         stopped: tokio::sync::mpsc::UnboundedSender<usize>,
     }
     impl Verticle for Instance {
-        async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
-            vertx.on_message(&CANCEL_GROUP, |_| Ok(()))?;
+        async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+            ctx.on_message(&CANCEL_GROUP, |_| Ok(()))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;
@@ -605,7 +604,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
             Ok(())
         }
 
-        async fn stop(&mut self, _vertx: &vertx_rs::StopContext) -> Result<()> {
+        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             self.stopped.send(self.index).unwrap();
             Ok(())
         }
@@ -614,7 +613,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
     let (pending, started) = oneshot::channel();
     let pending = Mutex::new(Some(pending));
     let (stopped, mut exits) = tokio::sync::mpsc::unbounded_channel();
-    let v = vx.clone();
+    let v = vertx.clone();
     let future = tokio::spawn(async move {
         v.deploy_many(3, move |index| Instance {
             index,
@@ -638,7 +637,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
     stopped.sort_unstable();
     assert_eq!(stopped, [0, 1]);
     assert!(matches!(
-        vx.event_bus().send(&CANCEL_GROUP, ()).await,
+        vertx.event_bus().send(&CANCEL_GROUP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();

@@ -79,7 +79,7 @@ mod dispatch {
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx_handle();
+        let vertx = runtime.vertx();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
         let sender = admission.lock().unwrap().take();
         assert!(!vertx.is_work_admission_closed());

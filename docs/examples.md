@@ -18,7 +18,7 @@ context_isolation     A 在线程 1 等待 B → B 在线程 1 执行 → A 在�
 spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在原 EventLoop 恢复
 ```
 
-[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vx.new_task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::executor_thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
+[线程亲和性](../examples/event_loop_affinity.rs)先打印启动时的 CPU 绑定状态，再检查实际 OS 线程和 Context。[隔离示例](../examples/context_isolation.rs)只启动一条 EventLoop 线程，用两次 `vertx.new_task_scope()?` 创建两个不同的 Context。[同步工作](../examples/spawn_blocking.rs)用 `ExecutionInfo::executor_thread` 识别执行位置，blocking 闭包仍可读取原 Context 的 ID。
 
 ### TCP 与 HTTP 示例
 
@@ -28,7 +28,7 @@ spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在�
 use tokio::io::AsyncWriteExt;
 use vertx_rs::net::TcpConnection;
 
-let server = vx
+let server = vertx
     .serve_tcp(
         ([127, 0, 0, 1], 0).into(),
         async |mut connection: TcpConnection<'_>| {
@@ -143,7 +143,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
-[external_dispatch](../examples/external_dispatch.rs) 保存 `vx.new_task_scope()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
+[external_dispatch](../examples/external_dispatch.rs) 保存 `vertx.new_task_scope()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
 
 应用向 `service.blocking` 发请求。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics_snapshot().active_thread_operations` 读取任务、线程与运行时长，再放行 Worker。
 
@@ -208,7 +208,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 let options = TcpServerOptions::default()
     .with_max_connections_per_address(std::num::NonZeroUsize::new(256).unwrap());
 
-let server = vertx_rs_axum::serve_axum_with_options(vx, addr, router, options).await?;
+let server = vertx_rs_axum::serve_axum_with_options(vertx, addr, router, options).await?;
 ```
 
 共享地址的服务使用相同的连接上限。连接失败通过所属 Context 或实例默认回调报告。可将 `TcpServer` 交给部署外的任务等待关闭。

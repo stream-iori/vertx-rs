@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopContext, Result, VertxError, VertxHandle, VertxRuntime,
+    EventLoopContext, Result, Vertx, VertxError, VertxRuntime,
     diagnostics::{ContextId, ExecutionInfo, ThreadOperation},
     eventbus::RequestAddress,
 };
@@ -60,17 +60,17 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
     Ok(())
 }
 
-async fn sample_worker(vx: &VertxHandle, service: ContextId) -> Result<()> {
+async fn sample_worker(vertx: &Vertx, service: ContextId) -> Result<()> {
     let (started, ready) = oneshot::channel();
     let (release, resume) = mpsc::channel();
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     let request = bus.request(&RUN_BLOCKING, Work { started, resume });
     let inspect = async move {
         let id = ready
             .await
             .map_err(|_| support::channel_closed("started"))?;
         assert_eq!(id, service);
-        let snapshot = vx.diagnostics_snapshot();
+        let snapshot = vertx.diagnostics_snapshot();
         let worker = snapshot
             .active_thread_operations
             .iter()
@@ -90,13 +90,13 @@ async fn sample_worker(vx: &VertxHandle, service: ContextId) -> Result<()> {
     Ok(())
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    let deployment = vx.deploy_with_start(start).await?;
-    let bus = vx.event_bus();
+async fn run(vertx: &Vertx) -> Result<()> {
+    let deployment = vertx.deploy_with_start(start).await?;
+    let bus = vertx.event_bus();
 
     // main 的 Tokio 线程没有绑定 Context。复用同一个 scope 让两个回调落在同一处。
     assert!(ExecutionInfo::current().is_none());
-    let scope = vx.new_task_scope()?;
+    let scope = vertx.new_task_scope()?;
     let first = scope.spawn(async { location() })?;
     let second = scope.spawn(async { location() })?;
     let (a, b) = tokio::try_join!(first, second)?;
@@ -106,7 +106,7 @@ async fn run(vx: &VertxHandle) -> Result<()> {
     let (service, _) = bus.request(&INSPECT, ()).await?;
     assert_ne!(a.0, service);
     println!("两次回调都在 {a:?}，请求由部署 {service} 处理");
-    sample_worker(vx, service).await?;
+    sample_worker(vertx, service).await?;
 
     deployment.stop().await?;
     assert!(matches!(

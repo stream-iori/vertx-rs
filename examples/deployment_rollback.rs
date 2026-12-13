@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::mpsc;
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxHandle, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
     deployment::DeploymentId, eventbus::MessageAddress,
 };
 
@@ -41,9 +41,9 @@ impl Verticle for BatchMember {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     let (stops, reports) = mpsc::channel();
-    let result = vx
+    let result = vertx
         .deploy_many(3, move |index| {
             assert!(index < 2, "third instance must not be created");
             BatchMember {
@@ -56,7 +56,7 @@ async fn run(vx: &VertxHandle) -> Result<()> {
     let mut stopped: Vec<_> = reports.try_iter().collect();
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
 
     assert!(matches!(
         bus.send(&BATCH, ()).await,

@@ -44,6 +44,6 @@ pub(crate) use task::{ManagedTask, TaskId};
 pub(crate) use threading_model::ThreadingModel;
 pub use verticle::{Verticle, WorkerVerticle};
 pub(crate) use vertx::ShutdownOptions;
-pub use vertx::{VertxHandle, VertxRuntime};
+pub use vertx::{Vertx, VertxRuntime};
 #[cfg(test)]
 pub(crate) use {diagnostics::CloseStage, eventbus::MessageAddress};

@@ -6,7 +6,7 @@ mod support;
 use axum::{Router, extract::ConnectInfo, routing::get};
 use std::{collections::HashSet, net::SocketAddr, time::Duration};
 use vertx_rs::{
-    Result, VertxError, VertxHandle, VertxRuntime, diagnostics::ExecutionInfo, net::TcpServer,
+    Result, Vertx, VertxError, VertxRuntime, diagnostics::ExecutionInfo, net::TcpServer,
     net::TcpServerOptions,
 };
 
@@ -45,16 +45,17 @@ async fn check_shared_port(addr: SocketAddr, expected_owner: &str) -> Result<()>
     Ok(())
 }
 
-async fn run(vx: &VertxHandle) -> Result<[TcpServer; 2]> {
+async fn run(vertx: &Vertx) -> Result<[TcpServer; 2]> {
     let router = Router::new().route("/", get(report_event_loop));
     let options = TcpServerOptions::default();
     let addr = support::loopback();
 
-    let first = vertx_rs_axum::serve_axum_with_options(vx, addr, router.clone(), options).await?;
+    let first =
+        vertx_rs_axum::serve_axum_with_options(vertx, addr, router.clone(), options).await?;
 
     let addr = first.local_addr();
 
-    let (second, execution) = support::deploy(vx, addr, router, None).await?;
+    let (second, execution) = support::deploy(vertx, addr, router, None).await?;
     let second_loop = execution
         .event_loop_id
         .expect("Verticle runs on an EventLoop");
@@ -72,7 +73,7 @@ async fn main() -> Result<()> {
         .worker_threads(1)
         .build()?;
 
-    let outcome = run(runtime.vertx_handle()).await;
+    let outcome = run(runtime.vertx()).await;
     match outcome {
         Ok(services) => runtime.close_with_drain(&services, DRAIN_GRACE).await,
         Err(cause) => {

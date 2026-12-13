@@ -1,9 +1,7 @@
 //! 应用 → Greeter → Uppercase。两个部署在同一个 EventLoop 上互相请求。
 //! cargo run --example verticle_to_verticle
 
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, eventbus::RequestAddress,
-};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxRuntime, eventbus::RequestAddress};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
@@ -35,10 +33,10 @@ impl Verticle for Greeter {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy(Uppercase).await?;
-    vx.deploy(Greeter).await?;
-    let bus = vx.event_bus();
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deploy(Uppercase).await?;
+    vertx.deploy(Greeter).await?;
+    let bus = vertx.event_bus();
 
     let greeting = bus.request(&GREET, "  vertx  ".to_owned()).await?;
     assert_eq!(greeting, "Hello, VERTX!");

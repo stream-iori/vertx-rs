@@ -4,8 +4,7 @@
 mod support;
 
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxError, VertxHandle, VertxRuntime,
-    eventbus::RequestAddress,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::RequestAddress,
 };
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
@@ -49,9 +48,9 @@ impl Verticle for Counter {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    let deployment = vx.deploy(Counter).await?;
-    let bus = vx.event_bus();
+async fn run(vertx: &Vertx) -> Result<()> {
+    let deployment = vertx.deploy(Counter).await?;
+    let bus = vertx.event_bus();
 
     bus.request(&DETACH_TASK, ()).await?;
     println!("丢弃句柄后，任务仍然完成了回复");

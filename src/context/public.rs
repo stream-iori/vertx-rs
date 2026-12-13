@@ -1,8 +1,7 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
 use crate::{
-    ContextId, Deployment, DeploymentId, EventBus, Result, VertxError, VertxHandle,
-    task::JoinHandle,
+    ContextId, Deployment, DeploymentId, EventBus, Result, Vertx, VertxError, task::JoinHandle,
 };
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
 use tokio_util::sync::CancellationToken;
@@ -15,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 /// ```
 pub struct EventLoopContext {
     pub(crate) ctx: Context,
-    vertx: VertxHandle,
+    vertx: Vertx,
     local: PhantomData<Rc<()>>,
 }
 
@@ -45,7 +44,7 @@ pub struct EventLoopContext {
 /// ```
 pub struct WorkerContext {
     pub(crate) ctx: Context,
-    vertx: VertxHandle,
+    vertx: Vertx,
 }
 
 /// Cleanup privileges borrowed only while a verticle stops.
@@ -68,7 +67,7 @@ impl StopContext {
 }
 
 impl EventLoopContext {
-    pub(crate) fn new(ctx: Context, vertx: VertxHandle) -> Self {
+    pub(crate) fn new(ctx: Context, vertx: Vertx) -> Self {
         Self {
             ctx,
             vertx,
@@ -80,7 +79,7 @@ impl EventLoopContext {
     pub fn try_current() -> Result<Self> {
         let ctx = Context::active()?;
         ctx.ensure_current_event_loop_context()?;
-        let vertx = VertxHandle {
+        let vertx = Vertx {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
@@ -98,7 +97,7 @@ impl EventLoopContext {
 }
 
 impl WorkerContext {
-    pub(crate) fn new(ctx: Context, vertx: VertxHandle) -> Self {
+    pub(crate) fn new(ctx: Context, vertx: Vertx) -> Self {
         Self { ctx, vertx }
     }
 
@@ -109,7 +108,7 @@ impl WorkerContext {
         if !matches!(ctx.data.target, Target::Worker { .. }) {
             return Err(VertxError::ContextMismatch);
         }
-        let vertx = VertxHandle {
+        let vertx = Vertx {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
@@ -166,7 +165,7 @@ macro_rules! context_methods {
             }
 
             /// Explicit access to independent, instance-level services.
-            pub fn vertx_handle(&self) -> &VertxHandle {
+            pub fn vertx(&self) -> &Vertx {
                 &self.vertx
             }
 

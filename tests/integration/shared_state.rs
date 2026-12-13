@@ -11,72 +11,75 @@ use vertx_rs::{VertxRuntime, eventbus::RequestAddress};
 #[rstest]
 #[tokio::test]
 async fn rc_refcell_shared_state_across_tasks(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
     const GET: RequestAddress<(), usize> = RequestAddress::new("get");
-    vx.deploy(local(|vertx| async move {
-        let values = Rc::new(RefCell::new(Vec::<u32>::new()));
-        let writer = values.clone();
-        vertx.on_request(&PUT, move |env| {
-            writer.borrow_mut().push(*env.body());
-            env.reply(())
-        })?;
-        vertx.on_request(&GET, move |request| {
-            let n = values.borrow().len();
-            request.reply(n)
-        })?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
-    vx.event_bus().request(&PUT, 1).await.unwrap();
-    assert_eq!(vx.event_bus().request(&GET, ()).await.unwrap(), 1);
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
-    const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
-    const GET: RequestAddress<(), u32> = RequestAddress::new("get");
-    vx.deploy(local(|vertx| async move {
-        let value = Rc::new(Cell::new(0u32));
-        let writer = value.clone();
-        vertx.on_request(&PUT, move |env| {
-            writer.set(*env.body());
-            env.reply(())
-        })?;
-        vertx.on_request(&GET, move |request| request.reply(value.get()))?;
-        Ok(())
-    }))
-    .await
-    .unwrap();
-    vx.event_bus().request(&PUT, 42).await.unwrap();
-    assert_eq!(vx.event_bus().request(&GET, ()).await.unwrap(), 42);
-    runtime.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
-    const COUNT: RequestAddress<(), usize> = RequestAddress::new("count");
-    let count = Arc::new(AtomicUsize::new(0));
-    for _ in 0..3 {
-        let count = count.clone();
-        vx.deploy(local(move |vertx| async move {
-            vertx.on_request(&COUNT, move |request| {
-                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+    vertx
+        .deploy(local(|ctx| async move {
+            let values = Rc::new(RefCell::new(Vec::<u32>::new()));
+            let writer = values.clone();
+            ctx.on_request(&PUT, move |env| {
+                writer.borrow_mut().push(*env.body());
+                env.reply(())
+            })?;
+            ctx.on_request(&GET, move |request| {
+                let n = values.borrow().len();
                 request.reply(n)
             })?;
             Ok(())
         }))
         .await
         .unwrap();
+    vertx.event_bus().request(&PUT, 1).await.unwrap();
+    assert_eq!(vertx.event_bus().request(&GET, ()).await.unwrap(), 1);
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
+    let vertx = runtime.vertx();
+    const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
+    const GET: RequestAddress<(), u32> = RequestAddress::new("get");
+    vertx
+        .deploy(local(|ctx| async move {
+            let value = Rc::new(Cell::new(0u32));
+            let writer = value.clone();
+            ctx.on_request(&PUT, move |env| {
+                writer.set(*env.body());
+                env.reply(())
+            })?;
+            ctx.on_request(&GET, move |request| request.reply(value.get()))?;
+            Ok(())
+        }))
+        .await
+        .unwrap();
+    vertx.event_bus().request(&PUT, 42).await.unwrap();
+    assert_eq!(vertx.event_bus().request(&GET, ()).await.unwrap(), 42);
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
+    let vertx = runtime.vertx();
+    const COUNT: RequestAddress<(), usize> = RequestAddress::new("count");
+    let count = Arc::new(AtomicUsize::new(0));
+    for _ in 0..3 {
+        let count = count.clone();
+        vertx
+            .deploy(local(move |ctx| async move {
+                ctx.on_request(&COUNT, move |request| {
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    request.reply(n)
+                })?;
+                Ok(())
+            }))
+            .await
+            .unwrap();
     }
     for n in 1..=9 {
-        assert_eq!(vx.event_bus().request(&COUNT, ()).await.unwrap(), n);
+        assert_eq!(vertx.event_bus().request(&COUNT, ()).await.unwrap(), n);
     }
     runtime.close().await.unwrap();
 }
@@ -84,23 +87,24 @@ async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
 #[rstest]
 #[tokio::test]
 async fn arc_immutable_snapshot_shared_across_verticles(runtime: VertxRuntime) {
-    let vx = runtime.vertx_handle();
+    let vertx = runtime.vertx();
     const SNAPSHOT: RequestAddress<(), Vec<i32>> = RequestAddress::new("snapshot");
     let snapshot = Arc::new(vec![1, 2, 3]);
     for _ in 0..2 {
         let snapshot = snapshot.clone();
-        vx.deploy(local(move |vertx| async move {
-            vertx.on_request(&SNAPSHOT, move |request| {
-                let values = (*snapshot).clone();
-                request.reply(values)
-            })?;
-            Ok(())
-        }))
-        .await
-        .unwrap();
+        vertx
+            .deploy(local(move |ctx| async move {
+                ctx.on_request(&SNAPSHOT, move |request| {
+                    let values = (*snapshot).clone();
+                    request.reply(values)
+                })?;
+                Ok(())
+            }))
+            .await
+            .unwrap();
     }
     assert_eq!(
-        vx.event_bus().request(&SNAPSHOT, ()).await.unwrap(),
+        vertx.event_bus().request(&SNAPSHOT, ()).await.unwrap(),
         vec![1, 2, 3]
     );
     runtime.close().await.unwrap();

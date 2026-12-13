@@ -6,7 +6,7 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, VertxHandle, VertxRuntime, WorkerContext, WorkerVerticle,
+    EventLoopContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext, WorkerVerticle,
     eventbus::{ConsumerOptions, EventBus, MessageAddress, RequestAddress},
     task::TaskScope,
 };
@@ -96,21 +96,21 @@ impl WorkerVerticle for Collector {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
+async fn run(vertx: &Vertx) -> Result<()> {
     // 先启动下游，确保上游开始发送时接收方已经登记。
-    vx.deploy_worker(Collector).await?;
+    vertx.deploy_worker(Collector).await?;
 
     let salt = 0x5a5a;
-    let group = vx.deploy_many(2, move |_| Hasher { salt }).await?;
+    let group = vertx.deploy_many(2, move |_| Hasher { salt }).await?;
     assert_eq!(group.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",
         group.members().len()
     );
 
-    vx.deploy(Source).await?;
+    vertx.deploy(Source).await?;
 
-    let mut results = vx.event_bus().request(&COLLECT, ()).await?;
+    let mut results = vertx.event_bus().request(&COLLECT, ()).await?;
     results.sort_unstable_by_key(|result| result.seed);
     let expected = SEEDS.map(|seed| HashResult {
         seed,
@@ -133,7 +133,7 @@ async fn main() -> Result<()> {
     support::run_and_close(&mut runtime, run).await?;
     println!(
         "close={}",
-        runtime.vertx_handle().diagnostics_snapshot().close_stage
+        runtime.vertx().diagnostics_snapshot().close_stage
     );
     Ok(())
 }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxError, VertxHandle, VertxRuntime,
+    Result, Vertx, VertxError, VertxRuntime,
     eventbus::{Request, RequestAddress, RequestOptions},
 };
 
@@ -36,14 +36,15 @@ async fn handle(request: Request<Lookup, u32>) -> Result<()> {
     }
 }
 
-async fn run(vx: &VertxHandle) -> Result<()> {
-    vx.deploy_with_start(async |ctx| {
-        ctx.on_request(&LOOKUP, handle)?;
-        Ok(())
-    })
-    .await?;
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx
+        .deploy_with_start(async |ctx| {
+            ctx.on_request(&LOOKUP, handle)?;
+            Ok(())
+        })
+        .await?;
 
-    let bus = vx.event_bus();
+    let bus = vertx.event_bus();
     let (started, ready) = oneshot::channel();
     let (release, resume) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();

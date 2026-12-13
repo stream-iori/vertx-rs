@@ -331,9 +331,9 @@ impl From<JoinError> for VertxError {
 /// reference is cancellation safe. A running blocking job cannot be preempted.
 ///
 /// ```
-/// use vertx_rs::{Result, VertxHandle};
-/// async fn work(vx: &VertxHandle) -> Result<()> {
-///     let task = vx.spawn(async { Err::<(), _>("bad input") })?;
+/// use vertx_rs::{Result, Vertx};
+/// async fn work(vertx: &Vertx) -> Result<()> {
+///     let task = vertx.spawn(async { Err::<(), _>("bad input") })?;
 ///     let output = task.await?;
 ///     assert_eq!(output, Err("bad input"));
 ///     Ok(())

@@ -23,19 +23,20 @@ async fn main() -> Result<()> {
 
     println!("接下来 Rust 的默认 panic hook 会打印两次 panicked");
     runtime
-        .run(async move |vx| {
-            vx.deploy_with_start(async move |ctx| {
-                ctx.set_exception_handler(move |_| {
-                    let _ = send.try_send("Context");
-                })?;
-                fail_once(ctx).await?;
+        .run(async move |vertx| {
+            vertx
+                .deploy_with_start(async move |ctx| {
+                    ctx.set_exception_handler(move |_| {
+                        let _ = send.try_send("Context");
+                    })?;
+                    fail_once(ctx).await?;
 
-                ctx.clear_exception_handler()?;
-                fail_once(ctx).await?;
-                assert_eq!(ctx.spawn(async { 42 })?.await?, 42);
-                Ok(())
-            })
-            .await?;
+                    ctx.clear_exception_handler()?;
+                    fail_once(ctx).await?;
+                    assert_eq!(ctx.spawn(async { 42 })?.await?, 42);
+                    Ok(())
+                })
+                .await?;
 
             for expected in ["Context", "实例"] {
                 let actual = events.try_recv().expect("异常回调已执行");

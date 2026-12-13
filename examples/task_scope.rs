@@ -9,9 +9,9 @@ use vertx_rs::{Result, VertxError, VertxRuntime, diagnostics::ExecutionInfo};
 async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
-        .run(async |vx| {
+        .run(async |vertx| {
             let (send, receive) = oneshot::channel();
-            let deployment = vx
+            let deployment = vertx
                 .deploy_with_start(async move |ctx| {
                     // EventLoopContext 留在本线程，可以传给外部的是 scope。
                     send.send((ctx.capture_task_scope(), thread::current().id()))
