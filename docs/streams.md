@@ -2,6 +2,8 @@
 
 [返回文档索引](index.md)
 
+`Receiver::into_stream()` 把消息或请求订阅转成 `Stream<Item = Result<M>>`，可直接用 `take`、`try_fold` 等组合器，见[消息流示例](../examples/message_stream.rs)。手动调用 `next()` 时先用 `std::pin::pin!` 固定流。每次在错误的 Context 读取会得到一次 `ContextMismatch`，不会取走消息。回到注册 Context 即可继续。关闭后返回 `None`，丢弃流自动退订。
+
 ```text
 Stream<Result<T, E>> → 最多暂存一个元素 → Sink::poll_ready → start_send
                         ↑                    │

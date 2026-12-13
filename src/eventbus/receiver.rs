@@ -158,6 +158,19 @@ impl<M> Receiver<M> {
         Ok(Some(message))
     }
 
+    /// Converts this receiver into a stream with the same ownership and cancellation
+    /// rules as [`Self::recv`]. Each read on the wrong Context yields one
+    /// [`VertxError::ContextMismatch`]. Resume on the owner to keep receiving.
+    /// Closing ends the stream. Dropping the stream unregisters the subscription.
+    pub fn into_stream(self) -> impl futures::Stream<Item = Result<M>> {
+        use futures::StreamExt;
+        futures::stream::unfold(self, |mut receiver| async move {
+            let item = receiver.recv().await.transpose()?;
+            Some((item, receiver))
+        })
+        .fuse()
+    }
+
     /// Like [`Self::recv`], with explicit tracing for the caller's processing future.
     pub async fn recv_traced(&mut self) -> Result<Option<(M, MessageTraceContext)>> {
         let Some(mut message) = self.next_message().await? else {

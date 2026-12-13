@@ -467,3 +467,54 @@ async fn changing_routes_during_backpressure_never_retargets_a_selected_send(
     drop(retained);
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn stream_preserves_messages_across_context_mismatch_and_unregisters_on_drop(
+    runtime: VertxRuntime,
+) {
+    use futures::StreamExt;
+    const IN: MessageAddress<u32> = MessageAddress::new("stream");
+    let vertx = runtime.vertx();
+    let bus = vertx.event_bus();
+    let (_, (receiver, owner)) = start_local(vertx, |ctx| async move {
+        Ok((ctx.vertx().event_bus().subscribe(&IN)?, ctx.handle()))
+    })
+    .await;
+    let mut stream = Box::pin(receiver.into_stream());
+    bus.send(&IN, 42).await.unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(VertxError::ContextMismatch))
+    ));
+    owner
+        .spawn(async move {
+            assert_eq!(stream.next().await.unwrap().unwrap().into_body(), 42);
+            assert!(futures::poll!(stream.next()).is_pending());
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(matches!(
+        bus.send(&IN, 0).await,
+        Err(VertxError::NoConsumer(_))
+    ));
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn closed_request_stream_stays_ended(runtime: VertxRuntime) {
+    use futures::StreamExt;
+    const JOB: RequestAddress<(), ()> = RequestAddress::new("job.stream");
+    start_local(runtime.vertx(), |ctx| async move {
+        let mut receiver = ctx.vertx().event_bus().subscribe_requests(&JOB)?;
+        receiver.close();
+        let mut stream = std::pin::pin!(receiver.into_stream());
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none());
+        Ok(())
+    })
+    .await;
+    runtime.close().await.unwrap();
+}
