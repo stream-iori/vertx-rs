@@ -14,9 +14,10 @@ runtime.run
    ├─ vertx.event_bus()               共享总线，注册时绑定当前 Context
    ├─ vertx.spawn                     任务随实例关闭
    ├─ vertx.new_context()             创建独立 Context，返回 ContextHandle
-   └─ vertx.deployer().start         初始化完成后返回 deployment
+   └─ vertx.deployer().start          初始化完成后返回 deployment
       └─ ctx                          部署的 Context
          ├─ ctx.spawn                 任务随部署停止
+         ├─ ctx.spawn_critical        在启动阶段登记常驻任务
          └─ ctx.handle()               获取原 Context 的句柄，可跨线程提交任务
 ```
 
@@ -65,7 +66,7 @@ runtime.run
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
 | [task_lifecycle](task_lifecycle.rs) | 丢弃任务句柄，单独注销订阅 | 分离任务仍完成，计数停用后健康检查仍能回复 |
-| [deployment_management](deployment_management.rs) · 单文件 | 列出已就绪的部署，按 ID 停止父部署 | 打印 `catalog` 和 `worker_initializer`，随后列表为空 |
+| [deployment_management](deployment_management.rs) · 单文件 | 列出已启动的部署，按 ID 停止父部署 | 打印 `catalog` 和 `worker_initializer`，随后列表为空 |
 | [nested_deployment](nested_deployment.rs) · 单文件 | 父部署通过 `ctx.deploy_worker` 启动子部署 | 父部署进入 `stop` 前，子部署已析构 |
 | [error_handling](error_handling.rs) | 区分任务返回的业务错误和消息处理器异常 | 只有处理器失败触发回调，下一条请求成功 |
 | [exception_handler](exception_handler.rs) · 单文件 | 先设置再清除 Context 回调 | 两次异常分别由 Context 和实例处理，后续任务返回 42 |
@@ -87,8 +88,8 @@ runtime.run
 
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
-| [service_group](service_group.rs) | 用 `FuturesUnordered` 同时观察启动和退出 | `scan exited` |
-| [supervisor](supervisor.rs) | `select!` 同时等待消息、节拍和停止 | 收到请求后在节拍到来时回复 |
+| [service_group](service_group.rs) · 单文件 | 用 `FuturesUnordered` 同时观察启动和退出 | `scheduler/scan exited` |
+| [supervisor](supervisor.rs) | 关键任务在消息与节拍之间选择，外层等待回复或服务退出 | 收到请求后在节拍到来时回复 |
 | [pipeline](pipeline.rs) | 两个 Hasher 将计算交给 Worker，结果邮箱施加背压 | 收到五组校验和，最终 `close=closed` |
 | [external_dispatch](external_dispatch.rs) | 对比实例级 scope 和部署，再观察 Worker | 两个回调复用 Context，诊断快照里能找到阻塞工作 |
 | [message_traces](message_traces.rs) | 应用任务异步读取 1/1024 采样的消息记录 | 打印导出数和丢弃数 |
@@ -114,6 +115,6 @@ vertx-rs = { path = "../vertx-rs" }
 tokio = { version = "1.54", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
 ```
 
-这组 Tokio 特性覆盖所有单文件示例。`message_stream` 还需要在依赖中加入 `futures = "0.3"`。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
+这组 Tokio 特性覆盖所有单文件示例。`message_stream` 和 `service_group` 还需要在依赖中加入 `futures = "0.3"`。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
 
 [示例详解](../docs/examples.md) · [执行模型](../docs/execution-model.md) · [生命周期](../docs/lifecycle.md) · [消息通信](../docs/eventbus.md)

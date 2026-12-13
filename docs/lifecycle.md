@@ -28,11 +28,36 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
 
+## 常驻服务
+
+`start` 成功后，部署可查询、可停止。常驻服务何时能接活，由任务自己确认。
+
+```text
+部署     Starting ── start 完成 ──→ Running ── begin_stop ──→ Stopping → Stopped
+关键任务 Waiting  ── 全部确认且启动成功 ──→ Ready ── 停止 ──→ Stopping → Stopped
+          └──────────── 首个故障 ──────────┴──────────────→ Failed
+```
+
+| 操作 | 行为 |
+|---|---|
+| `ctx.spawn_critical("scan", \|ready\| async move { … })?` | 仅部署的启动任务可登记。返回 `AbortHandle`，丢弃句柄不影响监督。EventLoop 可持有 `!Send`，Worker 需要 `Send` |
+| `ready.mark_ready()?` | 业务初始化完成后消费一次凭据。仍持有凭据时保持等待，丢弃后若任务仍在运行立即报告 `ReadinessAbandoned` |
+| `deployment.service_status()` | 返回 `Option<ServiceStatus>`。`Waiting` 列出未确认的任务 ID。普通部署返回 `None`，两种等待都返回 `NotSupervised` |
+| `wait_service_ready().await` | 等待当前就绪。已失败时返回 `ServiceFailed`，正在停止或已正常停止时返回 `DeploymentUnavailable`。用 Tokio timeout 限制等待时间 |
+| `wait_service_exit().await` | 返回保存的首个故障，或所有关键任务析构后的 `Stopped`。有序停止没有单个故障任务 ID |
+| `stop().await` / `wait_stopped().await` | 前者发起停止并等待，后者只等部署完整清理。运行期故障保留在监督结果里 |
+
+两个服务等待都能重复或取消。取消等待不停止部署。部署内部及其直接子部署等待自身或父部署时返回 `WouldDeadlock`。就绪表示所有关键任务已确认且未退出，无法检测卡死。
+
+关键任务返回 `Result<()>`。提前成功映射为 `UnexpectedReturn`，业务错误为 `Failed(error)`，panic 为 `Panicked`，主动中止为 `Cancelled`，执行器未交付结果为 `ExecutorFailed`。停止优先，框架取消尚未完成的任务。故障一旦记录就不会被后续停止覆盖。需要自己处理停止信号或正常结束的有限任务用 `ctx.spawn`。
+
+启动中的故障会打断等待并回滚，清理错误随启动错误返回。运行期故障只通知观察者，管理列表仍保留部署，其他任务和路由可能继续运行。应用决定是否停止、重试或退出。参见[单服务](../examples/supervisor.rs)和[并发观察多个服务](../examples/service_group.rs)。
+
 ## 查询和停止部署
 
 | API | 返回值 |
 |---|---|
-| `vertx.deployments()` | 按 ID 升序列出已就绪的根部署和子部署，进入停止流程后立即从结果中移除 |
+| `vertx.deployments()` | 按 ID 升序列出已启动的根部署和子部署，进入停止流程后立即从结果中移除 |
 | `vertx.deployment(id)` | 同一范围内返回 `Option<Deployment>`，可以直接调用 `stop().await` |
 | `deployment.name()` | 启动前保存的名称，停止后仍可读 |
 
@@ -140,6 +165,8 @@ T                  → 可为业务自己的 Result               业务
 已接收的 socket 由调用者持有，可交给受管任务随任务清理。
 子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署在自己的 Context 上报告清理错误，父部署汇总时不重复调用异常回调。 [父子部署示例](examples.md#nested_deployment-父子部署)
 
+汇总部署清理错误时，父部署、实例和批量操作用 `DeploymentCleanupFailed` 保留每一层的部署 ID。单独等待本部署仍返回本身的原始错误。父级汇总不重复报告已处理的子部署异常。
+
 ## 关闭实例与服务
 
 - `TcpServer::close(grace)` 在首次 poll 时通知服务停止接收、排空连接，返回完成 Future。服务可以在所属 Context 中发起关闭。首个有效请求确定期限，零宽限期会立即请求中止剩余连接。
@@ -161,12 +188,3 @@ T                  → 可为业务自己的 Result               业务
 `runtime.run(async |vertx| { ... })` 独占借用运行时。应用成功或失败都会等待普通关闭。业务和关闭都失败时，`LifecycleFailed` 保留两者。应用 panic 时先等待关闭再继续展开。取消已轮询的 `run` 会请求关闭，应用仍可等待 `runtime.wait_closed()` 确认回收。未轮询的 `run` 无副作用。
 
 丢弃运行时只请求关闭。要排空选定服务，使用显式关闭入口。参考[关闭示例](../examples/graceful_shutdown.rs)和[独立应用](../tests/downstream/src/main.rs)。
-
-
-汇总部署清理错误时，父部署、实例和批量操作用 `DeploymentCleanupFailed` 保留每一层的部署 ID。单独等待本部署仍返回本身的原始错误。父级汇总不重复报告已处理的子部署异常。
-
-## 常驻服务
-
-部署的 `start` 内用 `ctx.spawn_critical("scan", |ready| async move { ... })?` 登记关键任务。普通部署的 `service_status()` 为 `None`，等待服务状态返回 `NotSupervised`。关键任务在完成业务初始化后调用一次 `ready.mark_ready()?`，所有关键任务确认且部署启动成功后，`wait_service_ready()` 才成功。任务继续运行但丢弃凭据会触发 `ReadinessAbandoned`。仍持有凭据时，应用可用 Tokio timeout 限制等待。
-
-`wait_service_exit()` 返回首个故障或有序停止。启动中的故障会打断启动并回滚，运行中的故障由应用决定是否停止部署，管理列表仍保留该部署。停止信号会取消关键循环，清理完成需另等 `wait_stopped()`。观察者可取消等待或重新读取结果。

@@ -4,17 +4,19 @@
 
 ### API 变更
 
-- 新增 `ContextHandle::try_current()` 和 Worker 初始化闭包 `deploy_worker_with_start`。
-- `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已就绪且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
+- 新增 `ContextHandle::try_current()`。统一使用 `deployer()` 配置部署。初始化闭包使用 `start` 和 `start_worker`，对象可直接用 `deploy` 和 `deploy_worker`。显式 `name(...)` 跳过对象命名回调。
+- 新增 `spawn_critical`、`service_status`、`wait_service_ready` 和 `wait_service_exit`。部署成功、关键任务就绪、服务退出和清理完成可分别观察。
+- 异常回调改收 `&ExceptionEvent<'_>`，默认错误日志省略原始错误正文。聚合清理错误时保留部署 ID。诊断快照新增 `waiting_replies`。
+- `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
 - EventBus 新增可复用的 `Requester`、`Sender::reserve` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
 - 应用持有不可克隆的 `VertxRuntime`，负责构建、排空和关闭。通过 `runtime.vertx()` 或 `ctx.vertx()` 借用可克隆的 `Vertx`。业务任务通过应用通道请求退出。
 - 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。EventLoop 上可用 `_local` 方法捕获本地状态。
-- `deploy_many` 和 `deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
+- `deployer().deploy_many` 和 `deployer().deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
 - Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
 - `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 管理部署任务、消费者与子部署。停止时使用 `StopContext`。
 - `ctx.handle()` 取得原 Context 的句柄，`vertx.new_context()?` 创建独立的实例级 Context。两者都返回 `vertx_rs::ContextHandle`，支持跨线程提交任务，用 `id()` 读取逻辑身份。
-- 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。`deploy_with_start` 接受异步初始化闭包。
+- 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。`deployer().start` 接受异步初始化闭包。
 - `spawn` 接受任意 Future 输出，返回 `Result<JoinHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。
 - `begin_*` 同步发起，异步关闭、停止和注销在首次 poll 发起。`wait_closed()` 和 `wait_stopped()` 只等待结果。`VertxRuntime::run` 等待普通关闭。
 - 异常处理采用同步回调，Context 的 `set_exception_handler` 优先于 `VertxBuilder::exception_handler`，缺省时用 `tracing` 记录错误。普通任务的业务错误只通过任务输出返回。

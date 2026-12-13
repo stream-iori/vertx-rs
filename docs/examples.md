@@ -88,6 +88,12 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 向 `counter.detach_task` 发请求。同步 handler 用 `spawn` 提交子任务后立即丢弃 `JoinHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `deployment.stop().await` 停止该部署。
 
+## 常驻服务与分组限额
+
+- [supervisor](../examples/supervisor.rs) 在启动阶段登记关键任务，邮箱可用后确认就绪。循环按节拍处理消息，应用同时等待回复和服务退出。
+- [service_group](../examples/service_group.rs) 用 `FuturesUnordered` 一起轮询两个服务。调度器先完成部署，再收到初始化消息。另一个服务仍卡在启动时，应用就能取得调度器的退出原因，按 ID 停止它。
+- [admission_limits](../examples/admission_limits.rs) 用两个 Tokio 信号量分别限制文件和控制作业。丢弃等待句柄后，文件组仍会拒绝新工作，控制作业可继续。停止时取消等待许可。
+
 ## timers：定时广播
 
 Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `interval_at` 延迟首轮、跳过错过的节拍，每次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，确认广播任务正常结束。 [定时器](timers-and-config.md)

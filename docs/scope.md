@@ -32,7 +32,7 @@
 | Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `run_until_stopping` 等待本轮或停止 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
-| 异常处理 | [Context.exceptionHandler](https://vertx.io/docs/apidocs/io/vertx/core/Context.html#exceptionHandler(io.vertx.core.Handler)) 接收未捕获的异常，实例提供默认回调 | [同步异常回调](diagnostics.md#异常路由)优先选当前 Context，其次选实例。业务错误通过 Rust 返回值处理 |
+| 异常处理 | [Context.exceptionHandler](https://vertx.io/docs/apidocs/io/vertx/core/Context.html#exceptionHandler(io.vertx.core.Handler)) 接收未捕获的异常，实例提供默认回调 | [同步异常回调](diagnostics.md#异常路由)优先选当前 Context，其次选实例。`ExceptionEvent` 关联来源、阶段、部署和任务。业务错误通过 Rust 返回值处理 |
 | 指标与诊断 | 通过 Metrics SPI 接入指标实现 | 提供 `diagnostics_snapshot()` 快照与 `tracing` 事件，指标导出由应用接入 |
 
 ## 父子部署对照
@@ -44,7 +44,7 @@ vertx-rs 当前的部署深度是 `根部署 → 直接子部署`。应用可用
 | 谁发起部署 | 应用或 Verticle 通过 `Vertx.deployVerticle` 发起 | 实例句柄和 Context 都可发起部署 |
 | 父部署如何选定 | 普通部署从调用时的 Context 取得父部署 ID。实例级调用创建根部署 | `vertx.deploy*` 创建根部署，`ctx.deploy*` 按该 Context 的归属创建部署，首次 poll 准入 |
 | 子部署再发起部署 | 逐级关联，可创建孙部署 | 子部署用 `ctx.deploy*` 返回 `DeploymentDepthExceeded`，显式 `vertx.deploy*` 创建独立根部署 |
-| 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子就绪后再完成父启动 |
+| 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子部署启动成功后再完成父启动。需要等关键任务就绪时另等 [`wait_service_ready()`](lifecycle.md#常驻服务) |
 | 停止单个子部署 | 可用子部署 ID 调用 `undeploy` | 可持子部署的 `Deployment` 或 `DeploymentGroup` 句柄调用 `stop().await` |
 | 停止父部署 | 向各子部署发起清理，等待成功后执行父的停止流程 | 向各直接子部署发出停止信号，等子部署清理完再执行父的 `stop`，收集子部署清理错误 |
 | 父启动失败 | 回滚已登记的子部署 | 已登记的子部署随父清理，包括尚在启动的子部署 |

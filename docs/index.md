@@ -19,8 +19,8 @@
 | [可运行示例](../examples/README.md) | 按六个主题选程序，查看预期输出和单文件接入方法 |
 | [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
-| [生命周期与关闭](lifecycle.md) | 部署查询、父子部署、部署组、受管任务、排空与关闭 |
-| [EventBus](eventbus.md) | 类型化地址、Requester、容量预留、请求取消和消费者归属 |
+| [生命周期与关闭](lifecycle.md) | 具名部署、[常驻服务监督](lifecycle.md#常驻服务)、父子部署、部署组、排空与关闭 |
+| [EventBus](eventbus.md) | 类型化地址、Requester、容量预留、请求取消、消费者归属及[分组限额](eventbus.md#限制队列外的工作) |
 | [Stream、Sink 与背压传输](streams.md) | Receiver 转消息流、通用 pipe 和向 EventBus 逐条发送 |
 | [Tokio Time 与配置](timers-and-config.md) | Tokio Time、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |
@@ -57,6 +57,6 @@
 ## 维护约定
 
 - 设计正文按主题维护，公共 API 或执行语义变化时同步更新对应主题。
-- 项目当前没有使用者，不承担历史版本兼容和迁移要求；文档只描述当前设计与用法。
+- 已有真实下游 `../agent-cluster`。项目不承担历史版本兼容和迁移要求，文档描述当前设计与用法。
 - 版本、Edition、MSRV 与依赖特性以 [Cargo.toml](../Cargo.toml) 为准。
 - 修改实现前先阅读[开发约定](../AGENTS.md)和相关主题，测试安排见[验收与测试组织](testing.md)。

@@ -8,7 +8,7 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 
 - 范围及模块设计见 [docs/index.md](docs/index.md)，仅按任务需要扩展能力。
 - 版本、Edition、MSRV 和依赖特性以 [Cargo.toml](Cargo.toml) 为准，不擅自提高 MSRV。
-- 项目当前没有使用者，不承担历史 API 兼容或版本迁移要求，不为旧 API 保留兼容层。
+- 已有真实下游 `../agent-cluster`，可核对其使用方式。项目不承担历史 API 兼容或版本迁移要求，不为旧 API 保留兼容层。
 
 ## 修改原则
 
