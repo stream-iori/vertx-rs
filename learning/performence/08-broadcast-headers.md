@@ -79,4 +79,4 @@ cargo test --test integration broadcast_and_round_robin_use_the_same_subscribers
 cargo test --test integration publish_rechecks_admission_after_reentrant_clone
 ```
 
-[多值与克隆回归测试](../../tests/integration/eventbus.rs) · [预留和提交的检查](../../src/eventbus/queue.rs) · [克隆深度与 Arc](../rust-arc-weak.md)
+[多值与克隆回归测试](../../tests/integration/eventbus/broadcast.rs) · [预留和提交的检查](../../src/eventbus/queue.rs) · [克隆深度与 Arc](../rust-arc-weak.md)

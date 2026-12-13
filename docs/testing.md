@@ -72,7 +72,8 @@ tests/
       ├─ support.rs：独立 fixture、Verticle 适配、日志缓冲及可控 Sink
       ├─ configuration.rs / lifecycle.rs / deployment_tree.rs / shutdown.rs
       ├─ facade.rs / context.rs / worker.rs / blocking.rs
-      ├─ eventbus.rs / shared_state.rs / timers.rs
+      ├─ eventbus/：delivery、broadcast、consumer、backpressure
+      ├─ receiver.rs / typed_request.rs / shared_state.rs / timers.rs
       └─ errors.rs / diagnostics.rs / tracing_propagation.rs / streams.rs
 
 src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
@@ -82,8 +83,16 @@ src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
 需要直接提交私有 Context 任务的用例放在 `src/deployment/tests/`，通过 `cargo test --lib deployment::tests` 运行。
 
 职责文件通过入口的 `#[path = "integration/…"] mod …;` 加载，不放在 tests 根目录作为独立 target。
-各模块显式导入所需类型和 support 帮助，不依赖入口的通配导入；测试名称仍是 `streams::…` 等原路径，
-现有 `cargo test --test integration streams::` 过滤命令不变。保留同一测试进程，避免重复编译辅助代码及改变 tracing 测试的进程隔离方式。
+各模块显式导入所需类型和 support 帮助，不依赖入口的通配导入。保留同一测试进程，避免重复编译辅助代码及改变 tracing 测试的进程隔离方式。
+
+用 `cargo test --test integration eventbus::` 运行整组。按主题筛选时，在 `eventbus::` 后加子模块名。
+
+| 子模块 | 覆盖范围 |
+|---|---|
+| [delivery](../tests/integration/eventbus/delivery.rs) | 地址、跨部署投递、订阅归属 |
+| [broadcast](../tests/integration/eventbus/broadcast.rs) | 广播、轮询、投递报告和克隆 |
+| [consumer](../tests/integration/eventbus/consumer.rs) | 处理器注册、串行与并发、Worker 调度 |
+| [backpressure](../tests/integration/eventbus/backpressure.rs) | 邮箱满、等待取消和自发送 |
 
 fixture 不使用 `#[once]` 共享 Vertx、Context、runtime 或当前 Dispatch；每例持有独立资源。
 fixture 只消除重复创建，时序、消息、断言和清理保留在测试主体，公共帮助放 support；不增加统一动态类型场景执行器。

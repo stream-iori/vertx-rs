@@ -14,7 +14,7 @@ mod deployment_tree;
 mod diagnostics;
 #[path = "integration/errors.rs"]
 mod errors;
-#[path = "integration/eventbus.rs"]
+#[path = "integration/eventbus/mod.rs"]
 mod eventbus;
 #[path = "integration/facade.rs"]
 mod facade;

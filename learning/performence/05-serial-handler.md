@@ -73,4 +73,4 @@ cargo test --test integration serial_handler_keeps_the_same_future_across_wakes
 cargo test --test integration unregister_drains_only_one_subscription
 ```
 
-[反复唤醒与串行顺序测试](../../tests/integration/eventbus.rs) · [注销测试](../../tests/integration/typed_request.rs) · [消费循环语义](../../docs/eventbus.md#消费循环)
+[反复唤醒与串行顺序测试](../../tests/integration/eventbus/consumer.rs) · [注销测试](../../tests/integration/typed_request.rs) · [消费循环语义](../../docs/eventbus.md#消费循环)

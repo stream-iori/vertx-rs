@@ -15,7 +15,7 @@
 
 - [单 Worker 等待](../tests/integration/blocking.rs)按当前 blocking 所在池和目标任务的实例 ID 判断。已完成任务、其他实例和多 Worker 对照均允许轮询。此检查无法识别多个线程之间任意的循环依赖。
 - [部署提交](../src/vertx/submission.rs)用启动通知的发送端标记清理责任。首次 poll 之前由提交保护对象兜底，之后交给生命周期驱动。发送错误前先撤销登记，并让已经在等待的父部署和关闭流程得到同一失败。创建 frame 的 panic 与未启动任务的析构 panic 分开捕获。
-- [热点订阅](../tests/integration/eventbus.rs)在领取下一条前检查预算，达到 64 条就安排再次唤醒并返回 Pending。测试还覆盖中途注销，以及同一 Context 队列里的关闭请求取消热点订阅。单条同步回调仍需自行限制耗时。
+- [热点订阅](../tests/integration/eventbus/consumer.rs)在领取下一条前检查预算，达到 64 条就安排再次唤醒并返回 Pending。测试还覆盖中途注销，以及同一 Context 队列里的关闭请求取消热点订阅。单条同步回调仍需自行限制耗时。
 - [关闭检查](../tests/integration/shutdown.rs)独立检查物理 Worker 身份。用一次轮询验证拒绝路径，避免回归测试自身陷入同步等待。
 
 ## 性能对照
