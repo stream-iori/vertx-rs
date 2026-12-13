@@ -24,6 +24,7 @@ use std::sync::Arc;
 pub struct EventBus {
     router: Arc<Router>,
 }
+
 impl EventBus {
     pub(crate) fn new(
         scope: &WorkScope,
@@ -34,24 +35,30 @@ impl EventBus {
             router: Arc::new(Router::new(scope, diagnostics, tracing)),
         }
     }
+
     pub(crate) fn take_message_traces(&self) -> Option<super::MessageTraceReceiver> {
         self.router.reader.lock().unwrap().take()
     }
+
     pub(crate) fn finish_traces(&self) {
         if let Some(sink) = &self.router.observations {
             sink.close();
         }
     }
+
     pub(crate) fn ensure_open(&self) -> Result<()> {
         self.router.ensure_open()
     }
+
     pub(crate) fn close(&self) {
         self.router.close();
     }
+
     #[inline]
     pub(super) fn router(&self) -> &Arc<Router> {
         &self.router
     }
+
     pub(super) fn register_consumer<M: Send + 'static>(
         &self,
         context: &Context,
@@ -107,7 +114,7 @@ fn automatic<Q, R: Send + 'static, F: FnMut(Q) -> Fut, Fut: Future<Output = R>>(
 }
 
 macro_rules! registrations {
-    ($context:ty) => {
+    ($context:ty $(, $send:ident)?) => {
         impl $context {
             /// Configures a one-way consumer with a mailbox capacity of 256.
             /// Calling `handler` registers
@@ -184,6 +191,40 @@ macro_rules! registrations {
                 )
             }
 
+            /// Registers a service that returns the reply body, including typed domain errors.
+            /// Local handlers can capture non-Send state. Worker handlers and their futures must be Send.
+            /// If the requester has left, a late reply is counted and the service continues.
+            pub fn respond<Q, R, F, Fut>(
+                &self,
+                address: &RequestAddress<'_, Q, R>,
+                f: F,
+            ) -> Result<super::Subscription>
+            where
+                Q: Send + 'static,
+                R: Send + 'static,
+                F: FnMut(Q) -> Fut $(+ $send)? + 'static,
+                Fut: Future<Output = R> $(+ $send)? + 'static,
+            {
+                self.respond_with(address, ConsumerOptions::default(), f)
+            }
+
+            /// Automatically replies using explicit mailbox and concurrency settings.
+            pub fn respond_with<Q, R, F, Fut>(
+                &self,
+                address: &RequestAddress<'_, Q, R>,
+                options: ConsumerOptions,
+                mut f: F,
+            ) -> Result<super::Subscription>
+            where
+                Q: Send + 'static,
+                R: Send + 'static,
+                F: FnMut(Q) -> Fut $(+ $send)? + 'static,
+                Fut: Future<Output = R> $(+ $send)? + 'static,
+            {
+                self.request_consumer_with(address, options)?
+                    .handler(move |req| automatic(req, &mut f))
+            }
+
             /// Registers a single-reader mailbox on the current Context with capacity 256.
             pub fn subscribe<T: Send + 'static>(
                 &self,
@@ -249,73 +290,6 @@ macro_rules! registrations {
         }
     };
 }
+
 registrations!(crate::LocalContext);
-registrations!(crate::WorkerContext);
-
-impl crate::WorkerContext {
-    /// Registers a service that returns the reply body, including typed domain errors.
-    /// If the requester has left, a late reply is counted and the service continues.
-    pub fn respond<Q, R, F, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        f: F,
-    ) -> Result<super::Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        F: FnMut(Q) -> Fut + Send + 'static,
-        Fut: Future<Output = R> + Send + 'static,
-    {
-        self.respond_with(address, ConsumerOptions::default(), f)
-    }
-
-    /// Automatically replies using explicit mailbox and concurrency settings.
-    pub fn respond_with<Q, R, F, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        options: ConsumerOptions,
-        mut f: F,
-    ) -> Result<super::Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        F: FnMut(Q) -> Fut + Send + 'static,
-        Fut: Future<Output = R> + Send + 'static,
-    {
-        self.request_consumer_with(address, options)?
-            .handler(move |req| automatic(req, &mut f))
-    }
-}
-impl crate::LocalContext {
-    /// Registers an automatic responder that may capture non-Send EventLoop state.
-    pub fn respond<Q, R, F, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        f: F,
-    ) -> Result<super::Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        F: FnMut(Q) -> Fut + 'static,
-        Fut: Future<Output = R> + 'static,
-    {
-        self.respond_with(address, ConsumerOptions::default(), f)
-    }
-
-    /// Registers a local automatic responder with explicit settings.
-    pub fn respond_with<Q, R, F, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        options: ConsumerOptions,
-        mut f: F,
-    ) -> Result<super::Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        F: FnMut(Q) -> Fut + 'static,
-        Fut: Future<Output = R> + 'static,
-    {
-        self.request_consumer_with(address, options)?
-            .handler(move |req| automatic(req, &mut f))
-    }
-}
+registrations!(crate::WorkerContext, Send);
