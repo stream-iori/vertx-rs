@@ -137,7 +137,7 @@ async fn request_and_reply_can_carry_send_only_bodies(runtime: VertxRuntime) {
     const COUNTER: RequestAddress<Cell<u32>, Cell<u32>> = RequestAddress::new("counter");
     call_on_context(vertx, |ctx| {
         ctx.vertx().event_bus().on_request(&COUNTER, |request| {
-            let (body, _, reply_sender) = request.into_parts();
+            let (body, reply_sender) = request.into_body_and_reply();
             body.set(body.get() + 1);
             reply_sender.send(body)
         })?;
@@ -520,5 +520,40 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
     release.send(()).unwrap();
     assert_eq!(event_bus.request(&ADDRESS, 2).await.unwrap(), 2);
     assert!(errors.try_recv().is_err());
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn dropping_request_wakes_reply_sender(runtime: VertxRuntime) {
+    const JOB: RequestAddress<oneshot::Sender<vertx_rs::eventbus::ReplySender<()>>, ()> =
+        RequestAddress::new("job");
+    let vertx = runtime.vertx();
+    call_on_context(vertx, |ctx| {
+        ctx.vertx().event_bus().on_request(&JOB, |request| {
+            let (started, reply) = request.into_body_and_reply();
+            assert!(started.send(reply).is_ok());
+            Ok(())
+        })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let bus = vertx.event_bus();
+    let (started, ready) = oneshot::channel();
+    let mut request = Box::pin(bus.request(&JOB, started));
+    let mut reply = tokio::select! {
+        result = &mut request => panic!("{result:?}"),
+        result = ready => result.unwrap(),
+    };
+    assert!(!reply.is_closed());
+    let mut closed = Box::pin(reply.closed());
+    assert!(futures::poll!(&mut closed).is_pending());
+    drop(request);
+    tokio::time::timeout(Duration::from_secs(2), closed)
+        .await
+        .unwrap();
+    assert!(reply.is_closed());
+    assert!(matches!(reply.send(()), Err(VertxError::ReplyClosed)));
     runtime.close().await.unwrap();
 }

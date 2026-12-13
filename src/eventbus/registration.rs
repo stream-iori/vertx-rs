@@ -278,7 +278,7 @@ fn automatic<Q, R: Send + 'static, F: FnMut(Q) -> Fut, Fut: Future<Output = R>>(
     request: Request<Q, R>,
     handler: &mut F,
 ) -> impl Future<Output = Result<()>> + use<Q, R, F, Fut> {
-    let (body, _, reply_sender) = request.into_parts();
+    let (body, reply_sender) = request.into_body_and_reply();
     let output = handler(body);
     async move { reply_sender.automatic(output.await) }
 }

@@ -90,7 +90,7 @@ impl WorkerVerticle for Collector {
             .queue_capacity(1)
             .register(move |message| results.record(message.into_body()))?;
         event_bus.on_request(&COLLECT, move |request| {
-            batch.collect(request.into_parts().2)
+            batch.collect(request.into_reply_sender())
         })?;
         Ok(())
     }

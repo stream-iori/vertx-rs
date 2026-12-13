@@ -19,7 +19,7 @@ impl Verticle for Counter {
         let event_bus = ctx.vertx().event_bus();
         let context_handle = ctx.handle();
         event_bus.on_request(&DETACH_TASK, move |request| {
-            let (_, _, reply_sender) = request.into_parts();
+            let reply_sender = request.into_reply_sender();
             let task = context_handle.spawn(async move {
                 if let Err(error) = support::ignore_late_reply(reply_sender.send(())) {
                     tracing::error!(%error, "分离任务回复失败");

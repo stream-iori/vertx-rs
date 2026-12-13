@@ -97,7 +97,9 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 调用方用 `event_bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `event_bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
 服务端用 `event_bus.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
-用 `into_parts()` 可以把一次性 `ReplySender` 转交给其他任务，用 `send`、`send_with_options` 或 `fail` 回复。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
+只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
+
+`reply_sender.closed().await` 可配合 `tokio::select!` 提前结束工作，见[取消示例](../examples/request_cancellation.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
 简单服务用 `event_bus.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
 

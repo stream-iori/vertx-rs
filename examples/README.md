@@ -54,6 +54,7 @@ runtime.run
 | [typed_service](typed_service.rs) · 单文件 | `request_consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
 | [request_timeout](request_timeout.rs) · 单文件 | 调用方超时后已入队的请求怎么办 | 调用方得到 `RequestTimeout`，处理器回复时得到 `ReplyClosed` |
+| [request_cancellation](request_cancellation.rs) | 调用方取消等待，服务端感知取消 | `请求已取消` |
 | [deferred_reply](deferred_reply.rs) | 异步等待后带关联标头回复 | `job-0: ALPHA` |
 | [timers](timers.rs) | 用 Tokio 定时广播心跳 | 两个订阅者都收到 `[1, 2, 3]` |
 

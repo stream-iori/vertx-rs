@@ -20,7 +20,7 @@ enum Lookup {
 }
 
 async fn handle(request: Request<Lookup, u32>) -> Result<()> {
-    let (command, _, reply_sender) = request.into_parts();
+    let (command, reply_sender) = request.into_body_and_reply();
     match command {
         Lookup::Hold { started, resume } => {
             let _ = started.send(());
@@ -30,6 +30,7 @@ async fn handle(request: Request<Lookup, u32>) -> Result<()> {
             reply_sender.send(0)
         }
         Lookup::CheckReply(report) => {
+            assert!(reply_sender.is_closed());
             let _ = report.send(reply_sender.send(42));
             Ok(())
         }

@@ -221,7 +221,7 @@ pub(super) async fn echo(
     vertx
         .deploy(local(move |ctx| async move {
             ctx.vertx().event_bus().on_request(address, |request| {
-                let (body, _, reply_sender) = request.into_parts();
+                let (body, reply_sender) = request.into_body_and_reply();
                 reply_sender.send(body)
             })?;
             Ok(())

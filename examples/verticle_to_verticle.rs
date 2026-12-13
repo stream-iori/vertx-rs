@@ -27,7 +27,7 @@ impl Verticle for Greeter {
             let event_bus = requester.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let (name, _, reply_sender) = request.into_parts();
+                let (name, reply_sender) = request.into_body_and_reply();
                 let uppercase = event_bus
                     .request(&UPPERCASE, name.trim().to_owned())
                     .await?;

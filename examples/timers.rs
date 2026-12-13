@@ -34,7 +34,7 @@ fn subscribe(
     let beats = batch.clone();
     event_bus.on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
     event_bus.on_request(observations, move |request| {
-        batch.collect(request.into_parts().2)
+        batch.collect(request.into_reply_sender())
     })?;
     Ok(())
 }

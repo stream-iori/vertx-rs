@@ -170,6 +170,16 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
         self.reply_sender.fail(code, message)
     }
 
+    /// Keeps only the one-shot reply handle.
+    pub fn into_reply_sender(self) -> ReplySender<Resp> {
+        self.reply_sender
+    }
+
+    /// Extracts the body and reply handle, discarding headers.
+    pub fn into_body_and_reply(self) -> (Req, ReplySender<Resp>) {
+        (self.message.into_body(), self.reply_sender)
+    }
+
     /// Extracts the body, headers and reply handle for independent use.
     pub fn into_parts(self) -> (Req, Headers, ReplySender<Resp>) {
         let (body, headers) = self.message.into_parts();
@@ -195,6 +205,16 @@ pub struct ReplySender<Resp> {
 }
 
 impl<Resp: Send + 'static> ReplySender<Resp> {
+    /// Reports whether the requester has stopped waiting. A subsequent send can still race cancellation.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// Waits for the requester to time out or drop its future. This wait is cancellation safe.
+    pub async fn closed(&mut self) {
+        self.tx.closed().await
+    }
+
     /// Sends a reply with empty headers. A late reply returns `ReplyClosed`.
     pub fn send(self, response: Resp) -> Result<()> {
         self.send_with_options(response, DeliveryOptions::new())

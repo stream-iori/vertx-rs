@@ -50,7 +50,7 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
     })?;
 
     event_bus.on_request(&RUN_BLOCKING, move |request| async move {
-        let (work, _, reply_sender) = request.into_parts();
+        let (work, reply_sender) = request.into_body_and_reply();
         ContextHandle::try_current()?
             .spawn_blocking(move || work.run())?
             .await??;
