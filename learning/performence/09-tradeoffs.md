@@ -66,4 +66,4 @@ cargo test --test integration cached_and_prebound_routes_share_round_robin_and_o
 cargo test --lib draining_aborts_a_late_handle_but_ignores_completed_tasks
 ```
 
-这些命令运行当前实现。未合入的原型没有运行时开关。[路由失效测试](../../src/eventbus/route/tests.rs) · [登记与迟到取消](../../src/scope.rs) · [原型实验记录](../../todo/runtime-performance.md#实施与验收记录)
+这些命令运行当前实现。未合入的原型没有运行时开关。[路由失效测试](../../src/eventbus/route/tests.rs) · [登记与迟到取消](../../src/scope/tests.rs) · [原型实验记录](../../todo/runtime-performance.md#实施与验收记录)

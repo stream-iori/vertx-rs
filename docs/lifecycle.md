@@ -95,7 +95,7 @@ T                  → 可为业务自己的 Result               业务
 
 禁用的 `select!` 分支和从未轮询的关闭 Future 都不会发起清理。等待操作先检查自等待，拒绝时返回 `WouldDeadlock`。内部任务可用同步请求后返回。已发起的清理不受等待者超时或取消影响，稍后仍可观察最终结果。
 
-1. 封住部署准入，向子部署发停止信号。取出订阅与监听登记，在锁外逐项注销。
+1. [工作作用域](../src/scope.rs)停止接收新任务和资源，向子部署发停止信号。取出[订阅与监听登记](../src/scope/resources.rs)，在锁外逐项注销。
 2. 让受管任务在 `ShutdownOptions.task_drain_grace` 内协作退出，再中止剩余异步任务，等待用户 Future 析构。默认 500 毫秒，设为零会立即发出中止请求。
 3. 等待子部署清理和已开始的 blocking，执行用户 stop。`StopContext` 提供身份与同步清理工作的提交入口。
 4. 析构 Verticle，等待 stop 期间提交的 blocking，移除部署记录并发布结果。
@@ -111,7 +111,7 @@ T                  → 可为业务自己的 Result               业务
 - `TcpServer::closed()` 观察同一份清理结果，也能读取终止接收引发的清理结果。到截止时间时若服务仍未清理，框架请求中止，等监听登记和连接都清理后返回 `TcpDrainTimeout`。终止接收错误和排空超时并存时，终止接收错误作为主因。
 - 服务所属 Context 可以调用 `request_shutdown(grace)` 发起排空。该 Context 中等待 `shutdown(grace)` 或 `closed()` 返回 `WouldDeadlock`。
 - `runtime.close_with_drain(&services, grace)` 在首次 poll 时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
-- 排空期间，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
+- [实例进入排空阶段](../src/scope/admission.rs)后，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `runtime.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
 - `VertxRuntime::closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)

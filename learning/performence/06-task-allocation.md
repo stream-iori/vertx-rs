@@ -73,4 +73,4 @@ cargo bench --locked --bench runtime
 cargo test --lib eventloop::tests
 ```
 
-前两条命令用于配合分配工具。检查正确性时重点看[取消与析构测试](../../src/eventloop/tests.rs)和[任务先完成、句柄后绑定的测试](../../src/scope.rs)。[延伸阅读，Arc 应该放在哪一层](../insight.md)。
+前两条命令用于配合分配工具。检查正确性时重点看[取消与析构测试](../../src/eventloop/tests.rs)和[任务先完成、句柄后绑定的测试](../../src/scope/tests.rs)。[延伸阅读，Arc 应该放在哪一层](../insight.md)。

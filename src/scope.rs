@@ -1,10 +1,17 @@
+//! A scope serializes admission and stop under the same lock. Release the
+//! lock before unregistering resources, aborting tasks or signalling stop.
+mod admission;
+mod resources;
+
+pub(crate) use admission::InstanceAdmission;
+use resources::ScopeAdmission;
+pub(crate) use resources::{ResourceId, ResourceOwner, ResourceRegistration};
+
 use crate::deployment::DeploymentScope;
-use crate::eventbus::SubscriptionRegistration;
-use crate::net::ListenerRegistration;
 use crate::task::{AbortHandle, ActiveTasks};
-use crate::{ContextId, DeploymentId, Result, TaskId, VertxError};
+use crate::{DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -26,98 +33,13 @@ impl ScopeOwner {
     }
 }
 
-/// Ownership metadata for a resource that may outlive its execution target.
-#[derive(Clone)]
-pub(crate) struct ResourceOwner {
-    pub context_id: ContextId,
-    scope_owner: ScopeOwner,
-    scope: Weak<WorkScope>,
-}
-
-impl ResourceOwner {
-    pub fn new(context_id: ContextId, scope: &Arc<WorkScope>) -> Self {
-        Self {
-            context_id,
-            scope_owner: scope.owner,
-            scope: Arc::downgrade(scope),
-        }
-    }
-
-    pub fn scope(&self) -> Result<Arc<WorkScope>> {
-        self.scope.upgrade().ok_or_else(|| self.terminated())
-    }
-
-    pub fn terminated(&self) -> VertxError {
-        self.scope_owner.terminated()
-    }
-
-    pub fn forget_resource(&self, id: ResourceId) {
-        if let Some(scope) = self.scope.upgrade() {
-            scope.forget_resource(id);
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct InstanceAdmission(Arc<AtomicU8>);
-
-#[repr(u8)]
-enum InstancePhase {
-    Open = 0,
-    Draining,
-    Closed,
-}
-
-impl InstanceAdmission {
-    pub(crate) fn close(&self) -> bool {
-        self.0.swap(InstancePhase::Closed as u8, Ordering::AcqRel) != InstancePhase::Closed as u8
-    }
-
-    pub fn begin_draining(&self) {
-        self.0
-            .compare_exchange(
-                InstancePhase::Open as u8,
-                InstancePhase::Draining as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .expect("draining starts only after claiming instance shutdown");
-    }
-
-    pub fn ensure_open_for_ingress(&self) -> Result<()> {
-        match self.0.load(Ordering::Acquire) {
-            phase if phase == InstancePhase::Open as u8 => Ok(()),
-            phase if phase == InstancePhase::Draining as u8 => Err(VertxError::VertxDraining),
-            _ => Err(VertxError::VertxClosed),
-        }
-    }
-
-    #[inline]
-    pub fn is_closed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == InstancePhase::Closed as u8
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ResourceId(pub(crate) u64);
-
-impl ResourceId {
-    pub fn next() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
-    }
-}
-
-pub(crate) enum ResourceRegistration {
-    Subscription(SubscriptionRegistration),
-    Listener(ListenerRegistration),
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Starting,
     Running,
     Stopping,
 }
+
 struct ScopeState {
     phase: Phase,
     tasks: ActiveTasks,
@@ -125,23 +47,6 @@ struct ScopeState {
     children: HashMap<DeploymentId, Arc<DeploymentScope>>,
 }
 
-pub(crate) struct ScopeAdmission<'a> {
-    resources: &'a mut HashMap<ResourceId, ResourceRegistration>,
-    tracker: &'a TaskTracker,
-}
-
-impl ScopeAdmission<'_> {
-    pub fn register_resource(&mut self, id: ResourceId, registration: ResourceRegistration) {
-        assert!(
-            self.resources.insert(id, registration).is_none(),
-            "duplicate resource ID"
-        );
-    }
-
-    pub fn track(&self) -> TaskTrackerToken {
-        self.tracker.token()
-    }
-}
 pub(crate) struct WorkScope {
     pub owner: ScopeOwner,
     pub cancel: CancellationToken,
@@ -151,6 +56,7 @@ pub(crate) struct WorkScope {
     tracker: TaskTracker,
     blocking: TaskTracker,
 }
+
 impl WorkScope {
     pub fn instance() -> Self {
         Self::new(
@@ -260,6 +166,15 @@ impl WorkScope {
         }
     }
 
+    pub fn admit_blocking(&self, cleanup: bool) -> Result<TaskTrackerToken> {
+        let state = self.state.lock().unwrap();
+        // Only the stop callback may submit cleanup work after the scope stops.
+        if !(cleanup && state.phase == Phase::Stopping) {
+            self.ensure_admitted(state.phase)?;
+        }
+        Ok(self.blocking.token())
+    }
+
     pub fn register_child(&self, child: &Arc<DeploymentScope>) -> Result<()> {
         let mut state = self.admit()?;
         assert!(
@@ -289,37 +204,6 @@ impl WorkScope {
         children
     }
 
-    pub fn forget_resource(&self, id: ResourceId) {
-        let removed = self.state.lock().unwrap().resources.remove(&id);
-        drop(removed);
-    }
-
-    /// The scope has stopped admitting resources before lifecycle cleanup calls this.
-    pub fn unregister_resources(&self) {
-        let registrations = std::mem::take(&mut self.state.lock().unwrap().resources);
-        for registration in registrations.into_values() {
-            match registration {
-                ResourceRegistration::Subscription(registration) => registration.unregister(),
-                ResourceRegistration::Listener(registration) => {
-                    registration.unregister();
-                }
-            }
-        }
-    }
-
-    fn blocking_state(&self, cleanup: bool) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
-        let state = self.state.lock().unwrap();
-        if !(cleanup && state.phase == Phase::Stopping) {
-            self.ensure_admitted(state.phase)?;
-        }
-        Ok(state)
-    }
-
-    pub fn admit_blocking(&self, cleanup: bool) -> Result<TaskTrackerToken> {
-        let _state = self.blocking_state(cleanup)?;
-        Ok(self.blocking.token())
-    }
-
     pub fn try_mark_running(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.phase == Phase::Starting && self.ensure_admitted(state.phase).is_ok() {
@@ -341,6 +225,20 @@ impl WorkScope {
         self.blocking.close();
         self.cancel.cancel();
     }
+
+    pub fn forget_resource(&self, id: ResourceId) {
+        let removed = self.state.lock().unwrap().resources.remove(&id);
+        drop(removed);
+    }
+
+    /// The scope has stopped admitting resources before lifecycle cleanup calls this.
+    pub fn unregister_resources(&self) {
+        let registrations = std::mem::take(&mut self.state.lock().unwrap().resources);
+        for registration in registrations.into_values() {
+            registration.unregister();
+        }
+    }
+
     pub async fn drain_tasks(&self, grace: Duration) {
         if !grace.is_zero()
             && tokio::time::timeout(grace, self.tracker.wait())
@@ -352,6 +250,7 @@ impl WorkScope {
         self.abort_tasks();
         self.tracker.wait().await;
     }
+
     pub fn abort_tasks(&self) {
         let tasks = self.state.lock().unwrap().tasks.take_abort_handles();
         for task in tasks {
@@ -380,108 +279,4 @@ impl Drop for TaskRegistration {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{DeploymentId, TaskId, WorkScope};
-    use crate::ManagedTask;
-    use crate::task::TaskControl;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-    use tokio::sync::oneshot;
-
-    #[derive(Default)]
-    struct AbortProbe(AtomicBool);
-
-    impl TaskControl for AbortProbe {
-        fn abort(&self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-
-        fn is_finished(&self) -> bool {
-            false
-        }
-    }
-
-    #[rstest::rstest]
-    #[case::cooperative(Duration::from_secs(2))]
-    #[case::immediate(Duration::ZERO)]
-    #[tokio::test(start_paused = true)]
-    async fn draining_honors_grace_and_waits_for_task_exit(#[case] grace: Duration) {
-        let scope = Arc::new(WorkScope::instance());
-        let id = TaskId::next();
-        let registration = scope.register_task(id).unwrap();
-        let probe = Arc::new(AbortProbe::default());
-        let task = ManagedTask::<()>::from_channel(id, oneshot::channel().1, probe.clone());
-        scope.attach_task(id, task.abort_handle());
-        scope.request_stop();
-
-        let drain = scope.drain_tasks(grace);
-        tokio::pin!(drain);
-        assert!(futures::poll!(&mut drain).is_pending());
-        if !grace.is_zero() {
-            let tick = Duration::from_millis(1);
-            tokio::time::advance(grace - tick).await;
-            assert!(futures::poll!(&mut drain).is_pending());
-            assert!(!probe.0.load(Ordering::Relaxed));
-            tokio::time::advance(2 * tick).await;
-            assert!(futures::poll!(&mut drain).is_pending());
-        }
-        assert!(probe.0.load(Ordering::Relaxed));
-
-        drop(registration);
-        drain.await;
-    }
-
-    #[test]
-    fn instance_closure_reaches_deployment_admission_before_cancellation() {
-        let instance = WorkScope::instance();
-        let deployment = instance.deployment(DeploymentId::next());
-        assert!(instance.close_instance_admission());
-        assert!(!instance.close_instance_admission());
-        assert!(!deployment.cancel.is_cancelled());
-        assert!(matches!(
-            instance.admit(),
-            Err(crate::VertxError::VertxClosed)
-        ));
-        assert!(matches!(
-            deployment.admit(),
-            Err(crate::VertxError::VertxClosed)
-        ));
-        assert!(!deployment.try_mark_running());
-        assert!(deployment.admit_blocking(true).is_err());
-
-        deployment.request_stop();
-        assert!(deployment.admit_blocking(false).is_err());
-        assert!(deployment.admit_blocking(true).is_ok());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn draining_aborts_a_late_handle_but_ignores_completed_tasks() {
-        let scope = Arc::new(WorkScope::instance().deployment(DeploymentId::next()));
-        let pending = TaskId::next();
-        let finished = TaskId::next();
-        let registration = scope.register_task(pending).unwrap();
-        drop(scope.register_task(finished).unwrap());
-        scope.request_stop();
-        let grace = Duration::from_secs(2);
-        let drain = scope.drain_tasks(grace);
-        tokio::pin!(drain);
-        assert!(futures::poll!(&mut drain).is_pending());
-        tokio::time::advance(grace).await;
-        assert!(futures::poll!(&mut drain).is_pending());
-
-        let pending_probe = Arc::new(AbortProbe::default());
-        let pending_handle =
-            ManagedTask::<()>::from_channel(pending, oneshot::channel().1, pending_probe.clone());
-        scope.attach_task(pending, pending_handle.abort_handle());
-        assert!(pending_probe.0.load(Ordering::Relaxed));
-
-        let finished_probe = Arc::new(AbortProbe::default());
-        let finished_handle =
-            ManagedTask::<()>::from_channel(finished, oneshot::channel().1, finished_probe.clone());
-        scope.attach_task(finished, finished_handle.abort_handle());
-        assert!(!finished_probe.0.load(Ordering::Relaxed));
-        drop(registration);
-        drain.await;
-    }
-}
+mod tests;
