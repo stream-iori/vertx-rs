@@ -1,6 +1,6 @@
 use super::{Context, ErrorSource, Target};
 use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
-use crate::error::{panic_error, panic_error_ref};
+use crate::error::{panic_error, panic_error_ref, retain_failure};
 use crate::scope::TaskRegistration;
 use crate::{Result, TaskId, VertxError};
 use futures::FutureExt;
@@ -36,8 +36,18 @@ impl Context {
         }
     }
 
-    pub(crate) fn wrap<F: Future>(&self, id: TaskId, future: F) -> ContextFuture<F> {
-        ContextFuture::new(self.clone(), self.frame(id), future)
+    pub(crate) fn wrap<F: Future>(&self, id: TaskId, future: F) -> Result<ContextFuture<F>> {
+        match catch_unwind(AssertUnwindSafe(|| self.frame(id))) {
+            Ok(frame) => Ok(ContextFuture::new(self.clone(), frame, future)),
+            Err(payload) => {
+                // Drop the unstarted driver outside the subscriber's unwind.
+                let mut outcome = Err(panic_error(payload));
+                if let Err(cleanup) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
+                    retain_failure(&mut outcome, panic_error(cleanup));
+                }
+                Err(outcome.expect_err("frame creation failed"))
+            }
+        }
     }
 
     pub(super) fn track_future<F, T>(

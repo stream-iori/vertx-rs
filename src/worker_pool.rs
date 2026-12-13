@@ -71,7 +71,7 @@ impl WorkerPool {
     {
         let (task, receiver) = Task::new(id, lane, driver, &self.scheduler, future);
         self.scheduler.submit(task.clone())?;
-        Ok(task.handle(receiver))
+        Ok(task.handle(self.scheduler.instance, receiver))
     }
 
     pub(crate) fn submit_job(&self, job: impl FnOnce() + Send + 'static) -> Result<()> {

@@ -23,6 +23,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - 部署成功时，异步 `start` 已完成。在 `start` 里用 `handler` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
+- 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
 
 ## 父子部署
 
@@ -104,7 +105,7 @@ T                  → 可为业务自己的 Result               业务
 - `runtime.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
 - `VertxRuntime::closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions.task_drain_grace`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
-- 在本实例的受管执行、EventLoop 线程或阻塞检查线程中 poll 关闭 Future 会返回 `WouldDeadlock`。业务任务可通过应用提供的通道通知外层，由外层发起并等待关闭。
+- 在本实例的受管执行、EventLoop、Worker 或阻塞检查线程上轮询 `close()`、`closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的 Worker 上。首次轮询遭拒时不会发起关闭，可用 `request_close()` 发出请求并由外部等待。
 - `is_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
 ### 应用所有权和停止信号

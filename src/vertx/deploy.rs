@@ -4,12 +4,14 @@ use crate::context::Context;
 use crate::deployment::DeploymentScope;
 use crate::deployment_group::{cleanup_failures, request_stop_all};
 use crate::diagnostics::DeploymentStage;
+use crate::error::panic_error;
 use crate::{
     Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError, WorkerVerticle,
 };
 use std::future::Future;
 use std::mem::DropGuard;
-use std::sync::{Arc, Weak};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::oneshot;
 
 macro_rules! deployment_methods {
@@ -212,16 +214,19 @@ impl VertxInner {
         V: Verticle,
     {
         let loops = &self.executors.event_loops;
-        self.submit_deployment(parent_id, |scope, ready| {
+        self.submit_deployment(parent_id, |scope, submission| {
             let loop_id = loops.pick();
             let ctx = Context::new_event_loop(loop_id, self, Some(scope));
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
-            let vertx = Vertx {
-                inner: self.clone(),
-            };
-            loops.spawn_pinned(loop_id, task_id, move || {
-                ctx.wrap(task_id, drive_local(ctx.clone(), vertx, factory, ready))
+            loops.spawn_pinned(loop_id, task_id, move || async move {
+                // The EventLoop builds its frame after submission has returned.
+                let driver = drive_local(ctx.clone(), factory, submission.clone());
+                let task = ctx
+                    .wrap(task_id, driver)
+                    .inspect_err(|error| submission.fail(error))?;
+                drop(submission);
+                task.await
             })?;
             Ok(deployment)
         })
@@ -236,23 +241,20 @@ impl VertxInner {
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        self.submit_deployment(parent_id, |scope, ready| {
+        self.submit_deployment(parent_id, |scope, submission| {
             let ctx = Context::new_worker(self, scope);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
-            let vertx = Vertx {
-                inner: self.clone(),
-            };
-            let future = ctx.wrap(task_id, drive_worker(ctx.clone(), vertx, factory, ready));
+            let future = ctx.wrap(task_id, drive_worker(ctx.clone(), factory, submission))?;
             ctx.spawn_worker(task_id, future)?;
             Ok(deployment)
         })
     }
 
     fn submit_deployment(
-        &self,
+        self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
-        submit: impl FnOnce(Arc<DeploymentScope>, ReadySender) -> Result<Deployment>,
+        submit: impl FnOnce(Arc<DeploymentScope>, Arc<Submission>) -> Result<Deployment>,
     ) -> Result<PendingDeployment> {
         let diagnostics = &self.services.diagnostics;
         let id = DeploymentId::next();
@@ -277,20 +279,70 @@ impl VertxInner {
             deployments.insert(id, scope.clone());
             scope
         };
-        diagnostics.trace_deployment(id, parent_id, DeploymentStage::Queued);
+        let submission = Arc::new(Submission {
+            instance: self.clone(),
+            scope: scope.clone(),
+            ready: Mutex::new(Some(started)),
+        });
+        let deployment = catch_unwind(AssertUnwindSafe(|| {
+            diagnostics.trace_deployment(id, parent_id, DeploymentStage::Queued);
+            submit(scope, submission.clone())
+        }))
+        .unwrap_or_else(|payload| Err(panic_error(payload)))
+        .inspect_err(|error| submission.fail(error))?;
+        Ok(PendingDeployment {
+            deployment: Some(deployment),
+            ready,
+        })
+    }
+}
 
-        // Both shutdown paths can see this scope even before the executor accepts it.
-        match submit(scope.clone(), started) {
-            Ok(deployment) => Ok(PendingDeployment {
-                deployment: Some(deployment),
-                ready,
-            }),
-            Err(error) => {
-                diagnostics.deployment(id, parent_id, DeploymentStage::Stopped);
-                self.forget_deployment(id);
-                scope.finish(Err(error.clone()));
-                Err(error)
-            }
+// The submitter and the executor can race. Taking the readiness sender transfers
+// responsibility for finishing this registration to exactly one of them.
+pub(super) struct Submission {
+    instance: Arc<VertxInner>,
+    scope: Arc<DeploymentScope>,
+    ready: Mutex<Option<ReadySender>>,
+}
+
+impl Submission {
+    pub(super) fn start(self: Arc<Self>) -> (Vertx, ReadySender) {
+        let ready = self
+            .ready
+            .lock()
+            .unwrap()
+            .take()
+            .expect("driver starts once");
+        (
+            Vertx {
+                inner: self.instance.clone(),
+            },
+            ready,
+        )
+    }
+
+    fn fail(&self, error: &VertxError) {
+        let ready = self.ready.lock().unwrap().take();
+        if let Some(ready) = ready {
+            self.instance.services.diagnostics.deployment(
+                self.scope.id,
+                self.scope.parent_id(),
+                DeploymentStage::Stopped,
+            );
+            self.instance.forget_deployment(self.scope.id);
+            self.scope.finish(Err(error.clone()));
+            let _ = ready.send(Err(error.clone()));
+        }
+    }
+}
+
+impl Drop for Submission {
+    fn drop(&mut self) {
+        // A queued command can be discarded before the driver's first poll.
+        if self.ready.get_mut().unwrap().is_some() {
+            self.fail(&VertxError::StartFailed(
+                "lifecycle driver never started".into(),
+            ));
         }
     }
 }
@@ -360,7 +412,37 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[tokio::test]
-    async fn close_waits_for_a_registered_submission_to_fail() {
+    async fn discarding_an_accepted_driver_before_first_poll_releases_its_registration() {
+        let runtime = crate::VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let vx = runtime.vertx();
+        let mut outstanding = None;
+        let pending = vx
+            .inner
+            .submit_deployment(None, |scope, submission| {
+                outstanding = Some(submission);
+                let ctx = crate::context::Context::new_worker(&vx.inner, scope);
+                Ok(ctx.deployment().unwrap())
+            })
+            .unwrap();
+        assert_eq!(vx.diagnostics().active_deployments, 1);
+        drop(outstanding);
+        assert!(matches!(
+            pending.wait_ready().await,
+            Err(VertxError::StartFailed(_))
+        ));
+        assert_eq!(vx.diagnostics().active_deployments, 0);
+        runtime.close().await.unwrap();
+    }
+
+    #[rstest::rstest]
+    #[case::error(false)]
+    #[case::panic(true)]
+    #[tokio::test]
+    async fn close_waits_for_a_registered_submission_to_fail(#[case] panics: bool) {
         let runtime = crate::VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
@@ -374,6 +456,9 @@ mod tests {
             submitter.inner.submit_deployment(None, |_, _| {
                 registered.send(()).unwrap();
                 release.recv().unwrap();
+                if panics {
+                    panic!("executor rejected submission");
+                }
                 Err(VertxError::Other("executor rejected submission".into()))
             })
         });
@@ -383,20 +468,24 @@ mod tests {
         assert!(futures::poll!(&mut closed).is_pending());
         assert_eq!(vertx.diagnostics().active_deployments, 1);
         fail.send(()).unwrap();
+        let failure = submission.join().unwrap().err().unwrap();
         assert!(matches!(
-            submission.join().unwrap(),
-            Err(VertxError::Other(_))
+            (&failure, panics),
+            (VertxError::Panic(_), true) | (VertxError::Other(_), false)
         ));
         assert!(
             matches!(closed.await, Err(VertxError::CleanupFailed(errors))
-                if matches!(errors.as_slice(), [VertxError::Other(error)] if error == "executor rejected submission")
+                if matches!(errors.as_slice(), [VertxError::Other(error) | VertxError::Panic(error)] if error == "executor rejected submission")
             )
         );
         assert_eq!(vertx.diagnostics().active_deployments, 0);
     }
 
+    #[rstest::rstest]
+    #[case::error(false)]
+    #[case::panic(true)]
     #[tokio::test]
-    async fn parent_stop_covers_child_registered_before_executor_submission() {
+    async fn parent_stop_covers_child_registered_before_executor_submission(#[case] panics: bool) {
         struct Parent;
         impl Verticle for Parent {
             async fn start(&mut self, _vertx: &crate::LocalContext) -> Result<()> {
@@ -419,6 +508,9 @@ mod tests {
             submitter.inner.submit_deployment(Some(id), |_, _| {
                 registered.send(()).unwrap();
                 release.recv().unwrap();
+                if panics {
+                    panic!("child submission failed");
+                }
                 Err(VertxError::Other("child submission failed".into()))
             })
         });
@@ -427,12 +519,13 @@ mod tests {
         tokio::pin!(stopped);
         assert!(futures::poll!(&mut stopped).is_pending());
         fail.send(()).unwrap();
+        let failure = submission.join().unwrap().err().unwrap();
         assert!(matches!(
-            submission.join().unwrap(),
-            Err(VertxError::Other(_))
+            (&failure, panics),
+            (VertxError::Panic(_), true) | (VertxError::Other(_), false)
         ));
         assert!(
-            matches!(stopped.await, Err(VertxError::Other(reason)) if reason == "child submission failed")
+            matches!(stopped.await, Err(VertxError::Other(reason) | VertxError::Panic(reason)) if reason == "child submission failed")
         );
         assert_eq!(vertx.diagnostics().active_deployments, 0);
         runtime.close().await.unwrap();

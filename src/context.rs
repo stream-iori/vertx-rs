@@ -1,4 +1,5 @@
 mod blocking;
+pub(crate) use blocking::holds_only_worker;
 mod public;
 pub(crate) use public::until_stop;
 pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};

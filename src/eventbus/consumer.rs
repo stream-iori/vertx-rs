@@ -194,7 +194,7 @@ impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
         let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn(run_subscription(
+        let task = context.spawn(run_subscription::<true, _, _>(
             inbox,
             callback,
             self.options.max_in_flight(),
@@ -218,7 +218,7 @@ impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
         let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn_local(run_subscription(
+        let task = context.spawn_local(run_subscription::<false, _, _>(
             inbox,
             callback,
             self.options.max_in_flight(),
@@ -227,7 +227,7 @@ impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
         self.activate(&context, ready, task)
     }
 }
-async fn run_subscription<M, F>(
+async fn run_subscription<const WORKER: bool, M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
     mut callback: impl FnMut(M) -> F,
     max_in_flight: usize,
@@ -245,10 +245,14 @@ where
         has_dispatch: super::trace::has_dispatch(),
     };
     let queue = inbox.queue.clone();
+    let mut received = 0;
     let mut cancel = std::pin::pin!(queue.cancelled());
     if immediate || max_in_flight == 1 {
         let result = loop {
-            let Some((message, trace)) = inbox.receive(cancel.as_mut()).await else {
+            let Some((message, trace)) = inbox
+                .receive::<WORKER>(&mut received, cancel.as_mut())
+                .await
+            else {
                 break inbox.cancellation_result();
             };
             let result = if immediate {
@@ -302,7 +306,7 @@ where
                 if let Err(error) = result { break Err(error); }
                 continue;
             }
-            envelope = inbox.receive(no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
+            envelope = inbox.receive::<WORKER>(&mut received, no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
         };
         let Some((message, trace)) = envelope else {
             break inbox.cancellation_result();

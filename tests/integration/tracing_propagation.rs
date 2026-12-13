@@ -353,3 +353,92 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     assert!(receiver.text().contains("pull restored"));
     assert!(!sender.text().contains("pull restored"));
 }
+
+#[tokio::test]
+async fn task_span_panic_rolls_back_direct_and_deferred_deployments() {
+    // Isolate tracing callsite registration from other tests installing dispatchers.
+    if !super::support::in_test_subprocess(
+        "tracing_propagation::task_span_panic_rolls_back_direct_and_deferred_deployments",
+    ) {
+        return;
+    }
+    check_span_rollback(false).await;
+    check_span_rollback(true).await;
+}
+
+async fn check_span_rollback(on_worker: bool) {
+    use super::support::worker;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+    use vertx_rs::VertxError;
+
+    struct FailSpan(AtomicUsize, usize);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FailSpan {
+        fn on_new_span(
+            &self,
+            attributes: &tracing::span::Attributes<'_>,
+            _: &tracing::span::Id,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attributes.metadata().name() == "context_task"
+                && self.0.fetch_add(1, Ordering::Relaxed) == self.1
+            {
+                panic!("deployment span failed");
+            }
+        }
+    }
+
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = runtime.vertx();
+    let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 1));
+    let result = async {
+        if on_worker {
+            vx.deploy_worker_many(2, |_| worker(|_| async { Ok(()) }))
+                .await
+        } else {
+            vx.deploy_many(2, |_| local(|_| async { Ok(()) })).await
+        }
+    }
+    .with_subscriber(dispatch)
+    .await;
+    assert!(
+        matches!(&result, Err(VertxError::DeploymentFailed { cause, rollback })
+            if matches!(cause.as_ref(), VertxError::Panic(msg) if msg == "deployment span failed")
+            && rollback.is_empty()),
+        "{result:?}"
+    );
+    assert_eq!(vx.diagnostics().active_deployments, 0);
+    // The driver owns an unstarted Verticle. Its destructor may fail too.
+    let cleanup = std::mem::DropGuard::new((), |_| panic!("unstarted cleanup failed"));
+    let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 0));
+    let cleanup = async move {
+        drop(cleanup);
+        Ok(())
+    };
+    let failure = async {
+        if on_worker {
+            vx.deploy_worker(worker(move |_| cleanup)).await
+        } else {
+            vx.deploy(local(move |_| cleanup)).await
+        }
+    }
+    .with_subscriber(dispatch)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(failure, VertxError::LifecycleFailed { cause, cleanup }
+            if matches!(cause.as_ref(), VertxError::Panic(msg) if msg == "deployment span failed")
+            && matches!(&cleanup[..], [VertxError::Panic(msg)] if msg == "unstarted cleanup failed"))
+    );
+    assert_eq!(vx.diagnostics().active_deployments, 0);
+    vx.deploy(local(|_| async { Ok(()) })).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), runtime.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(vx.diagnostics().active_tasks, 0);
+}

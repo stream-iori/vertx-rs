@@ -11,6 +11,7 @@
 - Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 的逻辑 Context 和物理 Worker 身份正确；有序 FIFO、无序并发由共用线程数限制。
 - 验证单 Worker 和有序队列的重入等待。Worker Future 可异步等待 blocking，嵌套提交的句柄能交给外部等待。
+- 单 Worker 上的 blocking 轮询同池普通 Future 应立即拒绝。验证已完成任务、跨实例及多 Worker 对照。结果析构退出 Context 后仍拒绝在本实例 Worker 上等待关闭。
 - Worker 与 blocking 使用同一组实际 ThreadId；Pending 让出线程、跨线程恢复及 wake 合并不丢通知。
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
@@ -25,6 +26,8 @@
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
+- 在 Worker 直接提交和 EventLoop 延迟创建任务时注入 span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
+- 单 Worker 同一 Context 自发送 10,000 条消息，心跳任务应在前 64 条内首次运行。覆盖同步、串行异步、并发异步和途中注销。
 - 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`request_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
 - EventBus 验证同步与异步 handler、本地状态、并发上限、显式回复以及单条异常上报后继续接收。

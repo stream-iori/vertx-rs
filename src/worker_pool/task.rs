@@ -13,10 +13,15 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 struct WorkerControl {
+    instance: u64,
     task: Weak<Task>,
     finished: Arc<AtomicBool>,
 }
 impl crate::task::TaskControl for WorkerControl {
+    fn would_deadlock(&self) -> bool {
+        crate::context::holds_only_worker(self.instance) && !self.is_finished()
+    }
+
     fn abort(&self) {
         if let Some(task) = self.task.upgrade() {
             task.signal(TaskSignal::Abort);
@@ -173,9 +178,11 @@ impl Task {
 
     pub(super) fn handle<T>(
         self: &Arc<Self>,
+        instance: u64,
         receiver: oneshot::Receiver<Result<T>>,
     ) -> ManagedTask<T> {
         let control = Arc::new(WorkerControl {
+            instance,
             task: Arc::downgrade(self),
             finished: self.finished.clone(),
         });

@@ -46,7 +46,7 @@ impl VertxRuntime {
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
     /// Success means the instance's executor and checker threads have been joined.
-    /// Waiting in this instance's Context or on its EventLoop or checker threads
+    /// Waiting in this instance's Context or on its EventLoop, Worker or checker threads
     /// returns [`VertxError::WouldDeadlock`].
     pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let observer = self.vertx.clone();
@@ -62,12 +62,15 @@ impl VertxRuntime {
 
 impl Vertx {
     fn check_close_waiter(&self) -> Result<()> {
+        // A discarded output can run its destructor after the logical Context
+        // has been restored. Shutdown still has to join that physical Worker.
+        let instance = self.inner.services.diagnostics.instance;
         if self.inner.executors.event_loops.owns_current_thread()
             || self.with_current_context(|current| current.is_some())
-            || thread_identity()
-                == Some(ThreadIdentity::BlockedThreadChecker(
-                    self.inner.services.diagnostics.instance,
-                ))
+            || matches!(thread_identity(),
+                Some(ThreadIdentity::Worker(id) | ThreadIdentity::BlockedThreadChecker(id))
+                    if id == instance
+            )
         {
             return Err(VertxError::WouldDeadlock);
         }

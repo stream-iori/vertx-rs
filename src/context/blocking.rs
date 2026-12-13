@@ -20,12 +20,19 @@ use tokio::sync::oneshot;
 struct Active {
     instance: u64,
     lane: Option<ContextId>,
+    single: bool,
 }
 thread_local! {
     static ACTIVE: Cell<Option<Active>> = const { Cell::new(None) };
 }
 pub(super) fn is_blocking() -> bool {
     ACTIVE.get().is_some()
+}
+
+pub(crate) fn holds_only_worker(instance: u64) -> bool {
+    ACTIVE
+        .get()
+        .is_some_and(|active| active.single && active.instance == instance)
 }
 
 const QUEUED: u8 = 0;
@@ -36,7 +43,6 @@ const FINISHED: u8 = 3;
 struct Control {
     state: AtomicU8,
     target: Active,
-    single: bool,
 }
 impl TaskControl for Control {
     fn abort(&self) {
@@ -50,7 +56,7 @@ impl TaskControl for Control {
     fn would_deadlock(&self) -> bool {
         ACTIVE.get().is_some_and(|current| {
             !self.is_finished()
-                && ((self.single && current.instance == self.target.instance)
+                && ((current.single && current.instance == self.target.instance)
                     || (current.lane.is_some() && current.lane == self.target.lane))
         })
     }
@@ -137,8 +143,8 @@ impl Context {
             target: Active {
                 instance: diag.instance,
                 lane: ordered.then_some(self.id()),
+                single: self.data.executors.workers.threads() == 1,
             },
-            single: self.data.executors.workers.threads() == 1,
         });
         let (tx, rx) = oneshot::channel();
         let handle = ManagedTask::from_channel(id, rx, control.clone());

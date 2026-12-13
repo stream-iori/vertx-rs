@@ -186,3 +186,73 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     assert!(!executed.load(Ordering::SeqCst));
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[case::only_worker(1, false)]
+#[case::spare_worker(2, false)]
+#[case::other_instance(1, true)]
+#[tokio::test]
+async fn blocking_wait_for_worker_future_checks_the_target_pool(
+    #[case] workers: usize,
+    #[case] cross_instance: bool,
+) {
+    use futures::FutureExt;
+    let build = || {
+        VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(workers)
+            .build()
+            .unwrap()
+    };
+    let runtime = build();
+    let other = cross_instance.then(build);
+    let (send, recv) = oneshot::channel();
+    runtime
+        .vertx()
+        .deploy_worker(super::support::worker(move |ctx| async move {
+            send.send(ctx.scope()).ok();
+            Ok(())
+        }))
+        .await
+        .unwrap();
+    let scope = recv.await.unwrap();
+    let (release, wait) = oneshot::channel();
+    let mut job = scope
+        .spawn(async move {
+            wait.await.unwrap();
+            42
+        })
+        .unwrap();
+    let caller = other.as_ref().unwrap_or(&runtime).vertx();
+    let (first, job) = caller
+        .spawn_blocking(move || {
+            // One poll also terminates on a broken implementation with no deadlock check.
+            ((&mut job).now_or_never(), job)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    if workers == 1 && !cross_instance {
+        assert!(matches!(first, Some(Err(JoinError::WouldDeadlock))));
+    } else {
+        assert!(first.is_none());
+    }
+    release.send(()).unwrap();
+    assert_eq!(job.await.unwrap(), 42);
+
+    // A completed task no longer needs its Worker.
+    let completed = scope.spawn(async { 7 }).unwrap();
+    scope.spawn(async {}).unwrap().await.unwrap();
+    assert!(completed.is_finished());
+    let result = runtime
+        .vertx()
+        .spawn_blocking(move || futures::executor::block_on(completed))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(result.unwrap(), 7);
+    if let Some(other) = other {
+        other.close().await.unwrap();
+    }
+    runtime.close().await.unwrap();
+}

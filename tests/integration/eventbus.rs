@@ -1117,3 +1117,126 @@ async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime)
     );
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[case::sync(true, 1, false)]
+#[case::serial(false, 1, false)]
+#[case::concurrent(false, 4, false)]
+#[case::unregister(true, 1, true)]
+#[tokio::test]
+async fn busy_worker_subscription_shares_the_context(
+    #[case] immediate: bool,
+    #[case] limit: usize,
+    #[case] unregister: bool,
+) {
+    const ADDRESS: MessageAddress<usize> = MessageAddress::new("always-ready");
+    const TOTAL: usize = 10_000;
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let deploy = runtime
+        .vertx()
+        .deploy_worker(super::support::worker(move |ctx| async move {
+            let count = Arc::new(AtomicUsize::new(0));
+            let processed = count.clone();
+            let sender = ctx.event_bus().sender(&ADDRESS);
+            let (done, finished) = oneshot::channel();
+            let mut done = Some(done);
+            let mut consume = move |message: Envelope<usize>| {
+                let index = message.into_body();
+                assert_eq!(processed.fetch_add(1, Ordering::Relaxed), index);
+                if index + 1 == TOTAL {
+                    done.take().unwrap().send(()).unwrap();
+                } else {
+                    sender.try_send(index + 1).unwrap();
+                }
+                Ok(())
+            };
+            let consumer =
+                ctx.consumer_with(&ADDRESS, ConsumerOptions::new().with_max_in_flight(limit))?;
+            let subscription = if immediate {
+                consumer.handler(consume)?
+            } else {
+                consumer.handler(move |m| std::future::ready(consume(m)))?
+            };
+            ctx.event_bus().try_send(&ADDRESS, 0).unwrap();
+            // Both tasks are queued before the first callback. Only a yield in
+            // the subscription can let this heartbeat run before the last message.
+            let progress = count.clone();
+            let heartbeat = ctx.spawn(async move {
+                let first = progress.load(Ordering::Relaxed);
+                tokio::task::yield_now().await;
+                let second = progress.load(Ordering::Relaxed);
+                if unregister {
+                    subscription.unregister().await.unwrap();
+                }
+                (first, second)
+            })?;
+            let (first, second) = heartbeat.await?;
+            assert!(
+                (1..=64).contains(&first),
+                "first heartbeat after {first} messages"
+            );
+            assert!(first < second && second < TOTAL);
+            if unregister {
+                assert_eq!(count.load(Ordering::Relaxed), second);
+                assert!(finished.await.is_err());
+            } else {
+                finished.await.unwrap();
+                assert_eq!(count.load(Ordering::Relaxed), TOTAL);
+            }
+            Ok(())
+        }));
+    tokio::time::timeout(Duration::from_secs(5), deploy)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_close_cancels_a_busy_worker_subscription() {
+    const ADDRESS: MessageAddress<usize> = MessageAddress::new("busy-close");
+    let runtime = Arc::new(
+        VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .shutdown_options(vertx_rs::runtime::ShutdownOptions {
+                task_drain_grace: Duration::ZERO,
+            })
+            .build()
+            .unwrap(),
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let processed = count.clone();
+    let mut owner = Some(runtime.clone());
+    let vx = runtime.vertx();
+    vx.deploy_worker(super::support::worker(move |ctx| async move {
+        let scope = ctx.scope();
+        let sender = ctx.event_bus().sender(&ADDRESS);
+        ctx.consumer(&ADDRESS)?.handler(move |message| {
+            if let Some(runtime) = owner.take() {
+                scope.spawn(async move { runtime.request_close().unwrap() })?;
+            }
+            let index = message.into_body();
+            processed.fetch_add(1, Ordering::Relaxed);
+            if index < 10_000 {
+                sender.try_send(index + 1).unwrap();
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }))
+    .await
+    .unwrap();
+    vx.event_bus().send(&ADDRESS, 0).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), runtime.closed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!((1..=64).contains(&count.load(Ordering::Relaxed)));
+    assert_eq!(vx.diagnostics().active_consumers, 0);
+    assert_eq!(vx.diagnostics().active_tasks, 0);
+}

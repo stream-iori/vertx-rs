@@ -647,3 +647,53 @@ async fn disabled_close_branches_do_not_change_admission() {
         .unwrap();
     runtime.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
+    use futures::FutureExt;
+    use std::mem::DropGuard;
+    let build = || {
+        VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap()
+    };
+    let runtime = Arc::new(build());
+    let other = build();
+    let other_wait = other.closed();
+    let owner = runtime.clone();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (sent, checked) = oneshot::channel();
+    let job = runtime
+        .vertx()
+        .spawn_blocking(move || {
+            wait.recv().unwrap();
+            DropGuard::new(owner, move |owner| {
+                // Sending the discarded output drops it on the Worker after leaving Context.
+                assert!(ExecutionInfo::current().is_none());
+                for result in [
+                    owner.closed().now_or_never(),
+                    owner.close().now_or_never(),
+                    owner
+                        .close_with_drain(&[], Duration::from_secs(1))
+                        .now_or_never(),
+                ] {
+                    assert!(matches!(result, Some(Err(VertxError::WouldDeadlock))));
+                }
+                assert!(!owner.vertx().is_admission_closed());
+                assert!(other_wait.now_or_never().is_none());
+                owner.request_close().unwrap();
+                sent.send(()).unwrap();
+            })
+        })
+        .unwrap();
+    drop(job);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), checked)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime.closed().await.unwrap();
+    other.close().await.unwrap();
+}

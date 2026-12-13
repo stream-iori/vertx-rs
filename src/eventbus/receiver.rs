@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 type Inbox<M> = mpsc::Receiver<M>;
+const WORKER_BATCH: u8 = 64;
 
 // This token follows the inbox while it is being polled or retired by a
 // concurrent sender. Publish completion only after dropping the queued values.
@@ -230,8 +231,9 @@ impl<M> Receiver<M> {
         drop(self);
     }
 
-    pub(super) async fn receive(
+    pub(super) async fn receive<const WORKER: bool>(
         &mut self,
+        received: &mut u8,
         mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
     ) -> Option<(M, Option<Incoming>)> {
         let Mailbox::Managed(rx) = &mut self.mailbox else {
@@ -241,12 +243,22 @@ impl<M> Receiver<M> {
             if !self.queue.can_start() {
                 return Poll::Ready(None);
             }
+            // Native Workers poll outside Tokio's cooperative task budget.
+            // Yield before taking another message, even when callbacks feed this inbox.
+            if WORKER && *received == WORKER_BATCH {
+                *received = 0;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             match rx.poll_recv(cx) {
                 Poll::Ready(message) => Poll::Ready(message),
                 Poll::Pending => cancellation.as_mut().poll(cx).map(|()| None),
             }
         })
         .await?;
+        if WORKER {
+            *received += 1;
+        }
         self.queue.dequeued();
         let trace = (self.extract)(&mut message);
         if let Some(t) = &trace {
