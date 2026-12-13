@@ -176,7 +176,7 @@ impl VertxInner {
         };
         let (deployment_errors, (), mut errors) = tokio::join!(
             wait_deployments,
-            root.drain_tasks(self.lifetime.shutdown_options.task_drain_timeout),
+            root.drain_tasks(self.lifetime.shutdown_options.task_drain_timeout()),
             wait_services,
         );
         errors.extend(deployment_errors);
@@ -321,10 +321,10 @@ mod tests {
             })
             .event_loop_threads(1)
             .worker_threads(1)
-            .diagnostics(DiagnosticsOptions {
-                blocked_thread_check_interval: Some(Duration::from_secs(60)),
-                ..Default::default()
-            })
+            .diagnostics(
+                DiagnosticsOptions::default()
+                    .with_blocked_thread_check_interval(Some(Duration::from_secs(60))),
+            )
             .build()
             .unwrap();
         let vertx = runtime.vertx();

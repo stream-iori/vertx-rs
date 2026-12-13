@@ -65,9 +65,9 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_millis(15),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(15)),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();

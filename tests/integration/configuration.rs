@@ -96,16 +96,62 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
 }
 
 #[tokio::test]
-async fn shutdown_defaults_allow_zero_task_drain_grace() {
+async fn shutdown_defaults_allow_zero_task_drain_timeout() {
     let options = ShutdownOptions::default();
-    assert_eq!(options.task_drain_timeout, Duration::from_millis(500));
+    assert_eq!(options.task_drain_timeout(), Duration::from_millis(500));
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::ZERO,
-        })
+        .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();
     runtime.close().await.unwrap();
+}
+
+#[test]
+fn option_accessors_reflect_defaults_and_overrides() {
+    use vertx_rs::{diagnostics::DiagnosticsOptions, stream::PipeOptions};
+
+    let defaults = DiagnosticsOptions::default();
+    assert!(defaults.enabled());
+    assert!(!defaults.task_details());
+    assert!(!defaults.queue_details());
+    assert_eq!(defaults.blocked_thread_check_interval(), None);
+    let configured = defaults
+        .with_task_details(true)
+        .with_max_task_details(3)
+        .with_queue_details(true)
+        .with_max_queue_details(7)
+        .with_event_loop_poll_threshold(Duration::from_millis(20))
+        .with_worker_poll_threshold(Duration::from_millis(30))
+        .with_blocking_threshold(Duration::from_millis(40))
+        .with_blocked_thread_check_interval(Some(Duration::from_millis(5)));
+    assert!(configured.task_details() && configured.queue_details());
+    assert_eq!(configured.max_task_details(), 3);
+    assert_eq!(configured.max_queue_details(), 7);
+    assert_eq!(
+        configured.event_loop_poll_threshold(),
+        Duration::from_millis(20)
+    );
+    assert_eq!(
+        configured.worker_poll_threshold(),
+        Duration::from_millis(30)
+    );
+    assert_eq!(configured.blocking_threshold(), Duration::from_millis(40));
+    assert_eq!(
+        configured.blocked_thread_check_interval(),
+        Some(Duration::from_millis(5))
+    );
+    assert!(!configured.with_enabled(false).enabled());
+
+    let pipe = PipeOptions::default();
+    assert!(pipe.close_on_success() && pipe.close_on_failure());
+    assert!(!pipe.with_close_on_success(false).close_on_success());
+    assert!(!pipe.with_close_on_failure(false).close_on_failure());
+    assert_eq!(
+        ShutdownOptions::default()
+            .with_task_drain_timeout(Duration::ZERO)
+            .task_drain_timeout(),
+        Duration::ZERO
+    );
 }

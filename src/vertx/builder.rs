@@ -15,10 +15,9 @@ use tokio::sync::watch;
 
 /// Cooperative task drain options for shutdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "pass the configured options to the operation"]
 pub struct ShutdownOptions {
-    /// Time for scoped tasks to exit cooperatively after the stop signal (default: 500 ms).
-    /// Zero requests immediate task abort. Cleanup still waits for tasks to exit.
-    pub task_drain_timeout: Duration,
+    task_drain_timeout: Duration,
 }
 
 impl Default for ShutdownOptions {
@@ -26,6 +25,20 @@ impl Default for ShutdownOptions {
         Self {
             task_drain_timeout: Duration::from_millis(500),
         }
+    }
+}
+
+impl ShutdownOptions {
+    /// Sets the cooperative exit period before remaining tasks are aborted.
+    pub fn with_task_drain_timeout(mut self, task_drain_timeout: Duration) -> Self {
+        self.task_drain_timeout = task_drain_timeout;
+        self
+    }
+
+    /// Time for scoped tasks to exit cooperatively after the stop signal (default: 500 ms).
+    /// Zero requests immediate task abort. Cleanup still waits for tasks to exit.
+    pub fn task_drain_timeout(&self) -> Duration {
+        self.task_drain_timeout
     }
 }
 
@@ -190,7 +203,7 @@ impl VertxBuilder {
                 "thread counts must be positive".into(),
             ));
         }
-        if self.diagnostics.blocked_thread_check_interval == Some(Duration::ZERO) {
+        if self.diagnostics.blocked_thread_check_interval() == Some(Duration::ZERO) {
             return Err(VertxError::InvalidOptions(
                 "blocked thread check interval must be positive".into(),
             ));
@@ -266,10 +279,9 @@ mod tests {
         let result = VertxRuntime::builder()
             .event_loop_threads(event_loops)
             .worker_threads(workers)
-            .diagnostics(DiagnosticsOptions {
-                blocked_thread_check_interval: check_interval,
-                ..Default::default()
-            })
+            .diagnostics(
+                DiagnosticsOptions::default().with_blocked_thread_check_interval(check_interval),
+            )
             .build_with_pools(
                 |_, _, _| panic!("invalid options must not create event loops"),
                 |_, _| panic!("invalid options must not create workers"),
@@ -319,10 +331,10 @@ mod tests {
         let error = VertxRuntime::builder()
             .event_loop_threads(2)
             .worker_threads(worker_threads)
-            .diagnostics(DiagnosticsOptions {
-                blocked_thread_check_interval: Some(Duration::from_secs(60)),
-                ..Default::default()
-            })
+            .diagnostics(
+                DiagnosticsOptions::default()
+                    .with_blocked_thread_check_interval(Some(Duration::from_secs(60))),
+            )
             .build_with_pools(
                 move |count, instance, affinity| {
                     EventLoopPool::with_runtime_factory(count, instance, affinity, move |_| {

@@ -16,8 +16,8 @@ impl BlockedThreadChecker {
     pub(crate) fn start(diagnostics: &Arc<Diagnostics>) -> Result<Option<Self>> {
         let Some(interval) = diagnostics
             .options
-            .blocked_thread_check_interval
-            .filter(|_| diagnostics.options.enabled)
+            .blocked_thread_check_interval()
+            .filter(|_| diagnostics.options.enabled())
         else {
             return Ok(None);
         };

@@ -118,10 +118,7 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            enabled: false,
-            ..DiagnosticsOptions::default()
-        })
+        .diagnostics(DiagnosticsOptions::default().with_enabled(false))
         .build()
         .unwrap();
     let vertx = runtime.vertx();

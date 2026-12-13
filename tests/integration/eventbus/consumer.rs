@@ -391,9 +391,10 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
         VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
-            .shutdown_options(vertx_rs::runtime::ShutdownOptions {
-                task_drain_timeout: Duration::ZERO,
-            })
+            .shutdown_options(
+                vertx_rs::runtime::ShutdownOptions::default()
+                    .with_task_drain_timeout(Duration::ZERO),
+            )
             .build()
             .unwrap(),
     );

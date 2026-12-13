@@ -16,10 +16,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            queue_details: true,
-            ..Default::default()
-        })
+        .diagnostics(DiagnosticsOptions::default().with_queue_details(true))
         .build()
         .unwrap();
     let vertx = runtime.vertx();

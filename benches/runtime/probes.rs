@@ -130,9 +130,7 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let rt = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::ZERO,
-        })
+        .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();
     let scope = rt.vertx().new_task_scope().unwrap();

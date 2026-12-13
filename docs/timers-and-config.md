@@ -95,16 +95,16 @@ runtime.close().await?;
 
 用 `VertxRuntime::builder().shutdown_options(options)` 设置关闭选项。
 
-| `ShutdownOptions` 字段 | 默认 | 控制范围 |
+| `ShutdownOptions` 配置方法 | 默认 | 控制范围 |
 |---|---|---|
-| `task_drain_timeout` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
+| `with_task_drain_timeout(duration)` | 500 毫秒 | 作用域关闭时让受管任务协作退出的期限。零表示立即请求中止，清理仍等任务退出 |
 
 用 `tokio::time::timeout` 设置单次调用的等待期限。超时后后台清理继续，用 `wait_stopped()` 或 `wait_closed()` 读取最终结果。TCP 的 `grace` 从发起时计时，控制连接排空截止点。排空到期后，框架请求中止剩余连接，再等清理完成。 [生命周期](lifecycle.md#关闭实例与服务)
 
 ## 工具链与依赖
 
 项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
-runtime::VertxBuilder、DeliveryOptions、RequestOptions、ConsumerOptions 标记 must_use，避免丢弃配置结果。
+资源用 `VertxRuntime::builder()` 创建。配置对象用 `Options::default().with_xxx(value)` 设置，`xxx()` 读取。Builder 和 Options 都标记 `must_use`，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44。示例和测试使用 tracing-subscriber 0.3.23 的 env-filter/json，核心示例使用开发依赖 tracing-appender 0.2.5 在后台写日志。
 Linux 额外使用 rustix 1 的 thread 特性，通过安全接口读取和设置当前线程的 CPU 亲和性。

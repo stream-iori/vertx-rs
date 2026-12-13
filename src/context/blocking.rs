@@ -139,7 +139,7 @@ impl Context {
             self.deployment_id(),
             TaskStage::BlockingOrderedWait,
         );
-        let span = if diag.options.enabled {
+        let span = if diag.options.enabled() {
             tracing::info_span!(
                 "blocking_task",
                 instance_id = diag.instance,
@@ -186,7 +186,7 @@ impl Context {
                     &record,
                     None,
                     ThreadOperation::Blocking,
-                    diag.options.blocking_threshold,
+                    diag.options.blocking_threshold(),
                 );
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     if (!cleanup && ctx.scope().cancel.is_cancelled())

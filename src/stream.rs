@@ -42,11 +42,10 @@ use std::pin::pin;
 /// Normal EOF always flushes. By default both success and failure also close
 /// the sink. Drop/abort cannot await asynchronous cleanup.
 #[derive(Debug, Clone, Copy)]
+#[must_use = "pass the configured options to the operation"]
 pub struct PipeOptions {
-    /// Close after a successful EOF flush (default true).
-    pub close_on_success: bool,
-    /// Attempt close after a read/readiness/write/flush error (default true).
-    pub close_on_failure: bool,
+    close_on_success: bool,
+    close_on_failure: bool,
 }
 impl Default for PipeOptions {
     fn default() -> Self {
@@ -56,6 +55,31 @@ impl Default for PipeOptions {
         }
     }
 }
+
+impl PipeOptions {
+    /// Controls whether a successful transfer closes the sink after flushing.
+    pub fn with_close_on_success(mut self, close_on_success: bool) -> Self {
+        self.close_on_success = close_on_success;
+        self
+    }
+
+    /// Close after a successful EOF flush (default true).
+    pub fn close_on_success(&self) -> bool {
+        self.close_on_success
+    }
+
+    /// Controls whether a failed transfer attempts to close the sink.
+    pub fn with_close_on_failure(mut self, close_on_failure: bool) -> Self {
+        self.close_on_failure = close_on_failure;
+        self
+    }
+
+    /// Attempt close after a read/readiness/write/flush error (default true).
+    pub fn close_on_failure(&self) -> bool {
+        self.close_on_failure
+    }
+}
+
 /// Transfer items in order, with at most one item awaiting admission. Does not
 /// require Send or Unpin and does not change the current Context.
 ///
@@ -127,9 +151,9 @@ where
     }
     .await;
     let close = if outcome.is_ok() {
-        options.close_on_success
+        options.close_on_success()
     } else {
-        options.close_on_failure
+        options.close_on_failure()
     };
     if close {
         tracing::trace!(stage = "close", "pipe stage");

@@ -13,8 +13,8 @@ EOF → 等待 flush → 默认等待 close → 返回结果
 | 环节 | 约定 |
 |---|---|
 | pipe_to / pipe_to_with_options | 跟随调用方的 Future，支持 !Send 和 !Unpin。可在 Verticle 的生命周期方法或异步消息处理器 中直接等待传输，也可在所属 EventLoop 用 `ctx.spawn` 启动本地传输 |
-| 正常结束 | 始终等待 flush；PipeOptions.close_on_success 默认 true，随后等待 close |
-| Result 失败 | PipeOptions.close_on_failure 默认 true，尝试 close；两个错误都保留在 `PipeError::TransferAndClose` |
+| 正常结束 | 始终等待 flush；`PipeOptions::close_on_success()` 默认 true，随后等待 close |
+| Result 失败 | `PipeOptions::close_on_failure()` 默认 true，尝试 close；两个错误都保留在 `PipeError::TransferAndClose` |
 | abort/timeout/Drop/panic | 释放尚未提交的元素和许可；不能异步 close，也不撤回已入队消息；panic 遵循调用方执行器处理 |
 
 通用 pipe 每提交 64 个元素主动让出一次执行权，避免连续 Ready 的自定义流独占线程。

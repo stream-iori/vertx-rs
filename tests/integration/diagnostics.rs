@@ -117,12 +117,12 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            enabled,
-            queue_details: true,
-            max_queue_details: 1,
-            ..Default::default()
-        })
+        .diagnostics(
+            DiagnosticsOptions::default()
+                .with_enabled(enabled)
+                .with_queue_details(true)
+                .with_max_queue_details(1),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();

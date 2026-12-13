@@ -22,9 +22,9 @@ fn runtime_builder() -> vertx_rs::runtime::VertxBuilder {
     VertxRuntime::builder()
         .event_loop_threads(2)
         .worker_threads(2)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_millis(250),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(250)),
+        )
 }
 
 // Only tests need a record of every call, including its active Context.

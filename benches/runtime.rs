@@ -71,21 +71,13 @@ impl Verticle for Runner {
 
 fn modes() -> [(&'static str, DiagnosticsOptions); 3] {
     [
-        (
-            "off",
-            DiagnosticsOptions {
-                enabled: false,
-                ..Default::default()
-            },
-        ),
+        ("off", DiagnosticsOptions::default().with_enabled(false)),
         ("default", DiagnosticsOptions::default()),
         (
             "detail",
-            DiagnosticsOptions {
-                task_details: true,
-                queue_details: true,
-                ..Default::default()
-            },
+            DiagnosticsOptions::default()
+                .with_task_details(true)
+                .with_queue_details(true),
         ),
     ]
 }
@@ -94,9 +86,9 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
     let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_secs(5),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_secs(5)),
+        )
         .diagnostics(options)
         .build()
         .unwrap();

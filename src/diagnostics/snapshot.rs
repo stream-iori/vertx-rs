@@ -165,7 +165,7 @@ pub struct DiagnosticsSnapshot {
 }
 impl Diagnostics {
     pub fn snapshot(&self) -> DiagnosticsSnapshot {
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return DiagnosticsSnapshot {
                 instance_id: self.instance,
                 ..DiagnosticsSnapshot::default()
@@ -216,7 +216,7 @@ impl Diagnostics {
                 .extend(active.values().map(|thread| thread.snapshot.clone()));
         }
         out.task_details_truncated =
-            self.options.task_details && out.active_tasks > out.tasks.len();
+            self.options.task_details() && out.active_tasks > out.tasks.len();
         out.queues = queues
             .into_iter()
             .map(super::queue::QueueSample::snapshot)

@@ -189,7 +189,7 @@ impl EventBus {
                 report.dropped += 1;
             }
         }
-        if report.dropped > 0 && diagnostics.options.enabled {
+        if report.dropped > 0 && diagnostics.options.enabled() {
             diagnostics.dropped(report.dropped);
             tracing::warn!(
                 instance_id = diagnostics.instance,
@@ -351,7 +351,7 @@ impl EventBus {
         result.map_err(|_| {
             let diagnostics = &self.router().diagnostics;
             diagnostics.timeout();
-            if diagnostics.options.enabled {
+            if diagnostics.options.enabled() {
                 tracing::warn!(
                     instance_id = diagnostics.instance,
                     address,

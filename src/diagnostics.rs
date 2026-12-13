@@ -8,11 +8,13 @@ pub use crate::{
     threading_model::ThreadingModel,
 };
 mod blocked_thread_checker;
+mod options;
 mod queue;
 mod snapshot;
 mod task;
 
 pub(crate) use blocked_thread_checker::BlockedThreadChecker;
+pub use options::DiagnosticsOptions;
 pub(crate) use queue::QueueStats;
 pub use snapshot::{
     AffinityStatus, DeploymentSnapshot, DiagnosticsSnapshot, EventLoopAffinity, QueueSnapshot,
@@ -144,47 +146,6 @@ impl fmt::Display for ThreadOperation {
     }
 }
 
-/// Lightweight counters and current synchronous operations are enabled by default.
-/// Task and queue details are opt-in with bounded snapshot output; no history
-/// is retained. Queue summary metadata scales with registered consumers.
-#[derive(Debug, Clone)]
-pub struct DiagnosticsOptions {
-    /// Enables runtime counters, current operations and optional detail collection.
-    pub enabled: bool,
-    /// Includes individual live task records in a snapshot.
-    pub task_details: bool,
-    /// Includes individual registered queue records in a snapshot.
-    pub queue_details: bool,
-    /// Caps the number of queue details returned per snapshot.
-    pub max_queue_details: usize,
-    /// Caps the number of task details tracked concurrently.
-    pub max_task_details: usize,
-    /// Logs a slow synchronous poll or drop on an EventLoop after it returns.
-    pub event_loop_poll_threshold: Duration,
-    /// Logs a slow synchronous poll or drop on a Worker after it returns.
-    pub worker_poll_threshold: Duration,
-    /// Logs a long blocking closure after it returns.
-    pub blocking_threshold: Duration,
-    /// Spawns a separate thread to warn about operations still running above
-    /// their threshold. `None` disables it and a zero interval is invalid.
-    /// Requires diagnostics to be enabled.
-    pub blocked_thread_check_interval: Option<Duration>,
-}
-impl Default for DiagnosticsOptions {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            task_details: false,
-            queue_details: false,
-            max_queue_details: 1024,
-            max_task_details: 1024,
-            event_loop_poll_threshold: Duration::from_millis(100),
-            worker_poll_threshold: Duration::from_secs(1),
-            blocking_threshold: Duration::from_secs(1),
-            blocked_thread_check_interval: None,
-        }
-    }
-}
 /// Current scheduling phase of a managed task or blocking operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStage {
@@ -264,7 +225,7 @@ impl Diagnostics {
         parent_id: Option<DeploymentId>,
         stage: DeploymentStage,
     ) {
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return;
         }
         let mut state = self.state.lock().unwrap();
@@ -283,14 +244,14 @@ impl Diagnostics {
         parent_id: Option<DeploymentId>,
         stage: DeploymentStage,
     ) {
-        if self.options.enabled {
+        if self.options.enabled() {
             lifecycle_log(
                 || tracing::debug!(instance_id = self.instance, deployment_id = %id, parent_id = parent_id.as_ref().map(tracing::field::display), stage = stage.as_str(), "deployment stage"),
             );
         }
     }
     pub fn close_stage(&self, stage: CloseStage) {
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return;
         }
         self.state.lock().unwrap().close_stage = stage;
@@ -303,20 +264,20 @@ impl Diagnostics {
         });
     }
     pub fn consumer(&self, delta: isize) {
-        if self.options.enabled {
+        if self.options.enabled() {
             let mut s = self.state.lock().unwrap();
             s.summary.active_consumers = s.summary.active_consumers.saturating_add_signed(delta);
         }
     }
     #[inline]
     pub fn handler_activity(&self, delta: isize) {
-        if self.options.enabled {
+        if self.options.enabled() {
             self.in_flight.fetch_add(delta as usize, Ordering::Relaxed);
         }
     }
 
     pub fn late_reply(&self, automatic: bool) {
-        if self.options.enabled {
+        if self.options.enabled() {
             let mut state = self.state.lock().unwrap();
             state.summary.late_replies += 1;
             state.summary.automatic_reply_failures += u64::from(automatic);
@@ -324,18 +285,18 @@ impl Diagnostics {
     }
 
     pub fn rejected_send(&self) {
-        if self.options.enabled {
+        if self.options.enabled() {
             self.rejected.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn timeout(&self) {
-        if self.options.enabled {
+        if self.options.enabled() {
             self.state.lock().unwrap().summary.request_timeouts += 1;
         }
     }
     pub fn dropped(&self, n: usize) {
-        if self.options.enabled {
+        if self.options.enabled() {
             self.state
                 .lock()
                 .unwrap()

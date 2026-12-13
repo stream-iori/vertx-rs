@@ -115,7 +115,7 @@ impl Diagnostics {
             error_kind: None,
             started: None,
         };
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return record;
         }
         let started = Instant::now();
@@ -127,9 +127,9 @@ impl Diagnostics {
             ready_since: (stage == TaskStage::Ready).then_some(started),
             counts,
         }));
-        if self.options.task_details {
+        if self.options.task_details() {
             let mut registry = self.state.lock().unwrap();
-            if registry.tasks.len() < self.options.max_task_details {
+            if registry.tasks.len() < self.options.max_task_details() {
                 registry.tasks.insert(
                     id,
                     Detail {
@@ -154,7 +154,7 @@ impl Diagnostics {
         operation: ThreadOperation,
         threshold: Duration,
     ) -> Option<OperationGuard<'_>> {
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return None;
         }
         let current = ThreadSnapshot {
@@ -382,13 +382,7 @@ mod tests {
 
     #[test]
     fn reuses_equivalent_wakers_and_forwards_old_wakes_without_reviving_a_task() {
-        let diag = Diagnostics::new(
-            1,
-            DiagnosticsOptions {
-                task_details: true,
-                ..Default::default()
-            },
-        );
+        let diag = Diagnostics::new(1, DiagnosticsOptions::default().with_task_details(true));
         let mut record = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
         let first = Arc::new(Probe::default());
         let second = Arc::new(Probe::default());
@@ -420,13 +414,7 @@ mod tests {
 
     #[test]
     fn disabled_records_use_the_executor_waker_and_no_stage() {
-        let diag = Diagnostics::new(
-            1,
-            DiagnosticsOptions {
-                enabled: false,
-                ..Default::default()
-            },
-        );
+        let diag = Diagnostics::new(1, DiagnosticsOptions::default().with_enabled(false));
         let mut record = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
         let original = waker(Arc::new(Probe::default()));
         assert!(record.waker(&original).will_wake(&original));

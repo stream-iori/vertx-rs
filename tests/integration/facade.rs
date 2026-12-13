@@ -218,10 +218,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            task_details: true,
-            ..Default::default()
-        })
+        .diagnostics(DiagnosticsOptions::default().with_task_details(true))
         .build()
         .unwrap();
     let vertx = runtime.vertx();

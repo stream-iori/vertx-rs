@@ -17,9 +17,9 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_secs(5),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_secs(5)),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();
@@ -63,9 +63,9 @@ async fn stop_timeout_reports_error_then_cleanup_continues() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_millis(15),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(15)),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();

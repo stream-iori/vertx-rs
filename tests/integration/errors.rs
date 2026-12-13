@@ -173,10 +173,7 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
     let mut builder = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            enabled: false,
-            ..Default::default()
-        });
+        .diagnostics(DiagnosticsOptions::default().with_enabled(false));
     if broken {
         builder = builder.exception_handler(|_| panic!("handler failure"));
     }

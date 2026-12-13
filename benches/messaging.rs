@@ -24,10 +24,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let rt = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            enabled,
-            ..Default::default()
-        })
+        .diagnostics(DiagnosticsOptions::default().with_enabled(enabled))
         .build()
         .unwrap();
     let vertx = rt.vertx();

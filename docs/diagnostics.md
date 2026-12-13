@@ -59,16 +59,15 @@
 | `total_elapsed` | 任务提交到用户状态析构，包含异步等待；不能当成线程阻塞时间 |
 
 EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。达到阈值的同步操作在返回时记录完整耗时。
-应用可用 `DiagnosticsOptions::blocked_thread_check_interval` 开启进行中告警。
+应用可用 `DiagnosticsOptions::with_blocked_thread_check_interval` 开启进行中告警。
 
 ```rust
 use std::time::Duration;
 use vertx_rs::{diagnostics::DiagnosticsOptions, VertxRuntime};
 
-let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
-    blocked_thread_check_interval: Some(Duration::from_millis(250)),
-    ..Default::default()
-});
+let diagnostics = DiagnosticsOptions::default()
+    .with_blocked_thread_check_interval(Some(Duration::from_millis(250)));
+let builder = VertxRuntime::builder().diagnostics(diagnostics);
 ```
 
 该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。

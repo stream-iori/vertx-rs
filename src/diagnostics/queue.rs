@@ -61,7 +61,7 @@ impl Diagnostics {
         context_id: Option<ContextId>,
         deployment_id: Option<DeploymentId>,
     ) -> Option<Arc<QueueStats>> {
-        if !self.options.enabled {
+        if !self.options.enabled() {
             return None;
         }
         let stats = Arc::new(QueueStats {
@@ -91,7 +91,7 @@ impl Diagnostics {
         Some(stats)
     }
     pub fn unregister_queue(&self, id: u64) {
-        if self.options.enabled {
+        if self.options.enabled() {
             self.state.lock().unwrap().queues.remove(&id);
         }
     }
@@ -116,7 +116,7 @@ impl State {
             out.queued_messages += queued;
             out.reserved_slots += reserved;
             out.waiting_senders += waiting;
-            if options.queue_details && samples.len() < options.max_queue_details {
+            if options.queue_details() && samples.len() < options.max_queue_details() {
                 let full = stats.full.load(Ordering::Relaxed);
                 samples.push(QueueSample {
                     stats,
@@ -127,7 +127,7 @@ impl State {
                 });
             }
         }
-        out.queue_details_truncated = options.queue_details && self.queues.len() > samples.len();
+        out.queue_details_truncated = options.queue_details() && self.queues.len() > samples.len();
         samples
     }
 }

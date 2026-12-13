@@ -15,11 +15,11 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            task_details: true,
-            max_task_details: 2,
-            ..Default::default()
-        })
+        .diagnostics(
+            DiagnosticsOptions::default()
+                .with_task_details(true)
+                .with_max_task_details(2),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();
@@ -92,12 +92,12 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
         VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
-            .diagnostics(DiagnosticsOptions {
-                event_loop_poll_threshold: Duration::ZERO,
-                blocking_threshold: Duration::ZERO,
-                blocked_thread_check_interval: Some(Duration::from_millis(5)),
-                ..Default::default()
-            })
+            .diagnostics(
+                DiagnosticsOptions::default()
+                    .with_event_loop_poll_threshold(Duration::ZERO)
+                    .with_blocking_threshold(Duration::ZERO)
+                    .with_blocked_thread_check_interval(Some(Duration::from_millis(5))),
+            )
             .build()
             .unwrap()
     });
@@ -184,10 +184,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .diagnostics(DiagnosticsOptions {
-            task_details: true,
-            ..Default::default()
-        })
+        .diagnostics(DiagnosticsOptions::default().with_task_details(true))
         .build()
         .unwrap();
     let vertx = runtime.vertx();
@@ -268,11 +265,11 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let runtime = VertxRuntime::builder()
             .event_loop_threads(1)
             .worker_threads(1)
-            .diagnostics(DiagnosticsOptions {
-                task_details: true,
-                blocking_threshold: Duration::ZERO,
-                ..Default::default()
-            })
+            .diagnostics(
+                DiagnosticsOptions::default()
+                    .with_task_details(true)
+                    .with_blocking_threshold(Duration::ZERO),
+            )
             .build()
             .unwrap();
         let vertx = runtime.vertx();

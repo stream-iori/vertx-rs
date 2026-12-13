@@ -4,6 +4,8 @@
 
 ### API 变更
 
+- `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
+
 - `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 显式绑定部署任务、消息注册与子部署。`TaskScope` 支持跨线程回派。停止时使用 `StopContext`。
 - 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。`deploy_with_start` 接受异步初始化闭包。
 - `spawn` 接受任意 Future 输出，返回 `Result<JoinHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。

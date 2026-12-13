@@ -78,9 +78,9 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_millis(100),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(100)),
+        )
         .build()
         .unwrap();
     let owner = runtime.vertx().clone();

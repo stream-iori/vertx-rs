@@ -14,7 +14,7 @@ impl Context {
     pub(super) fn frame(&self, id: TaskId) -> TaskFrame {
         let diagnostics = self.diagnostics();
         let record = diagnostics.task(id, self.id(), self.deployment_id(), TaskStage::Ready);
-        let span = if diagnostics.options.enabled {
+        let span = if diagnostics.options.enabled() {
             let span = tracing::info_span!(
                 "context_task", instance_id = diagnostics.instance,
                 deployment_id = self.deployment_id().as_ref().map(tracing::field::display), context_id = %self.id(), task_id = %record.id
@@ -140,7 +140,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
         with_execution(ctx, dispatch, span, || {
             let _task = super::current::enter_task(record.id);
             record.stage(TaskStage::Polling);
-            if ctx.diagnostics().options.enabled {
+            if ctx.diagnostics().options.enabled() {
                 crate::diagnostics::lifecycle_log(|| {
                     tracing::trace!(
                         thread_id = ?std::thread::current().id(), event_loop_id = ?ctx.event_loop_id(),
@@ -244,9 +244,9 @@ fn operation_guard<'a>(
     let diagnostics = ctx.diagnostics();
     let event_loop = ctx.event_loop_id();
     let threshold = if event_loop.is_some() {
-        diagnostics.options.event_loop_poll_threshold
+        diagnostics.options.event_loop_poll_threshold()
     } else {
-        diagnostics.options.worker_poll_threshold
+        diagnostics.options.worker_poll_threshold()
     };
     diagnostics.operation(record, event_loop, operation, threshold)
 }

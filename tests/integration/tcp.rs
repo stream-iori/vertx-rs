@@ -538,9 +538,9 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .shutdown_options(ShutdownOptions {
-            task_drain_timeout: Duration::from_millis(250),
-        })
+        .shutdown_options(
+            ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(250)),
+        )
         .build()
         .unwrap();
     let vertx = runtime.vertx();

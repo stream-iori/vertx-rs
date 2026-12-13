@@ -96,7 +96,7 @@ T                  → 可为业务自己的 Result               业务
 禁用的 `select!` 分支和从未轮询的关闭 Future 都不会发起清理。等待操作先检查自等待，拒绝时返回 `WouldDeadlock`。内部任务可用同步请求后返回。已发起的清理不受等待者超时或取消影响，稍后仍可观察最终结果。
 
 1. [工作作用域](../src/scope.rs)停止接收新任务和资源，向子部署发停止信号。取出[订阅与监听登记](../src/scope/resources.rs)，在锁外逐项注销。
-2. 让受管任务在 `ShutdownOptions.task_drain_timeout` 内协作退出，再中止剩余异步任务，等待用户 Future 析构。默认 500 毫秒，设为零会立即发出中止请求。
+2. 让受管任务在 `ShutdownOptions::task_drain_timeout()` 内协作退出，再中止剩余异步任务，等待用户 Future 析构。默认 500 毫秒，设为零会立即发出中止请求。
 3. 等待子部署清理和已开始的 blocking，执行用户 stop。`StopContext` 提供身份与同步清理工作的提交入口。
 4. 析构 Verticle，等待 stop 期间提交的 blocking，移除部署记录并发布结果。
 
@@ -114,7 +114,7 @@ T                  → 可为业务自己的 Result               业务
 - [实例进入排空阶段](../src/scope/admission.rs)后，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `runtime.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
 - `VertxRuntime::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
-- 实例级任务也使用 `ShutdownOptions.task_drain_timeout`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
+- 实例级任务也使用 `ShutdownOptions::task_drain_timeout()`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
 - 在本实例的受管执行、EventLoop、Worker 或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的 Worker 上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
 - `is_work_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
