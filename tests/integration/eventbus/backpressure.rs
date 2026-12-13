@@ -328,3 +328,62 @@ async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
 }
+
+#[rstest]
+#[tokio::test]
+async fn permits_release_capacity_and_never_follow_a_rebound_route(runtime: VertxRuntime) {
+    const IN: MessageAddress<u32> = MessageAddress::new("permit");
+    let vertx = runtime.vertx();
+    let bus = vertx.event_bus();
+    let mailbox = |ctx: vertx_rs::EventLoopContext| async move {
+        Ok((
+            ctx.vertx().event_bus().subscribe_with_capacity(&IN, 1)?,
+            ctx.handle(),
+        ))
+    };
+    let (first, _inbox) = start_local(vertx, mailbox).await;
+    let sender = bus.sender(&IN);
+    let slot = sender.reserve().await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().reserved_slots, 1);
+    assert!(matches!(
+        sender.try_send(1),
+        Err(vertx_rs::eventbus::TrySendError::Full(1))
+    ));
+    {
+        let mut waiting = std::pin::pin!(sender.reserve());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
+    }
+    assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);
+    drop(slot);
+    assert_eq!(vertx.diagnostics_snapshot().reserved_slots, 0);
+    let old = sender.reserve().await.unwrap();
+    let mut waiting = std::pin::pin!(sender.reserve());
+    assert!(futures::poll!(&mut waiting).is_pending());
+    tokio::time::timeout(Duration::from_secs(2), first.stop())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(waiting.await, Err(VertxError::ChannelClosed(_))));
+
+    let (_, (mut inbox, owner)) = start_local(vertx, mailbox).await;
+    assert!(matches!(old.send(2), Err(VertxError::ChannelClosed(_))));
+    let slot = sender.reserve().await.unwrap();
+    slot.send_with_options(3, DeliveryOptions::new().with_header("id", "abc"))
+        .unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().reserved_slots, 0);
+    owner
+        .spawn(async move {
+            let message = inbox.recv().await.unwrap().unwrap();
+            assert_eq!(message.headers().get("id"), Some("abc"));
+            assert_eq!(message.into_body(), 3);
+        })
+        .unwrap()
+        .await
+        .unwrap();
+
+    let (_, _inbox) = start_local(vertx, mailbox).await;
+    let slot = sender.reserve().await.unwrap();
+    runtime.close().await.unwrap();
+    assert!(matches!(slot.send(4), Err(VertxError::VertxClosed)));
+}

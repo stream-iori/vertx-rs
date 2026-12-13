@@ -1,4 +1,4 @@
-use super::queue::QueueSender;
+use super::queue::{OwnedReservation, QueueSender};
 use super::trace::Trace;
 use super::{
     DeliveryOptions, EventBus, Headers, Message, MessageAddress, Request, RequestAddress,
@@ -76,6 +76,16 @@ impl<T: Send + 'static> Sender<T> {
         )
     }
 
+    /// Reserves one slot before constructing a message. Cancelling the wait
+    /// or dropping the permit releases capacity. The selected route is fixed.
+    pub async fn reserve(&self) -> Result<SendPermit<T>> {
+        let slot = self.select()?.reserve_owned().await?;
+        Ok(SendPermit {
+            event_bus: self.event_bus.clone(),
+            slot,
+        })
+    }
+
     /// Waits for one slot at the selected subscription.
     pub async fn send(&self, body: T) -> Result<()> {
         self.send_with_options(body, DeliveryOptions::new()).await
@@ -89,6 +99,30 @@ impl<T: Send + 'static> Sender<T> {
     /// Attempts one delivery and returns the original body on failure.
     pub fn try_send(&self, body: T) -> std::result::Result<(), TrySendError<T>> {
         self.event_bus.try_deliver(self.select(), body)
+    }
+}
+
+/// One owned mailbox slot returned by [`Sender::reserve`].
+/// Stopping the subscription invalidates the permit without waiting for it.
+#[must_use = "dropping the permit releases the reserved slot"]
+pub struct SendPermit<T> {
+    event_bus: EventBus,
+    slot: OwnedReservation<Message<T>>,
+}
+
+impl<T: Send + 'static> SendPermit<T> {
+    /// Consumes this slot without waiting. A closed route is never rerouted.
+    pub fn send(self, body: T) -> Result<()> {
+        self.send_with_options(body, DeliveryOptions::new())
+    }
+
+    /// Delivers with headers and the tracing context active at send time.
+    pub fn send_with_options(self, body: T, options: DeliveryOptions) -> Result<()> {
+        let (message, trace) =
+            Trace::delivery(self.event_bus.router(), self.slot.address(), || {
+                (body, options.into_headers())
+            });
+        self.slot.send(message, &trace)
     }
 }
 

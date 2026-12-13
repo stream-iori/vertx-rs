@@ -82,7 +82,8 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send`。它拥有地址名，创建时可以没有订阅者。投递时才报告无消费者或类型冲突。
+- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send` 和 `reserve`。它拥有地址名，创建时可以没有订阅者。选择订阅者时报无消费者或类型冲突。
+- 构造消息成本较高时，先 `let permit = sender.reserve().await?;`，再 `permit.send(body)?;` 或 `permit.send_with_options(body, options)?;`。每张 `SendPermit` 占一个队列空位，发送时记录追踪信息。取消等待或丢弃许可会释放资源。订阅停止后发送返回 `ChannelClosed`，实例关闭后返回 `VertxClosed`，不会转发给同名新订阅。见[容量示例](../examples/bounded_mailbox.rs)。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。
 - 空 headers 且未采样、发送方没有日志订阅器时，队列只存正文和一个空的元数据指针。携带 headers、命中采样或传播日志上下文时按需分配元数据。计时和导出见[事件总线观测](diagnostics.md#事件总线观测)。
@@ -142,6 +143,7 @@ let reader = ctx.spawn(async move {
 ```
 
 - 在 `start` 注册，随后可移动到同一逻辑 Context 的任务。每次轮询都检查归属，裸 Tokio 任务或其他 Context 得到 `ContextMismatch`，队列保持原样。线程相同也不能替代 Context。
+- `into_stream()` 支持流组合器，沿用原 Context 校验和退订规则，见[流传输](streams.md)。
 - `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。需要传播消息追踪时用 `recv_traced` 配合 `instrument`。
 - `close()`、丢弃 Receiver 或停止作用域会摘路由、唤醒等待者、丢弃缓冲消息。外部仍持有 Receiver 也会清理。部署停止会等待已提交的发送释放队列。已取走的消息由调用方负责。
 - 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，让一个任务在循环内收消息。[计数器](../examples/counter.rs) · [多事件循环](../examples/supervisor.rs)

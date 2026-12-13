@@ -218,7 +218,14 @@ impl<M> QueueSender<M> {
 
     #[inline]
     fn immediate(&self) -> Result<Option<mpsc::Permit<'_, M>>> {
-        match self.tx.try_reserve() {
+        self.check_capacity(self.tx.try_reserve())
+    }
+
+    fn check_capacity<P, T>(
+        &self,
+        result: std::result::Result<P, TrySendError<T>>,
+    ) -> Result<Option<P>> {
+        match result {
             Ok(permit) => Ok(Some(permit)),
             Err(TrySendError::Full(_)) if self.state.can_start() => {
                 if let Some(stats) = &self.state.stats {
@@ -231,7 +238,11 @@ impl<M> QueueSender<M> {
     }
 
     #[cold]
-    async fn wait(&self, request: bool) -> Result<mpsc::Permit<'_, M>> {
+    async fn wait<P, E>(
+        &self,
+        request: bool,
+        reserve: impl Future<Output = std::result::Result<P, E>>,
+    ) -> Result<P> {
         if self.waits_for_self(request) {
             return Err(VertxError::WouldDeadlock);
         }
@@ -244,7 +255,7 @@ impl<M> QueueSender<M> {
         tokio::select! {
             biased;
             () = self.state.cancelled() => Err(self.closed_error()),
-            result = self.tx.reserve() => result.map_err(|_| self.closed_error()),
+            result = reserve => result.map_err(|_| self.closed_error()),
         }
     }
 
@@ -252,9 +263,9 @@ impl<M> QueueSender<M> {
     pub(super) async fn send(&self, message: M, trace: &MessageTrace) -> Result<()> {
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(false).await?,
+            None => self.wait(false, self.tx.reserve()).await?,
         };
-        self.commit(permit, message, trace)
+        self.commit(|message| permit.send(message), message, trace)
             .map_err(|_| self.closed_error())
     }
 
@@ -264,7 +275,7 @@ impl<M> QueueSender<M> {
         tokio::task::consume_budget().await;
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(true).await?,
+            None => self.wait(true, self.tx.reserve()).await?,
         };
         self.reservation(permit)
     }
@@ -274,22 +285,46 @@ impl<M> QueueSender<M> {
     }
 
     fn reservation<'a>(&'a self, permit: mpsc::Permit<'a, M>) -> Result<Reservation<'a, M>> {
-        if !self.state.can_start() {
-            return Err(self.closed_error());
-        }
-        if let Some(stats) = &self.state.stats {
-            stats.reserved.fetch_add(1, Ordering::Relaxed);
-        }
+        self.track_reservation()?;
         Ok(Reservation {
             sender: self,
             permit: Some(permit),
         })
     }
 
+    pub(super) async fn reserve_owned(self: Arc<Self>) -> Result<OwnedReservation<M>> {
+        tokio::task::consume_budget().await;
+        let permit = match self.check_capacity(self.tx.clone().try_reserve_owned())? {
+            Some(permit) => permit,
+            None => self.wait(false, self.tx.clone().reserve_owned()).await?,
+        };
+        self.track_reservation()?;
+        Ok(OwnedReservation {
+            sender: self,
+            permit: Some(permit),
+        })
+    }
+
+    fn track_reservation(&self) -> Result<()> {
+        if !self.state.can_start() {
+            return Err(self.closed_error());
+        }
+        if let Some(stats) = &self.state.stats {
+            stats.reserved.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn release_reservation(&self) {
+        if let Some(stats) = &self.state.stats {
+            stats.reserved.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     #[inline]
     fn commit(
         &self,
-        permit: mpsc::Permit<'_, M>,
+        deliver: impl FnOnce(M),
         message: M,
         trace: &MessageTrace,
     ) -> std::result::Result<(), M> {
@@ -302,7 +337,7 @@ impl<M> QueueSender<M> {
         if let Some(stats) = &self.state.stats {
             stats.sent.fetch_add(1, Ordering::Relaxed);
         }
-        permit.send(message);
+        deliver(message);
         drop(sending);
         if let Some(trace) = trace {
             trace.enqueued();
@@ -325,7 +360,7 @@ impl<M> Reservation<'_, M> {
         let permit = self.permit.take().unwrap();
         let sender = self.sender;
         drop(self);
-        sender.commit(permit, message, trace)
+        sender.commit(|message| permit.send(message), message, trace)
     }
 
     pub(super) fn send(self, message: M, trace: &MessageTrace) -> Result<()> {
@@ -337,8 +372,41 @@ impl<M> Reservation<'_, M> {
 
 impl<M> Drop for Reservation<'_, M> {
     fn drop(&mut self) {
-        if let Some(stats) = &self.sender.state.stats {
-            stats.reserved.fetch_sub(1, Ordering::Relaxed);
+        self.sender.release_reservation();
+    }
+}
+
+// Holding a slot does not start a commit. Shutdown can retire the inbox
+// even when a producer holds a permit indefinitely.
+pub(super) struct OwnedReservation<M> {
+    sender: Arc<QueueSender<M>>,
+    permit: Option<mpsc::OwnedPermit<M>>,
+}
+
+impl<M> OwnedReservation<M> {
+    pub(super) fn address(&self) -> &Arc<str> {
+        &self.sender.address
+    }
+
+    pub(super) fn send(mut self, message: M, trace: &MessageTrace) -> Result<()> {
+        let permit = self.permit.take().unwrap();
+        self.sender.release_reservation();
+        self.sender
+            .commit(
+                |message| {
+                    permit.send(message);
+                },
+                message,
+                trace,
+            )
+            .map_err(|_| self.sender.closed_error())
+    }
+}
+
+impl<M> Drop for OwnedReservation<M> {
+    fn drop(&mut self) {
+        if self.permit.is_some() {
+            self.sender.release_reservation();
         }
     }
 }

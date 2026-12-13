@@ -19,7 +19,7 @@ mod trace;
 
 pub use bus::EventBus;
 pub use consumer::{ConsumerBuilder, Subscription};
-pub use delivery::{PublishReport, Sender, TrySendError};
+pub use delivery::{PublishReport, SendPermit, Sender, TrySendError};
 pub use envelope::{Message, Response};
 pub use message_address::MessageAddress;
 pub use observation::{

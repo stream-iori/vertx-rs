@@ -33,7 +33,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .await?;
 
     let event_bus = vertx.event_bus();
-    event_bus.send(&MAILBOX, 1).await?;
+    let sender = event_bus.sender(&MAILBOX);
+    let permit = sender.reserve().await?;
+    assert_eq!(vertx.diagnostics_snapshot().reserved_slots, 1);
+    permit.send(1)?;
     let report = event_bus.publish(&MAILBOX, 99)?;
     assert_eq!((report.enqueued, report.dropped), (0, 1));
     println!("publish(99) 跳过满邮箱，dropped={}", report.dropped);
