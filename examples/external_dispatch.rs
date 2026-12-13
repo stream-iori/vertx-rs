@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopContext, Result, Vertx, VertxError, VertxRuntime,
+    ContextHandle, EventLoopContext, Result, Vertx, VertxError, VertxRuntime,
     diagnostics::{ContextId, ExecutionInfo, ThreadOperation},
     eventbus::RequestAddress,
 };
@@ -49,14 +49,12 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
         here
     })?;
 
-    let context_handle = ctx.handle();
-    event_bus.on_request(&RUN_BLOCKING, move |request| {
-        let context_handle = context_handle.clone();
-        async move {
-            let (work, _, reply_sender) = request.into_parts();
-            context_handle.spawn_blocking(move || work.run())?.await??;
-            support::ignore_late_reply(reply_sender.send(()))
-        }
+    event_bus.on_request(&RUN_BLOCKING, move |request| async move {
+        let (work, _, reply_sender) = request.into_parts();
+        ContextHandle::try_current()?
+            .spawn_blocking(move || work.run())?
+            .await??;
+        support::ignore_late_reply(reply_sender.send(()))
     })?;
     Ok(())
 }

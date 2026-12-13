@@ -69,7 +69,7 @@ vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管
 - `vertx.new_context()?` 每次创建新的逻辑 Context，`deployment_id()` 为 `None`。同一个句柄可反复提交任务。两个独立 Context 也可能在同一条 EventLoop 线程上执行，见[隔离示例](../examples/context_isolation.rs)。
 - `context_handle.spawn(future)?` 返回单个任务的 `JoinHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在 Worker 池执行，保留来源 Context 的 ID。
 
-`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `ContextHandle`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
+普通回调内可用 `ContextHandle::try_current()?` 取得当前执行句柄，不创建新 Context。跨线程前用 `ctx.handle()` 保存原目标。需要特定执行器能力时，`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。跨线程回派请保存 `ContextHandle`。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
 ## Context 隔离
 

@@ -403,6 +403,10 @@ async fn worker_context_handle_preserves_identity_without_extending_the_deployme
             .spawn(async move {
                 let ctx = vertx_rs::WorkerContext::try_current().unwrap();
                 assert_eq!(ctx.id(), execution.context_id);
+                assert_eq!(
+                    vertx_rs::ContextHandle::try_current().unwrap().id(),
+                    ctx.id()
+                );
                 tokio::task::yield_now().await;
                 assert_eq!(ExecutionInfo::current(), Some(execution));
                 ctx.spawn(async { 42 }).unwrap().await.unwrap()
@@ -510,4 +514,33 @@ async fn disabled_run_does_nothing_and_a_failed_body_still_closes(mut runtime: V
             .active_thread_operations
             .is_empty()
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn current_handle_requires_an_active_context(runtime: VertxRuntime) {
+    use vertx_rs::ContextHandle;
+    fn assert_unmanaged() {
+        assert!(matches!(
+            ContextHandle::try_current(),
+            Err(VertxError::ContextMismatch)
+        ));
+    }
+    assert_unmanaged();
+    struct Probe;
+    impl Verticle for Probe {
+        async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+            assert_eq!(ContextHandle::try_current()?.id(), ctx.id());
+            ctx.spawn_blocking(assert_unmanaged)?.await?;
+            tokio::spawn(async { assert_unmanaged() }).await.unwrap();
+            Ok(())
+        }
+        async fn stop(&mut self, _: &vertx_rs::StopContext) -> Result<()> {
+            assert_unmanaged();
+            Ok(())
+        }
+    }
+    let service = runtime.vertx().deploy(Probe).await.unwrap();
+    service.stop().await.unwrap();
+    runtime.close().await.unwrap();
 }

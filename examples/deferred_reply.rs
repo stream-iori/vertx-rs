@@ -19,21 +19,14 @@ struct Transformer;
 
 impl Verticle for Transformer {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let context_handle = ctx.handle();
         ctx.vertx()
             .event_bus()
-            .on_request(&TRANSFORM, move |request| {
-                let context_handle = context_handle.clone();
-                async move { handle_transform(&context_handle, request).await }
-            })?;
+            .on_request(&TRANSFORM, handle_transform)?;
         Ok(())
     }
 }
 
-async fn handle_transform(
-    context_handle: &ContextHandle,
-    request: Request<String, String>,
-) -> Result<()> {
+async fn handle_transform(request: Request<String, String>) -> Result<()> {
     let (body, headers, reply_sender) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
         return support::ignore_late_reply(reply_sender.fail(400, "missing correlation-id"));
@@ -41,7 +34,7 @@ async fn handle_transform(
 
     let event_loop_thread = std::thread::current().id();
     // 处理器保留 reply_sender，等待期间 EventLoop 可以运行其他任务。
-    if context_handle
+    if ContextHandle::try_current()?
         .run_until_stopping(tokio::time::sleep(REPLY_DELAY))
         .await
         .is_none()

@@ -238,6 +238,15 @@ enum HandleTarget {
 }
 
 impl ContextHandle {
+    /// Returns the current EventLoop or Worker handle without creating a Context.
+    /// Unmanaged tasks, blocking jobs and stop callbacks return
+    /// [`VertxError::ContextMismatch`]. A stopping owner rejects new work.
+    pub fn try_current() -> Result<Self> {
+        let ctx = Context::active()?;
+        ctx.ensure_accepting_work()?;
+        Ok(Self::new(ctx))
+    }
+
     pub(crate) fn new(ctx: Context) -> Self {
         let id = ctx.id();
         let cancel = ctx.scope().cancel.clone();

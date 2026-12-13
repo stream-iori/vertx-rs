@@ -46,28 +46,21 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let salt = self.salt;
-        let context_handle = ctx.handle();
         let event_bus = ctx.vertx().event_bus();
         event_bus
             .consumer(&HASH)?
             .queue_capacity(1)
             .max_concurrency(1)
             .register(move |message| {
-                let context_handle = context_handle.clone();
                 let event_bus = event_bus.clone();
-                async move { hash_seed(&context_handle, &event_bus, message.into_body(), salt).await }
+                async move { hash_seed(&event_bus, message.into_body(), salt).await }
             })?;
         Ok(())
     }
 }
 
-async fn hash_seed(
-    context_handle: &ContextHandle,
-    event_bus: &EventBus,
-    seed: u64,
-    salt: u64,
-) -> Result<()> {
-    let checksum = context_handle
+async fn hash_seed(event_bus: &EventBus, seed: u64, salt: u64) -> Result<()> {
+    let checksum = ContextHandle::try_current()?
         .spawn_blocking(move || checksum(seed ^ salt))?
         .await?;
 
