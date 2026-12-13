@@ -34,7 +34,8 @@ pub(super) fn reporting_runtime() -> (
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
     let runtime = runtime_builder()
-        .exception_handler(move |error| {
+        .exception_handler(move |event| {
+            let error = event.error;
             let _ = tx.send((ExecutionInfo::current().unwrap(), error.clone()));
         })
         .build()

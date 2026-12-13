@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use vertx_rs::{
     EventLoopContext, Result, Verticle, VertxError, VertxRuntime,
-    diagnostics::{DiagnosticsOptions, ExecutionInfo, ExecutorThread},
+    diagnostics::{DiagnosticsOptions, ErrorSource, ExecutorThread},
     eventbus::MessageAddress,
     eventbus::RequestAddress,
     task::JoinError,
@@ -144,8 +144,10 @@ async fn blocking_reports_on_the_worker_with_the_original_local_context() {
     runtime
         .vertx()
         .deploy_with_start(async move |ctx| {
-            ctx.set_exception_handler(move |error| {
-                tx.send((ExecutionInfo::current().unwrap(), error.kind()))
+            ctx.set_exception_handler(move |event| {
+                let error = event.error;
+                assert_eq!(event.source, ErrorSource::Blocking);
+                tx.send((event.execution_info.unwrap(), error.kind()))
                     .unwrap();
             })?;
             let job = ctx.spawn_blocking(|| panic!("blocking failed"))?;
@@ -195,9 +197,12 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
         .filter(|line| line.contains("framework operation failed"))
         .collect();
     assert_eq!(failures.len(), 1, "{text}");
+    assert!(
+        !text.contains("original") && !text.contains("handler failure"),
+        "{text}"
+    );
     let line = failures[0];
     for expected in [
-        "original",
         "source=Task",
         "error_kind=\"panic\"",
         "context_id=context#",
@@ -220,7 +225,8 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
     async {
         vertx
             .deploy_with_start(async move |ctx| {
-                ctx.set_exception_handler(move |error| {
+                ctx.set_exception_handler(move |event| {
+                    let error = event.error;
                     tx.send(error.kind()).unwrap();
                     if matches!(error, VertxError::Other(_)) {
                         panic!("broken exception handler");
@@ -259,7 +265,7 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
         1,
         "{text}"
     );
-    assert!(text.contains("source=Message") && text.contains("unhandled message"));
+    assert!(text.contains("source=Message") && !text.contains("unhandled message"));
     assert!(!text.contains("invalid options: handled message"));
 }
 
@@ -374,8 +380,9 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
     let vertx = runtime.vertx();
     macro_rules! register {
         ($ctx:expr) => {{
-            $ctx.set_exception_handler(move |error| {
-                tx.send((ExecutionInfo::current().unwrap(), error.clone()))
+            $ctx.set_exception_handler(move |event| {
+                let error = event.error;
+                tx.send((event.execution_info.unwrap(), error.clone()))
                     .unwrap();
             })?;
             $ctx.vertx()

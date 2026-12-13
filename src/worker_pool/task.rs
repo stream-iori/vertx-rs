@@ -267,7 +267,10 @@ impl Task {
         self.finished.store(true, Ordering::Release);
         scheduler.task_finished(self.id);
         if let Err(error) = catch_unwind(AssertUnwindSafe(complete)) {
-            tracing::error!(error = %panic_error(error), "task result destructor panicked");
+            tracing::error!(
+                error_kind = panic_error(error).kind(),
+                "task result destructor panicked"
+            );
         }
     }
 }

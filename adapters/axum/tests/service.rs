@@ -263,7 +263,8 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .exception_handler(move |error| {
+        .exception_handler(move |event| {
+            let error = event.error;
             let _ = tx.send(error.clone());
         })
         .build()

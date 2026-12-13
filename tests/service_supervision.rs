@@ -200,3 +200,52 @@ async fn destructor_panic_and_simultaneous_exits_preserve_the_first_fault() -> R
     assert!(Arc::ptr_eq(&a?, &b?));
     runtime.close().await
 }
+
+#[tokio::test]
+async fn critical_panic_reports_once_with_the_same_task_identity() -> Result<()> {
+    use vertx_rs::diagnostics::ErrorSource;
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = VertxRuntime::builder()
+        .diagnostics(DiagnosticsOptions::default().with_enabled(false))
+        .exception_handler(move |event| {
+            send.send((
+                event.source,
+                event.deployment_id,
+                event.context_id,
+                event.task_id,
+                event.deployment_name.map(str::to_owned),
+                event.task_name.map(str::to_owned),
+                event.error.kind(),
+            ))
+            .unwrap();
+        })
+        .build()?;
+    let deployment = runtime
+        .vertx()
+        .deploy_with_start(async |ctx| {
+            ctx.spawn_critical("scan", |ready| async move {
+                ready.mark_ready()?;
+                panic!("scan failed")
+            })?;
+            Ok(())
+        })
+        .await?;
+    let exit = deployment.wait_service_exit().await?;
+    assert!(matches!(exit.reason, Reason::Panicked(_)));
+    deployment.stop().await?;
+    runtime.close().await?;
+    assert_eq!(
+        events.try_recv().unwrap(),
+        (
+            ErrorSource::Task,
+            Some(exit.deployment_id),
+            exit.context_id,
+            exit.task_id,
+            Some(exit.deployment_name.to_string()),
+            Some("scan".into()),
+            "panic"
+        )
+    );
+    assert!(events.try_recv().is_err());
+    Ok(())
+}

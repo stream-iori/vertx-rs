@@ -99,7 +99,10 @@ impl Scheduler {
                 Dispatch::Context(id) => self.run_lane(id),
                 Dispatch::Blocking(job) => {
                     if let Err(error) = catch_unwind(AssertUnwindSafe(job)) {
-                        tracing::error!(error = %panic_error(error), "blocking result destructor panicked");
+                        tracing::error!(
+                            error_kind = panic_error(error).kind(),
+                            "blocking result destructor panicked"
+                        );
                     }
                 }
             }

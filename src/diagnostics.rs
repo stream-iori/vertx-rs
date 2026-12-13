@@ -2,7 +2,7 @@
 //! are retained here; snapshots are not globally transactional.
 
 pub use crate::{
-    context::ContextId,
+    context::{ContextId, ErrorSource, ExceptionEvent},
     eventloop::EventLoopId,
     execution_info::{ExecutionInfo, ExecutorThread},
     threading_model::ThreadingModel,

@@ -15,7 +15,7 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .exception_handler(|error| tracing::error!(%error, "instance failure"))
+        .exception_handler(|event| tracing::error!(kind = event.error.kind(), "instance failure"))
         .build()?;
 
     support::run_and_close(&mut runtime, async |vertx| {

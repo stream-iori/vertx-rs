@@ -114,9 +114,9 @@ impl VertxRuntime {
             (Ok(Err(error)), Ok(())) | (Ok(Ok(_)), Err(error)) => Err(error),
             (Err(panic), result) => {
                 if let Err(error) = result {
-                    crate::diagnostics::lifecycle_log(
-                        || tracing::error!(%error, "shutdown failed during unwind"),
-                    );
+                    crate::diagnostics::lifecycle_log(|| {
+                        tracing::error!(error_kind = error.kind(), "shutdown failed during unwind")
+                    });
                 }
                 resume_unwind(panic)
             }

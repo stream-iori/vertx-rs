@@ -79,7 +79,8 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
     let runtime = crate::VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .exception_handler(move |error| {
+        .exception_handler(move |event| {
+            let error = event.error;
             let _ = tx.send(error.clone());
         })
         .build()

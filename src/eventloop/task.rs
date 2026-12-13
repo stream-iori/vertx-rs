@@ -72,7 +72,10 @@ impl<T> Completion<T> {
             if let Err(error) = catch_unwind(AssertUnwindSafe(|| {
                 let _ = sender.send(output);
             })) {
-                tracing::error!(error = %panic_error(error), "local task result destructor panicked");
+                tracing::error!(
+                    error_kind = panic_error(error).kind(),
+                    "local task result destructor panicked"
+                );
             }
         }
     }

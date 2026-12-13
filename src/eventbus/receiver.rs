@@ -34,7 +34,10 @@ impl<M> TrackedInbox<M> {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(self.rx))) {
             let error = crate::error::panic_error(payload);
             crate::diagnostics::lifecycle_log(|| {
-                tracing::error!(%error, "buffered message destructor panicked");
+                tracing::error!(
+                    error_kind = error.kind(),
+                    "buffered message destructor panicked"
+                );
             });
         }
     }

@@ -78,13 +78,13 @@ impl VertxBuilder {
     ///
     /// ```
     /// use vertx_rs::VertxRuntime;
-    /// let builder = VertxRuntime::builder().exception_handler(|error| {
-    ///     tracing::error!(kind = error.kind(), %error, "unhandled failure");
+    /// let builder = VertxRuntime::builder().exception_handler(|event| {
+    ///     tracing::error!(kind = event.error.kind(), "unhandled failure");
     /// });
     /// ```
     pub fn exception_handler(
         mut self,
-        handler: impl Fn(&VertxError) + Send + Sync + 'static,
+        handler: impl Fn(&crate::diagnostics::ExceptionEvent<'_>) + Send + Sync + 'static,
     ) -> Self {
         self.exception_handler = Some(Arc::new(handler));
         self

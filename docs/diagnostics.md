@@ -134,10 +134,10 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 
 通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
 
-- 回调类型为 `Fn(&VertxError) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `ExecutionInfo::current()` 读取逻辑 Context、部署和物理线程。多个 blocking 可以同时进入同一回调。
+- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、关键任务名、来源 `ErrorSource` 和原始 `event.error`。同一次关键任务 panic 通过任务 ID 与服务退出关联，统计时避免重复计数。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`wait_stopped()` 或 `wait_closed()`。
 - 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原错误和回调失败，避免递归调用。Rust 的 panic hook 仍会先运行。
-- 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
+- 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。框架默认日志不输出错误正文。应用日志和进程 panic hook 需要单独脱敏。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
 - [综合示例的日志配置](../examples/support/mod.rs)用 `tracing_appender::non_blocking` 将写入交给后台线程，持有 `WorkerGuard` 直到实例关闭。默认队列满时可丢日志。过滤和格式化仍在调用线程上执行。
 
 ### Panic 与清理错误

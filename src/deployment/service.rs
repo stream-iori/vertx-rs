@@ -108,6 +108,15 @@ impl Supervisor {
         }
     }
 
+    pub fn task_name(&self, id: TaskId) -> Option<Arc<str>> {
+        self.state
+            .lock()
+            .unwrap()
+            .tasks
+            .get(&id)
+            .map(|task| task.name.clone())
+    }
+
     pub fn register(&self, id: TaskId, name: Arc<str>) {
         self.state.lock().unwrap().tasks.insert(
             id,

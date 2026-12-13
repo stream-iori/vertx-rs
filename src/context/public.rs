@@ -139,7 +139,7 @@ macro_rules! impl_common_context_methods {
             /// panic from the retired callback is returned after the change takes effect.
             pub fn set_exception_handler(
                 &self,
-                handler: impl Fn(&VertxError) + Send + Sync + 'static,
+                handler: impl Fn(&crate::diagnostics::ExceptionEvent<'_>) + Send + Sync + 'static,
             ) -> Result<()> {
                 self.ctx.set_exception_handler(std::sync::Arc::new(handler))
             }

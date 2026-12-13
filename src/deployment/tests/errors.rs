@@ -14,7 +14,8 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
     let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
-        .exception_handler(move |error| {
+        .exception_handler(move |event| {
+            let error = event.error;
             tx.send((
                 ExecutionInfo::current(),
                 crate::context::current_task_id(),

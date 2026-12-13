@@ -7,16 +7,45 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ErrorSource {
+/// Operation that reported an unhandled failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSource {
+    /// Asynchronous task execution or destruction.
     Task,
+    /// Blocking job.
     Blocking,
+    /// Deployment construction, startup or cleanup.
     Lifecycle,
+    /// EventBus message handling.
     Message,
+    /// TCP connection handling.
     Tcp,
 }
 
-pub(crate) type ExceptionHandler = Arc<dyn Fn(&VertxError) + Send + Sync>;
+/// A borrowed snapshot captured at the failure site, independent of sampling.
+#[derive(Debug)]
+pub struct ExceptionEvent<'a> {
+    /// Owning runtime.
+    pub instance_id: u64,
+    /// Deployment identity, absent for instance work.
+    pub deployment_id: Option<crate::DeploymentId>,
+    /// Deployment display name at the time of failure.
+    pub deployment_name: Option<&'a str>,
+    /// Logical execution context.
+    pub context_id: ContextId,
+    /// Current managed task, when known.
+    pub task_id: Option<crate::TaskId>,
+    /// Critical task name, when registered.
+    pub task_name: Option<&'a str>,
+    /// Failing operation.
+    pub source: ErrorSource,
+    /// Physical executor and logical context, if on a managed thread.
+    pub execution_info: Option<crate::ExecutionInfo>,
+    /// Original failure. Its details may contain sensitive application data.
+    pub error: &'a VertxError,
+}
+
+pub(crate) type ExceptionHandler = Arc<dyn Fn(&ExceptionEvent<'_>) + Send + Sync>;
 
 #[derive(Default)]
 struct Handlers {
@@ -73,7 +102,12 @@ fn release(handler: ExceptionHandler) -> Result<()> {
 }
 
 fn log_drop_failure(error: VertxError) {
-    lifecycle_log(|| tracing::error!(%error, "exception handler destructor panicked"));
+    lifecycle_log(|| {
+        tracing::error!(
+            error_kind = error.kind(),
+            "exception handler destructor panicked"
+        )
+    });
 }
 
 impl Drop for ContextData {
@@ -115,10 +149,23 @@ impl Context {
 
     #[cold]
     pub(crate) fn report_error(&self, error: &VertxError, source: ErrorSource) {
+        let task_id = current_task_id();
+        let task_name = task_id.and_then(|id| self.scope().service.get()?.task_name(id));
+        let event = ExceptionEvent {
+            instance_id: self.diagnostics().instance,
+            deployment_id: self.deployment_id(),
+            deployment_name: self.data.deployment.as_ref().map(|scope| scope.name.get()),
+            context_id: self.id(),
+            task_id,
+            task_name: task_name.as_deref(),
+            source,
+            execution_info: self.execution_info(),
+            error,
+        };
         // Snapshot under the lock. Both the callback and its destructor can reenter.
         let handler = self.data.services.exceptions.get(self.id());
         if let Some(handler) = handler {
-            let outcome = catch_unwind(AssertUnwindSafe(|| handler(error)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| handler(&event)));
             if let Err(failure) = release(handler) {
                 log_drop_failure(failure);
             }
@@ -128,7 +175,7 @@ impl Context {
                     let failure = panic_error(payload);
                     lifecycle_log(|| {
                         tracing::error!(
-                            context_id = %self.id(), %failure, "exception handler panicked"
+                            context_id = %self.id(), error_kind = failure.kind(), "exception handler panicked"
                         )
                     });
                 }
@@ -136,11 +183,12 @@ impl Context {
         }
         lifecycle_log(|| {
             tracing::error!(
-                instance_id = self.diagnostics().instance,
+                instance_id = event.instance_id,
                 context_id = %self.id(),
-                deployment_id = self.deployment_id().as_ref().map(tracing::field::display),
-                task_id = current_task_id().as_ref().map(tracing::field::display),
-                ?source, error_kind = error.kind(), %error, "framework operation failed"
+                deployment_name = event.deployment_name, task_name = event.task_name,
+                deployment_id = event.deployment_id.as_ref().map(tracing::field::display),
+                task_id = event.task_id.as_ref().map(tracing::field::display),
+                ?source, error_kind = error.kind(), "framework operation failed"
             )
         });
     }

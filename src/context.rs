@@ -8,7 +8,8 @@ mod spawn;
 
 pub(crate) use blocking::holds_only_worker;
 pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_identity};
-pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
+pub use exception_handler::{ErrorSource, ExceptionEvent};
+pub(crate) use exception_handler::{ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
 pub(crate) use public::until_stop;
 pub use public::{ContextHandle, EventLoopContext, StopContext, WorkerContext};
