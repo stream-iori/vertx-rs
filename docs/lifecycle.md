@@ -161,3 +161,6 @@ T                  → 可为业务自己的 Result               业务
 `runtime.run(async |vertx| { ... })` 独占借用运行时。应用成功或失败都会等待普通关闭。业务和关闭都失败时，`LifecycleFailed` 保留两者。应用 panic 时先等待关闭再继续展开。取消已轮询的 `run` 会请求关闭，应用仍可等待 `runtime.wait_closed()` 确认回收。未轮询的 `run` 无副作用。
 
 丢弃运行时只请求关闭。要排空选定服务，使用显式关闭入口。参考[关闭示例](../examples/graceful_shutdown.rs)和[独立应用](../tests/downstream/src/main.rs)。
+
+
+汇总部署清理错误时，父部署、实例和批量操作用 `DeploymentCleanupFailed` 保留每一层的部署 ID。单独等待本部署仍返回本身的原始错误。父级汇总不重复报告已处理的子部署异常。

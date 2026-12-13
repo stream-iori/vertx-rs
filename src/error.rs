@@ -73,7 +73,7 @@ pub enum VertxError {
         /// Errors encountered while rolling back earlier instances.
         rollback: Vec<VertxError>,
     },
-    /// A member failed to clean up during group stop or rollback.
+    /// A deployment failed during parent, group or instance cleanup.
     DeploymentCleanupFailed {
         /// Member that reported the cleanup failure.
         deployment_id: crate::DeploymentId,

@@ -168,7 +168,7 @@ impl VertxInner {
         let wait_deployments = async {
             let mut errors = Vec::new();
             for scope in scopes {
-                if let Err(error) = scope.wait().await {
+                if let Err(error) = scope.wait_for_cleanup().await {
                     errors.push(error);
                 }
             }

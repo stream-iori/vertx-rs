@@ -13,6 +13,13 @@ use tokio::sync::watch;
 pub struct DeploymentId(pub(crate) u64);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 impl DeploymentId {
+    pub(crate) fn cleanup_error(self, cause: VertxError) -> VertxError {
+        VertxError::DeploymentCleanupFailed {
+            deployment_id: self,
+            cause: Box::new(cause),
+        }
+    }
+
     pub(crate) fn next() -> Self {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
@@ -189,8 +196,11 @@ impl DeploymentScope {
         self.done.send_replace(Some(outcome));
     }
 
-    pub fn wait(&self) -> impl Future<Output = Result<()>> + use<> {
+    // Aggregation crosses an ownership boundary. Preserve the identity of each child.
+    pub async fn wait_for_cleanup(&self) -> Result<()> {
         wait_for_stop(self.done.subscribe())
+            .await
+            .map_err(|error| self.id.cleanup_error(error))
     }
 }
 

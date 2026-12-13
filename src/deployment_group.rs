@@ -96,10 +96,7 @@ pub(crate) async fn cleanup_failures(deployments: &[Deployment]) -> Vec<VertxErr
         deployment
             .wait()
             .await
-            .map_err(|cause| VertxError::DeploymentCleanupFailed {
-                deployment_id: deployment.id(),
-                cause: Box::new(cause),
-            })
+            .map_err(|cause| deployment.id().cleanup_error(cause))
     }))
     .await
     .into_iter()

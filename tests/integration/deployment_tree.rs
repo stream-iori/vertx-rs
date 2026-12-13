@@ -188,13 +188,22 @@ async fn instance_close_collects_child_cleanup_once() {
         }))
         .await
         .unwrap();
+    let child = vertx
+        .deployments()
+        .into_iter()
+        .find(|d| d.id() != root.id())
+        .unwrap();
+    let child_error = |error: &VertxError| {
+        matches!(error,
+        VertxError::DeploymentCleanupFailed {deployment_id, cause} if *deployment_id == child.id()
+            && matches!(cause.as_ref(), VertxError::Other(reason) if reason == "child cleanup failed"))
+    };
     assert!(
         matches!(runtime.close().await, Err(VertxError::CleanupFailed(errors))
-        if matches!(errors.as_slice(), [VertxError::Other(reason)] if reason == "child cleanup failed"))
+        if matches!(errors.as_slice(), [VertxError::DeploymentCleanupFailed {deployment_id, cause}]
+        if *deployment_id == root.id() && child_error(cause)))
     );
-    assert!(
-        matches!(root.wait_stopped().await, Err(VertxError::Other(reason)) if reason == "child cleanup failed")
-    );
+    assert!(child_error(&root.wait_stopped().await.unwrap_err()));
     let (info, error) = reports.try_recv().unwrap();
     assert_ne!(info.deployment_id, Some(root.id()));
     assert!(matches!(error, VertxError::Other(reason) if reason == "child cleanup failed"));

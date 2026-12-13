@@ -216,7 +216,7 @@ mod tests {
         ));
         assert!(
             matches!(closed.await, Err(VertxError::CleanupFailed(errors))
-                if matches!(errors.as_slice(), [VertxError::Other(error) | VertxError::Panic(error)] if error == "executor rejected submission")
+                if matches!(errors.as_slice(), [VertxError::DeploymentCleanupFailed {cause, ..}] if matches!(cause.as_ref(), VertxError::Other(error) | VertxError::Panic(error) if error == "executor rejected submission"))
             )
         );
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
@@ -266,7 +266,7 @@ mod tests {
             (VertxError::Panic(_), true) | (VertxError::Other(_), false)
         ));
         assert!(
-            matches!(stopped.await, Err(VertxError::Other(reason) | VertxError::Panic(reason)) if reason == "child submission failed")
+            matches!(stopped.await, Err(VertxError::DeploymentCleanupFailed {cause, ..}) if matches!(cause.as_ref(), VertxError::Other(reason) | VertxError::Panic(reason) if reason == "child submission failed"))
         );
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
         runtime.close().await.unwrap();

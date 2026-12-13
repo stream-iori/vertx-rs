@@ -234,7 +234,7 @@ impl<'a> Lifecycle<'a> {
                 .await;
             scope.wait_blocking().await;
         };
-        let child_results = join_all(children.iter().map(|child| child.wait()));
+        let child_results = join_all(children.iter().map(|child| child.wait_for_cleanup()));
         let ((), results) = tokio::join!(own_work, child_results);
         self.child_failures
             .extend(results.into_iter().filter_map(Result::err));
