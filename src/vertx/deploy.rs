@@ -55,6 +55,30 @@ macro_rules! deployment_methods {
                 self.deployment_target().deploy_worker(verticle)
             }
 
+            /// Initializes a Worker deployment with an owned context and a Send future.
+            /// Parent ownership and submission follow [`Self::deploy`].
+            ///
+            /// ```compile_fail,E0277
+            /// fn invalid(vertx: &vertx_rs::Vertx) {
+            ///     let _deployment = vertx.deploy_worker_with_start(|_| async {
+            ///         let value = std::rc::Rc::new(1);
+            ///         tokio::task::yield_now().await;
+            ///         drop(value);
+            ///         Ok(())
+            ///     });
+            /// }
+            /// ```
+            pub fn deploy_worker_with_start<F, Fut>(
+                &self,
+                start: F,
+            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, Fut>
+            where
+                F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
+                Fut: Future<Output = Result<()>> + Send + 'static,
+            {
+                self.deploy_worker(WorkerInitializer(Some(start)))
+            }
+
             /// Constructs and starts Verticles in order on their target EventLoops.
             /// The closure receives the zero-based index and can capture shared configuration.
             /// A zero count returns [`VertxError::InvalidOptions`].
@@ -133,6 +157,23 @@ where
 {
     async fn start(&mut self, ctx: &crate::EventLoopContext) -> Result<()> {
         self.0.take().expect("initialized once")(ctx).await
+    }
+}
+
+struct WorkerInitializer<F>(Option<F>);
+
+impl<F, Fut> WorkerVerticle for WorkerInitializer<F>
+where
+    F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    async fn start(&mut self, ctx: &crate::WorkerContext) -> Result<()> {
+        let start = self.0.take().expect("initialized once");
+        start(crate::WorkerContext::new(
+            ctx.ctx.clone(),
+            ctx.vertx().clone(),
+        ))
+        .await
     }
 }
 

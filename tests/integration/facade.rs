@@ -544,3 +544,26 @@ async fn current_handle_requires_an_active_context(runtime: VertxRuntime) {
     service.stop().await.unwrap();
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn worker_initializer_inherits_parent_and_propagates_errors(runtime: VertxRuntime) {
+    let vertx = runtime.vertx();
+    let (parent, child) = super::support::start_local(vertx, |ctx| async move {
+        ctx.deploy_worker_with_start(|worker| async move {
+            tokio::task::yield_now().await;
+            assert_eq!(worker.id(), vertx_rs::WorkerContext::try_current()?.id());
+            Ok(())
+        })
+        .await
+    })
+    .await;
+    parent.stop().await.unwrap();
+    child.wait_stopped().await.unwrap();
+
+    let failed = vertx
+        .deploy_worker_with_start(|_| async { Err(VertxError::Other("failed initializer".into())) })
+        .await;
+    assert!(matches!(failed, Err(VertxError::Other(message)) if message == "failed initializer"));
+    runtime.close().await.unwrap();
+}

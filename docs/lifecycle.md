@@ -59,6 +59,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | --- | --- | --- |
 | `deploy(verticle)` | 一个已构造的 `Send` 对象 | EventLoop |
 | `deploy_with_factory(factory)` | 构造一个对象的闭包 | EventLoop |
+| `deploy_worker_with_start(start)` | 仅初始化，闭包取得 `WorkerContext`，闭包与 Future 均需 `Send` | Worker |
 | `deploy_worker(verticle)` | 一个已构造的 Worker 对象 | Worker |
 | `deploy_many(count, factory)` / `deploy_workers(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
 
