@@ -22,6 +22,23 @@ pub enum ErrorSource {
     Tcp,
 }
 
+/// Stage at which a framework operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorPhase {
+    /// Creating a Verticle or handler future.
+    Construct,
+    /// Starting a deployment.
+    Start,
+    /// Polling a task or handler future.
+    Poll,
+    /// Running a synchronous callback or blocking job.
+    Invoke,
+    /// Stopping a deployment.
+    Stop,
+    /// Dropping user state.
+    Drop,
+}
+
 /// A borrowed snapshot captured at the failure site, independent of sampling.
 #[derive(Debug)]
 pub struct ExceptionEvent<'a> {
@@ -39,6 +56,8 @@ pub struct ExceptionEvent<'a> {
     pub task_name: Option<&'a str>,
     /// Failing operation.
     pub source: ErrorSource,
+    /// Stage within the failing operation.
+    pub phase: ErrorPhase,
     /// Physical executor and logical context, if on a managed thread.
     pub execution_info: Option<crate::ExecutionInfo>,
     /// Original failure. Its details may contain sensitive application data.
@@ -148,7 +167,7 @@ impl Context {
     }
 
     #[cold]
-    pub(crate) fn report_error(&self, error: &VertxError, source: ErrorSource) {
+    pub(crate) fn report_error(&self, error: &VertxError, source: ErrorSource, phase: ErrorPhase) {
         let task_id = current_task_id();
         let task_name = task_id.and_then(|id| self.scope().service.get()?.task_name(id));
         let event = ExceptionEvent {
@@ -159,6 +178,7 @@ impl Context {
             task_id,
             task_name: task_name.as_deref(),
             source,
+            phase,
             execution_info: self.execution_info(),
             error,
         };
@@ -188,7 +208,7 @@ impl Context {
                 deployment_name = event.deployment_name, task_name = event.task_name,
                 deployment_id = event.deployment_id.as_ref().map(tracing::field::display),
                 task_id = event.task_id.as_ref().map(tracing::field::display),
-                ?source, error_kind = error.kind(), "framework operation failed"
+                ?source, ?phase, error_kind = error.kind(), "framework operation failed"
             )
         });
     }

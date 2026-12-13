@@ -186,10 +186,12 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
     assert_eq!(
         text.lines()
             .filter(|line| line.contains("framework operation failed")
-                && line.contains("diagnostic-task-error"))
+                && line.contains("source=Task")
+                && line.contains("error_kind=\"other\""))
             .count(),
         1
     );
+    assert!(!text.contains("diagnostic-task-error"));
     assert!(text.contains("worker_join") && text.contains("event_loop_join"));
 }
 

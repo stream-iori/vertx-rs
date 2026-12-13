@@ -183,7 +183,9 @@ impl Supervisor {
             || state.stopping
                 && matches!(
                     reason,
-                    ServiceExitReason::UnexpectedReturn | ServiceExitReason::ReadinessAbandoned
+                    ServiceExitReason::UnexpectedReturn
+                        | ServiceExitReason::ReadinessAbandoned
+                        | ServiceExitReason::Cancelled
                 );
         if state.exit.is_none() && !expected {
             state.exit = Some(self.exit(Some(id), Some(name), reason));

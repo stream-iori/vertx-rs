@@ -1,4 +1,4 @@
-use super::{Context, ErrorSource, Target};
+use super::{Context, ErrorPhase, ErrorSource, Target};
 use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
 use crate::error::{panic_error, panic_error_ref, retain_failure};
 use crate::scope::TaskRegistration;
@@ -94,7 +94,7 @@ async fn run_managed<T>(
             };
             return TaskResult::Cancelled(error);
         }
-        ctx.report_error(&error, source);
+        ctx.report_error(&error, source, ErrorPhase::Poll);
         return TaskResult::Finished(Err(error));
     }
     TaskResult::Finished(result)
@@ -160,7 +160,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
             .unwrap_or_else(|payload| {
                 // Poll can also drop an awaited future that has just completed.
                 let error = panic_error(payload);
-                ctx.report_error(&error, *source);
+                ctx.report_error(&error, *source, ErrorPhase::Poll);
                 Poll::Ready(TaskResult::Finished(Err(error)))
             });
             match result {
@@ -207,7 +207,7 @@ impl<F> Drop for ContextFuture<F> {
                 if let Some(critical) = critical.as_ref() {
                     critical.failed(&error);
                 }
-                ctx.report_error(&error, *source);
+                ctx.report_error(&error, *source, ErrorPhase::Drop);
                 record.failed();
             }
 

@@ -703,3 +703,40 @@ async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
     runtime.wait_closed().await.unwrap();
     other.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn identical_root_cleanup_failures_retain_each_deployment_id(runtime: VertxRuntime) {
+    struct Broken;
+    impl Verticle for Broken {
+        async fn start(&mut self, _: &vertx_rs::EventLoopContext) -> Result<()> {
+            Ok(())
+        }
+        async fn stop(&mut self, _: &vertx_rs::StopContext) -> Result<()> {
+            Err(VertxError::Other("cleanup".into()))
+        }
+    }
+    let vertx = runtime.vertx();
+    let batch = vertx
+        .deployer()
+        .name("same")
+        .deploy_many(2, |_| Broken)
+        .await
+        .unwrap();
+    let mut ids: std::collections::HashSet<_> = batch.iter().map(|d| d.id()).collect();
+    let VertxError::CleanupFailed(errors) = runtime.close().await.unwrap_err() else {
+        panic!("expected aggregated cleanup errors")
+    };
+    for error in errors {
+        let VertxError::DeploymentCleanupFailed {
+            deployment_id,
+            cause,
+        } = error
+        else {
+            panic!("expected a deployment ID")
+        };
+        assert!(ids.remove(&deployment_id));
+        assert!(matches!(*cause, VertxError::Other(message) if message == "cleanup"));
+    }
+    assert!(ids.is_empty());
+}

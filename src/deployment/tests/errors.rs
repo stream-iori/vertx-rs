@@ -3,7 +3,7 @@
 use super::support::{capture, capture_worker};
 use rstest::rstest;
 use tokio::sync::mpsc;
-use vertx_rs::{VertxError, VertxRuntime, diagnostics::ExecutionInfo};
+use vertx_rs::{VertxError, VertxRuntime, diagnostics::ErrorSource};
 
 #[rstest]
 #[case::event_loop(false)]
@@ -15,13 +15,9 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
         .event_loop_threads(1)
         .worker_threads(1)
         .exception_handler(move |event| {
-            let error = event.error;
-            tx.send((
-                ExecutionInfo::current(),
-                crate::context::current_task_id(),
-                error.clone(),
-            ))
-            .unwrap();
+            assert_eq!(event.source, ErrorSource::Task);
+            tx.send((event.execution_info, event.task_id, event.error.clone()))
+                .unwrap();
         })
         .build()
         .unwrap();

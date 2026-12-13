@@ -530,8 +530,10 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
 }
 
 #[rstest]
+#[case::drop_request(false)]
+#[case::close_runtime(true)]
 #[tokio::test]
-async fn dropping_request_wakes_reply_sender(runtime: VertxRuntime) {
+async fn ending_request_wakes_reply_sender(runtime: VertxRuntime, #[case] close: bool) {
     const JOB: RequestAddress<oneshot::Sender<vertx_rs::eventbus::ReplySender<()>>, ()> =
         RequestAddress::new("job");
     let vertx = runtime.vertx();
@@ -556,7 +558,12 @@ async fn dropping_request_wakes_reply_sender(runtime: VertxRuntime) {
     let mut closed = Box::pin(reply.closed());
     assert!(futures::poll!(&mut closed).is_pending());
     assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 1);
-    drop(request);
+    if close {
+        runtime.close().await.unwrap();
+        assert!(matches!(request.await, Err(VertxError::VertxClosed)));
+    } else {
+        drop(request);
+    }
     assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 0);
     tokio::time::timeout(Duration::from_secs(2), closed)
         .await

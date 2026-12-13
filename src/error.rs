@@ -101,6 +101,10 @@ pub enum VertxError {
 impl Error for VertxError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::ServiceFailed(exit) => match &exit.reason {
+                crate::deployment::ServiceExitReason::Failed(error) => Some(error),
+                _ => None,
+            },
             Self::Io(source) | Self::TcpIo { source, .. } => Some(source.as_ref()),
             Self::BatchDeploymentFailed { cause, .. }
             | Self::DeploymentCleanupFailed { cause, .. }
@@ -123,11 +127,17 @@ impl fmt::Display for VertxError {
             }
             Self::ChannelClosed(address) => write!(f, "channel closed: {address}"),
             Self::NotSupervised(id) => write!(f, "{id} has no critical tasks"),
-            Self::ServiceFailed(exit) => write!(
-                f,
-                "{} service failed in {:?}",
-                exit.deployment_id, exit.task_id
-            ),
+            Self::ServiceFailed(exit) => {
+                write!(
+                    f,
+                    "{} ({}) service failed",
+                    exit.deployment_name, exit.deployment_id
+                )?;
+                if let (Some(name), Some(id)) = (&exit.task_name, exit.task_id) {
+                    write!(f, " in {name} ({id})")?;
+                }
+                write!(f, ": {:?}", exit.reason)
+            }
             Self::DeploymentUnavailable(id) => write!(f, "deployment {id} is unavailable"),
             Self::DeploymentDepthExceeded(id) => write!(
                 f,

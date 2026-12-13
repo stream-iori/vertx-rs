@@ -111,7 +111,7 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 
 ## 异常路由
 
-业务结果由调用方处理。框架捕获的异常在出错的线程上同步报告。回调只借用错误，不能改变任务结果、替请求方回复或决定重试。
+业务结果由调用方处理。框架捕获的异常在出错的线程上同步报告。回调只借用本次事件，不能改变任务结果、替请求方回复或决定重试。
 
 ```text
 普通任务的业务 Err ───────────────→ JoinHandle 返回 Ok(Err(e))
@@ -127,17 +127,19 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 | 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
 | `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
 | `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
+| 关键任务提前返回或返回业务错误 | `wait_service_exit()` 的退出原因 | 否 |
+| 关键任务 panic | `ServiceExitReason::Panicked` | 是，按任务 ID 与服务退出关联 |
 | 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
-| 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，在出错的部署报告，父部署汇总时不重复报告 |
+| 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，独立故障在出错的阶段分别报告，父部署汇总时不重复报告 |
 | 消息处理器返回错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
 通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
 
-- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、关键任务名、来源 `ErrorSource` 和原始 `event.error`。同一次关键任务 panic 通过任务 ID 与服务退出关联，统计时避免重复计数。多个 blocking 可以同时进入同一回调。
+- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、关键任务名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。同一次关键任务 panic 通过任务 ID 与服务退出关联，统计时避免重复计数。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`wait_stopped()` 或 `wait_closed()`。
-- 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原错误和回调失败，避免递归调用。Rust 的 panic hook 仍会先运行。
+- 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原始异常和回调失败的类别，避免递归调用。Rust 的 panic hook 仍会先运行。
 - 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。框架默认日志不输出错误正文。应用日志和进程 panic hook 需要单独脱敏。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
 - [综合示例的日志配置](../examples/support/mod.rs)用 `tracing_appender::non_blocking` 将写入交给后台线程，持有 `WorkerGuard` 直到实例关闭。默认队列满时可丢日志。过滤和格式化仍在调用线程上执行。
 
@@ -152,7 +154,7 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 | 原始错误 | 单次部署失败且没有后续清理错误时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `BatchDeploymentFailed { cause, rollback }` | 批量部署成员提交或启动失败时保留原始错误及回滚错误，包含单成员批次 |
-| `DeploymentCleanupFailed { deployment_id, cause }` | 组停止或回滚汇总错误时标出失败成员，并保留原始错误 |
+| `DeploymentCleanupFailed { deployment_id, cause }` | 批量回滚、组停止、父部署清理和实例关闭汇总时标出失败部署，并保留原始错误 |
 | `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
 
 带 `cause` 的错误可用标准 `Error::source` 继续查看原始错误。Worker join 失败也由实例关闭结果报告。

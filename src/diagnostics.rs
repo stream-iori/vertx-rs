@@ -2,7 +2,7 @@
 //! are retained here; snapshots are not globally transactional.
 
 pub use crate::{
-    context::{ContextId, ErrorSource, ExceptionEvent},
+    context::{ContextId, ErrorPhase, ErrorSource, ExceptionEvent},
     eventloop::EventLoopId,
     execution_info::{ExecutionInfo, ExecutorThread},
     threading_model::ThreadingModel,
@@ -44,7 +44,7 @@ pub enum DeploymentStage {
     Queued,
     /// Constructing the verticle or running its start callback.
     Starting,
-    /// Startup completed and the deployment is ready.
+    /// Startup completed. Critical tasks may still be initializing.
     Running,
     /// Draining tasks, children, or blocking work during teardown.
     Quiescing,

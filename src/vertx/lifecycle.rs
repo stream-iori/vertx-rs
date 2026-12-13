@@ -1,5 +1,5 @@
 use super::submission::{ReadySender, Submission};
-use crate::context::{Context, TaskResult};
+use crate::context::{Context, ErrorPhase, ErrorSource, TaskResult};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
 use crate::error::{panic_error, retain_failure};
@@ -164,11 +164,19 @@ impl<'a> Lifecycle<'a> {
         lifecycle
     }
 
+    fn failure(&mut self, phase: ErrorPhase, error: VertxError) {
+        if matches!(phase, ErrorPhase::Start | ErrorPhase::Construct) {
+            self.scope.work.begin_stop();
+        }
+        self.ctx.report_error(&error, ErrorSource::Lifecycle, phase);
+        retain_failure(&mut self.outcome, error);
+    }
+
     fn create<V>(&mut self, factory: impl FnOnce() -> V) -> Option<V> {
         match catch_unwind(AssertUnwindSafe(factory)) {
             Ok(verticle) => Some(verticle),
             Err(error) => {
-                self.outcome = Err(panic_error(error));
+                self.failure(ErrorPhase::Construct, panic_error(error));
                 None
             }
         }
@@ -209,7 +217,7 @@ impl<'a> Lifecycle<'a> {
                 self.startup_cancellation = Some(error);
             }
             Startup::Failed(error) | Startup::Panicked(error) => {
-                self.outcome = Err(error);
+                self.failure(ErrorPhase::Start, error);
             }
         }
         self.quiesce().await;
@@ -256,7 +264,7 @@ impl<'a> Lifecycle<'a> {
     ) {
         match invoke(ctx, stop, None).await {
             CallbackOutcome::Returned(Err(error)) | CallbackOutcome::Panicked(error) => {
-                retain_failure(&mut self.outcome, error);
+                self.failure(ErrorPhase::Stop, error);
             }
             CallbackOutcome::Returned(Ok(())) => {}
             CallbackOutcome::Cancelled => unreachable!("stop is not cancelled"),
@@ -265,7 +273,7 @@ impl<'a> Lifecycle<'a> {
 
     fn destroy<V>(&mut self, verticle: V) {
         if let Err(error) = catch_unwind(AssertUnwindSafe(|| drop(verticle))) {
-            retain_failure(&mut self.outcome, panic_error(error));
+            self.failure(ErrorPhase::Drop, panic_error(error));
         }
     }
 
@@ -285,9 +293,6 @@ impl<'a> Lifecycle<'a> {
         } = self;
         let id = scope.id;
         let mut startup_cancellation = startup_cancellation;
-        if let Err(error) = &outcome {
-            ctx.report_error(error, crate::context::ErrorSource::Lifecycle);
-        }
         if ready.is_some()
             && let Some(crate::deployment::ServiceStatus::Failed(exit)) =
                 ctx.deployment().and_then(|d| d.service_status())

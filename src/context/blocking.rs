@@ -1,6 +1,6 @@
 //! Blocking jobs share Worker threads. Only the head of each ordered lane
 //! reaches the pool. Neither admission nor ordering needs a helper task.
-use super::{Context, ContextHandle, ErrorSource};
+use super::{Context, ContextHandle, ErrorPhase, ErrorSource};
 use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
 use crate::error::panic_error;
 use crate::task::{JoinHandle, TaskControl};
@@ -203,7 +203,7 @@ impl Context {
                 }))
                 .unwrap_or_else(|e| Err(panic_error(e)));
                 if let Err(e @ VertxError::Panic(_)) = &result {
-                    ctx.report_error(e, ErrorSource::Blocking)
+                    ctx.report_error(e, ErrorSource::Blocking, ErrorPhase::Invoke)
                 }
                 record.result(&result, matches!(result, Err(VertxError::TaskCancelled)));
                 drop(record);

@@ -387,8 +387,8 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
     macro_rules! register {
         ($ctx:expr) => {{
             $ctx.set_exception_handler(move |event| {
-                let error = event.error;
-                tx.send((event.execution_info.unwrap(), error.clone()))
+                assert_eq!(event.source, ErrorSource::Message);
+                tx.send((event.execution_info.unwrap(), event.error.clone()))
                     .unwrap();
             })?;
             $ctx.vertx()

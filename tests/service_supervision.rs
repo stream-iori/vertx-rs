@@ -80,7 +80,7 @@ async fn startup_fault_interrupts_pending_start_and_rolls_back() -> Result<()> {
     .await
     .unwrap();
     assert!(
-        matches!(result,Err(VertxError::ServiceFailed(exit)) if matches!(&exit.reason,Reason::Failed(VertxError::Other(e)) if e == "boom"))
+        matches!(result, Err(VertxError::ServiceFailed(exit)) if matches!(&exit.reason, Reason::Failed(VertxError::Other(e)) if e == "boom"))
     );
     assert!(runtime.vertx().deployments().is_empty());
     runtime.close().await
@@ -252,6 +252,98 @@ async fn critical_panic_reports_once_with_the_same_task_identity() -> Result<()>
             "panic"
         )
     );
+    assert!(events.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_and_cleanup_report_each_phase_once_for_same_named_services() -> Result<()> {
+    use vertx_rs::{
+        StopContext, Verticle,
+        diagnostics::{ErrorPhase, ErrorSource},
+    };
+    struct Broken;
+    impl Verticle for Broken {
+        async fn start(&mut self, _: &EventLoopContext) -> Result<()> {
+            Err(VertxError::Other("start".into()))
+        }
+        async fn stop(&mut self, _: &StopContext) -> Result<()> {
+            Err(VertxError::Other("stop".into()))
+        }
+    }
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = VertxRuntime::builder()
+        .exception_handler(move |event| {
+            assert_eq!(event.deployment_name, Some("index"));
+            assert_eq!(event.source, ErrorSource::Lifecycle);
+            send.send((
+                event.deployment_id.unwrap(),
+                event.phase,
+                event.error.to_string(),
+            ))
+            .unwrap();
+        })
+        .build()?;
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let result = runtime
+            .vertx()
+            .deployer()
+            .name("index")
+            .deploy(Broken)
+            .await;
+        assert!(matches!(result, Err(VertxError::LifecycleFailed { .. })));
+        let (id, phase, message) = events.try_recv().unwrap();
+        assert!(ids.insert(id));
+        assert_eq!(phase, ErrorPhase::Start);
+        assert!(message.contains("start"));
+        let (other, phase, message) = events.try_recv().unwrap();
+        assert_eq!(id, other);
+        assert_eq!(phase, ErrorPhase::Stop);
+        assert!(message.contains("stop"));
+    }
+    runtime.close().await?;
+    assert!(events.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn business_failure_and_future_drop_panic_are_both_observable() -> Result<()> {
+    struct Failing;
+    impl Future for Failing {
+        type Output = Result<()>;
+        fn poll(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            std::task::Poll::Ready(Err(VertxError::Other("business".into())))
+        }
+    }
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            panic!("cleanup");
+        }
+    }
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = VertxRuntime::builder()
+        .exception_handler(move |event| {
+            send.send((event.task_id, event.error.clone())).unwrap();
+        })
+        .build()?;
+    let deployment = runtime
+        .vertx()
+        .deployer()
+        .start(async |ctx| {
+            ctx.spawn_critical("scan", |_| Failing)?;
+            Ok(())
+        })
+        .await?;
+    let exit = deployment.wait_service_exit().await?;
+    assert!(matches!(&exit.reason, Reason::Failed(VertxError::Other(text)) if text == "business"));
+    assert!(
+        matches!(events.try_recv(), Ok((id, VertxError::Panic(message))) if id == exit.task_id && message == "cleanup")
+    );
+    runtime.close().await?;
     assert!(events.try_recv().is_err());
     Ok(())
 }
