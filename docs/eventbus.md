@@ -217,3 +217,16 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 ## 相关主题
 
 [Stream、Sink 与背压传输](streams.md) · [生命周期与关闭](lifecycle.md) · [异常路由](diagnostics.md#异常路由)。
+
+## 限制队列外的工作
+
+| 资源 | 限制位置 | 满载后怎么做 |
+|---|---|---|
+| 异步任务 | 在 `spawn` 前获取 Tokio 信号量许可，移入 Future | 上游有界时可等，否则用 `try_acquire_owned` 拒绝。每项工作先建等待任务会让任务数继续增长 |
+| blocking | 提交前按业务分组取许可，移入闭包 | 等待时用 `run_until_stopping` 和截止时间。丢弃句柄不归还许可，排队取消可能要等出队。已开始的作业不能被抢占 |
+| 消息 | 容量按每订阅条数计算，预留也占槽 | 可合并的通知遇到 Full 可以合并，其他错误按路由、类型或关闭处理。必须送达时先等待预留，再构造正文 |
+| 请求 | 调用前限制未完成请求数，服务端单独限制并发 | 等许可和请求共用同一个截止时间。超时未必意味着服务端没有执行，重试写操作要考虑幂等 |
+
+先算出 `deadline`，用 `tokio::time::timeout_at(deadline, permits.acquire_owned())` 限制准入等待。取得许可后先检查剩余时间，预算耗尽就直接退出。将 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`，持有许可直到请求结束。服务端可监听 `ReplySender::closed()`。
+
+[分组限额示例](../examples/admission_limits.rs)用不同的信号量限制文件作业和控制作业。Worker 数只限制同时执行的线程数。两组共用线程池，信号量不能预留线程，也不会限制已排队消息的字节数。

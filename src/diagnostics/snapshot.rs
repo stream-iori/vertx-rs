@@ -144,6 +144,8 @@ pub struct DiagnosticsSnapshot {
     pub dropped_broadcast_messages: u64,
     /// Active managed message handlers, including those draining after unregister.
     pub active_message_handlers: usize,
+    /// Requesters waiting for a reply after successful enqueue, excluding admission waits.
+    pub waiting_replies: usize,
     /// Individual message observations lost to contention, overflow or reader closure.
     pub dropped_message_observations: u64,
     /// Replies whose requester had already left, including automatic responses.
@@ -177,6 +179,7 @@ impl Diagnostics {
             let state = self.state.lock().unwrap();
             let mut out = state.summary.clone();
             out.enabled = true;
+            out.waiting_replies = self.waiting_replies.load(Ordering::Relaxed);
             out.active_message_handlers = self.in_flight.load(Ordering::Relaxed);
             out.dropped_message_observations =
                 self.dropped_message_observations.load(Ordering::Relaxed);

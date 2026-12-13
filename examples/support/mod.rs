@@ -61,6 +61,7 @@ fn assert_closed(vertx: &Vertx) {
     assert_eq!(snapshot.active_tasks, 0);
     assert_eq!(snapshot.ready_tasks, 0);
     assert_eq!(snapshot.active_consumers, 0);
+    assert_eq!(snapshot.waiting_replies, 0);
     assert_eq!(
         snapshot.queued_messages + snapshot.reserved_slots + snapshot.waiting_senders,
         0

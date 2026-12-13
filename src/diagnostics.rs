@@ -191,6 +191,7 @@ pub(crate) struct Diagnostics {
     threads: [task::ThreadShard; task::SHARDS],
     pub dropped_message_observations: AtomicU64,
     in_flight: AtomicUsize,
+    waiting_replies: AtomicUsize,
     full_events: AtomicU64,
     rejected: AtomicU64,
 }
@@ -201,6 +202,7 @@ impl Diagnostics {
             options,
             dropped_message_observations: AtomicU64::new(0),
             in_flight: AtomicUsize::new(0),
+            waiting_replies: AtomicUsize::new(0),
             full_events: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             task_counts: Default::default(),
@@ -275,6 +277,15 @@ impl Diagnostics {
         if self.options.enabled() {
             self.in_flight.fetch_add(delta as usize, Ordering::Relaxed);
         }
+    }
+
+    pub fn wait_for_reply(&self) -> Option<impl Drop + use<'_>> {
+        self.options.enabled().then(|| {
+            self.waiting_replies.fetch_add(1, Ordering::Relaxed);
+            std::mem::DropGuard::new(&self.waiting_replies, |count| {
+                count.fetch_sub(1, Ordering::Relaxed);
+            })
+        })
     }
 
     pub fn late_reply(&self, automatic: bool) {

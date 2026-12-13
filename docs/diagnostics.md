@@ -19,6 +19,7 @@
 | `Vertx::diagnostics_snapshot()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
 | 活跃计数 | 部署、任务、就绪任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
 | 累计计数 | `completed_tasks`、`failed_tasks`、`cancelled_tasks`、`request_timeouts`、`dropped_broadcast_messages`、`queue_full_events`；用户状态析构后才完成任务记录 |
+| `waiting_replies` | 已成功入队、调用方仍在等回复的请求数。收到结果、超时、取消或观察到关闭后减一。等待邮箱空位只计入 `waiting_senders` |
 | `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
 | `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
 | `dropped_message_observations` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |

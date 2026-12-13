@@ -154,8 +154,11 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     let context_handle = runtime.vertx().new_context().unwrap();
     let (enter, ready) = oneshot::channel();
     let (release, wait) = mpsc::channel();
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let running_permit = slots.clone().try_acquire_owned().unwrap();
     let started = context_handle
         .spawn_ordered_blocking(move || {
+            let _permit = running_permit;
             enter.send(()).unwrap();
             wait.recv().unwrap();
             42
@@ -166,7 +169,9 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     let flag = executed.clone();
     let (send, mut dropped) = oneshot::channel();
     let guard = std::mem::DropGuard::new(send, |tx| tx.send(()).unwrap());
+    let queued_permit = slots.clone().try_acquire_owned().unwrap();
     let work = move || {
+        let _permit = queued_permit;
         let _guard = guard;
         flag.store(true, Ordering::SeqCst);
     };
@@ -179,10 +184,12 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     queued.abort_handle().abort();
     started.abort();
     assert!(!started.is_finished());
+    assert_eq!(slots.available_permits(), 0);
     release.send(()).unwrap();
     assert_eq!(started.await.unwrap(), 42);
     assert!(queued.await.unwrap_err().is_cancelled());
     dropped.try_recv().unwrap();
+    assert_eq!(slots.available_permits(), 2);
     assert!(!executed.load(Ordering::SeqCst));
     runtime.close().await.unwrap();
 }

@@ -40,6 +40,7 @@ runtime.run
 | [context_isolation](context_isolation.rs) · 单文件 | 同一个线程是否等于同一个 Context | 线程相同，Context 按 A → B → A 切换 |
 | [worker](worker.rs) · 单文件 | 用 `deployer().start_worker` 初始化 Worker 服务 | 分别显示 `EventLoop` 和 `Worker` |
 | [spawn_blocking](spawn_blocking.rs) · 单文件 | 同步库调用放在哪里 | 同一个 Context，执行位置为 EventLoop → Worker → EventLoop |
+| [admission_limits](admission_limits.rs) · 单文件 | 文件和控制作业分别限额 | 放弃等待后文件作业继续占用许可，控制作业仍能完成 |
 | [ordered_blocking](ordered_blocking.rs) · 单文件 | 什么时候要显式保序 | 普通工作可并行，保序工作依次记录 `[1, 2, 3]` |
 | [context_handle](context_handle.rs) · 单文件 | 外部线程如何回到一个部署 | 回调落在原线程和 Context，停止后拒绝提交 |
 

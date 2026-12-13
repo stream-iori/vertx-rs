@@ -371,9 +371,12 @@ impl EventBus {
             );
             reservation.send(message, &trace)?;
             drop(sender);
-            let response = tokio::select! { biased;
-                _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
-                result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
+            let response = {
+                let _waiting = self.router().diagnostics.wait_for_reply();
+                tokio::select! { biased;
+                    _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
+                    result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
+                }
             };
             if let Some(trace) = trace {
                 trace.reply(super::ReplyOutcome::Received);

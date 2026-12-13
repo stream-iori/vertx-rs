@@ -319,12 +319,17 @@ async fn typed_timeout_covers_admission_and_late_replies(runtime: VertxRuntime) 
     .await;
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 1);
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
+    // The warmup and first request were admitted, the second is waiting for capacity.
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 2);
     assert!(
         matches!(second.await, Err(VertxError::RequestTimeout(duration)) if duration == admission_timeout)
     );
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 2);
+    assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);
     assert!(
         matches!(first.await, Err(VertxError::RequestTimeout(duration)) if duration == reply_timeout)
     );
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 1);
     tokio::time::resume();
     release.send(()).unwrap();
     warmup.await.unwrap().unwrap();
@@ -334,6 +339,7 @@ async fn typed_timeout_covers_admission_and_late_replies(runtime: VertxRuntime) 
     ));
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 0);
     event_bus.request(&FULL, 3).await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 0);
     runtime.close().await.unwrap();
 }
 
@@ -549,7 +555,9 @@ async fn dropping_request_wakes_reply_sender(runtime: VertxRuntime) {
     assert!(!reply.is_closed());
     let mut closed = Box::pin(reply.closed());
     assert!(futures::poll!(&mut closed).is_pending());
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 1);
     drop(request);
+    assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 0);
     tokio::time::timeout(Duration::from_secs(2), closed)
         .await
         .unwrap();
