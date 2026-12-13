@@ -28,5 +28,5 @@ pub use observation::{
 };
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
 pub use receiver::{MessageTraceContext, Receiver};
-pub use request::{ReplySender, Request, RequestAddress};
+pub use request::{ReplySender, Request, RequestAddress, Requester};
 pub(crate) use route::SubscriptionRegistration;

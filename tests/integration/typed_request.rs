@@ -557,3 +557,91 @@ async fn dropping_request_wakes_reply_sender(runtime: VertxRuntime) {
     assert!(matches!(reply.send(()), Err(VertxError::ReplyClosed)));
     runtime.close().await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn requester_owns_its_address_and_resolves_each_call(runtime: VertxRuntime) {
+    struct Value(u32);
+    const GET: RequestAddress<Value, Value> = RequestAddress::new("dynamic");
+    let vertx = runtime.vertx();
+    let bus = vertx.event_bus();
+    let client = {
+        let name = GET.address().to_owned();
+        bus.requester(&RequestAddress::<Value, Value>::new(&name))
+            .with_options(RequestOptions::new().with_header("old", "ignored"))
+            .with_headers(vertx_rs::eventbus::Headers::new())
+            .with_header("id", "a")
+            .with_header("id", "b")
+    };
+    assert_eq!(client.address(), GET.address());
+    assert!(matches!(
+        client.request(Value(0)).await,
+        Err(VertxError::NoConsumer(_))
+    ));
+    let owner = vertx
+        .deploy_with_start(async |ctx| {
+            ctx.vertx().event_bus().on_request(&GET, |request| {
+                assert_eq!(request.headers().len(), 2);
+                assert_eq!(
+                    request.headers().get_all("id").collect::<Vec<_>>(),
+                    ["a", "b"]
+                );
+                let (value, reply) = request.into_body_and_reply();
+                reply.send_with_options(value, DeliveryOptions::new().with_header("ok", "yes"))
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let other = client.clone();
+    let response = tokio::spawn(async move { other.request_full(Value(7)).await })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.headers().get("ok"), Some("yes"));
+    assert_eq!(response.into_body().0, 7);
+    owner.stop().await.unwrap();
+    vertx
+        .deploy_with_start(async |ctx| {
+            ctx.vertx()
+                .event_bus()
+                .respond(&GET, |value| async move { Value(value.0 + 1) })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(client.request(Value(7)).await.unwrap().0, 8);
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn requester_timeout_closes_the_reply_channel(runtime: VertxRuntime) {
+    const JOB: RequestAddress<(), ()> = RequestAddress::new("timeout");
+    let (owner, (mut inbox, handle)) =
+        super::support::start_local(runtime.vertx(), |ctx| async move {
+            Ok((
+                ctx.vertx().event_bus().subscribe_requests(&JOB)?,
+                ctx.handle(),
+            ))
+        })
+        .await;
+    let limit = Duration::from_millis(20);
+    let client = runtime
+        .vertx()
+        .event_bus()
+        .requester(&JOB)
+        .with_timeout(limit);
+    assert!(matches!(client.request(()).await, Err(VertxError::RequestTimeout(t)) if t == limit));
+    handle
+        .spawn(async move {
+            let mut reply = inbox.recv().await.unwrap().unwrap().into_reply_sender();
+            assert!(reply.is_closed());
+            reply.closed().await;
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    owner.stop().await.unwrap();
+    runtime.close().await.unwrap();
+}

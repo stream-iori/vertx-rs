@@ -25,6 +25,7 @@
 | `on_message` / `on_request` | 直接注册消息或请求处理器，返回 `Subscription` |
 | `consumer` / `request_consumer` | 按需配置或稍后注册。调用 `register` 或请求专用的 `respond` 才激活路由 |
 | `respond` | 注册自动回复处理器，回调接收请求正文并返回回复正文的 Future |
+| `requester` | 返回可复用地址和请求配置的 `eventbus::Requester<Req, Resp>` |
 | `sender` | 返回拥有地址的 `eventbus::Sender<T>`，可克隆并在循环中复用 |
 | `send` / `try_send` / `publish` | 单播等待容量、立即尝试单播、尽力广播 |
 | `request` / `request_full` | 分别返回正文或带 headers 的 `Response` |
@@ -95,6 +96,8 @@ use vertx_rs::eventbus::RequestAddress;
 
 const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
+
+多次请求同一地址时，用 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。每次独立选路、计时，默认 30 秒。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。见[计数器示例](../examples/counter.rs)。
 
 调用方用 `event_bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `event_bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
 服务端用 `event_bus.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。

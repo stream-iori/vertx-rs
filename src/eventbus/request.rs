@@ -1,11 +1,12 @@
 use super::ReplyOutcome;
 use super::trace::{Incoming, MessageTrace};
-use super::{DeliveryOptions, Headers, Message, Response};
+use super::{DeliveryOptions, EventBus, Headers, Message, RequestOptions, Response};
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
 use std::any::TypeId;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
@@ -107,6 +108,90 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
     /// Returns the configured address.
     pub fn address(&self) -> &'a str {
         self.address
+    }
+}
+
+/// Reusable typed destination with owned address and per-request defaults.
+/// Every call selects a current consumer and starts a new timeout.
+#[must_use = "use request or request_full to send a request"]
+pub struct Requester<Req, Resp> {
+    event_bus: EventBus,
+    address: Arc<str>,
+    options: RequestOptions,
+    types: RequestTypes<Req, Resp>,
+}
+
+impl EventBus {
+    /// Binds an address with a 30-second timeout and empty headers.
+    /// A subscription is only required when sending.
+    pub fn requester<Req: Send + 'static, Resp: Send + 'static>(
+        &self,
+        address: &RequestAddress<'_, Req, Resp>,
+    ) -> Requester<Req, Resp> {
+        Requester {
+            event_bus: self.clone(),
+            address: address.address().into(),
+            options: RequestOptions::new(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<Req, Resp> Clone for Requester<Req, Resp> {
+    fn clone(&self) -> Self {
+        Self {
+            event_bus: self.event_bus.clone(),
+            address: self.address.clone(),
+            options: self.options.clone(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<Req: Send + 'static, Resp: Send + 'static> Requester<Req, Resp> {
+    /// Returns the configured address.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Replaces the time budget for admission and reply together.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.options = self.options.with_timeout(timeout);
+        self
+    }
+
+    /// Appends a header, retaining earlier values for the same key.
+    pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.options = self.options.with_header(key, value);
+        self
+    }
+
+    /// Replaces all headers.
+    pub fn with_headers(mut self, headers: impl Into<Headers>) -> Self {
+        self.options = self.options.with_headers(headers);
+        self
+    }
+
+    /// Replaces all request defaults, including headers and timeout.
+    pub fn with_options(mut self, options: RequestOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Requests a typed response body using the configured defaults.
+    pub async fn request(&self, body: Req) -> Result<Resp> {
+        Ok(self.request_full(body).await?.into_body())
+    }
+
+    /// Requests a response including its headers.
+    pub async fn request_full(&self, body: Req) -> Result<Response<Resp>> {
+        self.event_bus
+            .request_full_with_options(
+                &RequestAddress::new(&self.address),
+                body,
+                self.options.clone(),
+            )
+            .await
     }
 }
 
