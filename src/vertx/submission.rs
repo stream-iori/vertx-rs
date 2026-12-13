@@ -54,6 +54,11 @@ impl VertxInner {
             ready,
         })
     }
+
+    pub(crate) fn forget_deployment(&self, id: DeploymentId) {
+        let removed = self.deployments.lock().unwrap().remove(&id);
+        drop(removed);
+    }
 }
 
 // The submitter and the executor can race. Taking the readiness sender transfers

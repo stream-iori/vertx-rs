@@ -7,16 +7,16 @@ mod submission;
 
 pub use builder::{Builder, ShutdownOptions};
 
-use crate::context::Context;
 use crate::deployment::DeploymentScope;
-use crate::diagnostics::{BlockedThreadChecker, CloseStage, Diagnostics};
+use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::eventloop::EventLoopPool;
 use crate::net::TcpListeners;
 use crate::scope::WorkScope;
 use crate::worker_pool::WorkerPool;
-use crate::{DeploymentId, EventBus, Result, VertxError};
+use crate::{DeploymentId, EventBus, Result, TcpServer, VertxError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::watch;
 
 pub(crate) struct Executors {
@@ -45,13 +45,6 @@ pub(crate) struct VertxInner {
     blocked_thread_checker: Mutex<Option<BlockedThreadChecker>>,
 }
 
-impl VertxInner {
-    pub(crate) fn forget_deployment(&self, id: DeploymentId) {
-        let removed = self.deployments.lock().unwrap().remove(&id);
-        drop(removed);
-    }
-}
-
 /// Application owner of a single instance and its executor threads.
 ///
 /// Keep the runtime alive for the full application lifetime. Dropping it
@@ -66,13 +59,6 @@ impl VertxInner {
 #[must_use = "dropping the runtime requests shutdown"]
 pub struct VertxRuntime {
     vertx: Vertx,
-}
-
-impl Drop for VertxRuntime {
-    fn drop(&mut self) {
-        // Submission failures are observable through a previously created closed() future.
-        let _ = self.vertx.inner.request_close();
-    }
 }
 
 impl VertxRuntime {
@@ -97,66 +83,7 @@ impl VertxRuntime {
     pub fn vertx(&self) -> &Vertx {
         &self.vertx
     }
-}
 
-/// Cloneable instance services. A task spawned here belongs to the instance,
-/// even from a deployment. Use the deployment's context for work that should
-/// end when that deployment stops. Holding a handle does not
-/// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
-///
-/// ```compile_fail,E0599
-/// use vertx_rs::Vertx;
-/// fn stop_instance(services: &Vertx) {
-///     drop(services.close());
-/// }
-/// ```
-#[derive(Clone)]
-pub struct Vertx {
-    pub(crate) inner: Arc<VertxInner>,
-}
-
-impl Vertx {
-    fn with_current_context<T>(&self, inspect: impl FnOnce(Option<&Context>) -> T) -> T {
-        Context::with_current(|current| inspect(current.filter(|ctx| ctx.belongs_to(&self.inner))))
-    }
-
-    /// Samples counters and current operations without dispatching work.
-    /// The result is not a globally atomic snapshot.
-    pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
-        let mut snapshot = self.inner.services.diagnostics.snapshot();
-        if !snapshot.enabled {
-            return snapshot;
-        }
-        snapshot.event_loop_affinities = self.inner.executors.event_loops.affinities.clone();
-        if let Some(result) = self.inner.close_result.borrow().as_ref() {
-            snapshot.close_stage = if result.is_ok() {
-                CloseStage::Closed
-            } else {
-                CloseStage::Failed
-            };
-        }
-        snapshot
-    }
-
-    /// Returns the configured number of EventLoops, each with one OS thread.
-    pub fn event_loop_count(&self) -> usize {
-        self.inner.executors.event_loops.size()
-    }
-
-    /// Returns the number of OS threads shared by Worker futures and blocking jobs.
-    pub fn worker_thread_count(&self) -> usize {
-        self.inner.executors.workers.threads()
-    }
-
-    /// Returns whether business admission has closed.
-    /// Cleanup and thread joins may still be in progress. Await [`VertxRuntime::closed`]
-    /// to confirm that all executor threads have exited.
-    pub fn is_admission_closed(&self) -> bool {
-        self.inner.lifetime.scope.instance_admission_closed()
-    }
-}
-
-impl VertxRuntime {
     /// Drives an application on the caller's executor and awaits ordinary shutdown.
     /// Dropping the started future requests shutdown. Use closed() to wait again.
     /// For a selected TCP drain use close_with_drain directly instead.
@@ -188,11 +115,75 @@ impl VertxRuntime {
             (Err(panic), result) => {
                 if let Err(error) = result {
                     crate::diagnostics::lifecycle_log(
-                        || tracing::error!(%error,"shutdown failed during unwind"),
+                        || tracing::error!(%error, "shutdown failed during unwind"),
                     );
                 }
                 resume_unwind(panic)
             }
         }
     }
+
+    /// Requests ordinary shutdown immediately. Repeated requests share the first outcome.
+    pub fn request_close(&self) -> Result<()> {
+        self.request_close_with_drain(&[], Duration::ZERO)
+    }
+
+    /// Requests shutdown immediately, draining the selected services before closing.
+    pub fn request_close_with_drain(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
+        self.vertx.inner.request_shutdown(services, grace)
+    }
+
+    /// Starts ordinary shutdown on first poll, then waits for all threads to exit.
+    pub fn close(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        self.close_with_drain(&[], Duration::ZERO)
+    }
+
+    /// On first poll asks the selected services to drain, then closes the runtime.
+    /// The first accepted request wins. Dropping a started wait leaves cleanup running.
+    pub fn close_with_drain(
+        &self,
+        services: &[TcpServer],
+        grace: Duration,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let inner = self.vertx.inner.clone();
+        let services = services.to_vec();
+        async move {
+            // Reject self-waits before starting shutdown. The waiter checks again on every poll.
+            inner.check_close_waiter()?;
+            inner.request_shutdown(&services, grace)?;
+            inner.wait_closed().await
+        }
+    }
+
+    /// Waits for the final shutdown result, even if a request has yet to arrive.
+    /// Success means the instance's executor and checker threads have been joined.
+    /// Waiting in this instance's Context or on its EventLoop, Worker or checker threads
+    /// returns [`VertxError::WouldDeadlock`].
+    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let inner = self.vertx.inner.clone();
+        async move { inner.wait_closed().await }
+    }
+}
+
+impl Drop for VertxRuntime {
+    fn drop(&mut self) {
+        // Submission failures are observable through a previously created closed() future.
+        let _ = self.request_close();
+    }
+}
+
+/// Cloneable instance services. A task spawned here belongs to the instance,
+/// even from a deployment. Use the deployment's context for work that should
+/// end when that deployment stops. Holding a handle does not
+/// delay shutdown. Only the [`VertxRuntime`] owner controls instance shutdown.
+///
+/// ```compile_fail,E0599
+/// use vertx_rs::Vertx;
+/// fn stop_instance(services: &Vertx) {
+///     drop(services.close());
+/// }
+/// ```
+#[derive(Clone)]
+pub struct Vertx {
+    pub(crate) inner: Arc<VertxInner>,
 }

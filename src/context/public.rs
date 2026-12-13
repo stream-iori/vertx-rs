@@ -48,6 +48,7 @@ impl StopContext {
     pub fn id(&self) -> ContextId {
         self.0.id()
     }
+
     /// Deployment being stopped.
     pub fn deployment_id(&self) -> DeploymentId {
         self.0.deployment_scope().id
@@ -62,15 +63,17 @@ impl LocalContext {
             local: PhantomData,
         }
     }
+
     /// Retrieves the currently executing ordinary EventLoop context.
     pub fn try_current() -> Result<Self> {
-        let ctx = active_context()?;
+        let ctx = Context::active()?;
         ctx.ensure_current_event_loop_context()?;
         let vertx = Vertx {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
     }
+
     /// Defers a future on the same EventLoop. Both future and output may be !Send.
     pub fn spawn<F: Future + 'static>(&self, future: F) -> Result<JoinHandle<F::Output>>
     where
@@ -86,9 +89,10 @@ impl WorkerContext {
     pub(crate) fn new(ctx: Context, vertx: Vertx) -> Self {
         Self { ctx, vertx }
     }
+
     /// Retrieves the current ordinary Worker execution, excluding blocking closures.
     pub fn try_current() -> Result<Self> {
-        let ctx = active_context()?;
+        let ctx = Context::active()?;
         ctx.ensure_accepting_work()?;
         if !matches!(ctx.data.target, Target::Worker { .. }) {
             return Err(VertxError::ContextMismatch);
@@ -98,6 +102,7 @@ impl WorkerContext {
         };
         Ok(Self::new(ctx, vertx))
     }
+
     /// Schedules a Send task on this Worker's logical context.
     pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
     where
@@ -109,30 +114,6 @@ impl WorkerContext {
     }
 }
 
-fn active_context() -> Result<Context> {
-    Context::current()
-        .filter(|ctx| !ctx.cleanup && !super::blocking::is_blocking())
-        .ok_or(VertxError::ContextMismatch)
-}
-
-impl Context {
-    pub(crate) fn check_current(&self) -> Result<()> {
-        self.ensure_accepting_work()?;
-        if !active_context()?.same(self) {
-            return Err(VertxError::ContextMismatch);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn submit<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        self.spawn(async move { Ok(future.await) }).map(JoinHandle)
-    }
-}
-
 macro_rules! context_methods {
     ($ty:ty) => {
         impl $ty {
@@ -140,14 +121,17 @@ macro_rules! context_methods {
             pub fn id(&self) -> ContextId {
                 self.ctx.id()
             }
+
             /// Owner of this execution, absent for instance tasks.
             pub fn deployment_id(&self) -> Option<DeploymentId> {
                 self.ctx.deployment_id()
             }
+
             /// Handle to this deployment, if any.
             pub fn deployment(&self) -> Option<Deployment> {
                 self.ctx.deployment()
             }
+
             /// Installs or replaces this Context's synchronous exception handler.
             /// Call from the owning Context. The callback runs on the failing thread,
             /// including Workers for blocking jobs, so it must be short and nonblocking.
@@ -161,32 +145,39 @@ macro_rules! context_methods {
             ) -> Result<()> {
                 self.ctx.set_exception_handler(std::sync::Arc::new(handler))
             }
+
             /// Restores the instance default, or structured logging if none is set.
             /// Has the same context and cleanup rules as [`Self::set_exception_handler`].
             pub fn clear_exception_handler(&self) -> Result<()> {
                 self.ctx.check_current()?;
                 self.ctx.remove_exception_handler()
             }
+
             /// Explicit access to independent, instance-level services.
             pub fn vertx(&self) -> &Vertx {
                 &self.vertx
             }
+
             /// A shareable, send-side message bus.
             pub fn event_bus(&self) -> EventBus {
                 self.vertx.event_bus()
             }
+
             /// Captures this execution target for later submissions from any thread.
             pub fn scope(&self) -> TaskScope {
                 TaskScope::new(self.ctx.clone())
             }
+
             /// Resolves when this context's owner requests stop.
             pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
                 self.ctx.scope().cancel.clone().cancelled_owned()
             }
+
             /// Whether cooperative shutdown has started.
             pub fn is_stopping(&self) -> bool {
                 self.ctx.scope().cancel.is_cancelled()
             }
+
             /// Runs a cancellation-safe operation, giving stop precedence on ties.
             pub fn until_stopping<F: Future>(
                 &self,
@@ -204,7 +195,11 @@ pub(crate) async fn until_stop<F: Future>(
     stop: impl Future<Output = ()>,
     future: F,
 ) -> Option<F::Output> {
-    tokio::select! {biased; _=stop=>None,value=future=>Some(value)}
+    tokio::select! {
+        biased;
+        _ = stop => None,
+        value = future => Some(value),
+    }
 }
 
 /// Transferable task destination. Cloning does not create a new context or extend a deployment.
@@ -220,6 +215,7 @@ pub struct TaskScope {
     cancel: CancellationToken,
     id: ContextId,
 }
+
 #[derive(Clone)]
 enum ScopeTarget {
     Instance(Context),
@@ -245,10 +241,12 @@ impl TaskScope {
                 .ok_or(VertxError::DeploymentTerminated(*id)),
         }
     }
+
     /// Captured logical identity.
     pub fn id(&self) -> ContextId {
         self.id
     }
+
     /// Captured deployment, if any.
     pub fn deployment_id(&self) -> Option<DeploymentId> {
         match self.target {
@@ -256,6 +254,7 @@ impl TaskScope {
             ScopeTarget::Deployment(id, _) => Some(id),
         }
     }
+
     /// Queues a task on the captured context, without selecting another EventLoop.
     pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
     where
@@ -264,6 +263,7 @@ impl TaskScope {
     {
         self.resolve()?.submit(future)
     }
+
     /// Runs a cancellation-safe operation until the captured scope stops.
     pub fn until_stopping<F: Future>(
         &self,
@@ -271,10 +271,12 @@ impl TaskScope {
     ) -> impl Future<Output = Option<F::Output>> + use<F> {
         until_stop(self.stopping(), future)
     }
+
     /// Whether this scope is stopping.
     pub fn is_stopping(&self) -> bool {
         self.cancel.is_cancelled()
     }
+
     /// Waits for this scope to begin stopping.
     pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.cancel.clone().cancelled_owned()

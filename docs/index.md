@@ -43,6 +43,16 @@
 | Tokio Time、blocking 与构建配置 | [Tokio Time 与配置](timers-and-config.md)、[执行模型](execution-model.md) |
 | 错误、日志与诊断 | [错误与可观测性](diagnostics.md) |
 
+## 从公开方法找实现
+
+| 从哪里读 | 继续跟到哪里 |
+|---|---|
+| [`VertxRuntime` 的创建、运行与关闭](../src/vertx.rs) | [创建线程池](../src/vertx/builder.rs) · [排空服务和回收线程](../src/vertx/shutdown.rs) |
+| [`Vertx` 的实例服务](../src/vertx/services.rs) | [提交异步任务](../src/context/spawn.rs) · [提交 blocking 任务](../src/context/blocking.rs) |
+| [`Vertx` 和 Context 的部署入口](../src/vertx/deploy.rs) | [登记与提交](../src/vertx/submission.rs) · [驱动 start 和 stop](../src/vertx/lifecycle.rs) |
+| [`LocalContext`、`WorkerContext` 和 `TaskScope`](../src/context/public.rs) | [检查当前执行身份](../src/context/current.rs) · [每次 poll 和析构时恢复 Context](../src/context/future.rs) |
+| [`ctx.respond` 等注册方法](../src/eventbus/bus.rs) | [运行处理器](../src/eventbus/consumer.rs) · [投递消息](../src/eventbus/delivery.rs) |
+
 ## 维护约定
 
 - 设计正文按主题维护，公共 API 或执行语义变化时同步更新对应主题。

@@ -1,8 +1,17 @@
 use super::{Context, ErrorSource, Target};
+use crate::task::JoinHandle;
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
 
 impl Context {
+    pub(crate) fn submit<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn(async move { Ok(future.await) }).map(JoinHandle)
+    }
+
     pub(crate) fn spawn_local<F, T>(&self, future: F) -> Result<ManagedTask<T>>
     where
         F: Future<Output = Result<T>> + 'static,

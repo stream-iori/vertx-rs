@@ -1,5 +1,5 @@
-use super::{Executors, Vertx, VertxInner, VertxRuntime};
-use crate::context::{ThreadIdentity, thread_identity};
+use super::{Executors, VertxInner};
+use crate::context::{Context, ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
 use crate::task::{wait_for_completion, wait_with_context_check};
@@ -10,73 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-impl VertxRuntime {
-    /// Requests ordinary shutdown immediately. Repeated requests share the first outcome.
-    pub fn request_close(&self) -> Result<()> {
-        self.vertx.inner.request_close()
-    }
-
-    /// Requests shutdown immediately, draining the selected services before closing.
-    pub fn request_close_with_drain(&self, services: &[TcpServer], grace: Duration) -> Result<()> {
-        self.vertx.inner.request_shutdown(services, grace)
-    }
-
-    /// Starts ordinary shutdown on first poll, then waits for all threads to exit.
-    pub fn close(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        self.close_with_drain(&[], Duration::ZERO)
-    }
-
-    /// On first poll asks the selected services to drain, then closes the runtime.
-    /// The first accepted request wins. Dropping a started wait leaves cleanup running.
-    pub fn close_with_drain(
-        &self,
-        services: &[TcpServer],
-        grace: Duration,
-    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let observer = self.vertx.clone();
-        let services = services.to_vec();
-        let closed = self.closed();
-        async move {
-            observer.check_close_waiter()?;
-            observer.inner.request_shutdown(&services, grace)?;
-            closed.await
-        }
-    }
-
-    /// Waits for the final shutdown result, even if a request has yet to arrive.
-    /// Success means the instance's executor and checker threads have been joined.
-    /// Waiting in this instance's Context or on its EventLoop, Worker or checker threads
-    /// returns [`VertxError::WouldDeadlock`].
-    pub fn closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let observer = self.vertx.clone();
-        async move {
-            wait_with_context_check(
-                || observer.check_close_waiter(),
-                observer.inner.wait_closed(),
-            )
-            .await
-        }
-    }
-}
-
-impl Vertx {
-    fn check_close_waiter(&self) -> Result<()> {
-        // A discarded output can run its destructor after the logical Context
-        // has been restored. Shutdown still has to join that physical Worker.
-        let instance = self.inner.services.diagnostics.instance;
-        if self.inner.executors.event_loops.owns_current_thread()
-            || self.with_current_context(|current| current.is_some())
-            || matches!(thread_identity(),
-                Some(ThreadIdentity::Worker(id) | ThreadIdentity::BlockedThreadChecker(id))
-                    if id == instance
-            )
-        {
-            return Err(VertxError::WouldDeadlock);
-        }
-        Ok(())
-    }
-}
 
 enum CloseRequest {
     Immediate(Vec<Arc<DeploymentScope>>),
@@ -90,10 +23,6 @@ struct DrainRequest {
 }
 
 impl VertxInner {
-    pub(super) fn request_close(self: &Arc<Self>) -> Result<()> {
-        self.request_shutdown(&[], Duration::ZERO)
-    }
-
     pub(super) fn request_shutdown(
         self: &Arc<Self>,
         services: &[TcpServer],
@@ -270,8 +199,27 @@ impl VertxInner {
         Ok(())
     }
 
-    async fn wait_closed(&self) -> Result<()> {
-        wait_for_completion(self.close_result.subscribe(), || VertxError::VertxClosed).await
+    pub(super) fn check_close_waiter(self: &Arc<Self>) -> Result<()> {
+        // A discarded output can run its destructor after the logical Context
+        // has been restored. Shutdown still has to join that physical Worker.
+        let instance = self.services.diagnostics.instance;
+        if self.executors.event_loops.owns_current_thread()
+            || Context::with_current(|current| current.is_some_and(|ctx| ctx.belongs_to(self)))
+            || matches!(thread_identity(),
+                Some(ThreadIdentity::Worker(id) | ThreadIdentity::BlockedThreadChecker(id))
+                    if id == instance
+            )
+        {
+            return Err(VertxError::WouldDeadlock);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn wait_closed(self: &Arc<Self>) -> Result<()> {
+        wait_with_context_check(|| self.check_close_waiter(), async {
+            wait_for_completion(self.close_result.subscribe(), || VertxError::VertxClosed).await
+        })
+        .await
     }
 }
 

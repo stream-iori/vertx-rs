@@ -1,18 +1,16 @@
 mod blocking;
-pub(crate) use blocking::holds_only_worker;
-mod public;
-pub(crate) use public::until_stop;
-pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};
 mod current;
 mod exception_handler;
-pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
-
 mod future;
+mod public;
 mod spawn;
 
+pub(crate) use blocking::holds_only_worker;
 pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_identity};
-
+pub(crate) use exception_handler::{ErrorSource, ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
+pub(crate) use public::until_stop;
+pub use public::{LocalContext, StopContext, TaskScope, WorkerContext};
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;
@@ -36,6 +34,7 @@ pub(crate) struct ContextData {
     blocking: Mutex<blocking::Lane>,
     has_exception_handler: AtomicBool,
 }
+
 enum Target {
     EventLoop(EventLoopId),
     Worker {
@@ -43,6 +42,7 @@ enum Target {
         execution_gate: std::sync::Mutex<()>,
     },
 }
+
 /// Logical execution context. Its kind is independent of the physical thread
 /// used by `spawn_blocking`. Framework tasks restore it for each poll.
 #[derive(Clone)]
@@ -50,20 +50,25 @@ pub(crate) struct Context {
     data: Arc<ContextData>,
     cleanup: bool,
 }
+
 /// Stable process-unique logical execution identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextId(pub(crate) u64);
+
 impl std::fmt::Display for ContextId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "context#{}", self.0)
     }
 }
+
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
+
 impl Context {
     /// Returns the process-unique identity shared by this Context's clones.
     pub fn id(&self) -> ContextId {
         self.data.id
     }
+
     fn new(
         target: Target,
         vertx: &Arc<VertxInner>,
@@ -84,6 +89,7 @@ impl Context {
             cleanup: false,
         }
     }
+
     pub(crate) fn new_event_loop(
         id: EventLoopId,
         vertx: &Arc<VertxInner>,
@@ -91,6 +97,7 @@ impl Context {
     ) -> Self {
         Self::new(Target::EventLoop(id), vertx, deployment)
     }
+
     pub(crate) fn new_worker(vertx: &Arc<VertxInner>, scope: Arc<DeploymentScope>) -> Self {
         let loops = &vertx.executors.event_loops;
         Self::new(
@@ -102,74 +109,92 @@ impl Context {
             Some(scope),
         )
     }
+
     pub(crate) fn scope(&self) -> &Arc<WorkScope> {
         self.data
             .deployment
             .as_ref()
             .map_or(&self.data.lifetime.scope, |scope| &scope.work)
     }
+
     pub(crate) fn deployment_scope(&self) -> &DeploymentScope {
         self.data.deployment.as_deref().expect("deployment context")
     }
+
     pub(crate) fn deployment(&self) -> Option<Deployment> {
         self.data
             .deployment
             .as_ref()
             .map(|scope| Deployment::new(self, scope))
     }
+
     pub(crate) fn from_data(data: Arc<ContextData>) -> Self {
         Self {
             data,
             cleanup: false,
         }
     }
+
     pub(crate) fn downgrade(&self) -> Weak<ContextData> {
         Arc::downgrade(&self.data)
     }
+
     pub(crate) fn diagnostics(&self) -> &Arc<Diagnostics> {
         &self.data.services.diagnostics
     }
+
     pub(crate) fn tcp_listeners(&self) -> &TcpListeners {
         &self.data.services.tcp
     }
+
     pub(crate) fn instance_event_bus(&self) -> &EventBus {
         &self.data.services.event_bus
     }
+
     pub(crate) fn shutdown_options(&self) -> ShutdownOptions {
         self.data.lifetime.shutdown_options
     }
+
     pub(crate) fn instance_admission_closed(&self) -> bool {
         self.scope().instance_admission_closed()
     }
+
     pub(crate) fn belongs_to(&self, vertx: &Arc<VertxInner>) -> bool {
         std::ptr::eq(self.data.vertx.as_ptr(), Arc::as_ptr(vertx))
     }
+
     pub(crate) fn for_stop(&self) -> Self {
         let mut c = self.clone();
         c.cleanup = true;
         c
     }
+
     pub(crate) fn event_loop_id(&self) -> Option<EventLoopId> {
         match self.data.target {
             Target::EventLoop(id) => Some(id),
             Target::Worker { .. } => None,
         }
     }
+
     pub(crate) fn deployment_id(&self) -> Option<DeploymentId> {
         self.data.deployment.as_ref().map(|scope| scope.id)
     }
+
     pub(crate) fn is_deployment_or_direct_child(&self, id: DeploymentId) -> bool {
         self.data
             .deployment
             .as_ref()
             .is_some_and(|scope| scope.id == id || scope.parent_id() == Some(id))
     }
+
     pub(crate) fn instance(&self) -> Option<Arc<VertxInner>> {
         self.data.vertx.upgrade()
     }
+
     pub(crate) fn same(&self, other: &Context) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
     }
+
     pub(crate) fn ensure_accepting_work(&self) -> Result<()> {
         self.scope().ensure_open()
     }

@@ -12,17 +12,20 @@ pub(crate) enum ThreadIdentity {
     Worker(u64),
     BlockedThreadChecker(u64),
 }
+
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
     static THREAD: Cell<Option<ThreadIdentity>> = const { Cell::new(None) };
     static TASK: Cell<Option<TaskId>> = const { Cell::new(None) };
 }
+
 pub(crate) fn enter_thread(identity: ThreadIdentity) -> impl Drop {
     let previous = THREAD.replace(Some(identity));
     DropGuard::new((previous, PhantomData::<Rc<()>>), |(previous, _)| {
         THREAD.set(previous);
     })
 }
+
 pub(crate) fn thread_identity() -> Option<ThreadIdentity> {
     THREAD.with(Cell::get)
 }
@@ -48,6 +51,21 @@ impl Context {
     pub(crate) fn current() -> Option<Self> {
         Self::with_current(|current| current.cloned())
     }
+
+    pub(super) fn active() -> Result<Self> {
+        Self::current()
+            .filter(|ctx| !ctx.cleanup && !super::blocking::is_blocking())
+            .ok_or(VertxError::ContextMismatch)
+    }
+
+    pub(crate) fn check_current(&self) -> Result<()> {
+        self.ensure_accepting_work()?;
+        if !Self::active()?.same(self) {
+            return Err(VertxError::ContextMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) fn execution_info(&self) -> Option<ExecutionInfo> {
         let thread = match thread_identity()? {
             ThreadIdentity::EventLoop(_, id) => ExecutorThread::EventLoop(id),
@@ -72,6 +90,7 @@ impl Context {
         self.event_loop_id()
             .is_some_and(|id| self.data.executors.event_loops.check_thread(id))
     }
+
     pub(crate) fn ensure_current_event_loop_context(&self) -> Result<()> {
         self.ensure_accepting_work()?;
         if self.is_on_event_loop()
@@ -95,6 +114,7 @@ pub(crate) struct ContextGuard {
     prev: Option<Context>,
     _not_send: PhantomData<Rc<()>>,
 }
+
 impl Drop for ContextGuard {
     fn drop(&mut self) {
         let entered = CURRENT.with(|c| c.replace(self.prev.take()));

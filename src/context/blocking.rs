@@ -140,7 +140,13 @@ impl Context {
             TaskStage::BlockingOrderedWait,
         );
         let span = if diag.options.enabled {
-            tracing::info_span!("blocking_task",instance_id=diag.instance,deployment_id=self.deployment_id().as_ref().map(tracing::field::display),context_id=%self.id(),task_id=%id)
+            tracing::info_span!(
+                "blocking_task",
+                instance_id = diag.instance,
+                deployment_id = self.deployment_id().as_ref().map(tracing::field::display),
+                context_id = %self.id(),
+                task_id = %id,
+            )
         } else {
             tracing::Span::none()
         };
@@ -162,9 +168,14 @@ impl Context {
             let result = {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _span = span.enter();
-                lifecycle_log(
-                    || tracing::debug!(task_id=%record.id,ordered_wait=?queued.duration_since(admitted),worker_queue_wait=?queued.elapsed(),"blocking dequeued"),
-                );
+                lifecycle_log(|| {
+                    tracing::debug!(
+                        task_id = %record.id,
+                        ordered_wait = ?queued.duration_since(admitted),
+                        worker_queue_wait = ?queued.elapsed(),
+                        "blocking dequeued",
+                    )
+                });
                 let _active =
                     DropGuard::new(ACTIVE.replace(Some(control.target)), |old| ACTIVE.set(old));
                 let _ctx = ctx.enter();
@@ -210,17 +221,6 @@ impl Context {
             ordered,
         )?;
         Ok(JoinHandle(handle))
-    }
-}
-
-impl crate::Vertx {
-    /// Immediately submits independent blocking work to the fixed Worker pool.
-    pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
-    where
-        F: FnOnce() -> T + Send + 'static,
-        T: Send + 'static,
-    {
-        self.new_context().submit_blocking(f, false)
     }
 }
 

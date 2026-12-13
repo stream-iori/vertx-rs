@@ -1,5 +1,6 @@
 use super::Vertx;
 use crate::context::Context;
+use crate::diagnostics::CloseStage;
 use crate::task::{JoinHandle, TaskScope};
 use crate::{EventBus, Result, TcpConnection, TcpIncoming, TcpServer, TcpServerOptions};
 use std::future::Future;
@@ -7,9 +8,10 @@ use std::mem::DropGuard;
 use std::net::SocketAddr;
 
 impl Vertx {
-    pub(crate) fn new_context(&self) -> Context {
+    fn new_context(&self) -> Context {
         Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
     }
+
     /// A shareable sender for this runtime.
     pub fn event_bus(&self) -> EventBus {
         self.inner.services.event_bus.clone()
@@ -20,6 +22,7 @@ impl Vertx {
         self.inner.lifetime.scope.ensure_open()?;
         Ok(TaskScope::new(self.new_context()))
     }
+
     /// Immediately submits independent instance work. Use a context for deployment work.
     ///
     /// ```compile_fail,E0277
@@ -35,16 +38,62 @@ impl Vertx {
     {
         self.new_context().submit(future)
     }
+
+    /// Immediately submits independent blocking work to the fixed Worker pool.
+    pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        self.new_context().submit_blocking(f, false)
+    }
+
+    /// Returns whether business admission has closed.
+    /// Cleanup and thread joins may still be in progress. Await [`crate::VertxRuntime::closed`]
+    /// to confirm that all executor threads have exited.
+    pub fn is_admission_closed(&self) -> bool {
+        self.inner.lifetime.scope.instance_admission_closed()
+    }
+
     /// Waits for instance shutdown.
     pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.inner.lifetime.scope.cancel.clone().cancelled_owned()
     }
+
     /// Runs a cancellation-safe operation until instance shutdown.
     pub fn until_stopping<F: Future>(
         &self,
         future: F,
     ) -> impl Future<Output = Option<F::Output>> + use<F> {
         crate::context::until_stop(self.stopping(), future)
+    }
+
+    /// Samples counters and current operations without dispatching work.
+    /// The result is not a globally atomic snapshot.
+    pub fn diagnostics(&self) -> crate::DiagnosticsSnapshot {
+        let mut snapshot = self.inner.services.diagnostics.snapshot();
+        if !snapshot.enabled {
+            return snapshot;
+        }
+        snapshot.event_loop_affinities = self.inner.executors.event_loops.affinities.clone();
+        if let Some(result) = self.inner.close_result.borrow().as_ref() {
+            snapshot.close_stage = if result.is_ok() {
+                CloseStage::Closed
+            } else {
+                CloseStage::Failed
+            };
+        }
+        snapshot
+    }
+
+    /// Returns the configured number of EventLoops, each with one OS thread.
+    pub fn event_loop_count(&self) -> usize {
+        self.inner.executors.event_loops.size()
+    }
+
+    /// Returns the number of OS threads shared by Worker futures and blocking jobs.
+    pub fn worker_thread_count(&self) -> usize {
+        self.inner.executors.workers.threads()
     }
 
     /// Starts an instance-level TCP service with the default connection budget.
@@ -87,6 +136,7 @@ impl Vertx {
         serve_tcp(ctx, addr, options, handler)
     }
 }
+
 impl crate::LocalContext {
     /// Starts a local TCP service with the default connection budget.
     pub fn serve_tcp<F>(
@@ -99,6 +149,7 @@ impl crate::LocalContext {
     {
         self.serve_tcp_with(addr, TcpServerOptions::default(), handler)
     }
+
     /// Starts a TCP service on this EventLoop with explicit options.
     pub fn serve_tcp_with<F>(
         &self,
@@ -112,6 +163,7 @@ impl crate::LocalContext {
         let ctx = self.ctx.clone();
         async move { ctx.serve_tcp(addr, options, handler).await }
     }
+
     /// Registers a shared TCP listener on the current EventLoop. Poll the
     /// startup and accept connections in the same owning execution.
     /// Request port zero to bind an ephemeral address.
