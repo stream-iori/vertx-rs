@@ -21,7 +21,12 @@ pub(super) async fn drive_local<V: Verticle>(
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
         let service = crate::EventLoopContext::new(ctx.clone(), vertx);
-        let startup = lifecycle.start(|| verticle.start(&service)).await;
+        let startup = lifecycle
+            .start(|| {
+                lifecycle.scope.name.resolve(verticle.name());
+                verticle.start(&service)
+            })
+            .await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
@@ -46,7 +51,12 @@ pub(super) async fn drive_worker<V: WorkerVerticle>(
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
         let service = crate::WorkerContext::new(ctx.clone(), vertx);
-        let startup = lifecycle.start(|| verticle.start(&service)).await;
+        let startup = lifecycle
+            .start(|| {
+                lifecycle.scope.name.resolve(verticle.name());
+                verticle.start(&service)
+            })
+            .await;
         let run_stop = startup.runs_stop();
         lifecycle.quiesce_after_start(startup).await;
         if run_stop {
@@ -280,7 +290,7 @@ impl<'a> Lifecycle<'a> {
             retain_failure(&mut outcome, error);
         }
         ctx.diagnostics()
-            .deployment(id, scope.parent_id(), DeploymentStage::Stopped);
+            .deployment(scope, DeploymentStage::Stopped);
         if let Some(instance) = ctx.instance() {
             instance.forget_deployment(id);
         }
@@ -308,8 +318,6 @@ impl<'a> Lifecycle<'a> {
     }
 
     fn stage(&self, stage: DeploymentStage) {
-        self.ctx
-            .diagnostics()
-            .deployment(self.scope.id, self.scope.parent_id(), stage);
+        self.ctx.diagnostics().deployment(self.scope, stage);
     }
 }

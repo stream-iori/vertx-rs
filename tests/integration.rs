@@ -8,6 +8,8 @@ mod blocking;
 mod configuration;
 #[path = "integration/context.rs"]
 mod context;
+#[path = "integration/deployment_management.rs"]
+mod deployment_management;
 #[path = "integration/deployment_tree.rs"]
 mod deployment_tree;
 #[path = "integration/diagnostics.rs"]

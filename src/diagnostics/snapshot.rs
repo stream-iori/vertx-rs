@@ -67,6 +67,8 @@ pub struct ThreadSnapshot {
 /// Lifecycle stage of a deployment present at sampling time.
 #[derive(Debug, Clone)]
 pub struct DeploymentSnapshot {
+    /// Business name, or the default name until the factory and name callback complete.
+    pub name: String,
     /// Identity assigned before the factory was dispatched.
     pub deployment_id: DeploymentId,
     /// Deployment that owns this child. Root deployments have no parent.
@@ -188,6 +190,7 @@ impl Diagnostics {
                 .iter()
                 .map(|(&deployment_id, record)| DeploymentSnapshot {
                     deployment_id,
+                    name: record.name.get().to_owned(),
                     parent_id: record.parent_id,
                     stage: record.stage,
                 })

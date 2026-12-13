@@ -16,6 +16,7 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
+        "test",
     ));
     let ctx = Context::new_worker(&vertx.inner, scope);
     let id = ctx.deployment_id();
@@ -74,6 +75,7 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
             Arc::new(DeploymentScope::new(
                 DeploymentId::next(),
                 &vertx.inner.lifetime.scope,
+                "test",
             )),
         )
     };
@@ -140,6 +142,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
+        "test",
     ));
     let ctx = if worker {
         Context::new_worker(&vertx.inner, scope)
@@ -197,6 +200,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let scope = Arc::new(DeploymentScope::new(
             DeploymentId::next(),
             &vertx.inner.lifetime.scope,
+            "test",
         ));
         let ctx = Context::new_worker(&vertx.inner, scope.clone());
         let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -247,6 +251,7 @@ async fn rejected_dispatch_releases_its_task_registration() {
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
+        "test",
     ));
     let ctx = Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope.clone()));
     let (completion, mut joined) = tokio::sync::watch::channel(None);

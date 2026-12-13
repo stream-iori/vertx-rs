@@ -8,10 +8,10 @@ use tokio::{
     time::timeout,
 };
 use vertx_rs::{
-    Result, Verticle, VertxError, VertxRuntime,
+    ContextHandle, Result, Verticle, VertxError, VertxRuntime,
     diagnostics::CloseStage,
-    eventbus::EventBus,
     eventbus::RequestAddress,
+    eventbus::Requester,
     eventbus::{ConsumerOptions, RequestOptions},
 };
 
@@ -28,7 +28,6 @@ impl Verticle for Calculator {
         ctx.vertx()
             .event_bus()
             .respond(&HEALTH, |_| async { true })?;
-        let context_handle = ctx.handle();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -38,7 +37,6 @@ impl Verticle for Calculator {
             .request_consumer(&DOUBLE)?
             .options(options)
             .register(move |request| {
-                let context_handle = context_handle.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
                 async move {
@@ -46,7 +44,7 @@ impl Verticle for Calculator {
                         started.send(()).unwrap();
                         resume.await.unwrap();
                     }
-                    match context_handle
+                    match ContextHandle::try_current()?
                         .spawn_blocking(move || n.checked_mul(2))?
                         .await?
                     {
@@ -59,8 +57,8 @@ impl Verticle for Calculator {
     }
 }
 
-async fn answer(State(event_bus): State<EventBus>) -> String {
-    event_bus.request(&DOUBLE, 21).await.unwrap().to_string()
+async fn answer(State(double): State<Requester<u32, u32>>) -> String {
+    double.request(21).await.unwrap().to_string()
 }
 
 async fn http(addr: SocketAddr) {
@@ -83,11 +81,15 @@ async fn cycle() -> Result<()> {
     let vertx = runtime.vertx();
     let (started, ready) = oneshot::channel();
     let (resume, gate) = oneshot::channel();
-    vertx
+    let calculator = vertx
         .deploy(Calculator {
             gate: Some((started, gate)),
         })
         .await?;
+    assert_eq!(
+        vertx.deployment(calculator.id()).unwrap().name(),
+        std::any::type_name::<Calculator>()
+    );
     let event_bus = vertx.event_bus();
     assert!(event_bus.request(&HEALTH, ()).await?);
     assert!(matches!(
@@ -96,7 +98,7 @@ async fn cycle() -> Result<()> {
     ));
     let router = Router::new()
         .route("/", get(answer))
-        .with_state(event_bus.clone());
+        .with_state(event_bus.requester(&DOUBLE));
     let server = vertx_rs_axum::serve_axum(vertx, "127.0.0.1:0".parse().unwrap(), router).await?;
     let addr = server.local_addr();
     let first = tokio::spawn(http(addr));

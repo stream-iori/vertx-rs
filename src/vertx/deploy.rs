@@ -6,6 +6,7 @@ use crate::deployment_group::{begin_stop_all, cleanup_failures};
 use crate::{
     Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError, WorkerVerticle,
 };
+use std::any::type_name;
 use std::future::Future;
 use std::mem::DropGuard;
 use std::sync::{Arc, Weak};
@@ -41,7 +42,8 @@ macro_rules! deployment_methods {
                 F: FnOnce() -> V + Send + 'static,
                 V: Verticle,
             {
-                self.deployment_target().deploy_with_factory(factory)
+                self.deployment_target()
+                    .deploy_with_factory(factory, type_name::<V>())
             }
 
             /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
@@ -52,7 +54,8 @@ macro_rules! deployment_methods {
             where
                 V: WorkerVerticle,
             {
-                self.deployment_target().deploy_worker(verticle)
+                self.deployment_target()
+                    .deploy_worker(verticle, type_name::<V>())
             }
 
             /// Initializes a Worker deployment with an owned context and a Send future.
@@ -76,7 +79,8 @@ macro_rules! deployment_methods {
                 F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
                 Fut: Future<Output = Result<()>> + Send + 'static,
             {
-                self.deploy_worker(WorkerInitializer(Some(start)))
+                self.deployment_target()
+                    .deploy_worker(WorkerInitializer(Some(start)), WORKER_INITIALIZER)
             }
 
             /// Constructs and starts Verticles in order on their target EventLoops.
@@ -119,12 +123,39 @@ macro_rules! deployment_methods {
             where
                 F: for<'a> AsyncFnOnce(&'a crate::EventLoopContext) -> Result<()> + Send + 'static,
             {
-                self.deploy(Initializer(Some(start)))
+                self.deployment_target()
+                    .deploy_with_factory(move || Initializer(Some(start)), EVENT_LOOP_INITIALIZER)
             }
         }
     };
 }
 impl Vertx {
+    /// Returns stoppable handles for ready root and child deployments in ID order.
+    /// A deployment may begin stopping after it was observed.
+    pub fn deployments(&self) -> Vec<Deployment> {
+        let scopes: Vec<_> = self
+            .inner
+            .deployments
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let mut running: Vec<_> = scopes
+            .iter()
+            .filter_map(|scope| scope.running_handle())
+            .collect();
+        running.sort_unstable_by_key(|deployment| deployment.id().0);
+        running
+    }
+
+    /// Looks up a ready deployment that has not begun stopping.
+    /// This works even when diagnostics are disabled.
+    pub fn deployment(&self, id: DeploymentId) -> Option<Deployment> {
+        let scope = self.inner.deployments.lock().unwrap().get(&id).cloned()?;
+        scope.running_handle()
+    }
+
     fn deployment_target(&self) -> DeploymentTarget {
         DeploymentTarget {
             instance: Arc::downgrade(&self.inner),
@@ -150,11 +181,18 @@ deployment_methods!(Vertx);
 deployment_methods!(crate::EventLoopContext);
 deployment_methods!(crate::WorkerContext);
 
+const EVENT_LOOP_INITIALIZER: &str = "event_loop_initializer";
+const WORKER_INITIALIZER: &str = "worker_initializer";
+
 struct Initializer<F>(Option<F>);
 impl<F> Verticle for Initializer<F>
 where
     F: for<'a> AsyncFnOnce(&'a crate::EventLoopContext) -> Result<()> + 'static,
 {
+    fn name(&self) -> &str {
+        EVENT_LOOP_INITIALIZER
+    }
+
     async fn start(&mut self, ctx: &crate::EventLoopContext) -> Result<()> {
         self.0.take().expect("initialized once")(ctx).await
     }
@@ -167,6 +205,10 @@ where
     F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
+    fn name(&self) -> &str {
+        WORKER_INITIALIZER
+    }
+
     async fn start(&mut self, ctx: &crate::WorkerContext) -> Result<()> {
         let start = self.0.take().expect("initialized once");
         start(crate::WorkerContext::new(
@@ -187,23 +229,27 @@ impl DeploymentTarget {
         self.instance.upgrade().ok_or(VertxError::VertxClosed)
     }
 
-    async fn deploy_with_factory<F, V>(self, factory: F) -> Result<Deployment>
+    async fn deploy_with_factory<F, V>(
+        self,
+        factory: F,
+        default_name: &'static str,
+    ) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
         self.instance()?
-            .submit_local(self.parent, factory)?
+            .submit_local(self.parent, default_name, factory)?
             .wait_ready()
             .await
     }
 
-    async fn deploy_worker<V>(self, verticle: V) -> Result<Deployment>
+    async fn deploy_worker<V>(self, verticle: V, default_name: &'static str) -> Result<Deployment>
     where
         V: WorkerVerticle,
     {
         self.instance()?
-            .submit_worker(self.parent, move || verticle)?
+            .submit_worker(self.parent, default_name, move || verticle)?
             .wait_ready()
             .await
     }
@@ -218,7 +264,7 @@ impl DeploymentTarget {
         let submissions = (0..count).map(|index| {
             let factory = factory.clone();
             self.instance()?
-                .submit_local(self.parent, move || factory(index))
+                .submit_local(self.parent, type_name::<V>(), move || factory(index))
         });
         deploy_group(submissions).await
     }
@@ -233,7 +279,7 @@ impl DeploymentTarget {
         let submissions = (0..count).map(|index| {
             let factory = factory.clone();
             self.instance()?
-                .submit_worker(self.parent, move || factory(index))
+                .submit_worker(self.parent, type_name::<V>(), move || factory(index))
         });
         deploy_group(submissions).await
     }
@@ -243,6 +289,7 @@ impl VertxInner {
     fn submit_local<F, V>(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
+        default_name: &'static str,
         factory: F,
     ) -> Result<PendingDeployment>
     where
@@ -250,7 +297,7 @@ impl VertxInner {
         V: Verticle,
     {
         let loops = &self.executors.event_loops;
-        self.submit_deployment(parent_id, |scope, submission| {
+        self.submit_deployment(parent_id, default_name, |scope, submission| {
             let loop_id = loops.pick();
             let ctx = Context::new_event_loop(loop_id, self, Some(scope));
             let deployment = ctx.deployment().expect("deployment context");
@@ -269,13 +316,14 @@ impl VertxInner {
     fn submit_worker<F, V>(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
+        default_name: &'static str,
         factory: F,
     ) -> Result<PendingDeployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: WorkerVerticle,
     {
-        self.submit_deployment(parent_id, |scope, submission| {
+        self.submit_deployment(parent_id, default_name, |scope, submission| {
             let ctx = Context::new_worker(self, scope);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();

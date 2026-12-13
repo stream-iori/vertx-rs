@@ -38,7 +38,7 @@ runtime.run
 |---|---|---|
 | [event_loop_affinity](event_loop_affinity.rs) · 单文件 | 查看 CPU 绑定，观察 Tokio `sleep` 唤醒后在哪继续 | 输出每条 EventLoop 的绑定状态，等待前后 `ContextId` 和 `ThreadId` 相同 |
 | [context_isolation](context_isolation.rs) · 单文件 | 同一个线程是否等于同一个 Context | 线程相同，Context 按 A → B → A 切换 |
-| [worker](worker.rs) · 单文件 | 普通任务和 Worker 服务分别在哪执行 | 分别显示 `EventLoop` 和 `Worker` |
+| [worker](worker.rs) · 单文件 | 用 `deploy_worker_with_start` 初始化 Worker 服务 | 分别显示 `EventLoop` 和 `Worker` |
 | [spawn_blocking](spawn_blocking.rs) · 单文件 | 同步库调用放在哪里 | 同一个 Context，执行位置为 EventLoop → Worker → EventLoop |
 | [ordered_blocking](ordered_blocking.rs) · 单文件 | 什么时候要显式保序 | 普通工作可并行，保序工作依次记录 `[1, 2, 3]` |
 | [context_handle](context_handle.rs) · 单文件 | 外部线程如何回到一个部署 | 回调落在原线程和 Context，停止后拒绝提交 |
@@ -50,12 +50,12 @@ runtime.run
 | 示例 | 适用场景 | 预期结果 |
 |---|---|---|
 | [verticle_to_verticle](verticle_to_verticle.rs) · 单文件 | 同一 EventLoop 上的服务互相调用 | `Hello, VERTX!` |
-| [counter](counter.rs) · 单文件 | 一个任务用 `subscribe_requests` 和 `recv` 独占状态 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
+| [counter](counter.rs) · 单文件 | 复用 `Requester`，接收任务独占计数器 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
 | [typed_service](typed_service.rs) · 单文件 | `request_consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [message_stream](message_stream.rs) · 单文件 | 用 `take` 和 `try_fold` 汇总三条消息 | `sum = 6` |
-| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
+| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 用 `reserve` 预留容量，对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
 | [request_timeout](request_timeout.rs) · 单文件 | 调用方超时后已入队的请求怎么办 | 调用方得到 `RequestTimeout`，处理器回复时得到 `ReplyClosed` |
-| [request_cancellation](request_cancellation.rs) | 调用方取消等待，服务端感知取消 | `请求已取消` |
+| [request_cancellation](request_cancellation.rs) · 单文件 | 调用方取消等待，服务端感知取消 | `请求已取消` |
 | [deferred_reply](deferred_reply.rs) | 异步等待后带关联标头回复 | `job-0: ALPHA` |
 | [timers](timers.rs) | 用 Tokio 定时广播心跳 | 两个订阅者都收到 `[1, 2, 3]` |
 
@@ -64,6 +64,7 @@ runtime.run
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
 | [task_lifecycle](task_lifecycle.rs) | 丢弃任务句柄，单独注销订阅 | 分离任务仍完成，计数停用后健康检查仍能回复 |
+| [deployment_management](deployment_management.rs) · 单文件 | 列出已就绪的部署，按 ID 停止父部署 | 打印 `catalog` 和 `worker_initializer`，随后列表为空 |
 | [nested_deployment](nested_deployment.rs) · 单文件 | 父部署通过 `ctx.deploy_worker` 启动子部署 | 父部署进入 `stop` 前，子部署已析构 |
 | [error_handling](error_handling.rs) | 区分任务返回的业务错误和消息处理器异常 | 只有处理器失败触发回调，下一条请求成功 |
 | [exception_handler](exception_handler.rs) · 单文件 | 先设置再清除 Context 回调 | 两次异常分别由 Context 和实例处理，后续任务返回 42 |
@@ -111,6 +112,6 @@ vertx-rs = { path = "../vertx-rs" }
 tokio = { version = "1.54", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
 ```
 
-这组 Tokio 特性覆盖所有单文件示例。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
+这组 Tokio 特性覆盖所有单文件示例。`message_stream` 还需要在依赖中加入 `futures = "0.3"`。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
 
 [示例详解](../docs/examples.md) · [执行模型](../docs/execution-model.md) · [生命周期](../docs/lifecycle.md) · [消息通信](../docs/eventbus.md)

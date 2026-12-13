@@ -23,6 +23,10 @@ spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在�
 
 [跨线程回派](../examples/context_handle.rs)在部署启动时用 `ctx.handle()` 获取句柄，通过 `oneshot` 交给应用线程。应用线程用 `context_handle.spawn(...)?` 提交任务，检查任务的 Context ID 和线程 ID 与原部署一致。部署停止后，`context_handle.is_stopping()` 返回 `true`，再次提交得到 `DeploymentUnavailable`。
 
+[Worker 初始化](../examples/worker.rs)用 `deploy_worker_with_start` 取得拥有所有权的 `WorkerContext`。等待后可能换线程，逻辑 Context 仍保持不变。
+
+[部署管理](../examples/deployment_management.rs)按 ID 顺序打印 `catalog` 和 `worker_initializer`，再按 ID 停止父部署，验证列表为空。
+
 ### TCP 与 HTTP 示例
 
 用 `serve_tcp` 启动普通 TCP 服务。库负责接收连接、限制并发和关闭服务，应用只写每条连接的处理逻辑。
@@ -88,6 +92,14 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `interval_at` 延迟首轮、跳过错过的节拍，每次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，确认广播任务正常结束。 [定时器](timers-and-config.md)
 
+## 请求和消息流
+
+| 示例 | 执行顺序 |
+|---|---|
+| [取消请求](../examples/request_cancellation.rs) | 等处理器确认启动后丢弃请求 Future，处理器通过 `reply.closed().await` 观察取消 |
+| [消息流](../examples/message_stream.rs) | 在订阅所属 Context 用 `take(3)` 和 `try_fold` 求和 |
+| [计数器](../examples/counter.rs) | 用同一个 `Requester` 依次提交两次累加和一次读取 |
+
 ## request_timeout：超时和迟到回复
 
 [request_timeout](../examples/request_timeout.rs) 使用默认串行的请求处理器。第一条请求进入处理器后通过 `oneshot` 通知应用，再等待放行。此时应用用 `request_with_options` 发第二条请求，等到 `RequestTimeout` 后放行第一条。第二条请求仍然会执行，处理器通过另一个 `oneshot` 传回迟到回复的结果 `ReplyClosed`。
@@ -120,7 +132,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 最终收到 [1, 2]
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。发送方先 `reserve` 预留空位，检查 `reserved_slots=1` 后提交消息 1。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -167,7 +179,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 一条请求 → on_request 回调拆出回复句柄 → 异步等待 100 ms → reply_sender.send_with_options(...)
 ```
 
-回调从 `Request` 拆出正文、headers 和 `ReplySender`，保留回复句柄并用 `tokio::time::sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
+回调从 `Request` 拆出正文、headers 和 `ReplySender`，用 `ContextHandle::try_current()?` 获取原 Context。等待 100 ms 期间，若 `reply_sender.closed()` 完成或部署停止，就提前退出。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
 调用方用 `event_bus.request_full_with_options` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_bytes 传输字节

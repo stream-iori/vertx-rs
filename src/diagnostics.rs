@@ -22,6 +22,7 @@ pub use snapshot::{
 };
 pub(crate) use task::{OperationGuard, TaskRecord};
 
+use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::{DeploymentId, TaskId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -178,6 +179,7 @@ struct ActiveOperation {
 }
 
 struct DeploymentRecord {
+    name: Arc<DeploymentName>,
     parent_id: Option<DeploymentId>,
     stage: DeploymentStage,
 }
@@ -209,47 +211,46 @@ impl Diagnostics {
             }),
         })
     }
-    pub fn deployment(
-        &self,
-        id: DeploymentId,
-        parent_id: Option<DeploymentId>,
-        stage: DeploymentStage,
-    ) {
-        self.record_deployment(id, parent_id, stage);
-        self.trace_deployment(id, parent_id, stage);
+
+    pub fn deployment(&self, scope: &DeploymentScope, stage: DeploymentStage) {
+        self.record_deployment(scope, stage);
+        self.trace_deployment(scope, stage);
     }
 
-    pub fn record_deployment(
-        &self,
-        id: DeploymentId,
-        parent_id: Option<DeploymentId>,
-        stage: DeploymentStage,
-    ) {
+    pub fn record_deployment(&self, scope: &DeploymentScope, stage: DeploymentStage) {
         if !self.options.enabled() {
             return;
         }
         let mut state = self.state.lock().unwrap();
         if stage == DeploymentStage::Stopped {
-            state.deployments.remove(&id);
+            state.deployments.remove(&scope.id);
         } else {
-            state
-                .deployments
-                .insert(id, DeploymentRecord { parent_id, stage });
-        }
-    }
-
-    pub fn trace_deployment(
-        &self,
-        id: DeploymentId,
-        parent_id: Option<DeploymentId>,
-        stage: DeploymentStage,
-    ) {
-        if self.options.enabled() {
-            lifecycle_log(
-                || tracing::debug!(instance_id = self.instance, deployment_id = %id, parent_id = parent_id.as_ref().map(tracing::field::display), stage = stage.as_str(), "deployment stage"),
+            state.deployments.insert(
+                scope.id,
+                DeploymentRecord {
+                    name: scope.name.clone(),
+                    parent_id: scope.parent_id(),
+                    stage,
+                },
             );
         }
     }
+
+    pub fn trace_deployment(&self, scope: &DeploymentScope, stage: DeploymentStage) {
+        if self.options.enabled() {
+            lifecycle_log(|| {
+                tracing::debug!(
+                    instance_id = self.instance,
+                    deployment_id = %scope.id,
+                    deployment_name = scope.name.get(),
+                    parent_id = scope.parent_id().as_ref().map(tracing::field::display),
+                    stage = stage.as_str(),
+                    "deployment stage"
+                );
+            });
+        }
+    }
+
     pub fn close_stage(&self, stage: CloseStage) {
         if !self.options.enabled() {
             return;

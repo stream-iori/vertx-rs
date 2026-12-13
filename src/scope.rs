@@ -204,6 +204,11 @@ impl WorkScope {
         children
     }
 
+    pub fn is_running(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.phase == Phase::Running && self.ensure_admitted(state.phase).is_ok()
+    }
+
     pub fn try_mark_running(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.phase == Phase::Starting && self.ensure_admitted(state.phase).is_ok() {

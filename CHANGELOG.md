@@ -4,6 +4,9 @@
 
 ### API 变更
 
+- 新增 `ContextHandle::try_current()` 和 Worker 初始化闭包 `deploy_worker_with_start`。
+- `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已就绪且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
+- EventBus 新增可复用的 `Requester`、`Sender::reserve` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
 - 应用持有不可克隆的 `VertxRuntime`，负责构建、排空和关闭。通过 `runtime.vertx()` 或 `ctx.vertx()` 借用可克隆的 `Vertx`。业务任务通过应用通道请求退出。
 - 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。EventLoop 上可用 `_local` 方法捕获本地状态。
 - `deploy_many` 和 `deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。

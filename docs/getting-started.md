@@ -30,7 +30,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
 }
 ```
 
-在应用中用 `runtime.run(run).await`。`deploy_with_start` 返回时，初始化和注册已经完成。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。需要持续消费时，让 `start` 启动一个任务后返回，避免把初始化卡在无限循环里。
+在应用中用 `runtime.run(run).await`。`deploy_with_start` 返回时，初始化和注册已经完成。Worker 服务可用 [`deploy_worker_with_start`](../examples/worker.rs)。用 [`vertx.deployments()`](../examples/deployment_management.rs) 查看已就绪的服务。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。需要持续消费时，让 `start` 启动一个任务后返回，避免把初始化卡在无限循环里。
 
 ## 2. 选定工作归属
 

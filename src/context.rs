@@ -125,7 +125,7 @@ impl Context {
         self.data
             .deployment
             .as_ref()
-            .map(|scope| Deployment::new(self, scope))
+            .map(|scope| scope.handle(self))
     }
 
     pub(crate) fn from_data(data: Arc<ContextData>) -> Self {

@@ -5,7 +5,7 @@ use crate::task::{wait_for_completion, wait_with_context_check};
 use crate::{Result, VertxError};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::watch;
 
 /// Process-unique deployment identifier, assigned before the factory runs.
@@ -28,14 +28,16 @@ impl std::fmt::Display for DeploymentId {
 #[derive(Clone, Debug)]
 pub struct Deployment {
     id: DeploymentId,
+    name: Arc<DeploymentName>,
     target: Weak<ContextData>,
     done: watch::Receiver<Option<Result<()>>>,
 }
 
 impl Deployment {
-    pub(crate) fn new(ctx: &Context, scope: &DeploymentScope) -> Self {
+    fn new(ctx: &Context, scope: &DeploymentScope) -> Self {
         Self {
             id: scope.id,
+            name: scope.name.clone(),
             target: ctx.downgrade(),
             done: scope.done.subscribe(),
         }
@@ -44,6 +46,11 @@ impl Deployment {
     /// Returns the stable ID used in diagnostics and error reports.
     pub fn id(&self) -> DeploymentId {
         self.id
+    }
+
+    /// Returns the captured business name, retained even after shutdown.
+    pub fn name(&self) -> &str {
+        self.name.get()
     }
 
     /// Requests stop immediately, including from inside this deployment.
@@ -91,7 +98,29 @@ impl Deployment {
     }
 }
 
+// A handle can exist before its factory runs. Share the name without
+// retaining a strong reference to the Context or its resources.
+#[derive(Debug)]
+pub(crate) struct DeploymentName {
+    default: &'static str,
+    resolved: OnceLock<Box<str>>,
+}
+
+impl DeploymentName {
+    pub fn get(&self) -> &str {
+        self.resolved.get().map_or(self.default, Box::as_ref)
+    }
+
+    pub fn resolve(&self, name: &str) {
+        if name != self.default {
+            self.resolved.set(name.into()).expect("name resolved once");
+        }
+    }
+}
+
 pub(crate) struct DeploymentScope {
+    pub name: Arc<DeploymentName>,
+    handle: OnceLock<Deployment>,
     pub id: DeploymentId,
     pub work: Arc<WorkScope>,
     parent: Option<ParentDeployment>,
@@ -104,25 +133,45 @@ struct ParentDeployment {
 }
 
 impl DeploymentScope {
-    pub fn new(id: DeploymentId, instance: &WorkScope) -> Self {
+    pub fn new(id: DeploymentId, instance: &WorkScope, default_name: &'static str) -> Self {
         Self {
             id,
+            name: Arc::new(DeploymentName {
+                default: default_name,
+                resolved: OnceLock::new(),
+            }),
+            handle: OnceLock::new(),
             work: Arc::new(instance.deployment(id)),
             parent: None,
             done: watch::channel(None).0,
         }
     }
 
-    pub fn new_child(id: DeploymentId, parent: &Arc<Self>) -> Result<Self> {
+    pub fn new_child(
+        id: DeploymentId,
+        parent: &Arc<Self>,
+        default_name: &'static str,
+    ) -> Result<Self> {
         if parent.parent.is_some() {
             return Err(VertxError::DeploymentDepthExceeded(parent.id));
         }
-        let mut child = Self::new(id, &parent.work);
+        let mut child = Self::new(id, &parent.work, default_name);
         child.parent = Some(ParentDeployment {
             id: parent.id,
             scope: Arc::downgrade(parent),
         });
         Ok(child)
+    }
+
+    pub fn handle(&self, ctx: &Context) -> Deployment {
+        self.handle
+            .get_or_init(|| Deployment::new(ctx, self))
+            .clone()
+    }
+
+    pub fn running_handle(&self) -> Option<Deployment> {
+        let handle = self.handle.get()?;
+        self.work.is_running().then(|| handle.clone())
     }
 
     pub fn parent_id(&self) -> Option<DeploymentId> {

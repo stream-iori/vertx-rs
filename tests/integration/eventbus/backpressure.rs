@@ -127,6 +127,10 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
                         if *message.body() == CHECK_FULL {
                             started.notify_one();
                             check_full.notified().await;
+                            assert!(matches!(
+                                event_bus.sender(&ADDRESS).reserve().await,
+                                Err(VertxError::WouldDeadlock)
+                            ));
                             let result = event_bus.send(&ADDRESS, REJECTED).await;
                             report_full
                                 .try_send((result, vertx.diagnostics_snapshot()))
@@ -163,7 +167,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
     assert!(matches!(result, Err(VertxError::WouldDeadlock)));
     assert_eq!(snapshot.waiting_senders, 0);
     assert_eq!(snapshot.reserved_slots, 0);
-    assert_eq!(snapshot.queue_full_events, 1);
+    assert_eq!(snapshot.queue_full_events, 2);
     assert_eq!(snapshot.queued_messages, 1);
 
     let next = tokio::time::timeout(deadline, messages.recv())

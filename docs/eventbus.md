@@ -83,7 +83,7 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send` 和 `reserve`。它拥有地址名，创建时可以没有订阅者。选择订阅者时报无消费者或类型冲突。
+- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send` 和 `reserve`。它拥有地址名，创建时可以没有订阅者。发送或预留容量时才检查是否有订阅者、类型是否匹配。
 - 构造消息成本较高时，先 `let permit = sender.reserve().await?;`，再 `permit.send(body)?;` 或 `permit.send_with_options(body, options)?;`。每张 `SendPermit` 占一个队列空位，发送时记录追踪信息。取消等待或丢弃许可会释放资源。订阅停止后发送返回 `ChannelClosed`，实例关闭后返回 `VertxClosed`，不会转发给同名新订阅。见[容量示例](../examples/bounded_mailbox.rs)。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。

@@ -16,6 +16,9 @@
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
+- 部署管理覆盖启动中、就绪和停止中，检查禁用诊断时仍可按 ID 停止，名称回调 panic 时无残留。
+- 预留容量后测试取消等待、丢弃许可、停止及同名重绑。消息流在错误 Context 读取后回到原 Context，应能取出原消息。
+- 请求句柄覆盖动态地址、重复请求头、重新选路和超时。调用方丢弃请求后，等待中的 `ReplySender::closed` 必须被唤醒。
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
 - 从外部线程复用 `ctx.handle()` 返回的 `ContextHandle`，检查 EventLoop 的 Context ID 和线程 ID，以及 Worker 的逻辑 Context ID。验证 `vertx.new_context()?` 返回的句柄在创建它的部署停止后仍可提交任务，实例关闭后拒绝提交。Worker 与裸 Tokio 任务不能取得本地执行权限。
 - 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。

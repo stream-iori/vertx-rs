@@ -15,6 +15,7 @@ impl VertxInner {
     pub(super) fn submit_deployment(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
+        default_name: &'static str,
         submit: impl FnOnce(Arc<DeploymentScope>, Arc<Submission>) -> Result<Deployment>,
     ) -> Result<PendingDeployment> {
         let diagnostics = &self.services.diagnostics;
@@ -30,13 +31,13 @@ impl VertxInner {
                 let parent = deployments
                     .get(&parent_id)
                     .ok_or(VertxError::DeploymentUnavailable(parent_id))?;
-                let child = Arc::new(DeploymentScope::new_child(id, parent)?);
+                let child = Arc::new(DeploymentScope::new_child(id, parent, default_name)?);
                 parent.work.register_child(&child)?;
                 child
             } else {
-                Arc::new(DeploymentScope::new(id, &self.lifetime.scope))
+                Arc::new(DeploymentScope::new(id, &self.lifetime.scope, default_name))
             };
-            diagnostics.record_deployment(id, parent_id, DeploymentStage::Queued);
+            diagnostics.record_deployment(&scope, DeploymentStage::Queued);
             deployments.insert(id, scope.clone());
             scope
         };
@@ -46,7 +47,7 @@ impl VertxInner {
             ready: Mutex::new(Some(started)),
         });
         let deployment = submission.protect(|submission| {
-            diagnostics.trace_deployment(id, parent_id, DeploymentStage::Queued);
+            diagnostics.trace_deployment(&scope, DeploymentStage::Queued);
             submit(scope, submission)
         })?;
         Ok(PendingDeployment {
@@ -99,11 +100,10 @@ impl Submission {
     fn fail(&self, error: &VertxError) {
         let ready = self.ready.lock().unwrap().take();
         if let Some(ready) = ready {
-            self.instance.services.diagnostics.deployment(
-                self.scope.id,
-                self.scope.parent_id(),
-                DeploymentStage::Stopped,
-            );
+            self.instance
+                .services
+                .diagnostics
+                .deployment(&self.scope, DeploymentStage::Stopped);
             self.instance.forget_deployment(self.scope.id);
             self.scope.finish(Err(error.clone()));
             let _ = ready.send(Err(error.clone()));
@@ -163,7 +163,7 @@ mod tests {
         let mut outstanding = None;
         let pending = vertx
             .inner
-            .submit_deployment(None, |scope, submission| {
+            .submit_deployment(None, "test", |scope, submission| {
                 outstanding = Some(submission);
                 let ctx = crate::context::Context::new_worker(&vertx.inner, scope);
                 Ok(ctx.deployment().unwrap())
@@ -194,7 +194,7 @@ mod tests {
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
         let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(None, |_, _| {
+            submitter.inner.submit_deployment(None, "test", |_, _| {
                 registered.send(()).unwrap();
                 release.recv().unwrap();
                 if panics {
@@ -246,7 +246,7 @@ mod tests {
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
         let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(Some(id), |_, _| {
+            submitter.inner.submit_deployment(Some(id), "test", |_, _| {
                 registered.send(()).unwrap();
                 release.recv().unwrap();
                 if panics {

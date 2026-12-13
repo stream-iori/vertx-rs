@@ -8,6 +8,7 @@
        ├─ EventLoopContext  普通部署，绑定一条 EventLoop 线程
        └─ WorkerContext    Worker 部署，普通 poll 和析构按 Context 串行
             两种 Context 都能通过 ctx.handle() 取得可跨线程使用的 ContextHandle
+            受管回调中也可以使用 ContextHandle::try_current()?
 停止阶段传入 StopContext，关闭整个实例由应用负责
 ```
 
@@ -18,9 +19,9 @@
 | [可运行示例](../examples/README.md) | 按六个主题选程序，查看预期输出和单文件接入方法 |
 | [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
-| [生命周期与关闭](lifecycle.md) | 父子部署、部署组、受管任务、排空与关闭 |
-| [EventBus](eventbus.md) | Receiver、受管消息处理、类型化地址、消费者归属及路由竞态 |
-| [Stream、Sink 与背压传输](streams.md) | 通用 pipe 和向 EventBus 逐条发送 |
+| [生命周期与关闭](lifecycle.md) | 部署查询、父子部署、部署组、受管任务、排空与关闭 |
+| [EventBus](eventbus.md) | 类型化地址、Requester、容量预留、请求取消和消费者归属 |
+| [Stream、Sink 与背压传输](streams.md) | Receiver 转消息流、通用 pipe 和向 EventBus 逐条发送 |
 | [Tokio Time 与配置](timers-and-config.md) | Tokio Time、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |
 | [示例与共享状态](examples.md) | 示例介绍及共享状态建议 |
