@@ -89,9 +89,10 @@ async fn management_includes_children_in_id_order_without_diagnostics() {
         .unwrap();
     let vertx = runtime.vertx();
     let parent = vertx
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.deploy_worker(Worker).await?;
-            ctx.deploy_worker_with_start(|_| async { Ok(()) }).await?;
+            ctx.deployer().start_worker(|_| async { Ok(()) }).await?;
             Ok(())
         })
         .await
@@ -136,7 +137,7 @@ async fn name_panic_rolls_back_before_start(runtime: VertxRuntime) {
 async fn worker_initializer_cancellation_and_panic_remove_registration(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     let (report, started) = oneshot::channel();
-    let task = tokio::spawn(vertx.deploy_worker_with_start(move |ctx| async move {
+    let task = tokio::spawn(vertx.deployer().start_worker(move |ctx| async move {
         report.send(ctx.deployment().unwrap()).unwrap();
         std::future::pending().await
     }));
@@ -148,10 +149,53 @@ async fn worker_initializer_cancellation_and_panic_remove_registration(runtime: 
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
 
     let failed = vertx
-        .deploy_worker_with_start(|_| async { panic!("worker start") })
+        .deployer()
+        .start_worker(|_| async { panic!("worker start") })
         .await;
     assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason == "worker start"));
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
     runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn explicit_names_override_hooks_and_keep_the_parent(runtime: VertxRuntime) -> Result<()> {
+    struct Named;
+    impl Verticle for Named {
+        fn name(&self) -> &str {
+            panic!("explicit name must bypass the hook")
+        }
+        async fn start(&mut self, _: &EventLoopContext) -> Result<()> {
+            Ok(())
+        }
+    }
+    let vertx = runtime.vertx();
+    assert!(matches!(
+        vertx.deployer().name("  ").deploy(Named).await,
+        Err(VertxError::InvalidOptions(_))
+    ));
+    let (send, builders) = oneshot::channel();
+    let parent = vertx
+        .deployer()
+        .name("parent")
+        .start_worker(move |ctx| async move {
+            assert!(send.send((ctx.deployer(), ctx.deployer())).is_ok());
+            Ok(())
+        })
+        .await?;
+    let (batch, late) = builders.await.unwrap();
+    let children = batch
+        .name(format!("{}-child", parent.name()))
+        .deploy_many(2, |_| Named)
+        .await?;
+    assert_eq!(children.len(), 2);
+    assert_ne!(children.members()[0].id(), children.members()[1].id());
+    assert!(children.iter().all(|child| child.name() == "parent-child"));
+    parent.stop().await?;
+    assert!(vertx.deployments().is_empty());
+    assert!(
+        matches!(late.start(async |_| Ok(())).await, Err(VertxError::DeploymentUnavailable(id)) if id == parent.id())
+    );
+    runtime.close().await
 }

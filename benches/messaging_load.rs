@@ -475,7 +475,8 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
     let vertx = runtime.vertx();
     let (tx, rx) = oneshot::channel();
     vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
             let mut next = 0;
             ctx.vertx()

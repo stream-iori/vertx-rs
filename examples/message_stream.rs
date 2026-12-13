@@ -13,7 +13,8 @@ async fn main() -> Result<()> {
         .run(async |vertx| {
             let (report, total) = oneshot::channel();
             vertx
-                .deploy_with_start(async move |ctx| {
+                .deployer()
+                .start(async move |ctx| {
                     let inbox = ctx.vertx().event_bus().subscribe(&VALUES)?;
                     // 在订阅所属的 Context 读取，取满三条后释放订阅。
                     ctx.spawn(async move {

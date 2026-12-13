@@ -331,7 +331,8 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     let (tx, done) = oneshot::channel();
     let (pulled, pull_done) = oneshot::channel();
     vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let mut tx = Some(tx);
             ctx.vertx().event_bus().on_message(&PUSH, move |_| {
                 tracing::warn!("push sender");
@@ -418,10 +419,14 @@ async fn check_span_rollback(on_worker: bool) {
     let result = async {
         if on_worker {
             vertx
+                .deployer()
                 .deploy_workers(2, |_| worker(|_| async { Ok(()) }))
                 .await
         } else {
-            vertx.deploy_many(2, |_| local(|_| async { Ok(()) })).await
+            vertx
+                .deployer()
+                .deploy_many(2, |_| local(|_| async { Ok(()) }))
+                .await
         }
     }
     .with_subscriber(dispatch)

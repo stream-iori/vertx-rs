@@ -137,10 +137,12 @@ async fn lifecycle_contains_panics_outside_future_poll(
         (false, false) => vertx.deploy(factory()).await,
         (true, false) => vertx.deploy_worker(factory()).await,
         (false, true) => vertx
+            .deployer()
             .deploy_many(1, move |_| factory())
             .await
             .map(|g| g.members()[0].clone()),
         (true, true) => vertx
+            .deployer()
             .deploy_workers(1, move |_| factory())
             .await
             .map(|g| g.members()[0].clone()),
@@ -304,6 +306,7 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(runtime: V
     let prefix = Arc::new("P".to_owned());
     let (started, mut indexes) = tokio::sync::mpsc::unbounded_channel();
     let ids = vertx
+        .deployer()
         .deploy_many(3, move |index| {
             let prefix = prefix.clone();
             let started = started.clone();
@@ -355,7 +358,7 @@ async fn start_failure_and_factory_panic_clean_resources(runtime: VertxRuntime) 
         Err(VertxError::NoConsumer(_))
     ));
     let result = vertx
-        .deploy_with_factory::<_, Local<fn(vertx_rs::EventLoopContext) -> std::future::Ready<Result<()>>>>(
+        .deployer().deploy_with_factory::<_, Local<fn(vertx_rs::EventLoopContext) -> std::future::Ready<Result<()>>>>(
             move || {
                 let _c = vertx_rs::EventLoopContext::try_current()
                     .unwrap().vertx().event_bus().on_message(&PANIC, |_| Ok(()))
@@ -503,6 +506,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(runtime: VertxRu
     let started = Arc::new(Mutex::new(Vec::new()));
     let recorded = started.clone();
     let result = vertx
+        .deployer()
         .deploy_many(4, move |index| {
             created.fetch_add(1, Ordering::SeqCst);
             Instance {
@@ -637,6 +641,7 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
     let task_vertx = vertx.clone();
     let future = tokio::spawn(async move {
         task_vertx
+            .deployer()
             .deploy_many(3, move |index| Instance {
                 index,
                 pending: if index == 1 {
@@ -682,12 +687,14 @@ async fn batch_start_failure_preserves_the_cause_for_any_size(
     };
     let result = if use_workers {
         vertx
+            .deployer()
             .deploy_workers(count, move |index| {
                 worker(move |_| async move { start(index) })
             })
             .await
     } else {
         vertx
+            .deployer()
             .deploy_many(count, move |index| {
                 local(move |_| async move { start(index) })
             })

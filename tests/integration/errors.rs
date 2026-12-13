@@ -86,7 +86,8 @@ async fn handler_can_replace_and_clear_itself_without_affecting_other_contexts()
         .unwrap();
     let vertx = runtime.vertx();
     vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             ctx.set_exception_handler(move |_| {
                 tx.send("first").unwrap();
                 let tx = tx.clone();
@@ -143,7 +144,8 @@ async fn blocking_reports_on_the_worker_with_the_original_local_context() {
     let (tx, mut reports) = mpsc::unbounded_channel();
     runtime
         .vertx()
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             ctx.set_exception_handler(move |event| {
                 let error = event.error;
                 assert_eq!(event.source, ErrorSource::Blocking);
@@ -224,7 +226,8 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
     let (tx, mut seen) = mpsc::unbounded_channel();
     async {
         vertx
-            .deploy_with_start(async move |ctx| {
+            .deployer()
+            .start(async move |ctx| {
                 ctx.set_exception_handler(move |event| {
                     let error = event.error;
                     tx.send(error.kind()).unwrap();
@@ -274,7 +277,8 @@ async fn raw_tokio_tasks_cannot_change_a_context_handler() {
     let (runtime, mut reports) = super::support::reporting_runtime();
     runtime
         .vertx()
-        .deploy_with_start(async |_| {
+        .deployer()
+        .start(async |_| {
             let other = EventLoopContext::try_current()?;
             tokio::task::spawn_local(async move {
                 assert!(matches!(
@@ -307,7 +311,8 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_co
     let (tx, mut dropped) = mpsc::unbounded_channel();
     let deploy_tx = tx.clone();
     let deployment = vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let guard = OnDrop(Some(move || deploy_tx.send("deployment").unwrap()));
             ctx.set_exception_handler(move |_| {
                 let _ = &guard;
@@ -350,7 +355,8 @@ async fn destructor_panics_do_not_mask_lifecycle_errors_or_prevent_shutdown() {
         .unwrap();
     let result = runtime
         .vertx()
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             let guard = OnDrop(Some(|| panic!("context drop")));
             ctx.set_exception_handler(move |_| {
                 let _ = &guard;
@@ -401,7 +407,8 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
             .await
     } else {
         vertx
-            .deploy_with_start(async move |ctx| register!(ctx))
+            .deployer()
+            .start(async move |ctx| register!(ctx))
             .await
     }
     .unwrap();

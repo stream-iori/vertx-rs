@@ -295,7 +295,8 @@ async fn a_shared_bus_registers_on_the_calling_context(runtime: VertxRuntime) {
     let (event_bus, worker_builder) = receive.await.unwrap();
     let retained = event_bus.clone();
     let service = vertx
-        .deploy_with_start(async move |_| {
+        .deployer()
+        .start(async move |_| {
             assert!(matches!(
                 worker_builder.respond(|_| async { 0 }),
                 Err(VertxError::ContextMismatch)

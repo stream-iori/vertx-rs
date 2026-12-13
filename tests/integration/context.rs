@@ -66,6 +66,7 @@ async fn verticle_pinned_to_single_thread(runtime: VertxRuntime) {
     let samples = Arc::new(Mutex::new(Vec::new()));
     let s = samples.clone();
     let id = vertx
+        .deployer()
         .deploy_with_factory(move || {
             s.lock().unwrap().push(std::thread::current().id());
             Affinity {

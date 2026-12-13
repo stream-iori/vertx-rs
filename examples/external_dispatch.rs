@@ -90,7 +90,7 @@ async fn sample_worker(vertx: &Vertx, service: ContextId) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let deployment = vertx.deploy_with_start(start).await?;
+    let deployment = vertx.deployer().start(start).await?;
     let event_bus = vertx.event_bus();
 
     // main 的 Tokio 线程没有绑定 Context。复用同一个句柄，让两个任务在同一 Context 上执行。

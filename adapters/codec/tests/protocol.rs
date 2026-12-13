@@ -13,7 +13,8 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
     vertx
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.vertx().event_bus().on_request(&ADDRESS, |message| {
                 assert_eq!(message.headers().get("source"), Some("adapter"));
                 let reply = message.body().to_uppercase().into_bytes();

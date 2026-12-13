@@ -101,7 +101,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy_worker(Collector).await?;
 
     let salt = 0x5a5a;
-    let group = vertx.deploy_many(2, move |_| Hasher { salt }).await?;
+    let group = vertx
+        .deployer()
+        .deploy_many(2, move |_| Hasher { salt })
+        .await?;
     assert_eq!(group.members().len(), 2);
     println!(
         "deployed {} hashers with shared salt={salt:#x}",

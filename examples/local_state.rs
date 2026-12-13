@@ -13,7 +13,8 @@ async fn main() -> Result<()> {
         .run(async |vertx| {
             let event_bus = vertx.event_bus();
             vertx
-                .deploy_with_start(async move |ctx| {
+                .deployer()
+                .start(async move |ctx| {
                     // 进入 EventLoop 后再创建 !Send 状态。
                     let values = Rc::new(RefCell::new(Vec::new()));
                     let writer = Rc::clone(&values);

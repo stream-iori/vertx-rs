@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
     runtime
         .run(async |vertx| {
             let (signal, starting) = oneshot::channel();
-            let first = vertx.deploy_with_start(async move |ctx| {
+            let first = vertx.deployer().name("scheduler").start(async move |ctx| {
                 ctx.spawn_critical("scan", move |ready| async move {
                     ready.mark_ready()?;
                     starting.await.map_err(|_| VertxError::TaskCancelled)?;
@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
                 })?;
                 Ok(())
             });
-            let second = vertx.deploy_with_start(async move |_| {
+            let second = vertx.deployer().name("monitor").start(async move |_| {
                 let _ = signal.send(());
                 pending().await
             });
@@ -42,7 +42,11 @@ async fn main() -> Result<()> {
                 Err(error) => return Err(error),
             };
             assert!(matches!(exit.reason, ServiceExitReason::Failed(_)));
-            println!("{} exited", exit.task_name.as_deref().unwrap());
+            println!(
+                "{}/{} exited",
+                exit.deployment_name,
+                exit.task_name.as_deref().unwrap()
+            );
             // 应用决定退出。释放尚未完成的部署等待，runtime.run 负责关闭实例。
             Ok(())
         })

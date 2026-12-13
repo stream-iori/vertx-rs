@@ -307,7 +307,8 @@ async fn local_server_uses_its_deployment_and_releases_the_port_on_stop() {
     let (ready, started) = tokio::sync::oneshot::channel();
     let deployment = runtime
         .vertx()
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let owner = ctx.id();
             let router = Router::new().route(
                 "/",

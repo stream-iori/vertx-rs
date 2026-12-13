@@ -23,7 +23,7 @@ pub(super) async fn drive_local<V: Verticle>(
         let service = crate::EventLoopContext::new(ctx.clone(), vertx);
         let startup = lifecycle
             .start(|| {
-                lifecycle.scope.name.resolve(verticle.name());
+                lifecycle.scope.name.resolve(|| verticle.name());
                 verticle.start(&service)
             })
             .await;
@@ -53,7 +53,7 @@ pub(super) async fn drive_worker<V: WorkerVerticle>(
         let service = crate::WorkerContext::new(ctx.clone(), vertx);
         let startup = lifecycle
             .start(|| {
-                lifecycle.scope.name.resolve(verticle.name());
+                lifecycle.scope.name.resolve(|| verticle.name());
                 verticle.start(&service)
             })
             .await;

@@ -25,7 +25,8 @@ async fn main() -> Result<()> {
     runtime
         .run(async move |vertx| {
             vertx
-                .deploy_with_start(async move |ctx| {
+                .deployer()
+                .start(async move |ctx| {
                     ctx.set_exception_handler(move |_| {
                         let _ = send.try_send("Context");
                     })?;

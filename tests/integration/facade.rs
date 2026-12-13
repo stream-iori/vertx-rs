@@ -177,7 +177,7 @@ async fn run_joins_before_returning_or_resuming_a_panic(
 ) {
     use futures::FutureExt;
     let result = std::panic::AssertUnwindSafe(runtime.run(async |vertx| {
-        vertx.deploy_with_start(async |_| Ok(())).await?;
+        vertx.deployer().start(async |_| Ok(())).await?;
         assert!(!panic, "app panic");
         Ok(42)
     }))
@@ -430,9 +430,10 @@ async fn a_service_can_explicitly_start_an_independent_root(runtime: VertxRuntim
     let (send, receive) = oneshot::channel();
     let parent = runtime
         .vertx()
-        .deploy_with_start(async move |ctx| {
-            let child = ctx.deploy_with_start(async |_| Ok(())).await?;
-            let root = ctx.vertx().deploy_with_start(async |_| Ok(())).await?;
+        .deployer()
+        .start(async move |ctx| {
+            let child = ctx.deployer().start(async |_| Ok(())).await?;
+            let root = ctx.vertx().deployer().start(async |_| Ok(())).await?;
             send.send((child, root)).unwrap();
             Ok(())
         })
@@ -550,19 +551,21 @@ async fn current_handle_requires_an_active_context(runtime: VertxRuntime) {
 async fn worker_initializer_inherits_parent_and_propagates_errors(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     let (parent, child) = super::support::start_local(vertx, |ctx| async move {
-        ctx.deploy_worker_with_start(|worker| async move {
-            tokio::task::yield_now().await;
-            assert_eq!(worker.id(), vertx_rs::WorkerContext::try_current()?.id());
-            Ok(())
-        })
-        .await
+        ctx.deployer()
+            .start_worker(|worker| async move {
+                tokio::task::yield_now().await;
+                assert_eq!(worker.id(), vertx_rs::WorkerContext::try_current()?.id());
+                Ok(())
+            })
+            .await
     })
     .await;
     parent.stop().await.unwrap();
     child.wait_stopped().await.unwrap();
 
     let failed = vertx
-        .deploy_worker_with_start(|_| async { Err(VertxError::Other("failed initializer".into())) })
+        .deployer()
+        .start_worker(|_| async { Err(VertxError::Other("failed initializer".into())) })
         .await;
     assert!(matches!(failed, Err(VertxError::Other(message)) if message == "failed initializer"));
     runtime.close().await.unwrap();

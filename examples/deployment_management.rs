@@ -10,7 +10,7 @@ impl Verticle for Catalog {
     }
 
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.deploy_worker_with_start(|_| async { Ok(()) }).await?;
+        ctx.deployer().start_worker(|_| async { Ok(()) }).await?;
         Ok(())
     }
 }

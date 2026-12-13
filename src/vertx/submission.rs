@@ -1,7 +1,7 @@
 //! Own a deployment registration until the lifecycle driver takes over.
 //! Both the submitting thread and a deferred EventLoop command can fail first.
 use super::{Vertx, VertxInner};
-use crate::deployment::DeploymentScope;
+use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::diagnostics::DeploymentStage;
 use crate::error::panic_error;
 use crate::{Deployment, DeploymentId, Result, VertxError};
@@ -15,7 +15,7 @@ impl VertxInner {
     pub(super) fn submit_deployment(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
-        default_name: &'static str,
+        name: DeploymentName,
         submit: impl FnOnce(Arc<DeploymentScope>, Arc<Submission>) -> Result<Deployment>,
     ) -> Result<PendingDeployment> {
         let diagnostics = &self.services.diagnostics;
@@ -31,11 +31,11 @@ impl VertxInner {
                 let parent = deployments
                     .get(&parent_id)
                     .ok_or(VertxError::DeploymentUnavailable(parent_id))?;
-                let child = Arc::new(DeploymentScope::new_child(id, parent, default_name)?);
+                let child = Arc::new(DeploymentScope::new_child(id, parent, name)?);
                 parent.work.register_child(&child)?;
                 child
             } else {
-                Arc::new(DeploymentScope::new(id, &self.lifetime.scope, default_name))
+                Arc::new(DeploymentScope::new(id, &self.lifetime.scope, name))
             };
             diagnostics.record_deployment(&scope, DeploymentStage::Queued);
             deployments.insert(id, scope.clone());
@@ -149,6 +149,7 @@ impl Drop for PendingDeployment {
 
 #[cfg(test)]
 mod tests {
+    use super::DeploymentName;
     use crate::{Result, Verticle, VertxError};
     use tokio::sync::oneshot;
 
@@ -163,11 +164,15 @@ mod tests {
         let mut outstanding = None;
         let pending = vertx
             .inner
-            .submit_deployment(None, "test", |scope, submission| {
-                outstanding = Some(submission);
-                let ctx = crate::context::Context::new_worker(&vertx.inner, scope);
-                Ok(ctx.deployment().unwrap())
-            })
+            .submit_deployment(
+                None,
+                DeploymentName::new("test", None),
+                |scope, submission| {
+                    outstanding = Some(submission);
+                    let ctx = crate::context::Context::new_worker(&vertx.inner, scope);
+                    Ok(ctx.deployment().unwrap())
+                },
+            )
             .unwrap();
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 1);
         drop(outstanding);
@@ -194,14 +199,16 @@ mod tests {
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
         let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(None, "test", |_, _| {
-                registered.send(()).unwrap();
-                release.recv().unwrap();
-                if panics {
-                    panic!("executor rejected submission");
-                }
-                Err(VertxError::Other("executor rejected submission".into()))
-            })
+            submitter
+                .inner
+                .submit_deployment(None, DeploymentName::new("test", None), |_, _| {
+                    registered.send(()).unwrap();
+                    release.recv().unwrap();
+                    if panics {
+                        panic!("executor rejected submission");
+                    }
+                    Err(VertxError::Other("executor rejected submission".into()))
+                })
         });
         ready.await.unwrap();
         let closed = runtime.close();
@@ -246,14 +253,18 @@ mod tests {
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
         let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(Some(id), "test", |_, _| {
-                registered.send(()).unwrap();
-                release.recv().unwrap();
-                if panics {
-                    panic!("child submission failed");
-                }
-                Err(VertxError::Other("child submission failed".into()))
-            })
+            submitter.inner.submit_deployment(
+                Some(id),
+                DeploymentName::new("test", None),
+                |_, _| {
+                    registered.send(()).unwrap();
+                    release.recv().unwrap();
+                    if panics {
+                        panic!("child submission failed");
+                    }
+                    Err(VertxError::Other("child submission failed".into()))
+                },
+            )
         });
         ready.await.unwrap();
         let stopped = parent.stop();

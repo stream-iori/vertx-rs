@@ -38,7 +38,8 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     let now = Instant::now();
     for _ in 0..100 {
         vertx
-            .deploy_with_start(async |_| Ok(()))
+            .deployer()
+            .start(async |_| Ok(()))
             .await
             .unwrap()
             .stop()
@@ -49,7 +50,8 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     // Serial delivery makes the sentinel a barrier after all N failed callbacks.
     let (done, finished) = tokio::sync::oneshot::channel();
     vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let mut done = Some(done);
             let mut processed = 0;
             ctx.vertx().event_bus().on_message(&FAIL, move |message| {

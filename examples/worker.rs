@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
         .run(async |vertx| {
-            vertx.deploy_worker_with_start(start_worker).await?;
+            vertx.deployer().start_worker(start_worker).await?;
             let ordinary = vertx.spawn(async { here().executor_thread })?.await?;
             let worker = vertx.event_bus().request(&WHERE, ()).await?;
             println!("普通任务 {ordinary:?}\nWorker 服务 {worker:?}");

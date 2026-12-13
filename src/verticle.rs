@@ -4,7 +4,7 @@ use std::future::{Future, ready};
 /// An EventLoop deployment. Construction on the loop and all subsequent
 /// lifecycle polls and destruction use the same OS thread.
 pub trait Verticle: 'static {
-    /// Business name captured once on the target Context before startup.
+    /// Called once on the target Context before startup unless the builder sets a name.
     /// Defaults to the Rust type name. Multiple deployments may share a name.
     fn name(&self) -> &str {
         std::any::type_name::<Self>()
@@ -34,7 +34,7 @@ pub trait Verticle: 'static {
 /// }
 /// ```
 pub trait WorkerVerticle: Send + 'static {
-    /// Business name captured once on the target Context before startup.
+    /// Called once on the target Context before startup unless the builder sets a name.
     /// Defaults to the Rust type name. Multiple deployments may share a name.
     fn name(&self) -> &str {
         std::any::type_name::<Self>()

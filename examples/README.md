@@ -14,7 +14,7 @@ runtime.run
    ├─ vertx.event_bus()               共享总线，注册时绑定当前 Context
    ├─ vertx.spawn                     任务随实例关闭
    ├─ vertx.new_context()             创建独立 Context，返回 ContextHandle
-   └─ vertx.deploy_with_start         初始化完成后返回 deployment
+   └─ vertx.deployer().start         初始化完成后返回 deployment
       └─ ctx                          部署的 Context
          ├─ ctx.spawn                 任务随部署停止
          └─ ctx.handle()               获取原 Context 的句柄，可跨线程提交任务
@@ -28,7 +28,7 @@ runtime.run
 |---|---|---|
 | [hello_world](hello_world.rs) · 单文件 | 谁持有 `VertxRuntime`，谁打印任务结果 | 打印问候，`run` 等待实例关闭 |
 | [spawn](spawn.rs) · 单文件 | 提交时的 `?` 和等待时的 `await?` | 第一个任务返回 42，第二个得到 `Cancelled` |
-| [ping_pong](ping_pong.rs) · 单文件 | `deploy_with_start` 返回后可直接发请求 | `ping -> pong` |
+| [ping_pong](ping_pong.rs) · 单文件 | `deployer().start` 返回后可直接发请求 | `ping -> pong` |
 | [local_state](local_state.rs) · 单文件 | 用 `respond_local` 捕获 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
 | [periodic_task](periodic_task.rs) · 单文件 | `ctx.run_until_stopping` 包住整个 Tokio 周期任务 | 打印 3 个节拍，停止部署后发送端关闭 |
 
@@ -38,7 +38,7 @@ runtime.run
 |---|---|---|
 | [event_loop_affinity](event_loop_affinity.rs) · 单文件 | 查看 CPU 绑定，观察 Tokio `sleep` 唤醒后在哪继续 | 输出每条 EventLoop 的绑定状态，等待前后 `ContextId` 和 `ThreadId` 相同 |
 | [context_isolation](context_isolation.rs) · 单文件 | 同一个线程是否等于同一个 Context | 线程相同，Context 按 A → B → A 切换 |
-| [worker](worker.rs) · 单文件 | 用 `deploy_worker_with_start` 初始化 Worker 服务 | 分别显示 `EventLoop` 和 `Worker` |
+| [worker](worker.rs) · 单文件 | 用 `deployer().start_worker` 初始化 Worker 服务 | 分别显示 `EventLoop` 和 `Worker` |
 | [spawn_blocking](spawn_blocking.rs) · 单文件 | 同步库调用放在哪里 | 同一个 Context，执行位置为 EventLoop → Worker → EventLoop |
 | [ordered_blocking](ordered_blocking.rs) · 单文件 | 什么时候要显式保序 | 普通工作可并行，保序工作依次记录 `[1, 2, 3]` |
 | [context_handle](context_handle.rs) · 单文件 | 外部线程如何回到一个部署 | 回调落在原线程和 Context，停止后拒绝提交 |

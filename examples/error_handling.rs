@@ -23,7 +23,8 @@ async fn main() -> Result<()> {
         let count = failures.clone();
         let event_bus = vertx.event_bus();
         vertx
-            .deploy_with_start(async move |ctx| {
+            .deployer()
+            .start(async move |ctx| {
                 // 在出错的线程上执行，只做轻量操作。
                 ctx.set_exception_handler(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);

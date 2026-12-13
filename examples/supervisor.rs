@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
     support::run_and_close(&mut runtime, async |vertx| {
         let event_bus = vertx.event_bus();
         let deployment = vertx
-            .deploy_with_start(async move |ctx| {
+            .deployer().name("reports").start(async move |ctx| {
                 let requests = event_bus.subscribe(&REPORT)?;
                 ctx.spawn_critical("ticks", move |ready| async move {
                     ready.mark_ready()?;

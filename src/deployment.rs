@@ -3,6 +3,7 @@ use crate::context::{Context, ContextData};
 pub use crate::deployment_group::DeploymentGroup;
 use crate::scope::WorkScope;
 use crate::task::{wait_for_completion, wait_with_context_check};
+pub use crate::vertx::DeploymentBuilder;
 use crate::{Result, VertxError};
 pub use service::{ServiceExit, ServiceExitReason, ServiceReady, ServiceStatus};
 use std::future::Future;
@@ -114,16 +115,25 @@ impl Deployment {
 #[derive(Debug)]
 pub(crate) struct DeploymentName {
     default: &'static str,
-    resolved: OnceLock<Box<str>>,
+    resolved: OnceLock<Arc<str>>,
 }
 
 impl DeploymentName {
-    pub fn get(&self) -> &str {
-        self.resolved.get().map_or(self.default, Box::as_ref)
+    pub fn new(default: &'static str, explicit: Option<Arc<str>>) -> Self {
+        let resolved = explicit.map(OnceLock::from).unwrap_or_default();
+        Self { default, resolved }
     }
 
-    pub fn resolve(&self, name: &str) {
-        if name != self.default {
+    pub fn get(&self) -> &str {
+        self.resolved.get().map_or(self.default, Arc::as_ref)
+    }
+
+    pub fn resolve<'a>(&self, get_name: impl FnOnce() -> &'a str) {
+        if self.resolved.get().is_none() {
+            let name = get_name();
+            if name == self.default {
+                return;
+            }
             self.resolved.set(name.into()).expect("name resolved once");
         }
     }
@@ -145,14 +155,11 @@ struct ParentDeployment {
 }
 
 impl DeploymentScope {
-    pub fn new(id: DeploymentId, instance: &WorkScope, default_name: &'static str) -> Self {
+    pub fn new(id: DeploymentId, instance: &WorkScope, name: DeploymentName) -> Self {
         Self {
             id,
             start_task: OnceLock::new(),
-            name: Arc::new(DeploymentName {
-                default: default_name,
-                resolved: OnceLock::new(),
-            }),
+            name: Arc::new(name),
             handle: OnceLock::new(),
             work: Arc::new(instance.deployment(id)),
             parent: None,
@@ -160,15 +167,11 @@ impl DeploymentScope {
         }
     }
 
-    pub fn new_child(
-        id: DeploymentId,
-        parent: &Arc<Self>,
-        default_name: &'static str,
-    ) -> Result<Self> {
+    pub fn new_child(id: DeploymentId, parent: &Arc<Self>, name: DeploymentName) -> Result<Self> {
         if parent.parent.is_some() {
             return Err(VertxError::DeploymentDepthExceeded(parent.id));
         }
-        let mut child = Self::new(id, &parent.work, default_name);
+        let mut child = Self::new(id, &parent.work, name);
         child.parent = Some(ParentDeployment {
             id: parent.id,
             scope: Arc::downgrade(parent),

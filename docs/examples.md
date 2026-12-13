@@ -23,7 +23,7 @@ spawn_blocking        A 在 EventLoop 提交工作 → Worker 执行 → A 在�
 
 [跨线程回派](../examples/context_handle.rs)在部署启动时用 `ctx.handle()` 获取句柄，通过 `oneshot` 交给应用线程。应用线程用 `context_handle.spawn(...)?` 提交任务，检查任务的 Context ID 和线程 ID 与原部署一致。部署停止后，`context_handle.is_stopping()` 返回 `true`，再次提交得到 `DeploymentUnavailable`。
 
-[Worker 初始化](../examples/worker.rs)用 `deploy_worker_with_start` 取得拥有所有权的 `WorkerContext`。等待后可能换线程，逻辑 Context 仍保持不变。
+[Worker 初始化](../examples/worker.rs)用 `deployer().start_worker` 取得拥有所有权的 `WorkerContext`。等待后可能换线程，逻辑 Context 仍保持不变。
 
 [部署管理](../examples/deployment_management.rs)按 ID 顺序打印 `catalog` 和 `worker_initializer`，再按 ID 停止父部署，验证列表为空。
 
@@ -73,7 +73,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 应用 ── request(&PING, ()) ──→ event_bus.respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 从 `vertx.event_bus()` 取得总线，在 `deploy_with_start` 闭包中用 `event_bus.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `vertx.event_bus().request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 从 `vertx.event_bus()` 取得总线，在 `deployer().start` 闭包中用 `event_bus.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `vertx.event_bus().request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -113,7 +113,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
                                   spawn_blocking
 ```
 
-- `deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
+- `deployer().deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
 - Hasher 用 `consumer(...)?` 设置邮箱容量，再用 `register` 注册异步处理器，在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `register` 注册同步回调。
@@ -143,7 +143,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
   2：不再创建
 ```
 
-`deploy_many` 把从 0 开始的序号传给构造闭包。第二个实例故意返回 `DeploymentStartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `BatchDeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
+`deployer().deploy_many` 把从 0 开始的序号传给构造闭包。第二个实例故意返回 `DeploymentStartFailed`，第一个实例在回滚的 `stop` 中报错。检查 `BatchDeploymentFailed` 的首错和回滚列表，用 `DeploymentCleanupFailed.deployment_id` 定位第一个实例。
 示例确认只创建了两个实例、两者 `stop` 各执行一次、地址路由已注销。预期看到错误日志和回滚成员的 ID，最后退出码为 0。
 
 ## nested_deployment 父子部署

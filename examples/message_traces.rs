@@ -17,7 +17,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let (finish, done) = oneshot::channel();
     let event_bus = vertx.event_bus();
     let deployment = vertx
-        .deploy_with_start(async move |_| {
+        .deployer()
+        .start(async move |_| {
             let mut finish = Some(finish);
             let mut next = 0;
             event_bus.on_message(&INPUT, move |message| {

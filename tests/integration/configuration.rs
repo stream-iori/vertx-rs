@@ -50,14 +50,20 @@ async fn each_deploy_entry_can_start_one_member(runtime: VertxRuntime) {
     let worker_factory = || worker(|_| async { Ok(()) });
     for member in [
         vertx.deploy(local_factory()).await,
-        vertx.deploy_with_factory(local_factory).await,
+        vertx.deployer().deploy_with_factory(local_factory).await,
         vertx.deploy_worker(worker_factory()).await,
     ] {
         member.unwrap().stop().await.unwrap();
     }
     for group in [
-        vertx.deploy_many(1, move |_| local_factory()).await,
-        vertx.deploy_workers(1, move |_| worker_factory()).await,
+        vertx
+            .deployer()
+            .deploy_many(1, move |_| local_factory())
+            .await,
+        vertx
+            .deployer()
+            .deploy_workers(1, move |_| worker_factory())
+            .await,
     ] {
         let group = group.unwrap();
         assert_eq!(group.len(), 1);
@@ -75,6 +81,7 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
     let local_result = vertx
+        .deployer()
         .deploy_many(0, move |_| {
             local_invoked.store(true, Ordering::Relaxed);
             local(|_| async { Ok(()) })
@@ -82,6 +89,7 @@ async fn empty_batches_are_rejected_before_constructing_members(runtime: VertxRu
         .await;
     let worker_invoked = invoked.clone();
     let worker_result = vertx
+        .deployer()
         .deploy_workers(0, move |_| {
             worker_invoked.store(true, Ordering::Relaxed);
             worker(|_| async { Ok(()) })

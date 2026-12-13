@@ -48,11 +48,16 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: Vertx
             Ok((
                 crate::EventLoopContext::try_current()?
                     .deploy(local(|_| async { panic!("unexpected child start") })),
-                crate::EventLoopContext::try_current()?.deploy_with_factory(local_factory.clone()),
+                crate::EventLoopContext::try_current()?
+                    .deployer()
+                    .deploy_with_factory(local_factory.clone()),
                 crate::EventLoopContext::try_current()?
                     .deploy_worker(worker(|_| async { panic!("unexpected child start") })),
-                crate::EventLoopContext::try_current()?.deploy_many(2, move |_| local_factory()),
                 crate::EventLoopContext::try_current()?
+                    .deployer()
+                    .deploy_many(2, move |_| local_factory()),
+                crate::EventLoopContext::try_current()?
+                    .deployer()
                     .deploy_workers(2, move |_| worker_factory()),
             ))
         })
@@ -197,15 +202,17 @@ async fn worker_group_shares_config_and_rejects_member_waits(runtime: VertxRunti
         .context()
         .unwrap()
         .spawn(async move {
-            let pending = crate::EventLoopContext::try_current()?.deploy_workers(2, move |index| {
-                let config = config.clone();
-                let ready = ready.clone();
-                worker(move |_| async move {
-                    let execution = ExecutionInfo::current().unwrap();
-                    ready.send((index, config, execution)).unwrap();
-                    Ok(())
-                })
-            });
+            let pending = crate::EventLoopContext::try_current()?
+                .deployer()
+                .deploy_workers(2, move |index| {
+                    let config = config.clone();
+                    let ready = ready.clone();
+                    worker(move |_| async move {
+                        let execution = ExecutionInfo::current().unwrap();
+                        ready.send((index, config, execution)).unwrap();
+                        Ok(())
+                    })
+                });
             pending.await
         })
         .unwrap()
@@ -278,6 +285,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();
     let group = vertx
+        .deployer()
         .deploy_many(2, move |_| Member {
             entering: entering.clone(),
             exit: gate.clone(),

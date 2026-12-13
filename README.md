@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
 
     runtime.run(async |vertx| {
         let event_bus = vertx.event_bus();
-        let deployment = vertx.deploy_with_start(async move |_| {
+        let deployment = vertx.deployer().start(async move |_| {
             event_bus.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
@@ -72,7 +72,7 @@ async fn main() -> Result<()> {
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
-| 只初始化 Worker | [`vertx.deploy_worker_with_start(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
+| 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
 | 多次请求同一地址 | [`event_bus.requester(&COUNT)`](examples/counter.rs) 复用地址、超时和请求头 |
 | 发送前等待容量 | [`sender.reserve().await?`](examples/bounded_mailbox.rs) 预留一个空位，再构造并发送消息 |
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |

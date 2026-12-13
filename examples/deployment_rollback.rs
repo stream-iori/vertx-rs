@@ -44,6 +44,7 @@ impl Verticle for BatchMember {
 async fn run(vertx: &Vertx) -> Result<()> {
     let (stops, reports) = mpsc::channel();
     let result = vertx
+        .deployer()
         .deploy_many(3, move |index| {
             assert!(index < 2, "third instance must not be created");
             BatchMember {
@@ -52,7 +53,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
             }
         })
         .await;
-    // deploy_many 返回前已经等完回滚，直接取出所有停止记录。
+    // deployer().deploy_many 返回前已经等完回滚，直接取出所有停止记录。
     let mut stopped: Vec<_> = reports.try_iter().collect();
     stopped.sort_unstable_by_key(|(index, _)| *index);
     let first_id = check_rollback(result.expect_err("second instance must fail"), &stopped)?;

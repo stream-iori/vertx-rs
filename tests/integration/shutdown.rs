@@ -142,6 +142,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(runtime: VertxRunti
     let (destroyed, destruction) = oneshot::channel();
     let (thread, thread_info) = oneshot::channel();
     let id = vertx
+        .deployer()
         .deploy_with_factory(move || {
             let _ = thread.send(tokio::runtime::Handle::current());
             Cleanup {
@@ -608,6 +609,7 @@ async fn disabled_close_branches_do_not_change_admission() {
     .unwrap();
     let group = runtime
         .vertx()
+        .deployer()
         .deploy_many(2, |_| local(|_| async { Ok(()) }))
         .await
         .unwrap();

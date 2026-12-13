@@ -579,7 +579,8 @@ async fn requester_owns_its_address_and_resolves_each_call(runtime: VertxRuntime
         Err(VertxError::NoConsumer(_))
     ));
     let owner = vertx
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.vertx().event_bus().on_request(&GET, |request| {
                 assert_eq!(request.headers().len(), 2);
                 assert_eq!(
@@ -602,7 +603,8 @@ async fn requester_owns_its_address_and_resolves_each_call(runtime: VertxRuntime
     assert_eq!(response.into_body().0, 7);
     owner.stop().await.unwrap();
     vertx
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.vertx()
                 .event_bus()
                 .respond(&GET, |value| async move { Value(value.0 + 1) })?;

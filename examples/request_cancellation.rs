@@ -12,7 +12,8 @@ async fn main() -> Result<()> {
         .run(async |vertx| {
             let (cancelled, done) = oneshot::channel();
             vertx
-                .deploy_with_start(async move |ctx| {
+                .deployer()
+                .start(async move |ctx| {
                     let mut cancelled = Some(cancelled);
                     ctx.vertx().event_bus().on_request(&JOB, move |request| {
                         let cancelled = cancelled.take().expect("示例只发一次请求");

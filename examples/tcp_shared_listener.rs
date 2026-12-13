@@ -33,7 +33,8 @@ async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
 async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
     let (send, receive) = oneshot::channel();
     vertx
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let incoming = ctx.listen_tcp(addr).await?;
             let addr = incoming.local_addr();
             let exchange = ctx.spawn(echo_once(incoming))?;

@@ -1,5 +1,6 @@
 mod builder;
 mod deploy;
+pub use deploy::DeploymentBuilder;
 mod lifecycle;
 mod services;
 mod shutdown;

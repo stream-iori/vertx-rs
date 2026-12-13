@@ -21,7 +21,8 @@ async fn readiness_requires_every_member_and_stop_is_repeatable() -> Result<()> 
     let (release, wait) = oneshot::channel();
     let deployment = runtime
         .vertx()
-        .deploy_with_start(async move |ctx| {
+        .deployer()
+        .start(async move |ctx| {
             let local = Rc::new(42);
             ctx.spawn_critical("one", move |ready| async move {
                 ready.mark_ready()?;
@@ -69,7 +70,7 @@ async fn startup_fault_interrupts_pending_start_and_rolls_back() -> Result<()> {
     let runtime = runtime();
     let result = timeout(
         Duration::from_secs(3),
-        runtime.vertx().deploy_with_start(async |ctx| {
+        runtime.vertx().deployer().start(async |ctx| {
             ctx.spawn_critical("boot", |_ready| async {
                 Err(VertxError::Other("boom".into()))
             })?;
@@ -91,7 +92,8 @@ async fn worker_failure_survives_late_observation_and_does_not_stop_deployment()
     for case in 0..5 {
         let deployment = runtime
             .vertx()
-            .deploy_worker_with_start(move |ctx| async move {
+            .deployer()
+            .start_worker(move |ctx| async move {
                 let task = ctx.spawn_critical("job", move |ready| async move {
                     match case {
                         0 => Ok(()),
@@ -147,7 +149,8 @@ async fn critical_registration_is_start_only() -> Result<()> {
     let runtime = runtime();
     let service = runtime
         .vertx()
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.spawn(async {
                 assert!(matches!(
                     EventLoopContext::try_current()
@@ -173,7 +176,8 @@ async fn destructor_panic_and_simultaneous_exits_preserve_the_first_fault() -> R
     let runtime = runtime();
     let deployment = runtime
         .vertx()
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.spawn_critical("first", |ready| async move {
                 let _guard = std::mem::DropGuard::new((), |_| panic!("cleanup"));
                 ready.mark_ready()?;
@@ -189,7 +193,8 @@ async fn destructor_panic_and_simultaneous_exits_preserve_the_first_fault() -> R
 
     let both = runtime
         .vertx()
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             for name in ["a", "b"] {
                 ctx.spawn_critical(name, |_| async { Ok(()) })?;
             }
@@ -222,7 +227,8 @@ async fn critical_panic_reports_once_with_the_same_task_identity() -> Result<()>
         .build()?;
     let deployment = runtime
         .vertx()
-        .deploy_with_start(async |ctx| {
+        .deployer()
+        .start(async |ctx| {
             ctx.spawn_critical("scan", |ready| async move {
                 ready.mark_ready()?;
                 panic!("scan failed")

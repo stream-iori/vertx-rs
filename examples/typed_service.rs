@@ -16,7 +16,8 @@ async fn main() -> Result<()> {
         .run(async |vertx| {
             let event_bus = vertx.event_bus();
             vertx
-                .deploy_with_start(async move |_| {
+                .deployer()
+                .start(async move |_| {
                     // 无状态计算可以显式提高并发上限，默认是 1。
                     event_bus
                         .request_consumer(&DOUBLE)?
