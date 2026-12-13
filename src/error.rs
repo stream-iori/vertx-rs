@@ -24,6 +24,10 @@ pub enum VertxError {
     },
     /// The selected consumer queue or a channel used for transfer has closed.
     ChannelClosed(String),
+    /// This deployment has no registered critical tasks.
+    NotSupervised(crate::DeploymentId),
+    /// The first critical task failure, with its execution identity.
+    ServiceFailed(Arc<crate::deployment::ServiceExit>),
     /// The owning deployment is stopping or has already finished.
     DeploymentUnavailable(crate::DeploymentId),
     /// The specified child deployment attempted to create a child of its own.
@@ -118,6 +122,12 @@ impl fmt::Display for VertxError {
                 write!(f, "request rejected ({code}): {message}")
             }
             Self::ChannelClosed(address) => write!(f, "channel closed: {address}"),
+            Self::NotSupervised(id) => write!(f, "{id} has no critical tasks"),
+            Self::ServiceFailed(exit) => write!(
+                f,
+                "{} service failed in {:?}",
+                exit.deployment_id, exit.task_id
+            ),
             Self::DeploymentUnavailable(id) => write!(f, "deployment {id} is unavailable"),
             Self::DeploymentDepthExceeded(id) => write!(
                 f,
@@ -215,6 +225,8 @@ impl VertxError {
             Self::ReplyClosed => "reply_closed",
             Self::RequestRejected { .. } => "request_rejected",
             Self::ChannelClosed(_) => "channel_closed",
+            Self::NotSupervised(_) => "not_supervised",
+            Self::ServiceFailed(_) => "service_failed",
             Self::DeploymentUnavailable(_) => "deployment_unavailable",
             Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",
             Self::VertxClosed => "vertx_closed",

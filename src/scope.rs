@@ -7,7 +7,10 @@ pub(crate) use admission::InstanceAdmission;
 use resources::ScopeAdmission;
 pub(crate) use resources::{ResourceId, ResourceOwner, ResourceRegistration};
 
-use crate::deployment::DeploymentScope;
+use crate::deployment::{
+    DeploymentScope,
+    service::{ServiceSlot, Supervisor},
+};
 use crate::task::{AbortHandle, ActiveTasks};
 use crate::{DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
@@ -48,6 +51,7 @@ struct ScopeState {
 }
 
 pub(crate) struct WorkScope {
+    pub service: ServiceSlot,
     pub owner: ScopeOwner,
     pub cancel: CancellationToken,
     pub stopping: Arc<AtomicBool>,
@@ -85,6 +89,7 @@ impl WorkScope {
         };
         Self {
             owner,
+            service: Default::default(),
             cancel,
             stopping: Arc::new(AtomicBool::new(false)),
             instance_admission,
@@ -150,7 +155,23 @@ impl WorkScope {
     }
 
     pub fn register_task(self: &Arc<Self>, id: TaskId) -> Result<TaskRegistration> {
+        self.register_with_service(id, None)
+    }
+
+    pub fn register_with_service(
+        self: &Arc<Self>,
+        id: TaskId,
+        critical: Option<(&crate::Deployment, crate::ContextId, Arc<str>)>,
+    ) -> Result<TaskRegistration> {
         let mut state = self.admit()?;
+        if let Some((deployment, context, name)) = critical {
+            if state.phase != Phase::Starting {
+                return Err(VertxError::ContextMismatch);
+            }
+            self.service
+                .get_or_init(|| Supervisor::new(deployment, context))
+                .register(id, name);
+        }
         state.tasks.register(id);
         Ok(TaskRegistration {
             scope: Arc::downgrade(self),
@@ -211,8 +232,15 @@ impl WorkScope {
 
     pub fn try_mark_running(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.phase == Phase::Starting && self.ensure_admitted(state.phase).is_ok() {
+        if state.phase == Phase::Starting
+            && self.ensure_admitted(state.phase).is_ok()
+            && self.service.get().is_none_or(Supervisor::start)
+        {
             state.phase = Phase::Running;
+            drop(state);
+            if let Some(service) = self.service.get() {
+                service.notify();
+            }
             true
         } else {
             false
@@ -222,8 +250,14 @@ impl WorkScope {
     pub fn begin_stop(&self) {
         {
             let mut state = self.state.lock().unwrap();
+            if let Some(service) = self.service.get() {
+                service.stop();
+            }
             self.stopping.store(true, Ordering::Release);
             state.phase = Phase::Stopping;
+        }
+        if let Some(service) = self.service.get() {
+            service.notify();
         }
         // Closing trackers and cancelling the token can wake other tasks.
         self.tracker.close();

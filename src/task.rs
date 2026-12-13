@@ -21,10 +21,10 @@ pub(crate) async fn wait_for_completion(
     }
 }
 
-pub(crate) async fn wait_with_context_check(
+pub(crate) async fn wait_with_context_check<T>(
     check: impl Fn() -> Result<()>,
-    future: impl Future<Output = Result<()>>,
-) -> Result<()> {
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
     let mut future = pin!(future);
     poll_fn(|cx| match check() {
         Ok(()) => future.as_mut().poll(cx),
@@ -82,6 +82,12 @@ enum Control {
 }
 
 impl AbortHandle {
+    pub(crate) fn managed(control: Arc<dyn TaskControl>) -> Self {
+        Self {
+            control: Control::Managed(control),
+        }
+    }
+
     /// Requests cancellation on the owning executor without preempting an active poll.
     /// User state destruction precedes the finished state.
     pub fn abort(&self) {

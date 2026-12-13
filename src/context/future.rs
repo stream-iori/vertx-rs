@@ -33,6 +33,7 @@ impl Context {
             dispatch: tracing::dispatcher::get_default(Clone::clone),
             span,
             source: ErrorSource::Task,
+            critical: None,
         }
     }
 
@@ -104,6 +105,7 @@ pub(super) struct TaskFrame {
     dispatch: Dispatch,
     span: Span,
     pub(super) source: ErrorSource,
+    pub(super) critical: Option<std::sync::Arc<super::critical::Critical>>,
 }
 
 pub(crate) struct ContextFuture<F> {
@@ -135,6 +137,7 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
                     dispatch,
                     span,
                     source,
+                    critical,
                 },
         } = self.get_mut();
         with_execution(ctx, dispatch, span, || {
@@ -166,6 +169,9 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
                         TaskResult::Finished(result) => (result, false),
                         TaskResult::Cancelled(error) => (Err(error), true),
                     };
+                    if let (Some(critical), Err(error), false) = (critical, &result, cancelled) {
+                        critical.failed(error);
+                    }
                     record.result(&result, cancelled);
                     Poll::Ready(result)
                 }
@@ -189,6 +195,7 @@ impl<F> Drop for ContextFuture<F> {
                     dispatch,
                     span,
                     source,
+                    critical,
                 },
         } = self;
         let result = with_execution(ctx, dispatch, span, || {
@@ -196,10 +203,17 @@ impl<F> Drop for ContextFuture<F> {
             let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
             let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
             if let Err(payload) = &result {
-                ctx.report_error(&panic_error_ref(payload.as_ref()), *source);
+                let error = panic_error_ref(payload.as_ref());
+                if let Some(critical) = critical.as_ref() {
+                    critical.failed(&error);
+                }
+                ctx.report_error(&error, *source);
                 record.failed();
             }
 
+            if let Some(critical) = critical {
+                critical.finish(ctx, record.id);
+            }
             record.finish();
             result
         });

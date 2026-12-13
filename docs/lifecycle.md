@@ -164,3 +164,9 @@ T                  → 可为业务自己的 Result               业务
 
 
 汇总部署清理错误时，父部署、实例和批量操作用 `DeploymentCleanupFailed` 保留每一层的部署 ID。单独等待本部署仍返回本身的原始错误。父级汇总不重复报告已处理的子部署异常。
+
+## 常驻服务
+
+部署的 `start` 内用 `ctx.spawn_critical("scan", |ready| async move { ... })?` 登记关键任务。普通部署的 `service_status()` 为 `None`，等待服务状态返回 `NotSupervised`。关键任务在完成业务初始化后调用一次 `ready.mark_ready()?`，所有关键任务确认且部署启动成功后，`wait_service_ready()` 才成功。任务继续运行但丢弃凭据会触发 `ReadinessAbandoned`。仍持有凭据时，应用可用 Tokio timeout 限制等待。
+
+`wait_service_exit()` 返回首个故障或有序停止。启动中的故障会打断启动并回滚，运行中的故障由应用决定是否停止部署，管理列表仍保留该部署。停止信号会取消关键循环，清理完成需另等 `wait_stopped()`。观察者可取消等待或重新读取结果。

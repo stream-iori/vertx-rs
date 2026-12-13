@@ -86,6 +86,7 @@ runtime.run
 
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
+| [service_group](service_group.rs) | 用 `FuturesUnordered` 同时观察启动和退出 | `scan exited` |
 | [supervisor](supervisor.rs) | `select!` 同时等待消息、节拍和停止 | 收到请求后在节拍到来时回复 |
 | [pipeline](pipeline.rs) | 两个 Hasher 将计算交给 Worker，结果邮箱施加背压 | 收到五组校验和，最终 `close=closed` |
 | [external_dispatch](external_dispatch.rs) | 对比实例级 scope 和部署，再观察 Worker | 两个回调复用 Context，诊断快照里能找到阻塞工作 |

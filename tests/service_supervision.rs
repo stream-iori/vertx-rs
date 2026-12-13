@@ -1,0 +1,202 @@
+use std::{future::pending, rc::Rc, sync::Arc, time::Duration};
+use tokio::{sync::oneshot, time::timeout};
+use vertx_rs::{
+    EventLoopContext, Result, VertxError, VertxRuntime,
+    deployment::{ServiceExitReason as Reason, ServiceStatus},
+    diagnostics::DiagnosticsOptions,
+};
+
+fn runtime() -> VertxRuntime {
+    VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .diagnostics(DiagnosticsOptions::default().with_enabled(false))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn readiness_requires_every_member_and_stop_is_repeatable() -> Result<()> {
+    let runtime = runtime();
+    let (release, wait) = oneshot::channel();
+    let deployment = runtime
+        .vertx()
+        .deploy_with_start(async move |ctx| {
+            let local = Rc::new(42);
+            ctx.spawn_critical("one", move |ready| async move {
+                ready.mark_ready()?;
+                tokio::task::yield_now().await;
+                assert_eq!(*local, 42);
+                pending().await
+            })?;
+            ctx.spawn_critical("two", move |ready| async move {
+                wait.await.unwrap();
+                ready.mark_ready()?;
+                pending().await
+            })?;
+            let own = ctx.deployment().unwrap();
+            assert!(matches!(
+                own.wait_service_ready().await,
+                Err(VertxError::WouldDeadlock)
+            ));
+            ctx.spawn(async { Err::<(), _>("ordinary") })?
+                .await?
+                .unwrap_err();
+            Ok(())
+        })
+        .await?;
+    assert!(matches!(
+        deployment.service_status(),
+        Some(ServiceStatus::Waiting(_))
+    ));
+    assert!(futures::poll!(Box::pin(deployment.wait_service_ready())).is_pending());
+    release.send(()).unwrap();
+    deployment.wait_service_ready().await?;
+    assert!(matches!(
+        deployment.service_status(),
+        Some(ServiceStatus::Ready)
+    ));
+    assert!(futures::poll!(Box::pin(deployment.wait_service_exit())).is_pending());
+    deployment.stop().await?;
+    let exit = deployment.wait_service_exit().await?;
+    assert!(matches!(exit.reason, Reason::Stopped));
+    assert!(Arc::ptr_eq(&exit, &deployment.wait_service_exit().await?));
+    runtime.close().await
+}
+
+#[tokio::test]
+async fn startup_fault_interrupts_pending_start_and_rolls_back() -> Result<()> {
+    let runtime = runtime();
+    let result = timeout(
+        Duration::from_secs(3),
+        runtime.vertx().deploy_with_start(async |ctx| {
+            ctx.spawn_critical("boot", |_ready| async {
+                Err(VertxError::Other("boom".into()))
+            })?;
+            pending().await
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result,Err(VertxError::ServiceFailed(exit)) if matches!(&exit.reason,Reason::Failed(VertxError::Other(e)) if e == "boom"))
+    );
+    assert!(runtime.vertx().deployments().is_empty());
+    runtime.close().await
+}
+
+#[tokio::test]
+async fn worker_failure_survives_late_observation_and_does_not_stop_deployment() -> Result<()> {
+    let runtime = runtime();
+    for case in 0..5 {
+        let deployment = runtime
+            .vertx()
+            .deploy_worker_with_start(move |ctx| async move {
+                let task = ctx.spawn_critical("job", move |ready| async move {
+                    match case {
+                        0 => Ok(()),
+                        1 => Err(VertxError::Other("business".into())),
+                        2 => panic!("task panic"),
+                        3 => {
+                            drop(ready);
+                            pending().await
+                        }
+                        _ => pending().await,
+                    }
+                })?;
+                if case == 4 {
+                    task.abort();
+                }
+                Ok(())
+            })
+            .await?;
+        let exit = timeout(Duration::from_secs(3), deployment.wait_service_exit())
+            .await
+            .unwrap()?;
+        assert_eq!(exit.deployment_id, deployment.id());
+        assert_eq!(exit.task_name.as_deref(), Some("job"));
+        assert!(exit.task_id.is_some());
+        assert!(
+            matches!(
+                (case, &exit.reason),
+                (0, Reason::UnexpectedReturn)
+                    | (1, Reason::Failed(VertxError::Other(_)))
+                    | (2, Reason::Panicked(_))
+                    | (3, Reason::ReadinessAbandoned)
+                    | (4, Reason::Cancelled)
+            ),
+            "{case} {exit:?}"
+        );
+        assert!(matches!(
+            deployment.wait_service_ready().await,
+            Err(VertxError::ServiceFailed(_))
+        ));
+        runtime
+            .vertx()
+            .deployment(deployment.id())
+            .unwrap()
+            .stop()
+            .await?;
+        assert!(Arc::ptr_eq(&exit, &deployment.wait_service_exit().await?));
+    }
+    runtime.close().await
+}
+
+#[tokio::test]
+async fn critical_registration_is_start_only() -> Result<()> {
+    let runtime = runtime();
+    let service = runtime
+        .vertx()
+        .deploy_with_start(async |ctx| {
+            ctx.spawn(async {
+                assert!(matches!(
+                    EventLoopContext::try_current()
+                        .unwrap()
+                        .spawn_critical("late", |_| pending()),
+                    Err(VertxError::ContextMismatch)
+                ));
+            })?
+            .await?;
+            Ok(())
+        })
+        .await?;
+    assert!(service.service_status().is_none());
+    assert!(matches!(
+        service.wait_service_exit().await,
+        Err(VertxError::NotSupervised(_))
+    ));
+    runtime.close().await
+}
+
+#[tokio::test]
+async fn destructor_panic_and_simultaneous_exits_preserve_the_first_fault() -> Result<()> {
+    let runtime = runtime();
+    let deployment = runtime
+        .vertx()
+        .deploy_with_start(async |ctx| {
+            ctx.spawn_critical("first", |ready| async move {
+                let _guard = std::mem::DropGuard::new((), |_| panic!("cleanup"));
+                ready.mark_ready()?;
+                pending().await
+            })?;
+            Ok(())
+        })
+        .await?;
+    deployment.wait_service_ready().await?;
+    deployment.stop().await?;
+    let exit = deployment.wait_service_exit().await?;
+    assert!(matches!(&exit.reason, Reason::Panicked(message) if message == "cleanup"));
+
+    let both = runtime
+        .vertx()
+        .deploy_with_start(async |ctx| {
+            for name in ["a", "b"] {
+                ctx.spawn_critical(name, |_| async { Ok(()) })?;
+            }
+            Ok(())
+        })
+        .await?;
+    let (a, b) = tokio::join!(both.wait_service_exit(), both.wait_service_exit());
+    assert!(Arc::ptr_eq(&a?, &b?));
+    runtime.close().await
+}

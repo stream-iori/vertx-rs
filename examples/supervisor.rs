@@ -13,11 +13,7 @@ use vertx_rs::{
 type Report = oneshot::Sender<u32>;
 const REPORT: MessageAddress<Report> = MessageAddress::new("report");
 
-async fn supervise(
-    mut requests: Receiver<Message<Report>>,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
-    tokio::pin!(stop);
+async fn supervise(mut requests: Receiver<Message<Report>>) -> Result<()> {
     let mut ticks = time::interval(Duration::from_millis(10));
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut count = 0;
@@ -26,7 +22,7 @@ async fn supervise(
     loop {
         tokio::select! {
             biased;
-            _ = &mut stop => break,
+
             // 每次只保留一个请求，其余请求留在有界邮箱里。
             message = requests.recv(), if pending.is_none() => {
                 let Some(message) = message? else { break };
@@ -52,21 +48,21 @@ async fn main() -> Result<()> {
         let deployment = vertx
             .deploy_with_start(async move |ctx| {
                 let requests = event_bus.subscribe(&REPORT)?;
-                let stop = ctx.wait_for_stop_signal();
-                ctx.spawn(async move {
-                    if let Err(error) = supervise(requests, stop).await {
-                        tracing::error!(%error, "监控任务退出");
-                    }
+                ctx.spawn_critical("ticks", move |ready| async move {
+                    ready.mark_ready()?;
+                    supervise(requests).await
                 })?;
                 Ok(())
             })
             .await?;
+        deployment.wait_service_ready().await?;
 
         let (send, report) = oneshot::channel();
         vertx.event_bus().send(&REPORT, send).await?;
-        let tick = report
-            .await
-            .map_err(|_| support::channel_closed("report"))?;
+        let tick = tokio::select! {
+            tick = report => tick.map_err(|_| support::channel_closed("report"))?,
+            exit = deployment.wait_service_exit() => return Err(vertx_rs::VertxError::ServiceFailed(exit?)),
+        };
         assert!(tick > 0);
         println!("收到请求后，在第 {tick} 个节拍回复");
         deployment.stop().await

@@ -176,6 +176,10 @@ impl<'a> Lifecycle<'a> {
 
     async fn start<F: Future<Output = Result<()>>>(&self, start: impl FnOnce() -> F) -> Startup {
         let scope = &self.scope.work;
+        self.scope
+            .start_task
+            .set(crate::context::current_task_id().expect("lifecycle task"))
+            .expect("starts once");
         match invoke(self.ctx, start, Some(&scope.cancel)).await {
             CallbackOutcome::Returned(Ok(())) if scope.try_mark_running() => Startup::Started,
             CallbackOutcome::Returned(Ok(())) | CallbackOutcome::Cancelled => {
@@ -280,8 +284,21 @@ impl<'a> Lifecycle<'a> {
             startup_cancellation,
         } = self;
         let id = scope.id;
+        let mut startup_cancellation = startup_cancellation;
         if let Err(error) = &outcome {
             ctx.report_error(error, crate::context::ErrorSource::Lifecycle);
+        }
+        if ready.is_some()
+            && let Some(crate::deployment::ServiceStatus::Failed(exit)) =
+                ctx.deployment().and_then(|d| d.service_status())
+        {
+            // A critical fault already has its own reporting path. Do not report it again.
+            startup_cancellation = None;
+            let cleanup = outcome;
+            outcome = Err(VertxError::ServiceFailed(exit));
+            if let Err(error) = cleanup {
+                retain_failure(&mut outcome, error);
+            }
         }
         if let Err(error) = ctx.remove_exception_handler() {
             retain_failure(&mut outcome, error);
