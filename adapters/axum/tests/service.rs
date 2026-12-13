@@ -287,3 +287,40 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         Err(mpsc::error::TryRecvError::Disconnected)
     ));
 }
+
+#[tokio::test]
+async fn local_server_uses_its_deployment_and_releases_the_port_on_stop() {
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let deployment = runtime
+        .vertx()
+        .deploy_with_start(async move |ctx| {
+            let owner = ctx.id();
+            let router = Router::new().route(
+                "/",
+                get(move || async move {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, owner);
+                    "local"
+                }),
+            );
+            let server = vertx_rs_axum::serve_axum_local(ctx, support::loopback(), router).await?;
+            ready.send(server).map_err(|_| VertxError::ReplyClosed)
+        })
+        .await
+        .unwrap();
+    let server = started.await.unwrap();
+    let addr = server.local_addr();
+    assert_eq!(support::request(addr).await.unwrap(), "local");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        deployment.stop().await.unwrap();
+        server.wait_closed().await.unwrap();
+    })
+    .await
+    .unwrap();
+    drop(std::net::TcpListener::bind(addr).unwrap());
+    runtime.close().await.unwrap();
+}

@@ -38,7 +38,7 @@ cargo run -p vertx-rs-axum --example axum_http1
 cargo run --manifest-path tests/downstream/Cargo.toml
 ```
 
-- 用 `serve_axum_with_options` 配置连接上限。部署内用 `serve_axum_local_with_options` 绑定当前 EventLoop。连接错误由服务的 Context 异常回调处理，缺省时用实例的 `VertxBuilder::exception_handler`，都未设置时用 `tracing` 记录。HTTP 响应状态由 Router 处理。
+- 用 `serve_axum_with_options` 配置连接上限。部署内用 `serve_axum_local` 绑定当前 EventLoop，自定义连接上限用 `serve_axum_local_with_options`。连接错误由服务的 Context 异常回调处理，缺省时用实例的 `VertxBuilder::exception_handler`，都未设置时用 `tracing` 记录。HTTP 响应状态由 Router 处理。
 - 用 `server.close(grace).await` 单独停止服务，或把服务交给 `runtime.close_with_drain` 一起排空。排空期间，在途请求仍可使用 EventBus 和 Worker。
 - [独立应用](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream) 演示并发 HTTP 请求、消息背压和关闭验证。
 

@@ -148,9 +148,9 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 
 | 错误 | 用途 |
 |---|---|
-| 原始错误 | 只有一个失败时保持原类型 |
+| 原始错误 | 单次部署失败且没有后续清理错误时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
-| `BatchDeploymentFailed { cause, rollback }` | 仅用于多实例部署失败后的回滚 |
+| `BatchDeploymentFailed { cause, rollback }` | 批量部署成员提交或启动失败时保留原始错误及回滚错误，包含单成员批次 |
 | `DeploymentCleanupFailed { deployment_id, cause }` | 组停止或回滚汇总错误时标出失败成员，并保留原始错误 |
 | `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
 

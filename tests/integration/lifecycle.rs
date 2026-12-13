@@ -144,8 +144,13 @@ async fn lifecycle_contains_panics_outside_future_poll(
             .map(|g| g.members()[0].clone()),
     };
     let result = match deployment {
-        Ok(id) => id.stop().await,
-        Err(error) => Err(error),
+        Ok(deployment) => deployment.stop().await,
+        Err(VertxError::BatchDeploymentFailed { cause, rollback }) if batch => {
+            assert!(rollback.is_empty());
+            Err(*cause)
+        }
+        Err(error) if !batch => Err(error),
+        Err(error) => panic!("expected batch startup failure, got {error:?}"),
     };
     assert!(matches!(result, Err(VertxError::Panic(actual)) if actual == message));
     assert_eq!(stops.load(Ordering::SeqCst), expected_stops);
@@ -647,5 +652,42 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
         vertx.event_bus().send(&CANCEL_GROUP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
+    runtime.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn batch_start_failure_preserves_the_cause_for_any_size(
+    runtime: VertxRuntime,
+    #[values(1, 2)] count: usize,
+    #[values(false, true)] use_workers: bool,
+) {
+    let vertx = runtime.vertx();
+    let start = move |index| {
+        if index + 1 == count {
+            Err(VertxError::Other("startup rejected".into()))
+        } else {
+            Ok(())
+        }
+    };
+    let result = if use_workers {
+        vertx
+            .deploy_workers(count, move |index| {
+                worker(move |_| async move { start(index) })
+            })
+            .await
+    } else {
+        vertx
+            .deploy_many(count, move |index| {
+                local(move |_| async move { start(index) })
+            })
+            .await
+    };
+    let Err(VertxError::BatchDeploymentFailed { cause, rollback }) = result else {
+        panic!("unexpected batch result: {result:?}");
+    };
+    assert!(matches!(*cause, VertxError::Other(ref message) if message == "startup rejected"));
+    assert!(rollback.is_empty());
+    assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     runtime.close().await.unwrap();
 }

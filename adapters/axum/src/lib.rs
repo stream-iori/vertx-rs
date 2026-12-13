@@ -46,7 +46,17 @@ pub fn serve_axum_with_options(
     vertx.serve_tcp_with_options(addr, options, connection_handler(router))
 }
 
-/// Serves the router inside the current local deployment.
+/// Serves a router on the current EventLoop using the default connection budget.
+/// The owning deployment stops the server when it shuts down.
+pub async fn serve_axum_local(
+    ctx: &vertx_rs::EventLoopContext,
+    addr: SocketAddr,
+    router: Router,
+) -> Result<TcpServer> {
+    serve_axum_local_with_options(ctx, addr, router, TcpServerOptions::default()).await
+}
+
+/// Serves the router inside the current local deployment with explicit TCP options.
 pub async fn serve_axum_local_with_options(
     ctx: &vertx_rs::EventLoopContext,
     addr: SocketAddr,

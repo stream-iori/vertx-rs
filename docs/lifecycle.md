@@ -51,7 +51,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 根部署的 `EventLoopContext` / `WorkerContext` | 创建直接子部署 |
 | 子部署的 Context | 返回 `DeploymentDepthExceeded` |
 
-调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentUnavailable`。多成员部署把拒绝原因放在 `BatchDeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#nested_deployment-父子部署)
+调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentUnavailable`。批量部署把拒绝原因放在 `BatchDeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#nested_deployment-父子部署)
 
 ## 部署组
 
@@ -66,7 +66,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 单次部署返回 `Deployment`。`deploy_with_start(async |ctx| { ... })` 支持只需初始化的普通服务。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
 
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
-- 单成员组直接返回该成员的启动或清理错误。多成员组启动失败会等待回滚，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
+- 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
 [成功批量部署](examples.md#pipeline配置多实例与背压) · [批量启动失败](examples.md#deployment_rollback失败实例也需要清理)
 

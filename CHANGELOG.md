@@ -4,6 +4,9 @@
 
 ### API 变更
 
+- `deploy_many` 和 `deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
+- Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
+
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
 
 - `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 显式绑定部署任务、消息注册与子部署。`TaskScope` 支持跨线程回派。停止时使用 `StopContext`。

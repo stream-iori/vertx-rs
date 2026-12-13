@@ -59,10 +59,9 @@ macro_rules! deployment_methods {
             /// The closure receives the zero-based index and can capture shared configuration.
             /// A zero count returns [`VertxError::InvalidOptions`].
             /// All members use the parent captured at the call, as in [`Self::deploy`].
-            /// For multiple members, an invalid parent is returned as the cause of
-            /// [`VertxError::BatchDeploymentFailed`].
-            /// Startup failure waits for rollback and retains cleanup errors. With one
-            /// instance, the error is returned directly, as in [`Self::deploy`].
+            /// If submission or startup of any member fails, even in a batch of one,
+            /// [`VertxError::BatchDeploymentFailed`] retains the cause and any errors
+            /// from rolling back previously started members.
             pub fn deploy_many<F, V>(
                 &self,
                 count: usize,
@@ -263,7 +262,6 @@ async fn deploy_group(
         };
         match deployment {
             Ok(deployment) => members.push(deployment),
-            Err(cause) if count == 1 => return Err(cause),
             Err(cause) => {
                 begin_stop_all(&members);
                 let members = DropGuard::dismiss(members);

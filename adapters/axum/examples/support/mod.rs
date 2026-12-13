@@ -31,13 +31,12 @@ impl Verticle for Http {
             options,
             ready,
         } = self.startup.take().expect("start called once");
-        let server = vertx_rs_axum::serve_axum_local_with_options(
-            ctx,
-            addr,
-            router,
-            options.unwrap_or_default(),
-        )
-        .await?;
+        let server = match options {
+            Some(options) => {
+                vertx_rs_axum::serve_axum_local_with_options(ctx, addr, router, options).await?
+            }
+            None => vertx_rs_axum::serve_axum_local(ctx, addr, router).await?,
+        };
         let execution = ExecutionInfo::current().expect("managed start");
         ready
             .send((server, execution))
