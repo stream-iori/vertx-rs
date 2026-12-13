@@ -27,12 +27,32 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 | 模块划分 | 同一职责的代码放在一起。文件同时承担多个独立职责时，按职责拆分，用具体名称标明用途。文件行数只作参考。 |
 | `impl` 组织 | 同一模块内，同一类型、泛型约束相同且职责相关的固有方法优先合并。不同职责可随模块分开，约束不同的实现和 trait 实现各自独立。 |
 | 阅读顺序 | 公开方法按使用顺序分组，例如创建、运行、关闭。辅助逻辑靠近调用处。模块内部细节默认私有，跨模块访问只开放必要范围。 |
-| 命名与控制流 | 类型和 trait 用 `UpperCamelCase`，模块、函数和变量用 `snake_case`，常量用 `SCREAMING_SNAKE_CASE`。函数名说清动作，布尔值表达判断条件。优先用 `?`、提前返回和模式匹配减少嵌套。 |
+| 控制流 | 优先用 `?`、提前返回和模式匹配减少嵌套。 |
 | 复用与抽象 | 重复逻辑先考虑普通函数或泛型。多种类型需要生成同一组接口时再考虑宏，保留清晰可见的 `Send`、生命周期和线程约束。 |
-| 生命周期命名 | `begin_close()` 立即发起，`close()` 首次 poll 时发起并等待，`wait_closed()` 只等待结果。停止和注销沿用这套命名，`request` 用于消息请求。 |
 | 异步与资源 | 用局部作用域标明锁和 guard 的释放点。析构顺序影响正确性时，在字段或释放点说明原因。 |
 | 排版与注释 | 遵循 `rustfmt`，方法和逻辑段落之间留空行。`select!` 分支和较长的日志字段分行写。公开 API 用 Rustdoc 说明调用约束、错误和取消行为，内部注释解释设计原因。 |
 | 测试组织 | 按行为分组，较大的单测移入同名模块下的 `tests.rs`。拆分集成测试时保留整组过滤入口，核对用例清单，更新受影响的命令和文档链接。 |
+
+### 命名核心原则与规范
+
+**让读者在使用处就能看懂对象的角色和操作的效果。含义准确、符合项目习惯的前提下，选最短的自然表达。**
+
+- 类型和 trait 用 `UpperCamelCase`，模块、函数、变量和字段用 `snake_case`，常量用 `SCREAMING_SNAKE_CASE`。
+- 同一概念统一用词。优先用 `runtime`、`vertx_handle`、`ctx`、`task_scope`、`event_bus`、`message`、`deployment`、`subscription`。保留 `ctx`、`id`、`io`、`tcp` 等通用缩写，避免 `vx`、`h`、`msg_obs_rx` 等需要猜的简写。
+- 按作用域补足信息。短循环里用 `for worker in workers` 即可。跨函数传递或同类对象并存时，写清用途、来源或归属。省去重复的类型信息，如用 `name` 代替 `name_string`。
+
+| 场景 | 命名规则 | 示例 |
+|---|---|---|
+| 对象与角色 | 用具体名词，按角色区分同类对象，避免 `data`、`handle`、`ctx1`、`ctx2` | `message_body`、`vertx_handle`、`parent_ctx`、`child_ctx` |
+| 布尔值 | 用肯定式表达状态、存在性、能力或意图，读起来像判断条件 | `is_closed`、`has_consumer`、`can_retry`、`should_stop` |
+| 集合与数量 | 集合用复数，数量用 `_count`，上限用 `max_` | `workers`、`worker_count`、`max_connections` |
+| 索引与标识 | 用 `_index` 表示位置，`_id` 表示身份 | `worker_index`、`context_id` |
+| 时间 | 区分时间点、截止时间和时长。整数写明单位，`Duration` 直接写用途 | `started_at`、`drain_deadline`、`timeout_ms`、`drain_timeout` |
+| 结果与错误 | 写清所属操作。用 `?` 取出成功值后，按实际对象命名 | `close_result`、`cleanup_error`、`let deployment = vertx_handle.deploy(verticle).await?;` |
+| 函数与方法 | 动作用动词，访问器写明返回的对象。结合调用方阅读，省去重复信息 | `ctx.capture_task_scope()`、`runtime.vertx_handle()`、`deployment.stop()` |
+| 生命周期 | `begin_*` 立即发起，异步操作首次 poll 时发起并等待，`wait_*` 只等待结果。停止和注销沿用这套命名，`request` 用于消息请求 | `begin_close()`、`close().await`、`wait_closed().await` |
+
+**提交前自查**　只看调用处，能否看出对象的用途、区分相邻变量、判断操作何时生效？在保持术语一致的前提下，删掉多余的词。
 
 ## 关键执行底线
 
