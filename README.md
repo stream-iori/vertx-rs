@@ -11,7 +11,7 @@ VertxRuntime             应用持有，负责创建、排空与关闭
    └─ TaskScope          从其他线程把任务发回选定的 Context
 ```
 
-用 `runtime.vertx()` 或 `ctx.vertx()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。
+用 `runtime.vertx()` 或 `ctx.vertx()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。各类句柄的释放行为见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 
 ## 运行示例
 
@@ -48,12 +48,15 @@ async fn main() -> Result<()> {
 
     runtime.run(async |vertx| {
         let deployment = vertx.deploy_with_start(async |ctx| {
-            ctx.event_bus().respond(&PING, |_| async { "pong" })?;
+            let event_bus = ctx.event_bus();
+            event_bus.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
 
-        let reply = vertx.event_bus().request(&PING, ()).await?;
-        println!("{reply}");
+        let event_bus = vertx.event_bus();
+        let reply = event_bus.request(&PING, ()).await?;
+        assert_eq!(reply, "pong");
+        println!("ping -> {reply}");
         deployment.stop().await
     }).await
 }
@@ -67,11 +70,11 @@ async fn main() -> Result<()> {
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.capture_task_scope()` 捕获所属部署的停止信号 |
-| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `scope.spawn(...)` |
+| 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `task_scope.spawn(...)` |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.event_bus().subscribe` 或 `ctx.event_bus().subscribe_requests`，在同一 Context 的任务中循环 `recv` |
-| 重复发送到一个地址 | `let sender = bus.sender(&address);`，循环内用 `sender.send(value).await?` |
+| 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
 | 每条消息独立处理 | `ctx.event_bus().on_message(&address, ...)` 或自动回复的 `ctx.event_bus().respond`。每个订阅默认串行，按需设置并发 |
 | 延后回复、返回 headers | `ctx.event_bus().on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |

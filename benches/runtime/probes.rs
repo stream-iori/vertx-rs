@@ -25,7 +25,7 @@ async fn ping(socket: &UdpSocket, value: u8) {
 }
 
 async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
         .diagnostics(options)
@@ -46,7 +46,8 @@ async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
         let ready = barrier.clone();
         let mut wait = wait.clone();
         tasks.push(
-            rt.vertx()
+            runtime
+                .vertx()
                 .spawn(async move {
                     let io = if matches!(work, Work::Io) {
                         Some(socket().await)
@@ -89,7 +90,7 @@ async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
         assert_eq!(task.await.unwrap(), n);
     }
     let rate = (loops * n) as f64 / start.elapsed().as_secs_f64();
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
     rate
 }
 
@@ -127,17 +128,17 @@ pub(super) async fn drivers() {
 
 pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) {
     const N: usize = 10_000;
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();
-    let scope = rt.vertx().new_task_scope().unwrap();
+    let task_scope = runtime.vertx().new_task_scope().unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
-    let monitor = scope
+    let monitor = task_scope
         .spawn(async move {
             let io = socket().await;
             let mut timer = interval(Duration::from_millis(1));
@@ -158,12 +159,16 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let start = Instant::now();
     let mut senders = Vec::new();
     for _ in 0..producers {
-        let scope = scope.clone();
+        let task_scope = task_scope.clone();
         senders.push(std::thread::spawn(move || {
             let mut jobs = Vec::new();
             for i in 0..N / producers {
                 let submit = Instant::now();
-                jobs.push(scope.spawn(async move { (i, submit.elapsed()) }).unwrap());
+                jobs.push(
+                    task_scope
+                        .spawn(async move { (i, submit.elapsed()) })
+                        .unwrap(),
+                );
                 if (i + 1) % burst == 0 && burst < N {
                     std::thread::sleep(Duration::from_micros(100));
                 }
@@ -175,7 +180,7 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let mut delays = Vec::new();
     let closing = close_early.then(|| {
         let start = Instant::now();
-        rt.begin_close().unwrap();
+        runtime.begin_close().unwrap();
         start
     });
     for jobs in batches {
@@ -198,9 +203,9 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
         Err(e) => panic!("{e}"),
     };
     let closing = closing.unwrap_or_else(Instant::now);
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
     let closed = closing.elapsed();
-    assert_eq!(rt.vertx().diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(runtime.vertx().diagnostics_snapshot().active_tasks, 0);
     if !close_early {
         assert_eq!(delays.len(), N);
         assert!(ticks > 0);

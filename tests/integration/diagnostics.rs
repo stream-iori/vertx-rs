@@ -127,10 +127,10 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         .unwrap();
     let vertx = runtime.vertx();
     let snapshot = call_on_context(vertx, |ctx| {
-        let bus = ctx.event_bus();
+        let event_bus = ctx.event_bus();
         ctx.event_bus().on_message(&A, |_| Ok(()))?;
         ctx.event_bus().on_message(&B, |_| Ok(()))?;
-        bus.publish(&A, ())?;
+        event_bus.publish(&A, ())?;
         Ok(ctx.vertx().diagnostics_snapshot())
     })
     .await

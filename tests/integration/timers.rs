@@ -11,15 +11,15 @@ async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors()
     let (runtime, mut errors) = super::support::reporting_runtime();
 
     let (notify, started) = oneshot::channel();
-    let (owner, handle) = start_local(runtime.vertx(), move |vertx| async move {
+    let (owner, handle) = start_local(runtime.vertx(), move |ctx| async move {
         let state = Rc::new(Cell::new(0));
         let thread = std::thread::current().id();
         let context = ExecutionInfo::current();
-        let scope = vertx.capture_task_scope();
-        vertx.spawn(async move {
+        let task_scope = ctx.capture_task_scope();
+        ctx.spawn(async move {
             let mut ticks = time::interval(Duration::from_secs(60));
             let mut notify = Some(notify);
-            while scope.run_until_stopping(ticks.tick()).await.is_some() {
+            while task_scope.run_until_stopping(ticks.tick()).await.is_some() {
                 state.set(state.get() + 1);
                 assert_eq!(thread, std::thread::current().id());
                 assert_eq!(context, ExecutionInfo::current());
@@ -44,14 +44,13 @@ async fn captured_scope_wins_a_tie_even_when_first_polled_elsewhere() {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let (first, wait) = start_local(vertx, |v| async move {
-        Ok(v.run_until_stopping(async { panic!("operation polled after stop") }))
+    let (first, wait) = start_local(vertx, |ctx| async move {
+        Ok(ctx.run_until_stopping(async { panic!("operation polled after stop") }))
     })
     .await;
-    let (_, other) = start_local(
-        vertx,
-        |v| async move { Ok(v.run_until_stopping(async { 42 })) },
-    )
+    let (_, other) = start_local(vertx, |ctx| async move {
+        Ok(ctx.run_until_stopping(async { 42 }))
+    })
     .await;
     first.stop().await.unwrap();
     assert_eq!(wait.await, None::<()>);

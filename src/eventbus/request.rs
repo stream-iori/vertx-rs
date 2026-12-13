@@ -46,8 +46,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 ///
-/// async fn wrong_request(bus: &EventBus) {
-///     let _ = bus.request(&LENGTH, 42u32).await;
+/// async fn wrong_request(event_bus: &EventBus) {
+///     let _ = event_bus.request(&LENGTH, 42u32).await;
 /// }
 /// ```
 ///
@@ -55,8 +55,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// async fn wrong_expected_reply(bus: &EventBus) -> Result<()> {
-///     let _: String = bus.request(&LENGTH, String::from("rust")).await?;
+/// async fn wrong_expected_reply(event_bus: &EventBus) -> Result<()> {
+///     let _: String = event_bus.request(&LENGTH, String::from("rust")).await?;
 ///     Ok(())
 /// }
 /// ```
@@ -83,8 +83,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn publish_to_request_address(bus: &EventBus) {
-///     let _ = bus.publish(&LENGTH, String::from("rust"));
+/// fn publish_to_request_address(event_bus: &EventBus) {
+///     let _ = event_bus.publish(&LENGTH, String::from("rust"));
 /// }
 /// ```
 pub struct RequestAddress<'a, Req, Resp> {
@@ -121,7 +121,7 @@ impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp
 /// ```
 pub struct Request<Req, Resp> {
     message: Message<Req>,
-    reply: ReplySender<Resp>,
+    reply_sender: ReplySender<Resp>,
 }
 
 impl<Req, Resp: Send + 'static> Request<Req, Resp> {
@@ -133,7 +133,7 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     ) -> Self {
         Self {
             message,
-            reply: ReplySender {
+            reply_sender: ReplySender {
                 tx,
                 trace,
                 diagnostics,
@@ -142,7 +142,7 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     }
 
     pub(super) fn take_trace(&mut self) -> Option<Incoming> {
-        self.reply.trace.clone().map(Incoming::Shared)
+        self.reply_sender.trace.clone().map(Incoming::Shared)
     }
 
     /// Borrows the request body.
@@ -157,23 +157,23 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
 
     /// Consumes the request and replies with the declared response type.
     pub fn reply(self, response: Resp) -> Result<()> {
-        self.reply.send(response)
+        self.reply_sender.send(response)
     }
 
     /// Consumes the request and replies with explicit headers.
     pub fn reply_with_options(self, response: Resp, options: DeliveryOptions) -> Result<()> {
-        self.reply.send_with_options(response, options)
+        self.reply_sender.send_with_options(response, options)
     }
 
     /// Consumes the request and sends an application failure.
     pub fn fail(self, code: i32, message: impl Into<String>) -> Result<()> {
-        self.reply.fail(code, message)
+        self.reply_sender.fail(code, message)
     }
 
     /// Extracts the body, headers and reply handle for independent use.
     pub fn into_parts(self) -> (Req, Headers, ReplySender<Resp>) {
         let (body, headers) = self.message.into_parts();
-        (body, headers, self.reply)
+        (body, headers, self.reply_sender)
     }
 }
 
@@ -183,9 +183,9 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
 /// ```compile_fail,E0382
 /// use vertx_rs::eventbus::ReplySender;
 ///
-/// fn reply_twice(reply: ReplySender<usize>) {
-///     let _ = reply.send(1);
-///     let _ = reply.send(2);
+/// fn reply_twice(reply_sender: ReplySender<usize>) {
+///     let _ = reply_sender.send(1);
+///     let _ = reply_sender.send(2);
 /// }
 /// ```
 pub struct ReplySender<Resp> {

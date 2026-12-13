@@ -26,10 +26,10 @@ struct Source;
 
 impl Verticle for Source {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let bus = ctx.event_bus().shared();
+        let event_bus = ctx.event_bus().shared();
         ctx.spawn(async move {
             for seed in SEEDS {
-                if let Err(error) = bus.send(&HASH, seed).await {
+                if let Err(error) = event_bus.send(&HASH, seed).await {
                     tracing::error!(%error, seed, "发送种子失败");
                     break;
                 }
@@ -46,26 +46,35 @@ struct Hasher {
 impl Verticle for Hasher {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let salt = self.salt;
-        let scope = ctx.capture_task_scope();
-        let bus = ctx.event_bus().shared();
+        let task_scope = ctx.capture_task_scope();
+        let event_bus = ctx.event_bus().shared();
         ctx.event_bus()
             .consumer(&HASH)?
             .queue_capacity(1)
             .max_concurrency(1)
             .register(move |message| {
-                let scope = scope.clone();
-                let bus = bus.clone();
-                async move { hash_seed(&scope, &bus, message.into_body(), salt).await }
+                let task_scope = task_scope.clone();
+                let event_bus = event_bus.clone();
+                async move { hash_seed(&task_scope, &event_bus, message.into_body(), salt).await }
             })?;
         Ok(())
     }
 }
 
-async fn hash_seed(scope: &TaskScope, bus: &EventBus, seed: u64, salt: u64) -> Result<()> {
-    let checksum = scope.spawn_blocking(move || checksum(seed ^ salt))?.await?;
+async fn hash_seed(
+    task_scope: &TaskScope,
+    event_bus: &EventBus,
+    seed: u64,
+    salt: u64,
+) -> Result<()> {
+    let checksum = task_scope
+        .spawn_blocking(move || checksum(seed ^ salt))?
+        .await?;
 
     // 结果邮箱满时暂停这个回调，上游会逐步感受到背压。
-    bus.send(&RESULTS, HashResult { seed, checksum }).await
+    event_bus
+        .send(&RESULTS, HashResult { seed, checksum })
+        .await
 }
 
 // 模拟可感知的同步计算量。

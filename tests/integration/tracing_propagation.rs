@@ -220,9 +220,9 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
     let sender = TraceOutput::default();
     let (finish, done) = oneshot::channel();
     vertx
-        .deploy(local(move |v| async move {
-            let mut inbox = v.event_bus().subscribe(&INPUT)?;
-            v.spawn(async move {
+        .deploy(local(move |ctx| async move {
+            let mut inbox = ctx.event_bus().subscribe(&INPUT)?;
+            ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await?.unwrap();
                 let mut work = Box::pin(trace.instrument(async {
                     let _guard = std::mem::DropGuard::new((), |()| tracing::info!("pull drop"));
@@ -270,12 +270,13 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
     let item = Arc::new(());
     let value = item.clone();
     let result = vertx
-        .deploy(local(move |v| async move {
-            let bus = v.event_bus();
-            assert!(escape.send(v.event_bus().subscribe(&INPUT)?).is_ok());
+        .deploy(local(move |ctx| async move {
+            let event_bus = ctx.event_bus();
+            assert!(escape.send(ctx.event_bus().subscribe(&INPUT)?).is_ok());
             let parent =
                 tracing::dispatcher::with_default(&sender, || tracing::info_span!("sender_parent"));
-            bus.send(&INPUT, value)
+            event_bus
+                .send(&INPUT, value)
                 .instrument(parent)
                 .with_subscriber(sender)
                 .await?;
@@ -350,10 +351,10 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
         .await
         .unwrap();
     assert!(tracing::level_filters::LevelFilter::current() < tracing::Level::DEBUG);
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     async {
-        bus.try_send(&PUSH, ()).unwrap();
-        bus.send(&PULL, ()).await.unwrap();
+        event_bus.try_send(&PUSH, ()).unwrap();
+        event_bus.send(&PULL, ()).await.unwrap();
     }
     .with_subscriber(send_dispatch)
     .await;
@@ -422,7 +423,7 @@ async fn check_span_rollback(on_worker: bool) {
     .await;
     assert!(
         matches!(&result, Err(VertxError::BatchDeploymentFailed { cause, rollback })
-            if matches!(cause.as_ref(), VertxError::Panic(msg) if msg == "deployment span failed")
+            if matches!(cause.as_ref(), VertxError::Panic(message) if message == "deployment span failed")
             && rollback.is_empty()),
         "{result:?}"
     );
@@ -446,8 +447,8 @@ async fn check_span_rollback(on_worker: bool) {
     .unwrap_err();
     assert!(
         matches!(failure, VertxError::LifecycleFailed { cause, cleanup }
-            if matches!(cause.as_ref(), VertxError::Panic(msg) if msg == "deployment span failed")
-            && matches!(&cleanup[..], [VertxError::Panic(msg)] if msg == "unstarted cleanup failed"))
+            if matches!(cause.as_ref(), VertxError::Panic(message) if message == "deployment span failed")
+            && matches!(&cleanup[..], [VertxError::Panic(message)] if message == "unstarted cleanup failed"))
     );
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();

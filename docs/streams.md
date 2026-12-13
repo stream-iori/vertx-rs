@@ -31,10 +31,10 @@ use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress, Result};
 
 const UPDATES: MessageAddress<u32> = MessageAddress::new("updates");
 
-async fn send_updates(bus: &EventBus) -> Result<()> {
+async fn send_updates(event_bus: &EventBus) -> Result<()> {
     let mut updates = futures::stream::iter([1, 2, 3]);
     while let Some(value) = updates.next().await {
-        bus.send(&UPDATES, value).await?;
+        event_bus.send(&UPDATES, value).await?;
     }
     Ok(())
 }

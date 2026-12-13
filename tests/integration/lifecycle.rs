@@ -441,14 +441,15 @@ async fn cancellation_of_pending_deploy_cleans_startup(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const STARTUP: MessageAddress<()> = MessageAddress::new("startup");
     let (tx, rx) = oneshot::channel();
-    let v = vertx.clone();
+    let task_vertx = vertx.clone();
     let deploy = tokio::spawn(async move {
-        v.deploy(local(move |ctx| async move {
-            ctx.event_bus().on_message(&STARTUP, |_| Ok(()))?;
-            tx.send(ctx.deployment().unwrap()).ok();
-            std::future::pending::<Result<()>>().await
-        }))
-        .await
+        task_vertx
+            .deploy(local(move |ctx| async move {
+                ctx.event_bus().on_message(&STARTUP, |_| Ok(()))?;
+                tx.send(ctx.deployment().unwrap()).ok();
+                std::future::pending::<Result<()>>().await
+            }))
+            .await
     });
     let ctx = rx.await.unwrap();
     deploy.abort();
@@ -625,18 +626,19 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(runtime: Ve
     let (pending, started) = oneshot::channel();
     let pending = Mutex::new(Some(pending));
     let (stopped, mut exits) = tokio::sync::mpsc::unbounded_channel();
-    let v = vertx.clone();
+    let task_vertx = vertx.clone();
     let future = tokio::spawn(async move {
-        v.deploy_many(3, move |index| Instance {
-            index,
-            pending: if index == 1 {
-                pending.lock().unwrap().take()
-            } else {
-                None
-            },
-            stopped: stopped.clone(),
-        })
-        .await
+        task_vertx
+            .deploy_many(3, move |index| Instance {
+                index,
+                pending: if index == 1 {
+                    pending.lock().unwrap().take()
+                } else {
+                    None
+                },
+                stopped: stopped.clone(),
+            })
+            .await
     });
     started.await.unwrap();
     future.abort();

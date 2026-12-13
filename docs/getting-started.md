@@ -36,12 +36,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
 | 任务 | 写法 | 停止时机 |
 |---|---|---|
 | 服务内维护 `Rc` 状态 | `ctx.spawn(async move { ... })?` | 部署停止 |
-| 在外部线程向服务提交工作 | 提前保存 `ctx.capture_task_scope()`，之后调用 `scope.spawn(...)` | 原部署停止 |
+| 在外部线程向服务提交工作 | 提前保存 `ctx.capture_task_scope()`，之后调用 `task_scope.spawn(...)` | 原部署停止 |
 | 跨服务共享后台任务 | `vertx.spawn(...)` | 实例关闭 |
 | 一组实例任务复用同一线程和 Context | 保存 `vertx.new_task_scope()?` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
-`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。只需发消息时保存 `ctx.event_bus()` 即可。
+`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。用 `ctx.event_bus()` 在当前 Context 注册消费者。只需跨线程发送时，保存 `ctx.event_bus().shared()`。
 
 ## 3. 处理任务结果
 

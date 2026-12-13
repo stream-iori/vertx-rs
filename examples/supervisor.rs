@@ -34,8 +34,8 @@ async fn supervise(
             }
             _ = ticks.tick() => {
                 count += 1;
-                if let Some(reply) = pending.take() {
-                    let _ = reply.send(count);
+                if let Some(reply_sender) = pending.take() {
+                    let _ = reply_sender.send(count);
                 }
             }
         }

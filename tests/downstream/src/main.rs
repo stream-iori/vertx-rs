@@ -24,19 +24,18 @@ struct Calculator {
 }
 
 impl Verticle for Calculator {
-    async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
-        vertx.event_bus().respond(&HEALTH, |_| async { true })?;
-        let services = vertx.capture_task_scope();
+    async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+        ctx.event_bus().respond(&HEALTH, |_| async { true })?;
+        let task_scope = ctx.capture_task_scope();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
-        vertx
-            .event_bus()
+        ctx.event_bus()
             .request_consumer(&DOUBLE)?
             .options(options)
             .register(move |request| {
-                let services = services.clone();
+                let task_scope = task_scope.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
                 async move {
@@ -44,7 +43,7 @@ impl Verticle for Calculator {
                         started.send(()).unwrap();
                         resume.await.unwrap();
                     }
-                    match services.spawn_blocking(move || n.checked_mul(2))?.await? {
+                    match task_scope.spawn_blocking(move || n.checked_mul(2))?.await? {
                         Some(value) => request.reply(value),
                         None => request.fail(422, "overflow"),
                     }
@@ -54,8 +53,8 @@ impl Verticle for Calculator {
     }
 }
 
-async fn answer(State(bus): State<EventBus>) -> String {
-    bus.request(&DOUBLE, 21).await.unwrap().to_string()
+async fn answer(State(event_bus): State<EventBus>) -> String {
+    event_bus.request(&DOUBLE, 21).await.unwrap().to_string()
 }
 
 async fn http(addr: SocketAddr) {
@@ -83,15 +82,15 @@ async fn cycle() -> Result<()> {
             gate: Some((started, gate)),
         })
         .await?;
-    let bus = vertx.event_bus();
-    assert!(bus.request(&HEALTH, ()).await?);
+    let event_bus = vertx.event_bus();
+    assert!(event_bus.request(&HEALTH, ()).await?);
     assert!(matches!(
-        bus.request(&DOUBLE, u32::MAX).await,
+        event_bus.request(&DOUBLE, u32::MAX).await,
         Err(VertxError::RequestRejected { code: 422, .. })
     ));
     let router = Router::new()
         .route("/", get(answer))
-        .with_state(bus.clone());
+        .with_state(event_bus.clone());
     let server = vertx_rs_axum::serve_axum(vertx, "127.0.0.1:0".parse().unwrap(), router).await?;
     let addr = server.local_addr();
     let first = tokio::spawn(http(addr));
@@ -104,7 +103,7 @@ async fn cycle() -> Result<()> {
     }
     let options = RequestOptions::new().with_timeout(Duration::from_millis(25));
     assert!(matches!(
-        bus.request_with_options(&DOUBLE, 9, options).await,
+        event_bus.request_with_options(&DOUBLE, 9, options).await,
         Err(VertxError::RequestTimeout(_))
     ));
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);

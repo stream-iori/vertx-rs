@@ -17,7 +17,7 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: Vertx
     let vertx = runtime.vertx();
     let (parent, _) = capture(vertx).await;
 
-    let group = parent
+    let child = parent
         .context()
         .unwrap()
         .spawn(async move {
@@ -28,7 +28,6 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(runtime: Vertx
         .unwrap()
         .await
         .unwrap();
-    let child = group;
     let child_id = child.id();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();

@@ -201,7 +201,12 @@ impl Router {
             let Entry::Occupied(mut entry) = self.routes.entry(address.into()) else {
                 return;
             };
-            let Some(index) = entry.get().subscribers.iter().position(|sub| sub.id == id) else {
+            let Some(index) = entry
+                .get()
+                .subscribers
+                .iter()
+                .position(|subscriber| subscriber.id == id)
+            else {
                 return;
             };
             let removed = entry.get_mut().subscribers.remove(index);
@@ -236,19 +241,19 @@ impl Router {
         self.routes.retain(|_, route| {
             self.diagnostics
                 .consumer(-(route.subscribers.len() as isize));
-            for sub in route.subscribers.drain(..) {
-                self.mark_removed(&sub, QueueClosure::Closed);
-                removed.push(sub);
+            for subscriber in route.subscribers.drain(..) {
+                self.mark_removed(&subscriber, QueueClosure::Closed);
+                removed.push(subscriber);
             }
             false
         });
         removed
     }
 
-    fn mark_removed(&self, sub: &Subscriber, closure: QueueClosure) {
-        sub.state.sole.store(false, Ordering::Release);
-        sub.state.mark_inactive(closure);
-        self.diagnostics.unregister_queue(sub.id.0);
+    fn mark_removed(&self, subscriber: &Subscriber, closure: QueueClosure) {
+        subscriber.state.sole.store(false, Ordering::Release);
+        subscriber.state.mark_inactive(closure);
+        self.diagnostics.unregister_queue(subscriber.id.0);
     }
 
     // Binding does not advance the round-robin cursor.
@@ -338,7 +343,7 @@ impl Router {
         route
             .subscribers
             .iter()
-            .map(|sub| sub.sender(address))
+            .map(|subscriber| subscriber.sender(address))
             .collect()
     }
 }

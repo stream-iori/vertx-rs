@@ -16,8 +16,22 @@ use std::ops::Deref;
 /// Sending uses the same router as [`crate::Vertx::event_bus`]. Registration must run
 /// on the original Context. Keeping a view does not keep its deployment alive.
 /// Use [`Self::shared`] to pass a send-only handle to another thread.
+///
+/// ```
+/// use vertx_rs::{EventLoopContext, Result, eventbus::RequestAddress};
+/// const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
+///
+/// fn register(ctx: &EventLoopContext) -> Result<()> {
+///     let event_bus = ctx.event_bus();
+///     event_bus.request_consumer(&DOUBLE)?
+///         .queue_capacity(16)
+///         .max_concurrency(2)
+///         .respond(|value| async move { value * 2 })?;
+///     Ok(())
+/// }
+/// ```
 pub struct ContextEventBus<C> {
-    bus: EventBus,
+    event_bus: EventBus,
     owner: ContextId,
     kind: PhantomData<C>,
 }
@@ -25,7 +39,7 @@ pub struct ContextEventBus<C> {
 impl<C> ContextEventBus<C> {
     pub(crate) fn new(ctx: &Context) -> Self {
         Self {
-            bus: ctx.instance_event_bus().clone(),
+            event_bus: ctx.instance_event_bus().clone(),
             owner: ctx.id(),
             kind: PhantomData,
         }
@@ -33,7 +47,7 @@ impl<C> ContextEventBus<C> {
 
     /// Returns a clone of the instance bus without registration privileges.
     pub fn shared(&self) -> EventBus {
-        self.bus.clone()
+        self.event_bus.clone()
     }
 
     /// Configures a one-way consumer with a mailbox capacity of 256.
@@ -138,7 +152,7 @@ impl<C> ContextEventBus<C> {
             .with_queue_capacity(capacity)
             .validate()?;
         let ctx = registration_context(self.owner)?;
-        self.bus.register_consumer(
+        self.event_bus.register_consumer(
             &ctx,
             ConsumerTask::Pull,
             address,
@@ -152,7 +166,7 @@ impl<C> ContextEventBus<C> {
 impl<C> Clone for ContextEventBus<C> {
     fn clone(&self) -> Self {
         Self {
-            bus: self.shared(),
+            event_bus: self.shared(),
             owner: self.owner,
             kind: PhantomData,
         }
@@ -163,7 +177,7 @@ impl<C> Deref for ContextEventBus<C> {
     type Target = EventBus;
 
     fn deref(&self) -> &Self::Target {
-        &self.bus
+        &self.event_bus
     }
 }
 
@@ -181,9 +195,9 @@ fn automatic<Q, R: Send + 'static, F: FnMut(Q) -> Fut, Fut: Future<Output = R>>(
     request: Request<Q, R>,
     handler: &mut F,
 ) -> impl Future<Output = Result<()>> + use<Q, R, F, Fut> {
-    let (body, _, reply) = request.into_parts();
+    let (body, _, reply_sender) = request.into_parts();
     let output = handler(body);
-    async move { reply.automatic(output.await) }
+    async move { reply_sender.automatic(output.await) }
 }
 
 macro_rules! registrations {

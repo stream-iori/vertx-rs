@@ -14,23 +14,23 @@ enum Path {
 }
 
 async fn throughput(path: Path, n: usize) -> f64 {
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = rt.vertx();
-    let bus = vertx.event_bus();
+    let vertx = runtime.vertx();
+    let event_bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, done) = oneshot::channel();
     vertx
         .spawn(async move {
-            let v = vertx_rs::EventLoopContext::try_current().unwrap();
-            let router = &v;
+            let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
+            let bound_bus = ctx.event_bus();
             match path {
                 Path::Tokio => {
-                    v.spawn(async move {
+                    ctx.spawn(async move {
                         for i in 0..n {
                             assert_eq!(rx.recv().await, Some(i));
                         }
@@ -39,8 +39,8 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     .unwrap();
                 }
                 Path::Receiver => {
-                    let mut inbox = router.event_bus().subscribe(&INPUT).unwrap();
-                    v.spawn(async move {
+                    let mut inbox = bound_bus.subscribe(&INPUT).unwrap();
+                    ctx.spawn(async move {
                         for i in 0..n {
                             assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
                         }
@@ -51,8 +51,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                 Path::Ready => {
                     let mut finish = Some(finish);
                     let mut next = 0;
-                    router
-                        .event_bus()
+                    bound_bus
                         .on_message(&INPUT, move |m| {
                             let expected = next;
                             next += 1;
@@ -70,8 +69,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                 Path::Handler => {
                     let mut finish = Some(finish);
                     let mut next = 0;
-                    router
-                        .event_bus()
+                    bound_bus
                         .on_message(&INPUT, move |m| {
                             assert_eq!(m.into_body(), next);
                             next += 1;
@@ -96,13 +94,13 @@ async fn throughput(path: Path, n: usize) -> f64 {
         }
         Path::Receiver | Path::Handler | Path::Ready => {
             for i in 0..n {
-                bus.send(&INPUT, i).await.unwrap();
+                event_bus.send(&INPUT, i).await.unwrap();
             }
         }
     }
     done.await.unwrap();
     let rate = n as f64 / now.elapsed().as_secs_f64();
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
     rate
 }
 

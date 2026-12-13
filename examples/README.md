@@ -10,13 +10,13 @@ cargo run --example ping_pong     # ping -> pong
 
 ```text
 runtime.run
-└─ vertx                             应用持有的实例句柄
-   ├─ vertx.spawn                    任务随实例关闭
-   └─ vertx.deploy_with_start        初始化完成后返回 deployment
-      └─ ctx                      部署的 Context
-         ├─ ctx.spawn             任务随部署停止
-         ├─ ctx.event_bus().respond           注册自动回复处理器
-         └─ ctx.capture_task_scope  从其他线程回到这个 Context
+└─ vertx                              应用持有的实例句柄
+   ├─ vertx.spawn                     任务随实例关闭
+   └─ vertx.deploy_with_start         初始化完成后返回 deployment
+      └─ ctx                          部署的 Context
+         ├─ ctx.spawn                 任务随部署停止
+         ├─ ctx.event_bus().respond   注册自动回复处理器
+         └─ ctx.capture_task_scope    从其他线程回到这个 Context
 ```
 
 表中的文件名就是运行命令里的示例名。标有 **单文件** 的示例可以直接[复制到新项目](#复制到新项目)。线程编号、端口和时间每次可能不同，程序会断言需要保持的关系。

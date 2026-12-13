@@ -9,7 +9,7 @@ const N: usize = 1500;
 
 struct Lane {
     address: String,
-    scope: oneshot::Sender<TaskScope>,
+    task_scope: oneshot::Sender<TaskScope>,
     done: oneshot::Sender<()>,
 }
 
@@ -30,7 +30,7 @@ impl WorkerVerticle for Worker {
                 Ok(())
             },
         )?;
-        lane.scope.send(ctx.capture_task_scope()).ok().unwrap();
+        lane.task_scope.send(ctx.capture_task_scope()).ok().unwrap();
         Ok(())
     }
 }
@@ -44,22 +44,22 @@ enum Case {
 }
 
 async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, Duration) {
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vertx = rt.vertx();
-    let bus = vertx.event_bus();
+    let vertx = runtime.vertx();
+    let event_bus = vertx.event_bus();
     let mut lanes = Vec::new();
     for i in 0..contexts {
         let address = format!("lane-{i}");
-        let (scope, ready) = oneshot::channel();
+        let (task_scope, ready) = oneshot::channel();
         let (done, end) = oneshot::channel();
         vertx
             .deploy_worker(Worker(Some(Lane {
                 address: address.clone(),
-                scope,
+                task_scope,
                 done,
             })))
             .await
@@ -70,16 +70,19 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     let mut waits = vec![Vec::with_capacity(N); contexts];
     let start = Instant::now();
     for i in 0..N {
-        for (scope, address, _) in &lanes {
+        for (task_scope, address, _) in &lanes {
             if case == Case::Consumer {
-                bus.send(&MessageAddress::new(address), i).await.unwrap();
+                event_bus
+                    .send(&MessageAddress::new(address), i)
+                    .await
+                    .unwrap();
                 continue;
             }
             let submitted = Instant::now();
             let task = if case == Case::Mixed && i % 16 == 0 {
-                scope.spawn_blocking(move || (i, submitted.elapsed()))
+                task_scope.spawn_blocking(move || (i, submitted.elapsed()))
             } else {
-                scope.spawn(async move {
+                task_scope.spawn(async move {
                     let delay = submitted.elapsed();
                     if case == Case::Wake {
                         tokio::task::yield_now().await;
@@ -102,7 +105,7 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     }
     let rate = (contexts * N) as f64 / start.elapsed().as_secs_f64();
     let closing = Instant::now();
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
     let close = closing.elapsed();
     let worst = waits
         .iter_mut()

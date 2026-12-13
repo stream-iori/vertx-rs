@@ -20,14 +20,16 @@ struct Greeter;
 
 impl Verticle for Greeter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let bus = ctx.event_bus().shared();
+        let event_bus = ctx.event_bus().shared();
         ctx.event_bus().on_request(&GREET, move |request| {
-            let bus = bus.clone();
+            let event_bus = event_bus.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let (name, _, reply) = request.into_parts();
-                let uppercase = bus.request(&UPPERCASE, name.trim().to_owned()).await?;
-                reply.send(format!("Hello, {uppercase}!"))
+                let (name, _, reply_sender) = request.into_parts();
+                let uppercase = event_bus
+                    .request(&UPPERCASE, name.trim().to_owned())
+                    .await?;
+                reply_sender.send(format!("Hello, {uppercase}!"))
             }
         })?;
         Ok(())
@@ -37,9 +39,9 @@ impl Verticle for Greeter {
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(Uppercase).await?;
     vertx.deploy(Greeter).await?;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
-    let greeting = bus.request(&GREET, "  vertx  ".to_owned()).await?;
+    let greeting = event_bus.request(&GREET, "  vertx  ".to_owned()).await?;
     assert_eq!(greeting, "Hello, VERTX!");
     println!("{greeting}");
     Ok(())

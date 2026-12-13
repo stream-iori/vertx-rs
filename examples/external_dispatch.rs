@@ -48,13 +48,13 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
         here
     })?;
 
-    let scope = ctx.capture_task_scope();
+    let task_scope = ctx.capture_task_scope();
     ctx.event_bus().on_request(&RUN_BLOCKING, move |request| {
-        let scope = scope.clone();
+        let task_scope = task_scope.clone();
         async move {
-            let (work, _, reply) = request.into_parts();
-            scope.spawn_blocking(move || work.run())?.await??;
-            support::ignore_late_reply(reply.send(()))
+            let (work, _, reply_sender) = request.into_parts();
+            task_scope.spawn_blocking(move || work.run())?.await??;
+            support::ignore_late_reply(reply_sender.send(()))
         }
     })?;
     Ok(())
@@ -63,8 +63,8 @@ async fn start(ctx: &EventLoopContext) -> Result<()> {
 async fn sample_worker(vertx: &Vertx, service: ContextId) -> Result<()> {
     let (started, ready) = oneshot::channel();
     let (release, resume) = mpsc::channel();
-    let bus = vertx.event_bus();
-    let request = bus.request(&RUN_BLOCKING, Work { started, resume });
+    let event_bus = vertx.event_bus();
+    let request = event_bus.request(&RUN_BLOCKING, Work { started, resume });
     let inspect = async move {
         let id = ready
             .await
@@ -92,25 +92,25 @@ async fn sample_worker(vertx: &Vertx, service: ContextId) -> Result<()> {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let deployment = vertx.deploy_with_start(start).await?;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
-    // main 的 Tokio 线程没有绑定 Context。复用同一个 scope 让两个回调落在同一处。
+    // main 的 Tokio 线程没有绑定 Context。复用同一个 task_scope 让两个回调落在同一处。
     assert!(ExecutionInfo::current().is_none());
-    let scope = vertx.new_task_scope()?;
-    let first = scope.spawn(async { location() })?;
-    let second = scope.spawn(async { location() })?;
+    let task_scope = vertx.new_task_scope()?;
+    let first = task_scope.spawn(async { location() })?;
+    let second = task_scope.spawn(async { location() })?;
     let (a, b) = tokio::try_join!(first, second)?;
     assert_eq!(a, b);
     assert_ne!(a.1, thread::current().id());
 
-    let (service, _) = bus.request(&INSPECT, ()).await?;
+    let (service, _) = event_bus.request(&INSPECT, ()).await?;
     assert_ne!(a.0, service);
     println!("两次回调都在 {a:?}，请求由部署 {service} 处理");
     sample_worker(vertx, service).await?;
 
     deployment.stop().await?;
     assert!(matches!(
-        bus.request(&INSPECT, ()).await,
+        event_bus.request(&INSPECT, ()).await,
         Err(VertxError::NoConsumer(address)) if address == INSPECT.address()
     ));
     Ok(())

@@ -23,8 +23,8 @@ impl std::fmt::Display for DeploymentId {
     }
 }
 
-/// A handle to one deployment. It can request
-/// stopping and observe cleanup without keeping the deployment or instance alive.
+/// Dropping this handle leaves the deployment running under its owning scope.
+/// Await [`Self::stop`] to stop it and observe cleanup.
 #[derive(Clone, Debug)]
 pub struct Deployment {
     id: DeploymentId,

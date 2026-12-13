@@ -7,8 +7,8 @@ use vertx_rs::{eventbus::{EventBus, RequestAddress}, Result};
 use vertx_rs_codec::ByteRequestAdapter;
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
-async fn handle_frame(bus: &EventBus, bytes: &[u8]) -> Result<Vec<u8>> {
-    ByteRequestAdapter::new(bus, DOUBLE).request(bytes).await
+async fn handle_frame(event_bus: &EventBus, bytes: &[u8]) -> Result<Vec<u8>> {
+    ByteRequestAdapter::new(event_bus, DOUBLE).request(bytes).await
 }
 ```
 

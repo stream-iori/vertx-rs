@@ -112,7 +112,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
         deployments.push(vertx.deploy(runner).await.unwrap());
     }
 
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let addresses: Vec<_> = routes
         .iter()
         .map(|route| ControlAddress::new(route))
@@ -120,7 +120,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
     let started = Instant::now();
     let commands = addresses.iter().enumerate().map(|(index, address)| {
         let count = tasks / loops + usize::from(index < tasks % loops);
-        bus.request(address, Command::StartTasks(count))
+        event_bus.request(address, Command::StartTasks(count))
     });
     let handles = futures::future::try_join_all(commands).await.unwrap();
     ready
@@ -132,7 +132,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
 
     let commands = addresses
         .iter()
-        .map(|address| bus.request(address, Command::StartSampling));
+        .map(|address| event_bus.request(address, Command::StartSampling));
     let sampling_tasks = futures::future::try_join_all(commands).await.unwrap();
     sampling
         .acquire_many(loops.try_into().unwrap())

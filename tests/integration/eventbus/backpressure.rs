@@ -20,7 +20,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (task, mut observed) = observe_on_instance(
         vertx,
@@ -31,7 +31,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
         Some(gate.clone()),
     )
     .await;
-    bus.send(&ADDRESS, Reading(0)).await.unwrap();
+    event_bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
     call_on_context(vertx, |ctx| {
         assert!(
@@ -43,13 +43,13 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
         Ok(())
     }).await.unwrap();
     assert!(matches!(
-        bus.send(&OTHER_TYPE, 0).await,
+        event_bus.send(&OTHER_TYPE, 0).await,
         Err(VertxError::TypeMismatch(_))
     ));
-    bus.send(&ADDRESS, Reading(1)).await.unwrap();
+    event_bus.send(&ADDRESS, Reading(1)).await.unwrap();
 
     {
-        let mut cancelled = std::pin::pin!(bus.send(&ADDRESS, Reading(2)));
+        let mut cancelled = std::pin::pin!(event_bus.send(&ADDRESS, Reading(2)));
         assert!(futures::poll!(cancelled.as_mut()).is_pending());
         assert!(futures::poll!(cancelled.as_mut()).is_pending());
         let snapshot = vertx.diagnostics_snapshot();
@@ -67,7 +67,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
 
-    let pending = bus.send_with_options(
+    let pending = event_bus.send_with_options(
         &ADDRESS,
         Reading(3),
         DeliveryOptions::new().with_header("path", "send_with_options"),
@@ -102,7 +102,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
     const REJECTED: u32 = 2;
     const FOLLOW_UP: u32 = 3;
 
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let started = Arc::new(Notify::new());
     let check_full = Arc::new(Notify::new());
     let (report_full, mut full_result) = mpsc::channel(1);
@@ -111,14 +111,14 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
         let started = started.clone();
         let check_full = check_full.clone();
         move |ctx| {
-            let bus = ctx.event_bus();
+            let event_bus = ctx.event_bus();
             let handle = ctx.vertx().clone();
             ctx.event_bus()
                 .consumer(&ADDRESS)?
                 .queue_capacity(1)
                 .max_concurrency(1)
                 .register(move |message| {
-                    let (vertx, bus) = (handle.clone(), bus.clone());
+                    let (vertx, event_bus) = (handle.clone(), event_bus.clone());
                     let (started, check_full) = (started.clone(), check_full.clone());
                     let (report_full, report_message) =
                         (report_full.clone(), report_message.clone());
@@ -126,7 +126,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
                         if *message.body() == CHECK_FULL {
                             started.notify_one();
                             check_full.notified().await;
-                            let result = bus.send(&ADDRESS, REJECTED).await;
+                            let result = event_bus.send(&ADDRESS, REJECTED).await;
                             report_full
                                 .try_send((result, vertx.diagnostics_snapshot()))
                                 .unwrap();
@@ -134,7 +134,9 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
                         }
                         if *message.body() == CHECK_AVAILABLE {
                             let options = DeliveryOptions::new().with_header("path", "self-send");
-                            bus.send_with_options(&ADDRESS, FOLLOW_UP, options).await?;
+                            event_bus
+                                .send_with_options(&ADDRESS, FOLLOW_UP, options)
+                                .await?;
                         }
                         report_message.send(message).unwrap();
                         Ok(())
@@ -145,12 +147,12 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
     .await
     .unwrap();
 
-    bus.send(&ADDRESS, CHECK_FULL).await.unwrap();
+    event_bus.send(&ADDRESS, CHECK_FULL).await.unwrap();
     let deadline = Duration::from_secs(2);
     tokio::time::timeout(deadline, started.notified())
         .await
         .unwrap();
-    bus.send(&ADDRESS, CHECK_AVAILABLE).await.unwrap();
+    event_bus.send(&ADDRESS, CHECK_AVAILABLE).await.unwrap();
     check_full.notify_one();
 
     let (result, snapshot) = tokio::time::timeout(deadline, full_result.recv())
@@ -193,7 +195,7 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
         let waiting = waiting.clone();
         move |ctx| {
             // Both subscriptions inherit this call's Context and run in separate tasks.
-            let bus = ctx.event_bus();
+            let event_bus = ctx.event_bus();
             let consumer = ctx
                 .event_bus()
                 .consumer(&TARGET)?
@@ -201,9 +203,10 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
                 .max_concurrency(1);
             let target = observe(consumer, Some(gate))?;
             let forwarder = ctx.event_bus().on_message(&FORWARD, move |message| {
-                let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
+                let (event_bus, waiting, report) =
+                    (event_bus.clone(), waiting.clone(), report.clone());
                 async move {
-                    let mut send = std::pin::pin!(bus.send(&TARGET, message.into_body()));
+                    let mut send = std::pin::pin!(event_bus.send(&TARGET, message.into_body()));
                     assert!(futures::poll!(send.as_mut()).is_pending());
                     waiting.notify_one();
                     report.try_send(send.await).unwrap();
@@ -216,11 +219,11 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
     .await
     .unwrap();
 
-    let bus = vertx.event_bus();
-    bus.send(&TARGET, 0).await.unwrap();
+    let event_bus = vertx.event_bus();
+    event_bus.send(&TARGET, 0).await.unwrap();
     assert_eq!(received.recv().await.unwrap().into_body(), 0);
-    bus.send(&TARGET, 1).await.unwrap();
-    bus.send(&FORWARD, 2).await.unwrap();
+    event_bus.send(&TARGET, 1).await.unwrap();
+    event_bus.send(&FORWARD, 2).await.unwrap();
     let deadline = Duration::from_secs(2);
     tokio::time::timeout(deadline, waiting.notified())
         .await
@@ -245,7 +248,7 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
 async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const FULL: MessageAddress<u32> = MessageAddress::new("deployment-full");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
     let (deployment, (handler, mut observed)) = start_local(vertx, move |ctx| async move {
@@ -257,11 +260,11 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
         observe(consumer, Some(handler_gate))
     })
     .await;
-    bus.send(&FULL, 0).await.unwrap();
+    event_bus.send(&FULL, 0).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 0);
-    bus.send(&FULL, 1).await.unwrap();
+    event_bus.send(&FULL, 1).await.unwrap();
 
-    let mut sending = std::pin::pin!(bus.send(&FULL, 2));
+    let mut sending = std::pin::pin!(event_bus.send(&FULL, 2));
     assert!(futures::poll!(sending.as_mut()).is_pending());
     deployment.begin_stop();
     let stopped = deployment.wait_stopped();
@@ -275,7 +278,7 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
         matches!(handler.wait_closed().await, Err(VertxError::DeploymentUnavailable(id)) if id == deployment.id())
     );
     assert!(matches!(
-        bus.send(&FULL, 3).await,
+        event_bus.send(&FULL, 3).await,
         Err(VertxError::NoConsumer(_))
     ));
     let snapshot = vertx.diagnostics_snapshot();
@@ -289,7 +292,7 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
 async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const FULL: MessageAddress<()> = MessageAddress::new("full");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (_task, mut observed) = observe_on_instance(
         vertx,
         &FULL,
@@ -299,13 +302,13 @@ async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
         Some(Arc::new(Semaphore::new(0))),
     )
     .await;
-    bus.send(&FULL, ()).await.unwrap();
+    event_bus.send(&FULL, ()).await.unwrap();
     observed.recv().await.unwrap();
-    bus.send(&FULL, ()).await.unwrap();
+    event_bus.send(&FULL, ()).await.unwrap();
 
     let (waiting, started) = oneshot::channel();
     let sender = tokio::spawn(async move {
-        let mut sending = std::pin::pin!(bus.send(&FULL, ()));
+        let mut sending = std::pin::pin!(event_bus.send(&FULL, ()));
         assert!(futures::poll!(sending.as_mut()).is_pending());
         waiting.send(()).unwrap();
         sending.await

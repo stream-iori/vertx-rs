@@ -31,11 +31,11 @@ use tokio::time::{self, MissedTickBehavior};
 use vertx_rs::{Result, task::JoinHandle, EventLoopContext};
 
 fn heartbeat(ctx: &EventLoopContext) -> Result<JoinHandle<()>> {
-    let scope = ctx.capture_task_scope();
+    let task_scope = ctx.capture_task_scope();
     ctx.spawn(async move {
         let mut ticks = time::interval(Duration::from_secs(5));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        while scope.run_until_stopping(ticks.tick()).await.is_some() {
+        while task_scope.run_until_stopping(ticks.tick()).await.is_some() {
             // 在这里 await 本轮业务，执行完才检查下一轮。
         }
     })
@@ -85,7 +85,7 @@ runtime.close().await?;
 
 ## 阻塞工作
 
-`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_ordered_blocking(f)?` 或 `scope.spawn_ordered_blocking(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
+`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_ordered_blocking(f)?` 或 `task_scope.spawn_ordered_blocking(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
 
 - 队首完成后才派发下一项，排队期间不占 Worker 线程。`abort` 或停止会跳过尚未开始的普通闭包。已运行的同步工作必须自行返回。
 - 有序闭包等待自己占用的 FIFO 队列、唯一 Worker 上的阻塞闭包等待同池未完成工作，返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。不要在同步工作里阻塞等待同一池上的任务。

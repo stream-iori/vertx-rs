@@ -47,7 +47,7 @@ impl<T> TrySendError<T> {
 /// Reusable typed destination. Clones share the address and never pin a
 /// subscription. Sending always observes the current routing table.
 pub struct Sender<T> {
-    bus: EventBus,
+    event_bus: EventBus,
     address: Arc<str>,
     first: Weak<QueueSender<Message<T>>>,
 }
@@ -55,7 +55,7 @@ pub struct Sender<T> {
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
         Self {
-            bus: self.bus.clone(),
+            event_bus: self.event_bus.clone(),
             address: self.address.clone(),
             first: self.first.clone(),
         }
@@ -67,10 +67,10 @@ impl<T: Send + 'static> Sender<T> {
         if let Some(sender) = self.first.upgrade()
             && sender.state.sole.load(Ordering::Acquire)
         {
-            self.bus.ensure_open()?;
+            self.event_bus.ensure_open()?;
             return Ok(sender);
         }
-        self.bus.router().select(
+        self.event_bus.router().select(
             &self.address,
             MessageAddress::<T>::new(&self.address).protocol(),
         )
@@ -83,12 +83,12 @@ impl<T: Send + 'static> Sender<T> {
 
     /// Sends a message with headers.
     pub async fn send_with_options(&self, body: T, options: DeliveryOptions) -> Result<()> {
-        self.bus.deliver(self.select()?, body, options).await
+        self.event_bus.deliver(self.select()?, body, options).await
     }
 
     /// Attempts one delivery and returns the original body on failure.
     pub fn try_send(&self, body: T) -> std::result::Result<(), TrySendError<T>> {
-        self.bus.try_deliver(self.select(), body)
+        self.event_bus.try_deliver(self.select(), body)
     }
 }
 
@@ -97,7 +97,7 @@ impl EventBus {
     /// A newly registered or rebound destination is resolved on the next send.
     pub fn sender<T: Send + 'static>(&self, address: &MessageAddress<'_, T>) -> Sender<T> {
         Sender {
-            bus: self.clone(),
+            event_bus: self.clone(),
             address: address.address().into(),
             first: self.router().bind(address.address(), address.protocol()),
         }
@@ -256,8 +256,8 @@ impl EventBus {
     /// ```compile_fail,E0308
     /// use vertx_rs::{eventbus::EventBus, Result};
     ///
-    /// async fn request_without_address_type(bus: &EventBus) {
-    ///     let _: Result<u32> = bus.request("numbers", ()).await;
+    /// async fn request_without_address_type(event_bus: &EventBus) {
+    ///     let _: Result<u32> = event_bus.request("numbers", ()).await;
     /// }
     /// ```
     pub async fn request<Req, Resp>(

@@ -48,14 +48,15 @@ async fn worker_contexts_can_execute_in_parallel() {
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let mut jobs = Vec::new();
     for _ in 0..2 {
-        let v = vertx.clone();
+        let task_vertx = vertx.clone();
         let b = barrier.clone();
         jobs.push(tokio::spawn(async move {
-            v.deploy_worker(worker(move |_| async move {
-                b.wait();
-                Ok(())
-            }))
-            .await
+            task_vertx
+                .deploy_worker(worker(move |_| async move {
+                    b.wait();
+                    Ok(())
+                }))
+                .await
         }));
     }
     for job in jobs {
@@ -81,14 +82,15 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let mut deployments = Vec::new();
     for _ in 0..2 {
-        let (v, threads, barrier) = (vertx.clone(), threads.clone(), barrier.clone());
+        let (task_vertx, threads, barrier) = (vertx.clone(), threads.clone(), barrier.clone());
         deployments.push(tokio::spawn(async move {
-            v.deploy_worker(worker(move |_| async move {
-                threads.lock().unwrap().insert(std::thread::current().id());
-                barrier.wait();
-                Ok(())
-            }))
-            .await
+            task_vertx
+                .deploy_worker(worker(move |_| async move {
+                    threads.lock().unwrap().insert(std::thread::current().id());
+                    barrier.wait();
+                    Ok(())
+                }))
+                .await
         }));
     }
     for deployment in deployments {

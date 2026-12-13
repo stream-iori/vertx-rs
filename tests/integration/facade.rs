@@ -15,25 +15,26 @@ async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_inde
     runtime: VertxRuntime,
 ) {
     let vertx = runtime.vertx();
-    let (owner, (scope, thread, root)) = super::support::start_local(vertx, |ctx| async move {
-        let root = ctx.vertx().spawn(async {
-            let stop = {
-                let local = vertx_rs::EventLoopContext::try_current().unwrap();
-                assert!(local.deployment().is_none());
-                local.wait_for_stop_signal()
-            };
-            stop.await;
-            42
-        })?;
-        let captured = ctx.capture_task_scope();
-        let independent = ctx.vertx().new_task_scope()?;
-        assert_eq!(captured.context_id(), ctx.id());
-        assert_ne!(independent.context_id(), ctx.id());
-        assert_eq!(independent.deployment_id(), None);
-        Ok((captured, std::thread::current().id(), root))
-    })
-    .await;
-    let target = scope.clone();
+    let (owner, (task_scope, thread, root)) =
+        super::support::start_local(vertx, |ctx| async move {
+            let root = ctx.vertx().spawn(async {
+                let stop = {
+                    let local = vertx_rs::EventLoopContext::try_current().unwrap();
+                    assert!(local.deployment().is_none());
+                    local.wait_for_stop_signal()
+                };
+                stop.await;
+                42
+            })?;
+            let captured = ctx.capture_task_scope();
+            let independent = ctx.vertx().new_task_scope()?;
+            assert_eq!(captured.context_id(), ctx.id());
+            assert_ne!(independent.context_id(), ctx.id());
+            assert_eq!(independent.deployment_id(), None);
+            Ok((captured, std::thread::current().id(), root))
+        })
+        .await;
+    let target = task_scope.clone();
     let task = std::thread::spawn(move || {
         assert!(vertx_rs::EventLoopContext::try_current().is_err());
         target
@@ -47,10 +48,10 @@ async fn scope_from_another_thread_preserves_context_and_instance_tasks_are_inde
     .join()
     .unwrap();
     let info = task.await.unwrap();
-    assert_eq!(info.context_id, scope.context_id());
+    assert_eq!(info.context_id, task_scope.context_id());
     assert_eq!(info.deployment_id, Some(owner.id()));
     owner.stop().await.unwrap();
-    assert!(scope.spawn(async {}).is_err());
+    assert!(task_scope.spawn(async {}).is_err());
     assert!(!root.is_finished());
     runtime.close().await.unwrap();
     assert_eq!(root.await.unwrap(), 42);
@@ -297,14 +298,14 @@ async fn resources_from_current_do_not_keep_the_instance_alive() {
     })
     .await
     .unwrap();
-    let (bus, stopping) = started.await.unwrap();
+    let (event_bus, stopping) = started.await.unwrap();
 
     let retained = vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();
     let pending = vertx.deploy(local(|_| async { Ok(()) }));
     drop(runtime);
     assert!(futures::poll!(Box::pin(stopping)).is_ready());
     assert!(matches!(
-        bus.send(&CLOSED, ()).await,
+        event_bus.send(&CLOSED, ()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(pending.await, Err(VertxError::VertxClosed)));
@@ -365,8 +366,8 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
         }))
         .await
         .unwrap();
-    let (scope, execution) = receive.await.unwrap();
-    let incoming = scope.clone();
+    let (task_scope, execution) = receive.await.unwrap();
+    let incoming = task_scope.clone();
     let job = std::thread::spawn(move || {
         incoming
             .spawn(async move {
@@ -382,9 +383,9 @@ async fn worker_scope_keeps_the_same_identity_and_does_not_extend_the_deployment
     .unwrap();
     assert_eq!(job.await.unwrap(), 42);
     service.stop().await.unwrap();
-    assert!(scope.is_stopping());
+    assert!(task_scope.is_stopping());
     assert!(
-        matches!(scope.spawn(async{}),Err(VertxError::DeploymentUnavailable(id)) if id==service.id())
+        matches!(task_scope.spawn(async{}),Err(VertxError::DeploymentUnavailable(id)) if id==service.id())
     );
     runtime.close().await.unwrap();
 }

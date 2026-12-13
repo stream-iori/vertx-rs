@@ -28,7 +28,7 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     }
 
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-broadcast");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_full, mut full) = observe_on_instance(
         vertx,
@@ -40,14 +40,15 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     )
     .await;
     let clones = Arc::new(AtomicUsize::new(0));
-    bus.publish(
-        &ADDRESS,
-        Reading {
-            value: 0,
-            clones: clones.clone(),
-        },
-    )
-    .unwrap();
+    event_bus
+        .publish(
+            &ADDRESS,
+            Reading {
+                value: 0,
+                clones: clones.clone(),
+            },
+        )
+        .unwrap();
     assert_eq!(full.recv().await.unwrap().body().value, 0);
     clones.store(0, Ordering::SeqCst);
     let (_ready, mut ready) = observe_on_instance(vertx, &ADDRESS, Default::default(), None).await;
@@ -56,15 +57,16 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
         clones: clones.clone(),
     };
     assert_eq!(
-        bus.publish_with_options(
-            &ADDRESS,
-            reading(1),
-            DeliveryOptions::new()
-                .with_header("x", "1")
-                .with_header("y", "2")
-                .with_header("x", "3"),
-        )
-        .unwrap(),
+        event_bus
+            .publish_with_options(
+                &ADDRESS,
+                reading(1),
+                DeliveryOptions::new()
+                    .with_header("x", "1")
+                    .with_header("y", "2")
+                    .with_header("x", "3"),
+            )
+            .unwrap(),
         PublishReport {
             enqueued: 2,
             dropped: 0
@@ -74,7 +76,7 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     let first = ready.recv().await.unwrap();
     assert_eq!(first.body().value, 1);
     assert!(first.headers().iter().eq(expected));
-    let report = bus
+    let report = event_bus
         .publish_with_options(
             &ADDRESS,
             reading(2),
@@ -95,11 +97,11 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     assert_eq!(vertx.diagnostics_snapshot().dropped_broadcast_messages, 1);
 
     // Repeated polls keep waiting on the first consumer's full mailbox.
-    let mut sending = std::pin::pin!(bus.send(&ADDRESS, reading(3)));
+    let mut sending = std::pin::pin!(event_bus.send(&ADDRESS, reading(3)));
     assert!(futures::poll!(sending.as_mut()).is_pending());
     assert!(futures::poll!(sending.as_mut()).is_pending());
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
-    bus.send(&ADDRESS, reading(4)).await.unwrap();
+    event_bus.send(&ADDRESS, reading(4)).await.unwrap();
     assert_eq!(ready.recv().await.unwrap().body().value, 4);
 
     gate.add_permits(1);
@@ -122,13 +124,13 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     assert_eq!(
-        bus.publish(&BROADCAST, 1).unwrap(),
+        event_bus.publish(&BROADCAST, 1).unwrap(),
         PublishReport::default()
     );
     let (enqueued, dropped, mut observed) = call_on_context(vertx, |ctx| {
-        let bus = ctx.event_bus();
+        let event_bus = ctx.event_bus();
         let (_task, observed) = observe(
             ctx.event_bus()
                 .consumer(&BROADCAST)?
@@ -138,8 +140,8 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         )?;
         // Synchronous sends in the registration poll happen before the handler runs.
         Ok((
-            bus.publish(&BROADCAST, 1)?,
-            bus.publish(&BROADCAST, 2)?,
+            event_bus.publish(&BROADCAST, 1)?,
+            event_bus.publish(&BROADCAST, 2)?,
             observed,
         ))
     })
@@ -169,7 +171,7 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
 async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const ADDRESS: MessageAddress<u32> = MessageAddress::new("bounded-publish");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (report, mut observed) = mpsc::unbounded_channel();
@@ -196,17 +198,17 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     .await
     .unwrap();
 
-    bus.send(&ADDRESS, 1).await.unwrap();
+    event_bus.send(&ADDRESS, 1).await.unwrap();
     started.await.unwrap();
-    assert_eq!(bus.publish(&ADDRESS, 2).unwrap().enqueued, 1);
-    assert_eq!(bus.publish(&ADDRESS, 99).unwrap().dropped, 1);
+    assert_eq!(event_bus.publish(&ADDRESS, 2).unwrap().enqueued, 1);
+    assert_eq!(event_bus.publish(&ADDRESS, 99).unwrap().dropped, 1);
     release.send(()).unwrap();
     assert_eq!(observed.recv().await, Some(1));
     assert_eq!(observed.recv().await, Some(2));
 
     let (_subscription, mut other) =
         observe_on_instance(vertx, &ADDRESS, Default::default(), None).await;
-    assert_eq!(bus.publish(&ADDRESS, 3).unwrap().enqueued, 2);
+    assert_eq!(event_bus.publish(&ADDRESS, 3).unwrap().enqueued, 2);
     assert_eq!(observed.recv().await, Some(3));
     assert_eq!(other.recv().await.unwrap().into_body(), 3);
     runtime.close().await.unwrap();
@@ -225,7 +227,7 @@ async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime)
     }
     const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
     let vertx = runtime.vertx();
-    let subscription = call_on_context(vertx, |v| v.event_bus().on_message(&A, |_| Ok(())))
+    let subscription = call_on_context(vertx, |ctx| ctx.event_bus().on_message(&A, |_| Ok(())))
         .await
         .unwrap();
     let report = vertx

@@ -185,17 +185,17 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
     let vertx = runtime.vertx();
     let first = start(vertx, &A).await;
     let second = start(vertx, &B).await;
-    let bus = vertx.event_bus();
-    let (a, b) = tokio::join!(bus.request(&A, ()), bus.request(&B, ()));
+    let event_bus = vertx.event_bus();
+    let (a, b) = tokio::join!(event_bus.request(&A, ()), event_bus.request(&B, ()));
     assert_eq!(a.unwrap(), first.id());
     assert_eq!(b.unwrap(), second.id());
 
     first.stop().await.unwrap();
     assert!(matches!(
-        bus.request(&A, ()).await,
+        event_bus.request(&A, ()).await,
         Err(VertxError::NoConsumer(address)) if address == A.address()
     ));
-    assert_eq!(bus.request(&B, ()).await.unwrap(), second.id());
+    assert_eq!(event_bus.request(&B, ()).await.unwrap(), second.id());
     runtime.close().await.unwrap();
 }
 
@@ -264,12 +264,12 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     .await;
     let owner = first.id();
     let receiver = second.id();
-    let bus = vertx.event_bus();
-    bus.send(&FIRST, ()).await.unwrap();
+    let event_bus = vertx.event_bus();
+    event_bus.send(&FIRST, ()).await.unwrap();
     ready.await.unwrap();
     first.stop().await.unwrap();
     assert_ne!(owner, receiver);
-    assert!(bus.send(&FIRST, ()).await.is_ok());
+    assert!(event_bus.send(&FIRST, ()).await.is_ok());
     second.stop().await.unwrap();
     assert!(matches!(
         handler.wait_closed().await,

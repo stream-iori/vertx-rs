@@ -31,14 +31,14 @@ async fn run(vertx: &Vertx) -> Result<()> {
         })
         .await?;
 
-    let bus = vertx.event_bus();
-    bus.send(&MAILBOX, 1).await?;
-    let report = bus.publish(&MAILBOX, 99)?;
+    let event_bus = vertx.event_bus();
+    event_bus.send(&MAILBOX, 1).await?;
+    let report = event_bus.publish(&MAILBOX, 99)?;
     assert_eq!((report.enqueued, report.dropped), (0, 1));
     println!("publish(99) 跳过满邮箱，dropped={}", report.dropped);
 
     // 先 poll 发送，再观察等待人数，最后放行消费者。
-    let send_second = bus.send(&MAILBOX, 2);
+    let send_second = event_bus.send(&MAILBOX, 2);
     let inspect = async {
         let waiting = vertx.diagnostics_snapshot().waiting_senders;
         assert_eq!(waiting, 1);

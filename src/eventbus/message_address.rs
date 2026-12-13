@@ -25,8 +25,8 @@ use std::marker::PhantomData;
 /// use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
-/// fn wrong_type(bus: &EventBus) {
-///     let _ = bus.publish(&HEARTBEAT, String::from("1"));
+/// fn wrong_type(event_bus: &EventBus) {
+///     let _ = event_bus.publish(&HEARTBEAT, String::from("1"));
 /// }
 /// ```
 ///
@@ -34,8 +34,8 @@ use std::marker::PhantomData;
 /// use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress, Result};
 ///
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
-/// async fn request_from_message_address(bus: &EventBus) {
-///     let _: Result<u32> = bus.request(&HEARTBEAT, 1).await;
+/// async fn request_from_message_address(event_bus: &EventBus) {
+///     let _: Result<u32> = event_bus.request(&HEARTBEAT, 1).await;
 /// }
 /// ```
 pub struct MessageAddress<'a, T> {

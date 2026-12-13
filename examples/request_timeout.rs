@@ -20,17 +20,17 @@ enum Lookup {
 }
 
 async fn handle(request: Request<Lookup, u32>) -> Result<()> {
-    let (command, _, reply) = request.into_parts();
+    let (command, _, reply_sender) = request.into_parts();
     match command {
         Lookup::Hold { started, resume } => {
             let _ = started.send(());
             resume
                 .await
                 .map_err(|_| VertxError::Other("应用已退出".into()))?;
-            reply.send(0)
+            reply_sender.send(0)
         }
         Lookup::CheckReply(report) => {
-            let _ = report.send(reply.send(42));
+            let _ = report.send(reply_sender.send(42));
             Ok(())
         }
     }
@@ -44,18 +44,18 @@ async fn run(vertx: &Vertx) -> Result<()> {
         })
         .await?;
 
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (started, ready) = oneshot::channel();
     let (release, resume) = oneshot::channel();
     let (report, late_reply) = oneshot::channel();
 
-    let first = bus.request(&LOOKUP, Lookup::Hold { started, resume });
+    let first = event_bus.request(&LOOKUP, Lookup::Hold { started, resume });
     let second = async {
         // 处理器默认串行。第一条请求占住处理器，第二条只能排队。
         ready.await.expect("第一条请求已进入处理器");
         let limit = Duration::from_millis(30);
         let options = RequestOptions::new().with_timeout(limit);
-        let result = bus
+        let result = event_bus
             .request_with_options(&LOOKUP, Lookup::CheckReply(report), options)
             .await;
         assert!(matches!(result, Err(VertxError::RequestTimeout(t)) if t == limit));

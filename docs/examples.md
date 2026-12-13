@@ -66,7 +66,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 应用 ── request(&PING, ()) ──→ ctx.event_bus().respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.event_bus().respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.event_bus().respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `event_bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -139,7 +139,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ## external_dispatch 外部派发
 
 ```text
-外部 OS 线程 ── scope.spawn × 2 ─→ 复用同一实例级 Context 和 EventLoop
+外部 OS 线程 ── task_scope.spawn × 2 ─→ 复用同一实例级 Context 和 EventLoop
              └─ EventBus::request ─→ Verticle 在所属 Context 处理请求
 ```
 
@@ -161,11 +161,11 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ## deferred_reply：定时延迟回复
 
 ```text
-一条请求 → on_request 回调拆出回复句柄 → 异步等待 100 ms → reply.send_with_options(...)
+一条请求 → on_request 回调拆出回复句柄 → 异步等待 100 ms → reply_sender.send_with_options(...)
 ```
 
 回调从 `Request` 拆出正文、headers 和 `ReplySender`，保留回复句柄并用 `tokio::time::sleep(...).await` 等待 100 ms。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
-调用方用 `bus.request_full_with_options` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
+调用方用 `event_bus.request_full_with_options` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_bytes 传输字节
 

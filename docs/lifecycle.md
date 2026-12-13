@@ -78,10 +78,27 @@ handle.await       → Result<T, JoinError>                运行
 T                  → 可为业务自己的 Result               业务
 ```
 
-- `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.capture_task_scope()` 捕获目标，支持跨线程回派。`scope.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
+- `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.capture_task_scope()` 捕获目标，支持跨线程回派。`task_scope.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
+
+## 丢弃句柄时会发生什么
+
+| 丢弃的对象 | Drop 的效果 | 主动结束或确认清理 |
+|---|---|---|
+| `VertxRuntime` | 发起关闭，析构期间不等待线程退出 | 丢弃前用 `close().await` 或 `run(...).await` |
+| `Vertx` | 释放这份实例句柄，运行时由应用持有 | 用 `runtime.close().await` |
+| `Deployment` / `DeploymentGroup` | 部署由所属作用域继续管理 | `stop().await` |
+| `Subscription` | 路由继续接收消息，所属作用域停止时自动注销 | `unsubscribe().await` |
+| `JoinHandle` | 任务继续运行，调用方放弃结果 | 用 `abort()` 请求取消，再等待句柄 |
+| `TcpServer` | 服务继续接收连接 | `close(grace).await` |
+| `Receiver` | 注销消费者并丢弃缓冲消息 | `close()` |
+| `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
+| `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
+| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 或 `respond` 激活 |
+
+例如 `ctx.event_bus().respond(&PING, |_| async { "pong" })?;` 可以直接丢弃返回的 `Subscription`。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
 
 ## 停止部署
 

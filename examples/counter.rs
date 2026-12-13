@@ -56,10 +56,10 @@ async fn main() -> Result<()> {
     runtime
         .run(async |vertx| {
             let deployment = vertx.deploy(Counter::default()).await?;
-            let bus = vertx.event_bus();
-            let first = bus.request(&COUNT, Command::Add(3)).await?;
-            let second = bus.request(&COUNT, Command::Add(4)).await?;
-            let total = bus.request(&COUNT, Command::Read).await?;
+            let event_bus = vertx.event_bus();
+            let first = event_bus.request(&COUNT, Command::Add(3)).await?;
+            let second = event_bus.request(&COUNT, Command::Add(4)).await?;
+            let total = event_bus.request(&COUNT, Command::Read).await?;
             assert_eq!((first, second, total), (3, 7, 7));
             println!("Add(3) -> {first}, Add(4) -> {second}, Read -> {total}");
             deployment.stop().await

@@ -42,12 +42,12 @@ where
     H: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    let group = vertx
+    let deployment = vertx
         .deploy(local(move |ctx| async move {
             let server = ctx.serve_tcp_with_options(addr, opts, factory()).await?;
             tx.send(server).map_err(|_| VertxError::ReplyClosed)
         }))
         .await?;
     let server = rx.await.map_err(|_| VertxError::ReplyClosed)?;
-    Ok((group, server))
+    Ok((deployment, server))
 }

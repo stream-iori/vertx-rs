@@ -16,28 +16,31 @@ use vertx_rs::{VertxError, VertxRuntime};
 async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let consumer = call_on_context(vertx, |ctx| ctx.event_bus().consumer(&DROP))
         .await
         .unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     assert!(matches!(
-        bus.send(&DROP, ()).await,
+        event_bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    assert_eq!(bus.publish(&DROP, ()).unwrap(), PublishReport::default());
+    assert_eq!(
+        event_bus.publish(&DROP, ()).unwrap(),
+        PublishReport::default()
+    );
     assert!(matches!(
         consumer.register(|_| Ok(())),
         Err(VertxError::ContextMismatch)
     ));
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     let (task, mut observed) = observe_on_instance(vertx, &DROP, Default::default(), None).await;
-    bus.send(&DROP, ()).await.unwrap();
+    event_bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
     task.unsubscribe().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     assert!(matches!(
-        bus.send(&DROP, ()).await,
+        event_bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -79,8 +82,8 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
     .await
     .unwrap();
     assert!(own.send(subscription.clone()).is_ok());
-    let bus = vertx.event_bus();
-    bus.send(&SELF, ()).await.unwrap();
+    let event_bus = vertx.event_bus();
+    event_bus.send(&SELF, ()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), same_context_waiter)
         .await
         .unwrap()
@@ -89,7 +92,7 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
     subscription.wait_closed().await.unwrap();
     dropped.try_recv().unwrap();
     assert!(matches!(
-        bus.send(&SELF, ()).await,
+        event_bus.send(&SELF, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -181,14 +184,14 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
         }))
         .await
         .unwrap();
-    let bus = vertx.event_bus();
-    let first_bus = bus.clone();
+    let event_bus = vertx.event_bus();
+    let first_bus = event_bus.clone();
     let first = tokio::spawn(async move { first_bus.request(&WORK, 1).await });
     assert_eq!(started.recv().await.unwrap(), 1);
-    let next = bus.request(&WORK, 2);
+    let next = event_bus.request(&WORK, 2);
     tokio::pin!(next);
     assert!(futures::poll!(&mut next).is_pending());
-    bus.request(&CHECK, ()).await.unwrap();
+    event_bus.request(&CHECK, ()).await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 1);
     assert!(matches!(
         started.try_recv(),
@@ -266,8 +269,8 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     .await
     .unwrap();
 
-    let bus = vertx.event_bus();
-    let first_bus = bus.clone();
+    let event_bus = vertx.event_bus();
+    let first_bus = event_bus.clone();
     let first = tokio::spawn(async move { first_bus.request(&WORK, 1).await });
     let timeout = Duration::from_secs(2);
     assert_eq!(
@@ -275,7 +278,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
         Some(1)
     );
     assert_eq!(
-        tokio::time::timeout(timeout, bus.request(&WORK, 2))
+        tokio::time::timeout(timeout, event_bus.request(&WORK, 2))
             .await
             .unwrap()
             .unwrap(),
@@ -284,9 +287,9 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     assert_eq!(started.recv().await, Some(2));
     assert!(!first.is_finished());
 
-    let mut third = Box::pin(bus.request(&WORK, 3));
+    let mut third = Box::pin(event_bus.request(&WORK, 3));
     assert!(futures::poll!(third.as_mut()).is_pending());
-    let mut fourth = Box::pin(bus.request(&WORK, 4));
+    let mut fourth = Box::pin(event_bus.request(&WORK, 4));
     assert!(futures::poll!(fourth.as_mut()).is_pending());
     let diagnostics = vertx.diagnostics_snapshot();
     assert_eq!(
@@ -404,11 +407,11 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     let vertx = runtime.vertx();
     vertx
         .deploy_worker(worker(move |ctx| async move {
-            let scope = ctx.capture_task_scope();
+            let task_scope = ctx.capture_task_scope();
             let sender = ctx.event_bus().sender(&ADDRESS);
             ctx.event_bus().on_message(&ADDRESS, move |message| {
                 if let Some(runtime) = owner.take() {
-                    scope.spawn(async move { runtime.begin_close().unwrap() })?;
+                    task_scope.spawn(async move { runtime.begin_close().unwrap() })?;
                 }
                 let index = message.into_body();
                 processed.fetch_add(1, Ordering::Relaxed);

@@ -41,7 +41,7 @@ fn subscribe(
 
 fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
     let owner = vertx.clone();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     vertx.spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -49,7 +49,7 @@ fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
             if owner.run_until_stopping(ticks.tick()).await.is_none() {
                 break;
             }
-            let report = bus.publish(&HEARTBEAT, sequence)?;
+            let report = event_bus.publish(&HEARTBEAT, sequence)?;
             assert_eq!(
                 report,
                 PublishReport {
@@ -66,9 +66,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(HeartbeatSubscribers).await?;
     let heartbeat = start_broadcast(vertx)?;
     println!("periodic timer registered");
-    let bus = vertx.event_bus();
-    assert_eq!(bus.request(&MONITOR, ()).await?, SEQUENCES);
-    assert_eq!(bus.request(&AUDIT, ()).await?, SEQUENCES);
+    let event_bus = vertx.event_bus();
+    assert_eq!(event_bus.request(&MONITOR, ()).await?, SEQUENCES);
+    assert_eq!(event_bus.request(&AUDIT, ()).await?, SEQUENCES);
 
     heartbeat.await??;
     println!("monitor and audit received [1, 2, 3]");

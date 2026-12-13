@@ -79,7 +79,7 @@ impl DefaultCodec for u32 {
 
 /// Byte boundary for one typed address.
 pub struct ByteRequestAdapter<'a, Q, R, In, Out> {
-    bus: EventBus,
+    event_bus: EventBus,
     address: RequestAddress<'a, Q, R>,
     request_codec: In,
     reply_codec: Out,
@@ -91,8 +91,8 @@ where
     R: DefaultCodec + Send + 'static,
 {
     /// Uses the default codec for each body type.
-    pub fn new(bus: &EventBus, address: RequestAddress<'a, Q, R>) -> Self {
-        Self::with_codecs(bus, address, Q::Codec::default(), R::Codec::default())
+    pub fn new(event_bus: &EventBus, address: RequestAddress<'a, Q, R>) -> Self {
+        Self::with_codecs(event_bus, address, Q::Codec::default(), R::Codec::default())
     }
 }
 
@@ -101,13 +101,13 @@ impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
 {
     /// Supplies a decoder and an encoder, which can also be built-in codecs.
     pub fn with_codecs(
-        bus: &EventBus,
+        event_bus: &EventBus,
         address: RequestAddress<'a, Q, R>,
         request_codec: In,
         reply_codec: Out,
     ) -> Self {
         Self {
-            bus: bus.clone(),
+            event_bus: event_bus.clone(),
             address,
             request_codec,
             reply_codec,
@@ -127,7 +127,7 @@ impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
     ) -> Result<Vec<u8>> {
         let body = self.request_codec.decode(payload)?;
         let reply = self
-            .bus
+            .event_bus
             .request_with_options(&self.address, body, options)
             .await?;
         self.reply_codec.encode(reply)

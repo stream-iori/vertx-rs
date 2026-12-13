@@ -44,9 +44,9 @@ fn frame_error(error: io::Error) -> VertxError {
     VertxError::Other(format!("TCP frame: {error}"))
 }
 
-async fn serve_connection(bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
+async fn serve_connection(event_bus: &EventBus, connection: TcpConnection<'_>) -> Result<()> {
     let mut frames = framed(connection);
-    let adapter = ByteRequestAdapter::new(bus, DOUBLE);
+    let adapter = ByteRequestAdapter::new(event_bus, DOUBLE);
     loop {
         //     break;
         // };
@@ -92,11 +92,11 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(Doubler).await?;
 
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();
     let options = TcpServerOptions::default();
     let handler =
-        async move |connection: TcpConnection<'_>| serve_connection(&bus, connection).await;
+        async move |connection: TcpConnection<'_>| serve_connection(&event_bus, connection).await;
 
     let server = vertx.serve_tcp_with_options(addr, options, handler).await?;
 

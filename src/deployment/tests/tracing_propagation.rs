@@ -103,7 +103,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
             .unwrap();
         let mut records = runtime.take_message_observer().unwrap();
         let vertx = runtime.vertx();
-        let bus = vertx.event_bus();
+        let event_bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
             vertx,
@@ -113,9 +113,9 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         )
         .await;
         call_on_context(vertx, |ctx| {
-            let scope = ctx.capture_task_scope();
+            let task_scope = ctx.capture_task_scope();
             ctx.event_bus().on_request(&TIMED, move |request| {
-                let stopping = scope.wait_for_stop_signal();
+                let stopping = task_scope.wait_for_stop_signal();
                 async move {
                     stopping.await;
                     drop(request);
@@ -126,13 +126,13 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         })
         .await
         .unwrap();
-        bus.send(&STAGES, ()).await.unwrap();
+        event_bus.send(&STAGES, ()).await.unwrap();
         observed.recv().await.unwrap();
         for _ in 0..256 {
-            bus.send(&STAGES, ()).await.unwrap();
+            event_bus.send(&STAGES, ()).await.unwrap();
         }
-        bus.publish(&STAGES, ()).unwrap();
-        let reply = bus
+        event_bus.publish(&STAGES, ()).unwrap();
+        let reply = event_bus
             .request_with_options(
                 &TIMED,
                 (),
@@ -144,7 +144,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         assert_eq!(vertx.diagnostics_snapshot().dropped_broadcast_messages, 1);
         gate.add_permits(1);
         observed.recv().await.unwrap();
-        bus.send(&STAGES, ()).await.unwrap();
+        event_bus.send(&STAGES, ()).await.unwrap();
         let (ctx, _) = capture(vertx).await;
 
         assert!(
@@ -322,12 +322,12 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(
     let receiver_id = receive.await.unwrap();
     let (source, execution) = capture(vertx).with_subscriber(dispatch.clone()).await;
     assert_ne!(execution.context_id, receiver_id);
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let task = async {
         source
             .context()
             .unwrap()
-            .spawn(async move { bus.request(&TRACE_HOP, ()).await })
+            .spawn(async move { event_bus.request(&TRACE_HOP, ()).await })
     }
     .with_subscriber(dispatch)
     .await

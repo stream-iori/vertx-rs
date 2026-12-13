@@ -227,23 +227,23 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                     }
                 })?;
                 ctx.event_bus()
-                    .on_request(&CHECK, |msg| match *msg.body() {
+                    .on_request(&CHECK, |message| match *message.body() {
                         0 => Err(VertxError::Other("unhandled message".into())),
                         1 => Err(VertxError::InvalidOptions("handled message".into())),
-                        _ => msg.reply(42),
+                        _ => message.reply(42),
                     })?;
                 Ok(())
             })
             .await
             .unwrap();
-        let bus = vertx.event_bus();
+        let event_bus = vertx.event_bus();
         for value in [0, 1] {
             assert!(matches!(
-                bus.request(&CHECK, value).await,
+                event_bus.request(&CHECK, value).await,
                 Err(VertxError::ReplyClosed)
             ));
         }
-        assert_eq!(bus.request(&CHECK, 2).await.unwrap(), 42);
+        assert_eq!(event_bus.request(&CHECK, 2).await.unwrap(), 42);
     }
     .with_subscriber(logs.dispatch())
     .await;
@@ -310,8 +310,8 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
         .unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(dropped.try_recv().unwrap(), "deployment");
-    let scope = vertx.new_task_scope().unwrap();
-    scope
+    let task_scope = vertx.new_task_scope().unwrap();
+    task_scope
         .spawn(async move {
             let ctx = EventLoopContext::try_current().unwrap();
             let guard = OnDrop(Some(move || tx.send("scope").unwrap()));
@@ -327,7 +327,7 @@ async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_sc
     assert!(dropped.try_recv().is_err());
     runtime.close().await.unwrap();
     assert_eq!(dropped.try_recv().unwrap(), "scope");
-    assert!(scope.is_stopping());
+    assert!(task_scope.is_stopping());
 }
 
 #[tokio::test]
@@ -377,11 +377,12 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                 tx.send((ExecutionInfo::current().unwrap(), error.clone()))
                     .unwrap();
             })?;
-            $ctx.event_bus().on_request(&ASK, |msg| match *msg.body() {
-                0 => Err(VertxError::Other("handler".into())),
-                1 => panic!("panic in handler"),
-                _ => msg.reply(42),
-            })?;
+            $ctx.event_bus()
+                .on_request(&ASK, |message| match *message.body() {
+                    0 => Err(VertxError::Other("handler".into())),
+                    1 => panic!("panic in handler"),
+                    _ => message.reply(42),
+                })?;
             Ok(())
         }};
     }
@@ -418,7 +419,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
     let (runtime, mut received) = super::support::reporting_runtime();
     let vertx = runtime.vertx();
     const DROP_PANIC: MessageAddress<()> = MessageAddress::new("drop-panic");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(vertx, move |ctx| {
@@ -434,9 +435,9 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
     })
     .await
     .unwrap();
-    bus.send(&DROP_PANIC, ()).await.unwrap();
+    event_bus.send(&DROP_PANIC, ()).await.unwrap();
     started.recv().await.unwrap();
-    bus.send(&DROP_PANIC, ()).await.unwrap();
+    event_bus.send(&DROP_PANIC, ()).await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 1);
     runtime.close().await.unwrap();
     assert!(matches!(
@@ -499,9 +500,9 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     let vertx = runtime.vertx();
     vertx
         .deploy(local(|ctx| async move {
-            let scope = ctx.capture_task_scope();
+            let task_scope = ctx.capture_task_scope();
             ctx.event_bus().on_request(&CHECK, move |request| {
-                let services = scope.clone();
+                let services = task_scope.clone();
                 async move {
                     if *request.body() {
                         let child = services.spawn(std::future::pending::<()>())?;
@@ -515,9 +516,9 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
         }))
         .await
         .unwrap();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     assert!(matches!(
-        bus.request(&CHECK, true).await,
+        event_bus.request(&CHECK, true).await,
         Err(VertxError::ReplyClosed)
     ));
     let error = tokio::time::timeout(Duration::from_secs(3), errors.recv())
@@ -527,7 +528,7 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
         error.map(|(_, error)| error),
         Some(VertxError::TaskCancelled)
     ));
-    assert_eq!(bus.request(&CHECK, false).await.unwrap(), 42);
+    assert_eq!(event_bus.request(&CHECK, false).await.unwrap(), 42);
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 1);
     runtime.close().await.unwrap();
     assert!(errors.try_recv().is_err());

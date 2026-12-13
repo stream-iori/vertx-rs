@@ -17,7 +17,7 @@
 
 2026-12-12 在 `c0e55dd` 上复测，Apple M4、macOS、Rust 1.100.0、Release 构建。测试期间有其他编译和索引任务，两组 mpsc 吞吐分别约为 415–431 万和 696–868 万条/s。以下结果用于确定优先级，P0 需要在相对空闲的机器上重建基线。
 
-| 普通 `bus.send` 路径 | 相对同轮有界 Tokio mpsc 的中位数 | 范围 | 达到 80% 的进程数 |
+| 普通 `event_bus.send` 路径 | 相对同轮有界 Tokio mpsc 的中位数 | 范围 | 达到 80% 的进程数 |
 |---|---:|---:|---:|
 | 手动 Receiver | 91.60% | 76.20%–94.84% | 9/10 |
 | 默认串行同步 Handler | 81.40% | 78.29%–93.56% | 8/10 |
@@ -109,7 +109,7 @@
 
 ## P5 精简受管任务分配和注册
 
-- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](../src/worker_pool/task.rs)，区分 `ctx.spawn`、`scope.spawn`、`vertx.spawn` 及两种 blocking 的分配和锁等待。
+- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](../src/worker_pool/task.rs)，区分 `ctx.spawn`、`task_scope.spawn`、`vertx.spawn` 及两种 blocking 的分配和锁等待。
 - [x] 根据分配栈尝试合并控制状态、减少重复装箱。高频回派可复用显式 TaskScope，保留 `vertx.spawn` 每次选择新 Context 的语义。
 - [x] 若注册表竞争仍明显，对比分片和带代际标识的槽位。覆盖任务先完成后绑定句柄、停止与登记并发、旧句柄迟到取消和槽位复用。
 
@@ -131,7 +131,7 @@
 
 - [x] **路由**　对比[当前单项缓存](../src/eventbus/route.rs)与每线程 4、8 项弱引用缓存，测单地址、交替地址和大量冷地址。评估只读查找配合原子轮询游标，保留跨实例、协议、订阅身份和独占标记校验。
 - [x] **Headers**　分析[标头存储](../src/eventbus/options.rs)与[信封元数据](../src/eventbus/envelope.rs)的分配。分别试验静态键复用、少量标头内联、不可变数据共享和减少广播深拷贝。
-- [x] 两项独立做前后对照。保留普通 `bus.send` 和可选 Sender，分别覆盖 0、1、多个标头、重复键、广播及 1 KiB 正文。
+- [x] 两项独立做前后对照。保留普通 `event_bus.send` 和可选 Sender，分别覆盖 0、1、多个标头、重复键、广播及 1 KiB 正文。
 
 **验收**　验证注销和重绑、增加订阅者、轮询公平性、协议冲突、跨实例隔离、标头顺序和多值语义。保留无标头且无追踪消息的紧凑布局及无额外逐条分配路径。复跑 P0 正式门槛和补充负载。
 

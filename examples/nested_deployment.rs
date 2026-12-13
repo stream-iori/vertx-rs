@@ -51,14 +51,14 @@ async fn run(vertx: &Vertx) -> Result<()> {
     };
 
     let deployment = vertx.deploy(application).await?;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
-    assert_eq!(bus.request(&LOOKUP, ()).await?, 42);
+    assert_eq!(event_bus.request(&LOOKUP, ()).await?, 42);
 
     deployment.stop().await?;
     println!("子部署 Lookup 已先于父部署停止并析构");
 
-    let reply_after_stop = bus.request(&LOOKUP, ()).await;
+    let reply_after_stop = event_bus.request(&LOOKUP, ()).await;
     assert!(
         matches!(reply_after_stop, Err(VertxError::NoConsumer(address)) if address == LOOKUP.address())
     );

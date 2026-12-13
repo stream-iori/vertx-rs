@@ -114,7 +114,7 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
         }
     }
     let (ctx, execution) = capture(vertx).await;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
         vertx,
@@ -125,16 +125,16 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
         Some(gate.clone()),
     )
     .await;
-    bus.send(&BLOCKED_SEND, 0).await.unwrap();
+    event_bus.send(&BLOCKED_SEND, 0).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 0);
-    bus.send(&BLOCKED_SEND, 1).await.unwrap();
+    event_bus.send(&BLOCKED_SEND, 1).await.unwrap();
     let (notify_waiting, waiting) = oneshot::channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = DropContext {
         expected: execution.context_id,
         dropped: dropped.clone(),
     };
-    let sender_bus = bus.clone();
+    let sender_bus = event_bus.clone();
     let task = ctx
         .context()
         .unwrap()
@@ -156,7 +156,7 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
     {
         let mut sending = std::pin::pin!(tokio::time::timeout(
             Duration::from_millis(5),
-            bus.send(&BLOCKED_SEND, 3),
+            event_bus.send(&BLOCKED_SEND, 3),
         ));
         assert!(futures::poll!(sending.as_mut()).is_pending());
         assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);

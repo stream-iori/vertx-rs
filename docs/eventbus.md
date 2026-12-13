@@ -52,13 +52,13 @@ use vertx_rs::eventbus::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-用 `bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `ctx.event_bus().on_message(&HEARTBEAT, ...)` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
+用 `event_bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `event_bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `ctx.event_bus().on_message(&HEARTBEAT, ...)` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
 
 `send` 的 Future 在首次轮询时选定订阅者。邮箱满时，发送任务让出执行权，等待这个邮箱腾出空位。成功返回的 `Ok(())` 表示消息已入队。没有订阅者时返回 `NoConsumer`，地址协议不匹配时返回 `TypeMismatch`，选中的订阅在入队前失效时返回 `ChannelClosed`，实例关闭时返回 `VertxClosed`。
 
 如果 `send` 或 `send_with_options` 选中的是正在调用它的订阅，能立即拿到空位就入队，拿不到就返回 `WouldDeadlock`。该订阅要等当前处理结束才能取下一条。即使同一地址还有其他订阅，本次发送也只针对已选中的邮箱。
 
-调用方可用 `tokio::time::timeout(duration, bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
+调用方可用 `tokio::time::timeout(duration, event_bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
 
 `try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。
 
@@ -69,8 +69,8 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```rust
 use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress, Result};
 
-async fn submit(bus: &EventBus, configured: &str) -> Result<()> {
-    let sender = bus.sender(&MessageAddress::<u32>::new(configured));
+async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
+    let sender = event_bus.sender(&MessageAddress::<u32>::new(configured));
     for n in 0..100 {
         sender.send(n).await?;
     }
@@ -78,7 +78,7 @@ async fn submit(bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-- 单次发送可直接用 `bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send`。它拥有地址名，创建时可以没有订阅者。投递时才报告无消费者或类型冲突。
+- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send`。它拥有地址名，创建时可以没有订阅者。投递时才报告无消费者或类型冲突。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。
 - 空 headers 且未采样、发送方没有日志订阅器时，队列只存正文和一个空的元数据指针。携带 headers、命中采样或传播日志上下文时按需分配元数据。计时和导出见[事件总线观测](diagnostics.md#事件总线观测)。
@@ -91,7 +91,7 @@ use vertx_rs::eventbus::RequestAddress;
 const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
-调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
+调用方用 `event_bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `event_bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
 服务端用 `ctx.event_bus().on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 用 `into_parts()` 可以把一次性 `ReplySender` 转交给其他任务，用 `send`、`send_with_options` 或 `fail` 回复。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
@@ -103,7 +103,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 进程内的单播和请求直接移动类型化的 Rust 值。业务在投递前或收到回复后用 `From`、`TryFrom` 转换。如果转换也有时间预算，在外层用 `timeout_at` 包住整个操作。
 
-可选的 [vertx-rs-codec](../adapters/codec/README.md) 通过 `ByteRequestAdapter::new(&bus, address)` 选择默认 codec，支持 `Vec<u8>`、UTF-8 字符串和四字节大端 `u32`。自定义协议实现 `Codec<T>`，用 `ByteRequestAdapter::with_codecs` 传入请求及回复 codec。解码失败在投递前返回。TCP 分帧由连接层负责。[报价示例](../adapters/codec/examples/eventbus_codec.rs) · [分帧示例](../adapters/codec/examples/tcp_framed_request.rs)
+可选的 [vertx-rs-codec](../adapters/codec/README.md) 通过 `ByteRequestAdapter::new(&event_bus, address)` 选择默认 codec，支持 `Vec<u8>`、UTF-8 字符串和四字节大端 `u32`。自定义协议实现 `Codec<T>`，用 `ByteRequestAdapter::with_codecs` 传入请求及回复 codec。解码失败在投递前返回。TCP 分帧由连接层负责。[报价示例](../adapters/codec/examples/eventbus_codec.rs) · [分帧示例](../adapters/codec/examples/tcp_framed_request.rs)
 
 ## 运行时地址名与类型检查
 
@@ -112,9 +112,9 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```rust
 use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress, Result};
 
-async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String> {
+async fn lookup(event_bus: &EventBus, configured_name: &str, id: u64) -> Result<String> {
     let address = RequestAddress::<u64, String>::new(configured_name);
-    bus.request(&address, id).await
+    event_bus.request(&address, id).await
 }
 ```
 
@@ -128,8 +128,8 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 ```rust
 let mut inbox = ctx.event_bus().subscribe(&HEARTBEAT)?;
 let reader = ctx.spawn(async move {
-    while let Some((msg, trace)) = inbox.recv_traced().await? {
-        trace.instrument(async move { println!("{}", msg.into_body()) }).await;
+    while let Some((message, trace)) = inbox.recv_traced().await? {
+        trace.instrument(async move { println!("{}", message.into_body()) }).await;
     }
     Ok::<(), vertx_rs::VertxError>(())
 })?;

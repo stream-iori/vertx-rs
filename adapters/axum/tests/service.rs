@@ -48,20 +48,20 @@ async fn graceful() {
         entered: Semaphore::new(0),
         finish: Semaphore::new(0),
     });
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let router = Router::new()
         .route(
             "/",
             get(
                 move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
                       State(state): State<Arc<RequestState>>| {
-                    let bus = bus.clone();
+                    let event_bus = event_bus.clone();
                     async move {
                         let before = ExecutionInfo::current().unwrap();
                         let thread = std::thread::current().id();
                         state.entered.add_permits(1);
                         state.finish.acquire().await.unwrap().forget();
-                        let response = bus.request(&WORK, ()).await.unwrap();
+                        let response = event_bus.request(&WORK, ()).await.unwrap();
                         let after = ExecutionInfo::current().unwrap();
                         assert_eq!(before.context_id, after.context_id);
                         assert_eq!(std::thread::current().id(), thread);
@@ -71,9 +71,10 @@ async fn graceful() {
             ),
         )
         .with_state(request_state.clone());
-    let (first, ctx0) = support::deploy(vertx, support::loopback(), router, Some(options.clone()))
-        .await
-        .unwrap();
+    let (first, first_execution) =
+        support::deploy(vertx, support::loopback(), router, Some(options.clone()))
+            .await
+            .unwrap();
     let addr = first.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     let peer = client.local_addr().unwrap();
@@ -92,10 +93,13 @@ async fn graceful() {
             )
         }),
     );
-    let (second, ctx1) = support::deploy(vertx, addr, router, Some(options))
+    let (second, second_execution) = support::deploy(vertx, addr, router, Some(options))
         .await
         .unwrap();
-    assert_ne!(ctx0.event_loop_id, ctx1.event_loop_id);
+    assert_ne!(
+        first_execution.event_loop_id,
+        second_execution.event_loop_id
+    );
     let grace = Duration::from_secs(2);
     let mut closing = std::pin::pin!(first.close(grace));
     std::future::poll_fn(|cx| {
@@ -108,12 +112,15 @@ async fn graceful() {
     let mut response = String::new();
     client.read_to_string(&mut response).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200 "));
-    let id = ctx0.event_loop_id.unwrap();
+    let id = first_execution.event_loop_id.unwrap();
     assert!(response.ends_with(&format!("pong:{peer}:{id:?}")));
     closing.await.unwrap();
 
     let response = support::request(addr).await.unwrap();
-    assert_eq!(response, format!("{:?}", ctx1.event_loop_id.unwrap()));
+    assert_eq!(
+        response,
+        format!("{:?}", second_execution.event_loop_id.unwrap())
+    );
     second.close(grace).await.unwrap();
     runtime.close().await.unwrap();
 }

@@ -16,11 +16,11 @@ struct Counter;
 
 impl Verticle for Counter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let scope = ctx.capture_task_scope();
+        let task_scope = ctx.capture_task_scope();
         ctx.event_bus().on_request(&DETACH_TASK, move |request| {
-            let (_, _, reply) = request.into_parts();
-            let task = scope.spawn(async move {
-                if let Err(error) = support::ignore_late_reply(reply.send(())) {
+            let (_, _, reply_sender) = request.into_parts();
+            let task = task_scope.spawn(async move {
+                if let Err(error) = support::ignore_late_reply(reply_sender.send(())) {
                     tracing::error!(%error, "分离任务回复失败");
                 }
             })?;
@@ -51,21 +51,21 @@ impl Verticle for Counter {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let deployment = vertx.deploy(Counter).await?;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
-    bus.request(&DETACH_TASK, ()).await?;
+    event_bus.request(&DETACH_TASK, ()).await?;
     println!("丢弃句柄后，任务仍然完成了回复");
 
-    assert_eq!(bus.request(&COUNT, ()).await?, 1);
-    assert_eq!(bus.request(&COUNT, ()).await?, 2);
+    assert_eq!(event_bus.request(&COUNT, ()).await?, 1);
+    assert_eq!(event_bus.request(&COUNT, ()).await?, 2);
 
-    bus.request(&UNREGISTER_COUNT, ()).await?;
+    event_bus.request(&UNREGISTER_COUNT, ()).await?;
     assert!(matches!(
-        bus.request(&COUNT, ()).await,
+        event_bus.request(&COUNT, ()).await,
         Err(VertxError::NoConsumer(address)) if address == COUNT.address()
     ));
 
-    assert_eq!(bus.request(&HEALTH, ()).await?, "ready");
+    assert_eq!(event_bus.request(&HEALTH, ()).await?, "ready");
     println!("计数订阅已注销，健康检查仍返回 ready");
 
     deployment.stop().await

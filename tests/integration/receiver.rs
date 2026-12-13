@@ -24,29 +24,29 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
 ) {
     const IN: MessageAddress<u32> = MessageAddress::new("in");
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     assert!(matches!(
         vertx_rs::EventLoopContext::try_current(),
         Err(VertxError::ContextMismatch)
     ));
     let (give, rx) = oneshot::channel();
-    let (_, (mut inbox, task)) = start_local(vertx, move |v| async move {
+    let (_, (mut inbox, task)) = start_local(vertx, move |ctx| async move {
         assert!(matches!(
-            v.event_bus().subscribe_with_capacity(&IN, 0),
+            ctx.event_bus().subscribe_with_capacity(&IN, 0),
             Err(VertxError::InvalidOptions(_))
         ));
-        let mut inbox = v.event_bus().subscribe(&IN)?;
+        let mut inbox = ctx.event_bus().subscribe(&IN)?;
         tokio::select! { biased;
             _ = inbox.recv() => panic!("empty inbox"),
             _ = std::future::ready(()) => {}
         }
-        let task = v.spawn(async move {
+        let task = ctx.spawn(async move {
             let mut inbox: Receiver<Message<u32>> = rx.await.unwrap();
-            let (msg, trace) = inbox.recv_traced().await?.unwrap();
+            let (message, trace) = inbox.recv_traced().await?.unwrap();
             let n = trace
                 .instrument(async {
                     tokio::task::yield_now().await;
-                    msg.into_body()
+                    message.into_body()
                 })
                 .await;
             inbox.close();
@@ -57,7 +57,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
         Ok((inbox, task))
     })
     .await;
-    bus.send(&IN, 7).await.unwrap();
+    event_bus.send(&IN, 7).await.unwrap();
     assert!(matches!(
         inbox.recv().await,
         Err(VertxError::ContextMismatch)
@@ -80,7 +80,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
     assert!(give.send(inbox).is_ok());
     assert_eq!(task.await.unwrap().unwrap(), 7);
     assert!(matches!(
-        bus.send(&IN, 9).await,
+        event_bus.send(&IN, 9).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();
@@ -92,18 +92,18 @@ async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(runtime: V
     const ECHO: RequestAddress<u32, u32> = RequestAddress::new("echo");
     let (send, done) = oneshot::channel();
     let vertx = runtime.vertx();
-    let group = vertx
-        .deploy_worker(worker(move |v| async move {
-            let bus = v.event_bus();
-            let mut inbox = v.event_bus().subscribe_requests(&ECHO)?;
-            v.spawn(async move {
-                let msg = inbox.recv().await?.unwrap();
+    let deployment = vertx
+        .deploy_worker(worker(move |ctx| async move {
+            let event_bus = ctx.event_bus();
+            let mut inbox = ctx.event_bus().subscribe_requests(&ECHO)?;
+            ctx.spawn(async move {
+                let request = inbox.recv().await?.unwrap();
                 assert!(matches!(
-                    bus.request(&ECHO, 2).await,
+                    event_bus.request(&ECHO, 2).await,
                     Err(VertxError::WouldDeadlock)
                 ));
-                let n = *msg.body();
-                msg.reply(n)?;
+                let n = *request.body();
+                request.reply(n)?;
                 assert!(inbox.recv().await?.is_none());
                 send.send(()).unwrap();
                 Ok::<_, VertxError>(())
@@ -113,7 +113,7 @@ async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(runtime: V
         .await
         .unwrap();
     assert_eq!(vertx.event_bus().request(&ECHO, 1).await.unwrap(), 1);
-    group.stop().await.unwrap();
+    deployment.stop().await.unwrap();
     done.await.unwrap();
     runtime.close().await.unwrap();
 }
@@ -124,18 +124,18 @@ async fn stop_drains_a_retained_mailbox_and_wakes_senders_and_requesters(runtime
     const M: MessageAddress<Arc<()>> = MessageAddress::new("m");
     const Q: RequestAddress<(), ()> = RequestAddress::new("q");
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
-    let (owner, retained) = start_local(vertx, |v| async move {
+    let event_bus = vertx.event_bus();
+    let (owner, retained) = start_local(vertx, |ctx| async move {
         Ok((
-            v.event_bus().subscribe_with_capacity(&M, 1)?,
-            v.event_bus().subscribe_requests_with_capacity(&Q, 1)?,
+            ctx.event_bus().subscribe_with_capacity(&M, 1)?,
+            ctx.event_bus().subscribe_requests_with_capacity(&Q, 1)?,
         ))
     })
     .await;
     let item = Arc::new(());
-    bus.send(&M, item.clone()).await.unwrap();
-    let mut waiting = Box::pin(bus.send(&M, Arc::new(())));
-    let mut request = Box::pin(bus.request(&Q, ()));
+    event_bus.send(&M, item.clone()).await.unwrap();
+    let mut waiting = Box::pin(event_bus.send(&M, Arc::new(())));
+    let mut request = Box::pin(event_bus.request(&Q, ()));
     assert!(futures::poll!(&mut waiting).is_pending());
     assert!(futures::poll!(&mut request).is_pending());
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 1);
@@ -156,34 +156,34 @@ async fn immediate_delivery_preserves_values_and_does_not_reroute(runtime: Vertx
     struct Value(u8);
     const M: MessageAddress<Value> = MessageAddress::new("m");
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     assert!(matches!(
-        bus.try_send(&M, Value(1)),
+        event_bus.try_send(&M, Value(1)),
         Err(TrySendError::NoConsumer(Value(1)))
     ));
-    let (_, (a, b)) = start_local(vertx, |v| async move {
+    let (_, (a, b)) = start_local(vertx, |ctx| async move {
         Ok((
-            v.event_bus().subscribe_with_capacity(&M, 1)?,
-            v.event_bus().subscribe_with_capacity(&M, 2)?,
+            ctx.event_bus().subscribe_with_capacity(&M, 1)?,
+            ctx.event_bus().subscribe_with_capacity(&M, 2)?,
         ))
     })
     .await;
     assert!(matches!(
-        bus.try_send(&MessageAddress::new("m"), 9u32),
+        event_bus.try_send(&MessageAddress::new("m"), 9u32),
         Err(TrySendError::TypeMismatch(9))
     ));
-    bus.try_send(&M, Value(2)).unwrap();
-    bus.try_send(&M, Value(3)).unwrap();
-    let err = bus.try_send(&M, Value(4)).unwrap_err();
+    event_bus.try_send(&M, Value(2)).unwrap();
+    event_bus.try_send(&M, Value(3)).unwrap();
+    let err = event_bus.try_send(&M, Value(4)).unwrap_err();
     assert!(matches!(err, TrySendError::Full(_)));
     assert_eq!(err.into_inner().0, 4);
     assert_eq!(vertx.diagnostics_snapshot().rejected_try_sends, 3);
-    bus.try_send(&M, Value(5)).unwrap();
+    event_bus.try_send(&M, Value(5)).unwrap();
     drop((a, b));
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 0);
     runtime.close().await.unwrap();
     assert!(matches!(
-        bus.try_send(&M, Value(6)),
+        event_bus.try_send(&M, Value(6)),
         Err(TrySendError::Closed(Value(6)))
     ));
 }
@@ -201,32 +201,32 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
     let vertx = runtime.vertx();
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let (_, sub) = start_local(vertx, move |v| async move {
-        let bus = v.event_bus();
+    let (_, subscription) = start_local(vertx, move |ctx| async move {
+        let event_bus = ctx.event_bus();
         let state = Rc::new(42);
-        v.event_bus().respond(&OTHER, move |_| {
+        ctx.event_bus().respond(&OTHER, move |_| {
             let state = state.clone();
             async move { *state }
         })?;
         let handler = move |outer: bool| {
-            let bus = bus.clone();
+            let event_bus = event_bus.clone();
             seen.fetch_add(1, Ordering::Relaxed);
             async move {
                 if !outer {
                     return 1;
                 }
                 let options = RequestOptions::new().with_timeout(Duration::from_secs(1));
-                match bus.request_with_options(&ASK, false, options).await {
-                    Err(VertxError::WouldDeadlock) => bus.request(&OTHER, ()).await.unwrap(),
+                match event_bus.request_with_options(&ASK, false, options).await {
+                    Err(VertxError::WouldDeadlock) => event_bus.request(&OTHER, ()).await.unwrap(),
                     Ok(n) => n,
                     Err(e) => panic!("unexpected request error {e}"),
                 }
             }
         };
         if limit == 1 {
-            v.event_bus().respond(&ASK, handler)
+            ctx.event_bus().respond(&ASK, handler)
         } else {
-            v.event_bus()
+            ctx.event_bus()
                 .request_consumer(&ASK)?
                 .max_concurrency(limit)
                 .respond(handler)
@@ -235,7 +235,7 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
     .await;
     let reply = vertx.event_bus().request(&ASK, true).await.unwrap();
     assert_eq!(reply, if limit == 1 { 42 } else { 1 });
-    sub.unsubscribe().await.unwrap();
+    subscription.unsubscribe().await.unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), limit);
     assert_eq!(vertx.diagnostics_snapshot().late_replies, 0);
     runtime.close().await.unwrap();
@@ -247,12 +247,12 @@ async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller()
     const ASK: RequestAddress<bool, Result<(), u8>> = RequestAddress::new("auto");
 
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (entered, ready) = oneshot::channel();
     let (release, gate) = oneshot::channel();
-    let (_, sub) = start_local(vertx, move |v| async move {
+    let (_, subscription) = start_local(vertx, move |ctx| async move {
         let mut barrier = Some((entered, gate));
-        v.event_bus().respond(&ASK, move |pause| {
+        ctx.event_bus().respond(&ASK, move |pause| {
             let barrier = barrier.take();
             async move {
                 if pause {
@@ -267,14 +267,14 @@ async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller()
         })
     })
     .await;
-    let mut first = Box::pin(bus.request(&ASK, true));
+    let mut first = Box::pin(event_bus.request(&ASK, true));
     assert!(futures::poll!(&mut first).is_pending());
     ready.await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_message_handlers, 1);
     drop(first);
     release.send(()).unwrap();
-    assert_eq!(bus.request(&ASK, false).await.unwrap(), Err(42));
-    sub.unsubscribe().await.unwrap();
+    assert_eq!(event_bus.request(&ASK, false).await.unwrap(), Err(42));
+    subscription.unsubscribe().await.unwrap();
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_message_handlers, 0);
     assert_eq!(snapshot.late_replies, 1);
@@ -313,8 +313,8 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(runtim
     let (entered, ready) = oneshot::channel();
     let (resume, release) = oneshot::channel();
     let vertx = runtime.vertx();
-    let (owner, retained) = start_local(vertx, move |v| async move {
-        let mut inbox = v.event_bus().subscribe(&IN)?;
+    let (owner, retained) = start_local(vertx, move |ctx| async move {
+        let mut inbox = ctx.event_bus().subscribe(&IN)?;
         let waker = Waker::from(Arc::new(Pause {
             entered: Mutex::new(Some(entered)),
             release: Mutex::new(Some(release)),
@@ -328,9 +328,9 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(runtim
     })
     .await;
     let item = Arc::new(());
-    let msg = item.clone();
-    let bus = vertx.event_bus();
-    let sender = std::thread::spawn(move || bus.try_send(&IN, msg).unwrap());
+    let message = item.clone();
+    let event_bus = vertx.event_bus();
+    let sender = std::thread::spawn(move || event_bus.try_send(&IN, message).unwrap());
     tokio::time::timeout(Duration::from_secs(2), ready)
         .await
         .unwrap()
@@ -370,8 +370,11 @@ async fn a_buffered_destructor_panic_does_not_interrupt_scope_cleanup(runtime: V
     }
     const INPUT: MessageAddress<Payload> = MessageAddress::new("drop.payload");
     let vertx = runtime.vertx();
-    let (owner, inbox) =
-        start_local(vertx, |v| async move { v.event_bus().subscribe(&INPUT) }).await;
+    let (owner, inbox) = start_local(
+        vertx,
+        |ctx| async move { ctx.event_bus().subscribe(&INPUT) },
+    )
+    .await;
     vertx.event_bus().send(&INPUT, Payload).await.unwrap();
     owner.stop().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -387,19 +390,19 @@ async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(runt
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("binding");
     let vertx = runtime.vertx();
     assert!(runtime.take_message_observer().is_none());
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let early = {
         let name = String::from(ADDRESS.address());
-        bus.sender(&MessageAddress::<usize>::new(&name))
+        event_bus.sender(&MessageAddress::<usize>::new(&name))
     };
     assert!(matches!(
         early.try_send(0),
         Err(TrySendError::NoConsumer(0))
     ));
     let (first, mut a) = observe_on_instance(vertx, &ADDRESS, Default::default(), None).await;
-    let sender = bus.sender(&ADDRESS);
+    let sender = event_bus.sender(&ADDRESS);
     early.send(1).await.unwrap();
-    bus.send(&ADDRESS, 2).await.unwrap();
+    event_bus.send(&ADDRESS, 2).await.unwrap();
     assert_eq!(a.recv().await.unwrap().into_body(), 1);
     assert_eq!(a.recv().await.unwrap().into_body(), 2);
     let (second, mut b) = observe_on_instance(vertx, &ADDRESS, Default::default(), None).await;
@@ -408,12 +411,12 @@ async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(runt
         .send_with_options(3, DeliveryOptions::new().with_header("tag", "first"))
         .await
         .unwrap();
-    bus.try_send(&ADDRESS, 4).unwrap();
+    event_bus.try_send(&ADDRESS, 4).unwrap();
     early.try_send(5).unwrap();
     sender.send(6).await.unwrap();
-    let first_msg = a.recv().await.unwrap();
-    assert_eq!(*first_msg.body(), 3);
-    assert_eq!(first_msg.headers().get("tag"), Some("first"));
+    let first_message = a.recv().await.unwrap();
+    assert_eq!(*first_message.body(), 3);
+    assert_eq!(first_message.headers().get("tag"), Some("first"));
     assert_eq!(a.recv().await.unwrap().into_body(), 5);
     assert_eq!(b.recv().await.unwrap().into_body(), 4);
     assert_eq!(b.recv().await.unwrap().into_body(), 6);
@@ -442,17 +445,17 @@ async fn changing_routes_during_backpressure_never_retargets_a_selected_send(
 ) {
     const A: MessageAddress<u32> = MessageAddress::new("stable-target");
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
-    let (_, inbox) = start_local(vertx, |v| async move {
-        v.event_bus().subscribe_with_capacity(&A, 1)
+    let event_bus = vertx.event_bus();
+    let (_, inbox) = start_local(vertx, |ctx| async move {
+        ctx.event_bus().subscribe_with_capacity(&A, 1)
     })
     .await;
-    let bound = bus.sender(&A);
-    bus.send(&A, 1).await.unwrap();
+    let bound = event_bus.sender(&A);
+    event_bus.send(&A, 1).await.unwrap();
     let mut blocked = std::pin::pin!(bound.send(2));
     assert!(futures::poll!(&mut blocked).is_pending());
-    let (_, retained) = start_local(vertx, |v| async move {
-        v.event_bus().subscribe_with_capacity(&A, 1)
+    let (_, retained) = start_local(vertx, |ctx| async move {
+        ctx.event_bus().subscribe_with_capacity(&A, 1)
     })
     .await;
     drop(inbox);

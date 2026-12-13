@@ -9,7 +9,7 @@ pub struct Batch<T> {
 
 struct State<T> {
     values: Vec<T>,
-    reply: Option<ReplySender<Vec<T>>>,
+    reply_sender: Option<ReplySender<Vec<T>>>,
     collected: bool,
 }
 
@@ -19,7 +19,7 @@ impl<T: Send + 'static> Batch<T> {
             size,
             state: Mutex::new(State {
                 values: Vec::with_capacity(size),
-                reply: None,
+                reply_sender: None,
                 collected: false,
             }),
         }
@@ -34,35 +34,35 @@ impl<T: Send + 'static> Batch<T> {
             state.values.push(value);
             self.take_ready(&mut state)
         };
-        Self::reply(ready)
+        Self::send_if_ready(ready)
     }
 
-    pub fn collect(&self, reply: ReplySender<Vec<T>>) -> Result<()> {
+    pub fn collect(&self, reply_sender: ReplySender<Vec<T>>) -> Result<()> {
         let ready = {
             let mut state = self.state.lock().unwrap();
-            if state.collected || state.reply.is_some() {
+            if state.collected || state.reply_sender.is_some() {
                 drop(state);
-                return super::ignore_late_reply(reply.fail(409, "batch already requested"));
+                return super::ignore_late_reply(reply_sender.fail(409, "batch already requested"));
             }
-            state.reply = Some(reply);
+            state.reply_sender = Some(reply_sender);
             self.take_ready(&mut state)
         };
-        Self::reply(ready)
+        Self::send_if_ready(ready)
     }
 
     fn take_ready(&self, state: &mut State<T>) -> Option<(ReplySender<Vec<T>>, Vec<T>)> {
         if state.values.len() == self.size {
-            let reply = state.reply.take()?;
+            let reply_sender = state.reply_sender.take()?;
             state.collected = true;
-            Some((reply, std::mem::take(&mut state.values)))
+            Some((reply_sender, std::mem::take(&mut state.values)))
         } else {
             None
         }
     }
 
-    fn reply(ready: Option<(ReplySender<Vec<T>>, Vec<T>)>) -> Result<()> {
-        if let Some((reply, values)) = ready {
-            super::ignore_late_reply(reply.send(values))?;
+    fn send_if_ready(ready: Option<(ReplySender<Vec<T>>, Vec<T>)>) -> Result<()> {
+        if let Some((reply_sender, values)) = ready {
+            super::ignore_late_reply(reply_sender.send(values))?;
         }
         Ok(())
     }

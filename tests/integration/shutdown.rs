@@ -174,7 +174,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
     const ECHO: RequestAddress<String, String> = RequestAddress::new("echo");
     const EXTERNAL: MessageAddress<()> = MessageAddress::new("external");
     echo(vertx, &ECHO).await;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (external, _) =
         super::support::observe_on_instance(vertx, &EXTERNAL, Default::default(), None).await;
     let wait = vertx.run_until_stopping(std::future::pending::<()>());
@@ -188,15 +188,15 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(runtime: 
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.send(&EXTERNAL, ()).await,
+        event_bus.send(&EXTERNAL, ()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.publish(&EXTERNAL, ()),
+        event_bus.publish(&EXTERNAL, ()),
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
-        bus.request(&ECHO, "x".to_owned()).await,
+        event_bus.request(&ECHO, "x".to_owned()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -377,14 +377,14 @@ async fn stop_error_is_returned_and_resources_still_close(runtime: VertxRuntime)
         }
     }
     vertx.deploy(BadStop).await.unwrap();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     assert!(matches!(
         runtime.close().await,
         Err(VertxError::CleanupFailed(_))
     ));
     assert!(vertx.is_work_admission_closed());
     assert!(matches!(
-        bus.send(&BAD_STOP, ()).await,
+        event_bus.send(&BAD_STOP, ()).await,
         Err(VertxError::VertxClosed)
     ));
     assert!(matches!(
@@ -583,15 +583,15 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
     let subscriber = tracing_subscriber::registry().with(PanicOnce(armed.clone()));
     let _guard = tracing::subscriber::set_default(subscriber);
     let runtime = runtime();
-    let v = runtime.vertx();
+    let vertx = runtime.vertx();
     let stopped = Arc::new(AtomicBool::new(false));
-    let _group = v.deploy(Service(stopped.clone())).await.unwrap();
+    let _group = vertx.deploy(Service(stopped.clone())).await.unwrap();
     armed.store(true, Ordering::SeqCst);
 
     runtime.close().await.unwrap();
     assert!(!armed.load(Ordering::SeqCst), "fault was not injected");
     assert!(stopped.load(Ordering::SeqCst));
-    let snapshot = v.diagnostics_snapshot();
+    let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(
         snapshot.close_stage,
         vertx_rs::diagnostics::CloseStage::Closed

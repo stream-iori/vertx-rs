@@ -15,7 +15,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let scope = vertx.new_task_scope().unwrap();
+    let task_scope = vertx.new_task_scope().unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
         let now = Instant::now();
@@ -23,9 +23,9 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
             .map(|i| {
                 match kind {
                     0 => vertx.spawn(async move { i }),
-                    1 => scope.spawn(async move { i }),
-                    2 => scope.spawn_blocking(move || i),
-                    _ => scope.spawn_ordered_blocking(move || i),
+                    1 => task_scope.spawn(async move { i }),
+                    2 => task_scope.spawn_blocking(move || i),
+                    _ => task_scope.spawn_ordered_blocking(move || i),
                 }
                 .unwrap()
             })
@@ -64,12 +64,12 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         })
         .await
         .unwrap();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let now = Instant::now();
     for i in 0..N {
-        bus.send(&FAIL, i).await.unwrap();
+        event_bus.send(&FAIL, i).await.unwrap();
     }
-    bus.send(&FAIL, N).await.unwrap();
+    event_bus.send(&FAIL, N).await.unwrap();
     assert_eq!(finished.await.unwrap(), N);
     result[5] = now.elapsed().as_secs_f64() * 1e6 / N as f64;
     runtime.close().await.unwrap();
@@ -115,13 +115,13 @@ async fn main() {
 
 // One path per process so allocation stacks can be attributed to the caller.
 async fn profile(kind: &str) {
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = rt.vertx();
-    let scope = vertx.new_task_scope().unwrap();
+    let vertx = runtime.vertx();
+    let task_scope = vertx.new_task_scope().unwrap();
     let jobs: Vec<_> = if kind == "local" {
         vertx
             .spawn(async {
@@ -138,9 +138,9 @@ async fn profile(kind: &str) {
             .map(|i| {
                 match kind {
                     "instance" => vertx.spawn(async move { i }),
-                    "scope" => scope.spawn(async move { i }),
-                    "blocking" => scope.spawn_blocking(move || i),
-                    "ordered" => scope.spawn_ordered_blocking(move || i),
+                    "scope" => task_scope.spawn(async move { i }),
+                    "blocking" => task_scope.spawn_blocking(move || i),
+                    "ordered" => task_scope.spawn_ordered_blocking(move || i),
                     _ => panic!("unknown task profile {kind}"),
                 }
                 .unwrap()
@@ -150,5 +150,5 @@ async fn profile(kind: &str) {
     for (i, job) in jobs.into_iter().enumerate() {
         assert_eq!(job.await.unwrap(), i);
     }
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
 }

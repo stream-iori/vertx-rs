@@ -20,24 +20,24 @@ struct Transformer;
 
 impl Verticle for Transformer {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let scope = ctx.capture_task_scope();
+        let task_scope = ctx.capture_task_scope();
         ctx.event_bus().on_request(&TRANSFORM, move |request| {
-            let scope = scope.clone();
-            async move { handle_transform(&scope, request).await }
+            let task_scope = task_scope.clone();
+            async move { handle_transform(&task_scope, request).await }
         })?;
         Ok(())
     }
 }
 
-async fn handle_transform(scope: &TaskScope, request: Request<String, String>) -> Result<()> {
-    let (body, headers, reply) = request.into_parts();
+async fn handle_transform(task_scope: &TaskScope, request: Request<String, String>) -> Result<()> {
+    let (body, headers, reply_sender) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
-        return support::ignore_late_reply(reply.fail(400, "missing correlation-id"));
+        return support::ignore_late_reply(reply_sender.fail(400, "missing correlation-id"));
     };
 
     let event_loop_thread = std::thread::current().id();
-    // 处理器保留 reply，等待期间 EventLoop 可以运行其他任务。
-    if scope
+    // 处理器保留 reply_sender，等待期间 EventLoop 可以运行其他任务。
+    if task_scope
         .run_until_stopping(tokio::time::sleep(REPLY_DELAY))
         .await
         .is_none()
@@ -48,14 +48,14 @@ async fn handle_transform(scope: &TaskScope, request: Request<String, String>) -
 
     let response = body.to_uppercase();
     let options = DeliveryOptions::new().with_header(CORRELATION_ID, correlation);
-    support::ignore_late_reply(reply.send_with_options(response, options))
+    support::ignore_late_reply(reply_sender.send_with_options(response, options))
 }
 
-async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
+async fn request_transform(event_bus: &EventBus, word: &str) -> Result<()> {
     let correlation = "job-0";
     let options = RequestOptions::new().with_header(CORRELATION_ID, correlation);
 
-    let response: Response<String> = bus
+    let response: Response<String> = event_bus
         .request_full_with_options(&TRANSFORM, word.to_owned(), options)
         .await?;
     assert_eq!(response.body(), &word.to_uppercase());
@@ -66,9 +66,9 @@ async fn request_transform(bus: &EventBus, word: &str) -> Result<()> {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     vertx.deploy(Transformer).await?;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
 
-    request_transform(&bus, "alpha").await
+    request_transform(&event_bus, "alpha").await
 }
 
 #[tokio::main(flavor = "current_thread")]

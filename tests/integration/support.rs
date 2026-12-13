@@ -190,19 +190,19 @@ where
     Fut: Future<Output = Result<T>> + 'static,
 {
     let (report, output) = oneshot::channel();
-    let group = vertx
+    let deployment = vertx
         .deploy(local(move |ctx| async move {
             let value = setup(ctx).await?;
             report.send(value).map_err(|_| VertxError::ReplyClosed)
         }))
         .await
         .unwrap();
-    (group, output.await.unwrap())
+    (deployment, output.await.unwrap())
 }
 
 pub(super) async fn capture(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let group = vertx
+    let deployment = vertx
         .deploy(local(move |_| async move {
             tx.send(ExecutionInfo::current().expect("managed start"))
                 .ok();
@@ -210,7 +210,7 @@ pub(super) async fn capture(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
         }))
         .await
         .unwrap();
-    (group, rx.await.unwrap())
+    (deployment, rx.await.unwrap())
 }
 
 pub(super) async fn echo(
@@ -219,9 +219,9 @@ pub(super) async fn echo(
 ) -> Deployment {
     vertx
         .deploy(local(move |ctx| async move {
-            ctx.event_bus().on_request(address, |env| {
-                let (body, _, reply) = env.into_parts();
-                reply.send(body)
+            ctx.event_bus().on_request(address, |request| {
+                let (body, _, reply_sender) = request.into_parts();
+                reply_sender.send(body)
             })?;
             Ok(())
         }))
@@ -231,7 +231,7 @@ pub(super) async fn echo(
 
 pub(super) async fn capture_worker(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
     let (tx, rx) = oneshot::channel();
-    let group = vertx
+    let deployment = vertx
         .deploy_worker(worker(move |_| async move {
             tx.send(ExecutionInfo::current().expect("managed start"))
                 .ok();
@@ -239,7 +239,7 @@ pub(super) async fn capture_worker(vertx: &Vertx) -> (Deployment, ExecutionInfo)
         }))
         .await
         .unwrap();
-    (group, rx.await.unwrap())
+    (deployment, rx.await.unwrap())
 }
 
 #[derive(Clone, Default)]

@@ -12,8 +12,8 @@ use std::sync::Arc;
 /// Shareable sending side. Use [`super::ContextEventBus`] to register consumers.
 ///
 /// ```compile_fail,E0599
-/// fn invalid(bus: &vertx_rs::eventbus::EventBus) {
-///     bus.subscribe(&vertx_rs::eventbus::MessageAddress::<u8>::new("news"));
+/// fn invalid(event_bus: &vertx_rs::eventbus::EventBus) {
+///     event_bus.subscribe(&vertx_rs::eventbus::MessageAddress::<u8>::new("news"));
 /// }
 /// ```
 ///

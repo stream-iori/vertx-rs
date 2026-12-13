@@ -21,14 +21,14 @@ const BLOCKED: MessageAddress<usize> = MessageAddress::new("blocked");
 const ECHO: RequestAddress<usize, usize> = RequestAddress::new("echo");
 
 async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
-    let rt = VertxRuntime::builder()
+    let runtime = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(enabled))
         .build()
         .unwrap();
-    let vertx = rt.vertx();
-    let bus = vertx.event_bus();
+    let vertx = runtime.vertx();
+    let event_bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
     let (finish, mut done) = mpsc::unbounded_channel();
@@ -38,10 +38,10 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let blocked = entered.clone();
     vertx
         .spawn(async move {
-            let v = vertx_rs::EventLoopContext::try_current().unwrap();
-            let router = &v;
+            let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
+            let bound_bus = ctx.event_bus();
             let complete = finish.clone();
-            v.spawn(async move {
+            ctx.spawn(async move {
                 for i in 0..N {
                     assert_eq!(rx.recv().await, Some(i));
                 }
@@ -49,9 +49,9 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
             // Pull consumer
-            let mut inbox = router.event_bus().subscribe(&PULL).unwrap();
+            let mut inbox = bound_bus.subscribe(&PULL).unwrap();
             let complete = finish.clone();
-            v.spawn(async move {
+            ctx.spawn(async move {
                 for i in 0..N {
                     assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
                 }
@@ -61,8 +61,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             // Managed consumer
             let serial = ConsumerOptions::new().with_max_concurrency(1);
             let mut next = 0;
-            router
-                .event_bus()
+            bound_bus
                 .consumer(&HANDLER)
                 .unwrap()
                 .options(serial.clone())
@@ -75,8 +74,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
                     Ok(())
                 })
                 .unwrap();
-            router
-                .event_bus()
+            bound_bus
                 .request_consumer(&ECHO)
                 .unwrap()
                 .max_concurrency(limit)
@@ -85,8 +83,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
                     q.reply(n)
                 })
                 .unwrap();
-            router
-                .event_bus()
+            bound_bus
                 .consumer(&BLOCKED)
                 .unwrap()
                 .options(serial.with_queue_capacity(1))
@@ -114,41 +111,42 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let native = N as f64 / started.elapsed().as_secs_f64();
     let started = Instant::now();
     for i in 0..N {
-        bus.send(&HANDLER, i).await.unwrap();
+        event_bus.send(&HANDLER, i).await.unwrap();
     }
     done.recv().await.unwrap();
     let handler = N as f64 / started.elapsed().as_secs_f64();
     // Pull measurement
     let started = Instant::now();
     for i in 0..N {
-        bus.send(&PULL, i).await.unwrap();
+        event_bus.send(&PULL, i).await.unwrap();
     }
     done.recv().await.unwrap();
     let pull = N as f64 / started.elapsed().as_secs_f64();
     // Request measurement
-    let router = &bus;
+    let event_bus = &event_bus;
+
     let total = stream::iter(0..REQUESTS)
         .map(|i| async move {
             let start = Instant::now();
-            assert_eq!(router.request(&ECHO, i).await.unwrap(), i);
+            assert_eq!(event_bus.request(&ECHO, i).await.unwrap(), i);
             start.elapsed()
         })
         .buffer_unordered(limit)
         .fold(Duration::ZERO, |sum, t| async move { sum + t })
         .await;
-    bus.send(&BLOCKED, 0).await.unwrap();
+    event_bus.send(&BLOCKED, 0).await.unwrap();
     entered.notified().await;
-    bus.send(&BLOCKED, 1).await.unwrap();
+    event_bus.send(&BLOCKED, 1).await.unwrap();
     let started = Instant::now();
     for i in 0..N {
-        let mut waiting = std::pin::pin!(bus.send(&BLOCKED, i));
+        let mut waiting = std::pin::pin!(event_bus.send(&BLOCKED, i));
         assert!(futures::poll!(&mut waiting).is_pending());
     }
     let cancel = started.elapsed().as_secs_f64() * 1e9 / N as f64;
     let stats = vertx.diagnostics_snapshot();
     assert_eq!(stats.reserved_slots + stats.waiting_senders, 0);
     release.notify_one();
-    rt.close().await.unwrap();
+    runtime.close().await.unwrap();
     [
         native,
         handler,

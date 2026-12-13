@@ -44,12 +44,12 @@ async fn main() -> Result<()> {
             .await?;
 
         assert_eq!(failures.load(Ordering::Relaxed), 0);
-        let bus = vertx.event_bus();
+        let event_bus = vertx.event_bus();
         assert!(matches!(
-            bus.request(&INPUT, 0).await,
+            event_bus.request(&INPUT, 0).await,
             Err(VertxError::ReplyClosed)
         ));
-        assert_eq!(bus.request(&INPUT, 42).await?, 42);
+        assert_eq!(event_bus.request(&INPUT, 42).await?, 42);
         assert_eq!(failures.load(Ordering::Relaxed), 1);
         println!("普通任务的 Err 由等待者接收");
         println!("处理器失败触发 1 次 Context 回调，下一条请求返回 42");

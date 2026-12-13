@@ -10,7 +10,7 @@ use vertx_rs::{VertxError, VertxRuntime};
 #[tokio::test]
 async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (_task, mut observed) = call_on_context(vertx, |ctx| {
         let consumer = {
             let name = String::from("reading.runtime");
@@ -25,11 +25,11 @@ async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
     .unwrap();
     let name = String::from("reading.runtime");
     let address = MessageAddress::new(&name);
-    let report = bus.publish(&address, 1u32).unwrap();
+    let report = event_bus.publish(&address, 1u32).unwrap();
     assert_eq!(report.enqueued, 1);
     assert_eq!(report.dropped, 0);
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
-    bus.send(&address, 2).await.unwrap();
+    event_bus.send(&address, 2).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 2);
     runtime.close().await.unwrap();
 }
@@ -43,11 +43,11 @@ async fn verticles_communicate_through_their_bound_buses(runtime: VertxRuntime) 
     echo(vertx, &UPSTREAM).await;
     vertx
         .deploy(local(|ctx| async move {
-            let bus = ctx.event_bus();
+            let event_bus = ctx.event_bus();
             ctx.event_bus().on_request(&CALLER, move |env| {
-                let bus = bus.clone();
+                let event_bus = event_bus.clone();
                 async move {
-                    let response = bus.request(&UPSTREAM, env.body().clone()).await?;
+                    let response = event_bus.request(&UPSTREAM, env.body().clone()).await?;
                     env.reply(response)
                 }
             })?;
@@ -103,14 +103,14 @@ async fn undeploy_removes_only_its_own_subscribers(runtime: VertxRuntime) {
     };
     let (first, (removed, _)) = start_local(vertx, register).await;
     let (_second, (_retained, mut retained)) = start_local(vertx, register).await;
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (_instance, mut instance) =
         observe_on_instance(vertx, &SHARED, Default::default(), None).await;
 
     first.stop().await.unwrap();
 
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 2);
-    bus.publish(&SHARED, 42).unwrap();
+    event_bus.publish(&SHARED, 42).unwrap();
     assert_eq!(retained.recv().await.unwrap().into_body(), 42);
     assert_eq!(instance.recv().await.unwrap().into_body(), 42);
     assert!(matches!(
@@ -173,15 +173,15 @@ async fn message_passing_between_consumer_tasks(runtime: VertxRuntime) {
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vertx
         .deploy(local(|ctx| async move {
-            let bus = ctx.event_bus();
+            let event_bus = ctx.event_bus();
             ctx.event_bus().on_request(&DOUBLE, |env| {
                 let n = *env.body() * 2;
                 env.reply(n)
             })?;
             ctx.event_bus().on_request(&FORWARD, move |env| {
-                let bus = bus.clone();
+                let event_bus = event_bus.clone();
                 async move {
-                    let n = bus.request(&DOUBLE, *env.body()).await?;
+                    let n = event_bus.request(&DOUBLE, *env.body()).await?;
                     env.reply(n)
                 }
             })?;
@@ -204,7 +204,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
         _pin: std::marker::PhantomPinned,
     }
     const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
-    let bus = vertx.event_bus();
+    let event_bus = vertx.event_bus();
     let (sent, mut seen) = mpsc::unbounded_channel();
     let handler = call_on_context(vertx, move |ctx| {
         let mut stopping = Some(ctx.wait_for_stop_signal());
@@ -224,25 +224,27 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
     })
     .await
     .unwrap();
-    bus.send(
-        &PINNED,
-        PinnedMessage {
-            value: 42,
-            _pin: std::marker::PhantomPinned,
-        },
-    )
-    .await
-    .unwrap();
+    event_bus
+        .send(
+            &PINNED,
+            PinnedMessage {
+                value: 42,
+                _pin: std::marker::PhantomPinned,
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(seen.recv().await.unwrap(), 42);
-    bus.send(
-        &PINNED,
-        PinnedMessage {
-            value: 43,
-            _pin: std::marker::PhantomPinned,
-        },
-    )
-    .await
-    .unwrap();
+    event_bus
+        .send(
+            &PINNED,
+            PinnedMessage {
+                value: 43,
+                _pin: std::marker::PhantomPinned,
+            },
+        )
+        .await
+        .unwrap();
     runtime.close().await.unwrap();
     assert!(matches!(
         handler.wait_closed().await,
@@ -267,6 +269,7 @@ async fn a_bound_bus_restricts_registration_but_shares_delivery(runtime: VertxRu
         .await
         .unwrap();
     let bound = receive.await.unwrap();
+    let retained = bound.clone();
     let shared = bound.shared();
     call_on_context(vertx, move |_| {
         assert!(matches!(
@@ -284,7 +287,7 @@ async fn a_bound_bus_restricts_registration_but_shares_delivery(runtime: VertxRu
     assert_eq!(shared.request(&PING, ()).await.unwrap(), 42);
     deployment.stop().await.unwrap();
     assert!(matches!(
-        shared.request(&PING, ()).await,
+        retained.request(&PING, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
     runtime.close().await.unwrap();

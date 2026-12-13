@@ -229,7 +229,7 @@ mod tests {
     async fn parent_stop_covers_child_registered_before_executor_submission(#[case] panics: bool) {
         struct Parent;
         impl Verticle for Parent {
-            async fn start(&mut self, _vertx: &crate::EventLoopContext) -> Result<()> {
+            async fn start(&mut self, _ctx: &crate::EventLoopContext) -> Result<()> {
                 Ok(())
             }
         }

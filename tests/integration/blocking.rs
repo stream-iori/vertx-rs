@@ -26,10 +26,10 @@ async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool
         .event_loop_threads(1)
         .build()
         .unwrap();
-    let scope = runtime.vertx().new_task_scope().unwrap();
-    let nested = scope.clone();
+    let task_scope = runtime.vertx().new_task_scope().unwrap();
+    let nested = task_scope.clone();
     let (send, recv) = oneshot::channel();
-    let outer = scope
+    let outer = task_scope
         .spawn_ordered_blocking(move || {
             let mut task = if ordered {
                 nested.spawn_ordered_blocking(|| 42)
@@ -52,7 +52,7 @@ async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool
 #[rstest]
 #[tokio::test]
 async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime: VertxRuntime) {
-    let (deployment, scope) = start_local(runtime.vertx(), |ctx| async move {
+    let (deployment, task_scope) = start_local(runtime.vertx(), |ctx| async move {
         let info = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         let task = ctx.spawn_blocking(move || {
@@ -71,7 +71,7 @@ async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime:
     .await;
     deployment.stop().await.unwrap();
     assert!(
-        matches!(scope.spawn_blocking(||()),Err(VertxError::DeploymentUnavailable(id)) if id==deployment.id())
+        matches!(task_scope.spawn_blocking(||()),Err(VertxError::DeploymentUnavailable(id)) if id==deployment.id())
     );
     runtime.close().await.unwrap();
 }
@@ -81,12 +81,12 @@ async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime:
 async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(
     runtime: VertxRuntime,
 ) {
-    let scope = runtime.vertx().new_task_scope().unwrap();
+    let task_scope = runtime.vertx().new_task_scope().unwrap();
     let (tx, rx) = mpsc::channel();
     let jobs: Vec<_> = (0..64)
         .map(|i| {
             let sender = tx.clone();
-            scope
+            task_scope
                 .spawn_ordered_blocking(move || sender.send(i).unwrap())
                 .unwrap()
         })
@@ -107,12 +107,12 @@ async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(
 #[tokio::test]
 async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxRuntime) {
     let vertx = runtime.vertx();
-    let scope = vertx.new_task_scope().unwrap();
+    let task_scope = vertx.new_task_scope().unwrap();
     let other = vertx.new_task_scope().unwrap();
     let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
     let mut handles = vec![];
     let mut senders = vec![];
-    for lane in [&scope, &other] {
+    for lane in [&task_scope, &other] {
         let (tx, rx) = mpsc::channel();
         senders.push(tx);
         let ready = entered.clone();
@@ -124,7 +124,7 @@ async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxR
             if ordered {
                 lane.spawn_ordered_blocking(work)
             } else {
-                scope.spawn_blocking(work)
+                task_scope.spawn_blocking(work)
             }
             .unwrap(),
         );
@@ -151,10 +151,10 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
         .event_loop_threads(1)
         .build()
         .unwrap();
-    let scope = runtime.vertx().new_task_scope().unwrap();
+    let task_scope = runtime.vertx().new_task_scope().unwrap();
     let (enter, ready) = oneshot::channel();
     let (release, wait) = mpsc::channel();
-    let started = scope
+    let started = task_scope
         .spawn_ordered_blocking(move || {
             enter.send(()).unwrap();
             wait.recv().unwrap();
@@ -171,9 +171,9 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
         flag.store(true, Ordering::SeqCst);
     };
     let queued = if ordered {
-        scope.spawn_ordered_blocking(work)
+        task_scope.spawn_ordered_blocking(work)
     } else {
-        scope.spawn_blocking(work)
+        task_scope.spawn_blocking(work)
     }
     .unwrap();
     queued.abort_handle().abort();
@@ -215,9 +215,9 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
         }))
         .await
         .unwrap();
-    let scope = recv.await.unwrap();
+    let task_scope = recv.await.unwrap();
     let (release, wait) = oneshot::channel();
-    let mut job = scope
+    let mut job = task_scope
         .spawn(async move {
             wait.await.unwrap();
             42
@@ -241,8 +241,8 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
     assert_eq!(job.await.unwrap(), 42);
 
     // A completed task no longer needs its Worker.
-    let completed = scope.spawn(async { 7 }).unwrap();
-    scope.spawn(async {}).unwrap().await.unwrap();
+    let completed = task_scope.spawn(async { 7 }).unwrap();
+    task_scope.spawn(async {}).unwrap().await.unwrap();
     assert!(completed.is_finished());
     let result = runtime
         .vertx()

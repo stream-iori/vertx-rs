@@ -27,8 +27,8 @@ use vertx_rs::{EventBus, RequestAddress, Result};
 
 const LOOKUP: RequestAddress<u32, String> = RequestAddress::new("lookup");
 
-async fn lookup(bus: &EventBus, body: u32) -> Result<String> {
-    let request = bus.request(&LOOKUP, body);
+async fn lookup(event_bus: &EventBus, body: u32) -> Result<String> {
+    let request = event_bus.request(&LOOKUP, body);
     let result: Result<String> = request.await;
     let reply: String = result?;
     Ok(reply)
@@ -37,7 +37,7 @@ async fn lookup(bus: &EventBus, body: u32) -> Result<String> {
 
 | 表达式 | 得到什么 |
 |---|---|
-| `bus.request(&LOOKUP, body)` | 创建 Future，此时还没发消息 |
+| `event_bus.request(&LOOKUP, body)` | 创建 Future，此时还没发消息 |
 | `request.await` | 推进请求并等待，完成时得到 `Result<String>` |
 | `result?` | 成功时取出 `String`，失败时将错误向上传递 |
 

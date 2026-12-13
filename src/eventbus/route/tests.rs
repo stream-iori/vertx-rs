@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 #[rstest::fixture]
-fn bus() -> EventBus {
+fn event_bus() -> EventBus {
     EventBus::new(
         &WorkScope::instance(),
         Diagnostics::new(0, Default::default()),
@@ -16,8 +16,8 @@ fn bus() -> EventBus {
     )
 }
 
-fn register(bus: &EventBus, address: &str) -> Registration<Message<u32>> {
-    let router = bus.router();
+fn register(event_bus: &EventBus, address: &str) -> Registration<Message<u32>> {
+    let router = event_bus.router();
     router
         .register(
             address,
@@ -39,10 +39,10 @@ fn register(bus: &EventBus, address: &str) -> Registration<Message<u32>> {
 
 #[rstest::rstest]
 #[tokio::test]
-async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: EventBus) {
+async fn concurrent_last_unregister_and_new_register_preserve_new_route(event_bus: EventBus) {
     const RACE: MessageAddress<u32> = MessageAddress::new("race");
     for _ in 0..100 {
-        let old = register(&bus, RACE.address());
+        let old = register(&event_bus, RACE.address());
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let b = barrier.clone();
         let dropper = std::thread::spawn(move || {
@@ -50,24 +50,24 @@ async fn concurrent_last_unregister_and_new_register_preserve_new_route(bus: Eve
             old.subscription.unregister();
         });
         let b = barrier.clone();
-        let router = bus.clone();
+        let router = event_bus.clone();
         let creator = std::thread::spawn(move || {
             b.wait();
             register(&router, RACE.address())
         });
         dropper.join().unwrap();
         let mut new = creator.join().unwrap();
-        bus.send(&RACE, 42u32).await.unwrap();
+        event_bus.send(&RACE, 42u32).await.unwrap();
         let message = new.rx.recv().await.unwrap();
         assert_eq!(message.into_body(), 42);
         new.subscription.unregister();
     }
-    assert!(bus.router().routes.is_empty());
+    assert!(event_bus.router().routes.is_empty());
 }
 
 #[rstest::rstest]
 #[tokio::test]
-async fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) {
+async fn unregister_wakes_waiters_after_releasing_the_route_lock(event_bus: EventBus) {
     const WAKE: MessageAddress<u32> = MessageAddress::new("wake");
 
     struct Reenter {
@@ -83,11 +83,11 @@ async fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) 
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let consumer = register(&bus, WAKE.address());
-    bus.send(&WAKE, 1).await.unwrap();
-    let mut sending = std::pin::pin!(bus.send(&WAKE, 2));
+    let consumer = register(&event_bus, WAKE.address());
+    event_bus.send(&WAKE, 1).await.unwrap();
+    let mut sending = std::pin::pin!(event_bus.send(&WAKE, 2));
     let reenter = Arc::new(Reenter {
-        router: bus.router().clone(),
+        router: event_bus.router().clone(),
         wakes: std::sync::atomic::AtomicUsize::new(0),
     });
     let waker = std::task::Waker::from(reenter.clone());
@@ -105,8 +105,8 @@ async fn unregister_wakes_waiters_after_releasing_the_route_lock(bus: EventBus) 
 fn concurrent_close_and_unregister_leave_no_queue_counts() {
     const CLOSE_RACE: MessageAddress<u32> = MessageAddress::new("close-race");
     for _ in 0..100 {
-        let bus = bus();
-        let consumer = register(&bus, CLOSE_RACE.address());
+        let event_bus = event_bus();
+        let consumer = register(&event_bus, CLOSE_RACE.address());
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let gate = barrier.clone();
         let dropper = std::thread::spawn(move || {
@@ -114,9 +114,9 @@ fn concurrent_close_and_unregister_leave_no_queue_counts() {
             consumer.subscription.unregister();
         });
         barrier.wait();
-        bus.close();
+        event_bus.close();
         dropper.join().unwrap();
-        let snapshot = bus.router().diagnostics.snapshot();
+        let snapshot = event_bus.router().diagnostics.snapshot();
         assert_eq!(snapshot.active_consumers, 0);
         assert!(snapshot.queues.is_empty());
     }
@@ -124,15 +124,15 @@ fn concurrent_close_and_unregister_leave_no_queue_counts() {
 
 #[rstest::rstest]
 #[test]
-fn a_cached_target_is_revoked_even_if_another_sender_retains_it(bus: EventBus) {
+fn a_cached_target_is_revoked_even_if_another_sender_retains_it(event_bus: EventBus) {
     const INPUT: MessageAddress<u32> = MessageAddress::new("reuse");
-    let route = bus.router();
+    let route = event_bus.router();
     let select = || {
         route
             .select::<Message<u32>>(INPUT.address(), INPUT.protocol())
             .unwrap()
     };
-    let first = register(&bus, INPUT.address());
+    let first = register(&event_bus, INPUT.address());
     let cached = select();
     // A hit must not consult the locked map. Check the cache key separately
     // so the test never waits on a lock it owns.
@@ -144,14 +144,14 @@ fn a_cached_target_is_revoked_even_if_another_sender_retains_it(bus: EventBus) {
         assert_eq!(&*entry.address, INPUT.address());
         assert!(entry.target.upgrade().is_some());
     });
-    let second = register(&bus, INPUT.address());
+    let second = register(&event_bus, INPUT.address());
     assert!(!cached.state.sole.load(Ordering::Acquire));
     assert!(Arc::ptr_eq(&cached, &select()));
     assert!(!Arc::ptr_eq(&cached, &select()));
     first.subscription.unregister();
     assert!(!Arc::ptr_eq(&cached, &select()));
     second.subscription.unregister();
-    let replacement = register(&bus, INPUT.address());
+    let replacement = register(&event_bus, INPUT.address());
     assert!(!Arc::ptr_eq(&cached, &select()));
     replacement.subscription.unregister();
 }

@@ -82,7 +82,7 @@ impl Subscription {
 pub struct ConsumerBuilder<M, C = crate::EventLoopContext> {
     owner: crate::ContextId,
     _kind: std::marker::PhantomData<fn() -> C>,
-    bus: EventBus,
+    event_bus: EventBus,
     address: String,
     protocol: TypeId,
     options: ConsumerOptions,
@@ -96,12 +96,12 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
         protocol: TypeId,
         extract: Extract<M>,
     ) -> Result<Self> {
-        let bus = ctx.instance_event_bus();
-        bus.ensure_open()?;
+        let event_bus = ctx.instance_event_bus();
+        event_bus.ensure_open()?;
         Ok(Self {
             owner: ctx.id(),
             _kind: std::marker::PhantomData,
-            bus: bus.clone(),
+            event_bus: event_bus.clone(),
             address: address.into(),
             protocol,
             options: ConsumerOptions::default(),
@@ -146,7 +146,7 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
         // Publish only after task admission. On a registration error, closing
         // the handoff lets the task exit without a subscription or a second error.
         let task_id = task.id();
-        let inbox = self.bus.register_consumer(
+        let inbox = self.event_bus.register_consumer(
             context,
             ConsumerTask::Handler {
                 id: task_id,

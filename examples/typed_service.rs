@@ -25,10 +25,12 @@ async fn main() -> Result<()> {
                 })
                 .await?;
 
-            let bus = vertx.event_bus();
+            let event_bus = vertx.event_bus();
             // ? 传播路由、超时等请求错误，两个业务结果仍交给调用方。
-            let (normal, overflow) =
-                tokio::try_join!(bus.request(&DOUBLE, 21), bus.request(&DOUBLE, u32::MAX))?;
+            let (normal, overflow) = tokio::try_join!(
+                event_bus.request(&DOUBLE, 21),
+                event_bus.request(&DOUBLE, u32::MAX)
+            )?;
             assert_eq!(normal, Ok(42));
             assert_eq!(overflow, Err(Overflow));
             println!("21 -> {normal:?}, u32::MAX -> {overflow:?}");
