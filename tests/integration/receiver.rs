@@ -14,7 +14,7 @@ use vertx_rs::{
     VertxError, VertxRuntime,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
-    eventbus::{ConsumerOptions, Message, Receiver, RequestOptions, TrySendError},
+    eventbus::{Message, Receiver, RequestOptions, TrySendError},
 };
 
 #[rstest]
@@ -226,11 +226,10 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(
         if limit == 1 {
             v.event_bus().respond(&ASK, handler)
         } else {
-            v.event_bus().respond_with_options(
-                &ASK,
-                ConsumerOptions::new().with_max_concurrency(limit),
-                handler,
-            )
+            v.event_bus()
+                .request_consumer(&ASK)?
+                .max_concurrency(limit)
+                .respond(handler)
         }
     })
     .await;

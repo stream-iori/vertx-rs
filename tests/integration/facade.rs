@@ -232,7 +232,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
             let consumer = observe(
                 vertx_rs::EventLoopContext::try_current()?
                     .event_bus()
-                    .consumer_builder(&INSTANCE)?,
+                    .consumer(&INSTANCE)?,
                 None,
             )?;
             let info = ExecutionInfo::current().unwrap();

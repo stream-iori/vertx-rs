@@ -17,7 +17,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRunt
     let vertx = runtime.vertx();
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let bus = vertx.event_bus();
-    let consumer = call_on_context(vertx, |ctx| ctx.event_bus().consumer_builder(&DROP))
+    let consumer = call_on_context(vertx, |ctx| ctx.event_bus().consumer(&DROP))
         .await
         .unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -156,10 +156,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
     let handler_gate = gate.clone();
     vertx
         .deploy(local(move |ctx| async move {
-            let consumer = ctx.event_bus().request_consumer_builder_with_options(
-                &WORK,
-                ConsumerOptions::new().with_queue_capacity(1),
-            )?;
+            let consumer = ctx.event_bus().request_consumer(&WORK)?.queue_capacity(1);
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
             consumer.register(move |request| {
@@ -220,7 +217,9 @@ async fn invalid_consumer_options_are_rejected(
     assert!(matches!(
         call_on_context(vertx, move |ctx| ctx
             .event_bus()
-            .consumer_builder_with_options(&INVALID, options))
+            .consumer(&INVALID)?
+            .options(options)
+            .register(|_| Ok(())))
         .await,
         Err(VertxError::InvalidOptions(_))
     ));
@@ -238,12 +237,11 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     let subscription = call_on_context(vertx, move |ctx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
-        ctx.event_bus().on_request_with_options(
-            &WORK,
-            ConsumerOptions::new()
-                .with_queue_capacity(1)
-                .with_max_concurrency(2),
-            move |request| {
+        ctx.event_bus()
+            .request_consumer(&WORK)?
+            .queue_capacity(1)
+            .max_concurrency(2)
+            .register(move |request| {
                 let report = report.clone();
                 let value = *request.body();
                 let gate = match value {
@@ -263,8 +261,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
                     }
                     request.reply(value)
                 }
-            },
-        )
+            })
     })
     .await
     .unwrap();
@@ -346,10 +343,7 @@ async fn busy_worker_subscription_shares_the_context(
             }
             Ok(())
         };
-        let consumer = ctx.event_bus().consumer_builder_with_options(
-            &ADDRESS,
-            ConsumerOptions::new().with_max_concurrency(limit),
-        )?;
+        let consumer = ctx.event_bus().consumer(&ADDRESS)?.max_concurrency(limit);
         let subscription = if immediate {
             consumer.register(consume)?
         } else {
@@ -434,4 +428,33 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     assert!((1..=64).contains(&count.load(Ordering::Relaxed)));
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
+}
+
+#[rstest]
+#[tokio::test]
+async fn request_builder_checks_only_final_settings_before_activation(runtime: VertxRuntime) {
+    const ADDRESS: RequestAddress<u8, u8> = RequestAddress::new("builder.options");
+    let vertx = runtime.vertx();
+    let subscription = call_on_context(vertx, |ctx| {
+        let event_bus = ctx.event_bus();
+        let invalid = ConsumerOptions::default().with_queue_capacity(0);
+        let rejected = event_bus
+            .request_consumer(&ADDRESS)?
+            .queue_capacity(4)
+            .options(invalid.clone())
+            .respond(|value| async move { value });
+        assert!(matches!(rejected, Err(VertxError::InvalidOptions(_))));
+        let builder = event_bus
+            .request_consumer(&ADDRESS)?
+            .options(invalid)
+            .queue_capacity(1)
+            .max_concurrency(2);
+        assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);
+        builder.respond(|value| async move { value * 2 })
+    })
+    .await
+    .unwrap();
+    assert_eq!(vertx.event_bus().request(&ADDRESS, 21).await.unwrap(), 42);
+    subscription.unsubscribe().await.unwrap();
+    runtime.close().await.unwrap();
 }

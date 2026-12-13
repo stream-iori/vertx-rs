@@ -12,7 +12,7 @@ use vertx_rs::{
     Result, VertxError, VertxRuntime,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
-    eventbus::{ConsumerOptions, DeliveryOptions, Request, RequestOptions},
+    eventbus::{DeliveryOptions, Request, RequestOptions},
 };
 
 #[rstest]
@@ -31,7 +31,7 @@ async fn a_live_address_rejects_conflicting_protocols(runtime: VertxRuntime) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = call_on_context(vertx, move |ctx| {
-        let subscription = ctx.event_bus().request_consumer_builder(&LOOKUP)?;
+        let subscription = ctx.event_bus().request_consumer(&LOOKUP)?;
         assert_eq!(subscription.address(), address);
         let task = subscription.register(|request| request.reply("ok".to_owned()))?;
         assert!(matches!(
@@ -161,7 +161,7 @@ async fn request_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
         let consumer = {
             let name = String::from("lookup.runtime");
             ctx.event_bus()
-                .request_consumer_builder(&RequestAddress::<u32, String>::new(&name))
+                .request_consumer(&RequestAddress::<u32, String>::new(&name))
                 .unwrap()
         };
         let name = String::from("lookup.runtime");
@@ -255,12 +255,11 @@ async fn typed_timeout_covers_admission_and_late_replies(runtime: VertxRuntime) 
     call_on_context(vertx, move |ctx| {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
-        ctx.event_bus().on_request_with_options(
-            &FULL,
-            ConsumerOptions::new()
-                .with_queue_capacity(1)
-                .with_max_concurrency(1),
-            move |request| {
+        ctx.event_bus()
+            .request_consumer(&FULL)?
+            .queue_capacity(1)
+            .max_concurrency(1)
+            .register(move |request| {
                 let warmup = warmup.take();
                 let report = if *request.body() == 1 {
                     report.take()
@@ -282,8 +281,7 @@ async fn typed_timeout_covers_admission_and_late_replies(runtime: VertxRuntime) 
                         result
                     }
                 }
-            },
-        )?;
+            })?;
         Ok(())
     })
     .await
@@ -363,12 +361,12 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, runtim
 
             drop(ctx.event_bus().on_request(&KEEP, echo)?);
             let mut signals = Some((started, destroyed, gate));
-            let handle = ctx.event_bus().on_request_with_options(
-                &CANCEL,
-                ConsumerOptions::new()
-                    .with_queue_capacity(1)
-                    .with_max_concurrency(1),
-                move |request| {
+            let handle = ctx
+                .event_bus()
+                .request_consumer(&CANCEL)?
+                .queue_capacity(1)
+                .max_concurrency(1)
+                .register(move |request| {
                     let (started, destroyed, gate) = signals.take().expect("one in-flight request");
                     async move {
                         let _notice = DropNotice(Some(destroyed));
@@ -376,8 +374,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, runtim
                         gate.await.unwrap();
                         request.reply(())
                     }
-                },
-            )?;
+                })?;
             ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
         }};
     }
@@ -475,7 +472,7 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     call_on_context(vertx, move |ctx| {
-        let consumer = ctx.event_bus().request_consumer_builder(&ADDRESS)?;
+        let consumer = ctx.event_bus().request_consumer(&ADDRESS)?;
 
         let mut signals = Some((entered, gate));
         consumer.register(move |message| {

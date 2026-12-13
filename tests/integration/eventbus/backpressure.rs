@@ -116,12 +116,11 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
         move |ctx| {
             let bus = ctx.event_bus();
             let handle = ctx.vertx().clone();
-            ctx.event_bus().on_message_with_options(
-                &ADDRESS,
-                ConsumerOptions::new()
-                    .with_queue_capacity(1)
-                    .with_max_concurrency(1),
-                move |message| {
+            ctx.event_bus()
+                .consumer(&ADDRESS)?
+                .queue_capacity(1)
+                .max_concurrency(1)
+                .register(move |message| {
                     let (vertx, bus) = (handle.clone(), bus.clone());
                     let (started, check_full) = (started.clone(), check_full.clone());
                     let (report_full, report_message) =
@@ -143,8 +142,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
                         report_message.send(message).unwrap();
                         Ok(())
                     }
-                },
-            )
+                })
         }
     })
     .await
@@ -199,12 +197,11 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
         move |ctx| {
             // Both subscriptions inherit this call's Context and run in separate tasks.
             let bus = ctx.event_bus();
-            let consumer = ctx.event_bus().consumer_builder_with_options(
-                &TARGET,
-                ConsumerOptions::new()
-                    .with_queue_capacity(1)
-                    .with_max_concurrency(1),
-            )?;
+            let consumer = ctx
+                .event_bus()
+                .consumer(&TARGET)?
+                .queue_capacity(1)
+                .max_concurrency(1);
             let target = observe(consumer, Some(gate))?;
             let forwarder = ctx.event_bus().on_message(&FORWARD, move |message| {
                 let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
@@ -255,12 +252,11 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
     let (deployment, (handler, mut observed)) = start_local(vertx, move |ctx| async move {
-        let consumer = ctx.event_bus().consumer_builder_with_options(
-            &FULL,
-            ConsumerOptions::new()
-                .with_queue_capacity(1)
-                .with_max_concurrency(1),
-        )?;
+        let consumer = ctx
+            .event_bus()
+            .consumer(&FULL)?
+            .queue_capacity(1)
+            .max_concurrency(1);
         observe(consumer, Some(handler_gate))
     })
     .await;

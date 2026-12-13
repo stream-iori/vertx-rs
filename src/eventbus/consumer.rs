@@ -75,8 +75,10 @@ impl Subscription {
 
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Call `register` on the creating context to activate the route.
-#[must_use = "call register to activate this subscription"]
+/// Activate the route on the creating Context with `register`, or use `respond`
+/// for automatic replies to requests. Dropping an unused builder has no effect.
+/// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
+#[must_use = "call register or respond to activate this subscription"]
 pub struct ConsumerBuilder<M, C = crate::EventLoopContext> {
     owner: crate::ContextId,
     _kind: std::marker::PhantomData<fn() -> C>,
@@ -92,10 +94,8 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
         ctx: &Context,
         address: &str,
         protocol: TypeId,
-        options: ConsumerOptions,
         extract: Extract<M>,
     ) -> Result<Self> {
-        options.validate()?;
         let bus = ctx.instance_event_bus();
         bus.ensure_open()?;
         Ok(Self {
@@ -104,7 +104,7 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
             bus: bus.clone(),
             address: address.into(),
             protocol,
-            options,
+            options: ConsumerOptions::default(),
             extract,
         })
     }
@@ -112,6 +112,29 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
     /// Returns the configured address.
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// Sets the mailbox capacity. Registration checks Tokio's permit bounds.
+    pub fn queue_capacity(mut self, capacity: usize) -> Self {
+        self.options = self.options.with_queue_capacity(capacity);
+        self
+    }
+
+    /// Sets the maximum number of overlapping handler futures. Must be positive.
+    pub fn max_concurrency(mut self, limit: usize) -> Self {
+        self.options = self.options.with_max_concurrency(limit);
+        self
+    }
+
+    /// Replaces both settings. Later individual setters override the corresponding values.
+    pub fn options(mut self, options: ConsumerOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    fn registration_context(&self) -> Result<Context> {
+        self.options.validate()?;
+        super::context_bus::registration_context(self.owner)
     }
 
     fn activate(
@@ -157,11 +180,11 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(ctx: &WorkerContext) -> Result<()> {
-    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| {
+    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| {
     ///         println!("{}", message.into_body());
     ///         Ok(())
     ///     })?;
-    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| async move {
+    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| async move {
     ///         tokio::task::yield_now().await;
     ///         println!("{}", message.into_body());
     ///         Ok(())
@@ -174,7 +197,7 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(ctx: &WorkerContext) -> Result<()> {
-    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| message.into_body())?;
+    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| message.into_body())?;
     ///     Ok(())
     /// }
     /// ```
@@ -186,7 +209,7 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: Send + 'static,
     {
-        let context = super::context_bus::registration_context(self.owner)?;
+        let context = self.registration_context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn(run_subscription(
@@ -211,7 +234,7 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::EventLoopContext> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
-        let context = super::context_bus::registration_context(self.owner)?;
+        let context = self.registration_context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn_local(run_subscription(

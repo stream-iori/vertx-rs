@@ -541,10 +541,10 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
     }
     let id = vertx
         .deploy(local(move |ctx| async move {
-            ctx.event_bus().on_message_with_options(
-                &HANG,
-                vertx_rs::eventbus::ConsumerOptions::new().with_max_concurrency(2),
-                move |_| {
+            ctx.event_bus()
+                .consumer(&HANG)?
+                .max_concurrency(2)
+                .register(move |_| {
                     let started = started_tx.clone();
                     let drops = d.clone();
                     async move {
@@ -552,8 +552,7 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(runtime: VertxRuntime
                         started.send(()).ok();
                         std::future::pending::<Result<()>>().await
                     }
-                },
-            )?;
+                })?;
             Ok(())
         }))
         .await

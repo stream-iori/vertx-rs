@@ -33,7 +33,7 @@ async fn span_creation_can_reenter_deployment_admission() {
                 let _builder = vertx_rs::EventLoopContext::try_current()
                     .unwrap()
                     .event_bus()
-                    .consumer_builder(&MessageAddress::<()>::new("probe"))
+                    .consumer(&MessageAddress::<()>::new("probe"))
                     .unwrap();
                 self.reentries.fetch_add(1, Ordering::Relaxed);
             }

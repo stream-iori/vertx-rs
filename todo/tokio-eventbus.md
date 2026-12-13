@@ -52,7 +52,7 @@ P0 行为和性能基线
 
 ## P6　发送与回复
 
-- [x] `respond` 和 `respond_with_options` 的处理器从 Q 返回 `Future<Output=R>`，支持领域 Result。保留 Request、ReplySender 的一次性回复、转交、延迟回复与 headers。
+- [x] `respond` 和 `ConsumerBuilder::respond` 的处理器从 Q 返回 `Future<Output=R>`，支持领域 Result。保留 Request、ReplySender 的一次性回复、转交、延迟回复与 headers。
 - [x] try_send 满时立即返回，`TrySendError<T>` 保留原消息并区分满、无消费者、协议冲突、关闭。继续轮询选一，不改投。
 - [x] send 等待容量，publish 对满邮箱丢本次新消息、取得许可后才 Clone，报告成功和丢弃数量。无订阅者返回两个零。
 

@@ -9,7 +9,7 @@ use vertx_rs::{
     eventbus::EventBus,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
-    eventbus::{ConsumerOptions, DeliveryOptions, MessageObservationMode},
+    eventbus::{DeliveryOptions, MessageObservationMode},
 };
 
 const N: usize = 150_000;
@@ -322,11 +322,10 @@ async fn latency(limit: usize) {
             let v = vertx_rs::EventLoopContext::try_current().unwrap();
             let bus = &v;
             bus.event_bus()
-                .respond_with_options(
-                    &ECHO,
-                    ConsumerOptions::new().with_max_concurrency(limit),
-                    |i| async move { i },
-                )
+                .request_consumer(&ECHO)
+                .unwrap()
+                .max_concurrency(limit)
+                .respond(|i| async move { i })
                 .unwrap();
             let mut finish = Some(finish);
             let mut times = Vec::with_capacity(N);
@@ -478,10 +477,10 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .deploy_with_start(async move |ctx| {
             let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
             let mut next = 0;
-            ctx.event_bus().on_message_with_options(
-                &TIMED,
-                ConsumerOptions::new().with_max_concurrency(limit),
-                move |message| {
+            ctx.event_bus()
+                .consumer(&TIMED)?
+                .max_concurrency(limit)
+                .register(move |message| {
                     let (i, start) = message.into_body();
                     assert_eq!(i, next);
                     next += 1;
@@ -505,8 +504,7 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
                         }
                         Ok(())
                     }
-                },
-            )?;
+                })?;
             Ok(())
         })
         .await

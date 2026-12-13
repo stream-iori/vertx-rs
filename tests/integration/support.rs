@@ -86,10 +86,9 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     let name = address.address().to_owned();
     call_on_context(vertx, move |ctx| {
         observe(
-            ctx.event_bus().consumer_builder_with_options(
-                &vertx_rs::eventbus::MessageAddress::new(&name),
-                options,
-            )?,
+            ctx.event_bus()
+                .consumer(&vertx_rs::eventbus::MessageAddress::new(&name))?
+                .options(options),
             gate,
         )
     })

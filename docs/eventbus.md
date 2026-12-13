@@ -18,14 +18,29 @@
 | 入口 | 参数和效果 |
 |---|---|
 | `subscribe` / `subscribe_requests` | 当前 Context 立即注册，返回单读者 `Receiver`。对应的 `_with_capacity` 直接接收容量 |
-| `on_message` / `on_request` | 直接注册消息或请求处理器，返回 `Subscription`。对应的 `_with_options` 接收 `ConsumerOptions` |
-| `consumer_builder` / `request_consumer_builder` | 需要稍后注册时先保存 `ConsumerBuilder`，调用 `register` 才激活路由 |
-| `respond` / `respond_with_options` | 注册自动回复处理器，后者显式指定消费选项 |
+| `on_message` / `on_request` | 直接注册消息或请求处理器，返回 `Subscription` |
+| `consumer` / `request_consumer` | 按需配置或稍后注册。调用 `register` 或请求专用的 `respond` 才激活路由 |
+| `respond` | 注册自动回复处理器，回调接收请求正文并返回回复正文的 Future |
 | `sender` | 返回拥有地址的 `eventbus::Sender<T>`，可克隆并在循环中复用 |
 | `send` / `try_send` / `publish` | 单播等待容量、立即尝试单播、尽力广播 |
 | `request` / `request_full` | 分别返回正文或带 headers 的 `Response` |
 
-`ConsumerOptions::with_queue_capacity` 设置邮箱容量。容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
+需要配置容量或并发时用 Builder。创建和激活必须在同一个 Context 上。激活时校验最终配置，失败不会留下订阅。用 `.options(options)` 一次替换全部设置，后续的单项设置只覆盖对应字段。
+
+```rust
+let event_bus = ctx.event_bus();
+event_bus.consumer(&HEARTBEAT)?
+    .queue_capacity(8)
+    .register(|message| {
+        println!("{}", message.body());
+        Ok(())
+    })?;
+event_bus.request_consumer(&LOOKUP)?
+    .max_concurrency(4)
+    .respond(|id| async move { id.to_string() })?;
+```
+
+容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
 `with_header` 追加单条，`with_headers` 替换整组。Headers 按插入顺序保存，键大小写敏感且可重复。`get` 返回第一个值的 `&str`，`get_all` 遍历所有匹配的值。
 
@@ -159,7 +174,7 @@ impl Verticle for Service {
 
 ### 邮箱与在途处理
 
-邮箱容量限制等待或预留的消息数，`with_max_concurrency(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
+邮箱容量限制等待或预留的消息数，`max_concurrency(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
 
 同步处理器在取出消息后直接调用。串行异步处理器先轮询本条 Future，若返回 `Pending`，再同时等待同一个 Future 和注销信号。注销时先释放缓冲请求，再等正在运行的回调。只有显式并发的异步处理器才维护多个在途 Future。三种路径都隔离单条业务异常，并在回调、轮询和析构期间恢复发送方的日志上下文。
 

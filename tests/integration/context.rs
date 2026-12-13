@@ -229,10 +229,9 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let (first, consumer) = super::support::start_local(vertx, |ctx| async move {
-        ctx.event_bus().consumer_builder(&FIRST)
-    })
-    .await;
+    let (first, consumer) =
+        super::support::start_local(vertx, |ctx| async move { ctx.event_bus().consumer(&FIRST) })
+            .await;
     let (processed, ready) = oneshot::channel();
     let (second, handler) = super::support::start_local(vertx, move |ctx| async move {
         let execution = ExecutionInfo::current().unwrap();

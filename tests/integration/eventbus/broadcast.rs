@@ -133,12 +133,10 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
     let (enqueued, dropped, mut observed) = call_on_context(vertx, |ctx| {
         let bus = ctx.event_bus();
         let (_task, observed) = observe(
-            ctx.event_bus().consumer_builder_with_options(
-                &BROADCAST,
-                ConsumerOptions::new()
-                    .with_queue_capacity(1)
-                    .with_max_concurrency(1),
-            )?,
+            ctx.event_bus()
+                .consumer(&BROADCAST)?
+                .queue_capacity(1)
+                .max_concurrency(1),
             None,
         )?;
         // Synchronous sends in the registration poll happen before the handler runs.
@@ -180,12 +178,11 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     let (report, mut observed) = mpsc::unbounded_channel();
     call_on_context(vertx, move |ctx| {
         let mut signals = Some((entered, gate));
-        ctx.event_bus().on_message_with_options(
-            &ADDRESS,
-            ConsumerOptions::new()
-                .with_queue_capacity(1)
-                .with_max_concurrency(1),
-            move |message| {
+        ctx.event_bus()
+            .consumer(&ADDRESS)?
+            .queue_capacity(1)
+            .max_concurrency(1)
+            .register(move |message| {
                 let signals = signals.take();
                 let report = report.clone();
                 async move {
@@ -196,8 +193,7 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
                     report.send(message.into_body()).unwrap();
                     Ok(())
                 }
-            },
-        )?;
+            })?;
         Ok(())
     })
     .await

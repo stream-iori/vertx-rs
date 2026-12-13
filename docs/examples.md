@@ -101,7 +101,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 - `deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
 - 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
 - 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
-- Hasher 用 `on_message_with_options` 注册异步处理器 在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `on_message_with_options` 注册同步回调。
+- Hasher 用 `consumer(...)?` 设置邮箱容量，再用 `register` 注册异步处理器，在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `register` 注册同步回调。
 - 应用请求 `results.collect`。Collector 攒齐五条结果后回包，应用按 seed 排序并复算校验。
 
 预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。

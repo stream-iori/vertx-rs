@@ -1,10 +1,7 @@
 //! 用两层 Result 区分请求失败和业务拒绝。
 //! cargo run --example typed_service
 
-use vertx_rs::{
-    Result, VertxRuntime,
-    eventbus::{ConsumerOptions, RequestAddress},
-};
+use vertx_rs::{Result, VertxRuntime, eventbus::RequestAddress};
 
 #[derive(Debug, PartialEq)]
 struct Overflow;
@@ -20,11 +17,10 @@ async fn main() -> Result<()> {
             vertx
                 .deploy_with_start(async |ctx| {
                     // 无状态计算可以显式提高并发上限，默认是 1。
-                    let options = ConsumerOptions::new().with_max_concurrency(4);
                     ctx.event_bus()
-                        .respond_with_options(&DOUBLE, options, |n| async move {
-                            n.checked_mul(2).ok_or(Overflow)
-                        })?;
+                        .request_consumer(&DOUBLE)?
+                        .max_concurrency(4)
+                        .respond(|n| async move { n.checked_mul(2).ok_or(Overflow) })?;
                     Ok(())
                 })
                 .await?;

@@ -31,7 +31,11 @@ impl Verticle for Calculator {
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
-        vertx.event_bus().on_request_with_options(&DOUBLE, options, move |request| {
+        vertx
+            .event_bus()
+            .request_consumer(&DOUBLE)?
+            .options(options)
+            .register(move |request| {
                 let services = services.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };
@@ -74,10 +78,11 @@ async fn cycle() -> Result<()> {
     let vertx = runtime.vertx();
     let (started, ready) = oneshot::channel();
     let (resume, gate) = oneshot::channel();
-    vertx.deploy(Calculator {
-        gate: Some((started, gate)),
-    })
-    .await?;
+    vertx
+        .deploy(Calculator {
+            gate: Some((started, gate)),
+        })
+        .await?;
     let bus = vertx.event_bus();
     assert!(bus.request(&HEALTH, ()).await?);
     assert!(matches!(

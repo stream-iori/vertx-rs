@@ -7,7 +7,7 @@ use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
     EventLoopContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext, WorkerVerticle,
-    eventbus::{ConsumerOptions, EventBus, MessageAddress, RequestAddress},
+    eventbus::{EventBus, MessageAddress, RequestAddress},
     task::TaskScope,
 };
 
@@ -48,17 +48,15 @@ impl Verticle for Hasher {
         let salt = self.salt;
         let scope = ctx.capture_task_scope();
         let bus = ctx.event_bus().shared();
-        ctx.event_bus().on_message_with_options(
-            &HASH,
-            ConsumerOptions::new()
-                .with_queue_capacity(1)
-                .with_max_concurrency(1),
-            move |message| {
+        ctx.event_bus()
+            .consumer(&HASH)?
+            .queue_capacity(1)
+            .max_concurrency(1)
+            .register(move |message| {
                 let scope = scope.clone();
                 let bus = bus.clone();
                 async move { hash_seed(&scope, &bus, message.into_body(), salt).await }
-            },
-        )?;
+            })?;
         Ok(())
     }
 }
@@ -84,11 +82,10 @@ impl WorkerVerticle for Collector {
         let batch = Arc::new(Batch::new(SEEDS.len()));
 
         let results = batch.clone();
-        ctx.event_bus().on_message_with_options(
-            &RESULTS,
-            ConsumerOptions::new().with_queue_capacity(1),
-            move |message| results.record(message.into_body()),
-        )?;
+        ctx.event_bus()
+            .consumer(&RESULTS)?
+            .queue_capacity(1)
+            .register(move |message| results.record(message.into_body()))?;
         ctx.event_bus().on_request(&COLLECT, move |request| {
             batch.collect(request.into_parts().2)
         })?;
