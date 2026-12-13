@@ -129,9 +129,10 @@ impl EventBus {
                 Err(_) => Err(TrySendError::Closed(body)),
                 Ok(None) => Err(TrySendError::Full(body)),
                 Ok(Some(reservation)) => {
-                    let trace = Trace::capture(router, &sender.address, false);
+                    let (message, trace) =
+                        Trace::delivery(router, &sender.address, || (body, Headers::new()));
                     reservation
-                        .send_recover(Envelope::new(body, Headers::new(), trace.clone()), &trace)
+                        .send_recover(message, &trace)
                         .map_err(|message| TrySendError::Closed(message.into_body()))
                 }
             },
@@ -165,16 +166,25 @@ impl EventBus {
         let senders = self
             .router()
             .subscribers::<Envelope<T>>(address, protocol)?;
-        let headers = options.into_headers();
+        let mut headers = options.into_headers();
+        let count = senders.len();
         let diagnostics = &self.router().diagnostics;
         let mut report = PublishReport::default();
-        for sender in senders {
+        for (index, sender) in senders.into_iter().enumerate() {
             let Ok(Some(reservation)) = sender.try_reserve() else {
                 report.dropped += 1;
                 continue;
             };
-            let trace = Trace::capture(self.router(), &sender.address, false);
-            let message = Envelope::new(body.clone(), headers.clone(), trace.clone());
+            let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
+                // Clone only after admission. The last target can own the original headers.
+                let body = body.clone();
+                let headers = if index + 1 == count {
+                    std::mem::take(&mut headers)
+                } else {
+                    headers.clone()
+                };
+                (body, headers)
+            });
             if reservation.send(message, &trace).is_ok() {
                 report.enqueued += 1;
             } else {
@@ -231,8 +241,9 @@ impl EventBus {
         body: T,
         options: DeliveryOptions,
     ) -> Result<()> {
-        let trace = Trace::capture(self.router(), &sender.address, false);
-        let message = Envelope::new(body, options.into_headers(), trace.clone());
+        let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
+            (body, options.into_headers())
+        });
         tokio::task::consume_budget().await;
         sender.send(message, &trace).await
     }
@@ -316,7 +327,7 @@ impl EventBus {
             if sender.waits_for_self(true) {
                 return Err(VertxError::WouldDeadlock);
             }
-            let trace = Trace::capture(self.router(), &sender.address, true);
+            let trace = Trace::request(self.router(), &sender.address);
             request_id = trace.as_ref().map(|t| t.id);
             let reservation = sender.reserve().await?;
             let (reply_to, reply) = oneshot::channel();

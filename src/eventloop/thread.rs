@@ -102,21 +102,35 @@ fn run(
     drop(runtime);
 }
 
+// Receiving in small batches must not reset the cooperative yield budget.
 const COMMAND_BATCH: usize = 64;
+const RECEIVE_LIMIT: usize = 8;
 
 async fn run_commands(
     receiver: &mut UnboundedReceiver<Box<dyn Command>>,
     stopped: &CancellationToken,
 ) {
-    let mut batch = 0;
-    while let Some(command) = tokio::select! { biased;
-        _ = stopped.cancelled() => None,
-        command = receiver.recv() => command,
-    } {
-        command.run();
-        batch += 1;
-        if batch == COMMAND_BATCH {
-            batch = 0;
+    let mut commands = Vec::with_capacity(RECEIVE_LIMIT);
+    let mut budget = COMMAND_BATCH;
+    'dispatch: loop {
+        let count = tokio::select! {biased;
+            _ = stopped.cancelled() => break,
+            count = receiver.recv_many(&mut commands, RECEIVE_LIMIT.min(budget)) => count,
+        };
+        if count == 0 {
+            break;
+        }
+        // Stop can race the batch, or a factory may itself request stop.
+        // Dropping Drain also cancels every remaining command on this thread.
+        for command in commands.drain(..) {
+            if stopped.is_cancelled() {
+                break 'dispatch;
+            }
+            command.run();
+        }
+        budget -= count;
+        if budget == 0 {
+            budget = COMMAND_BATCH;
             tokio::task::yield_now().await;
         }
     }

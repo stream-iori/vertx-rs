@@ -21,12 +21,12 @@ pub use snapshot::{
 pub(crate) use task::{OperationGuard, TaskRecord};
 
 use crate::{DeploymentId, TaskId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Lifecycle events must never prevent stop, error delivery or thread joins.
 // Run only the log emission here, after updating state and releasing locks.
@@ -204,9 +204,8 @@ pub enum TaskStage {
 #[derive(Default)]
 struct State {
     summary: DiagnosticsSnapshot,
-    tasks: HashMap<TaskId, (TaskSnapshot, Instant)>,
+    tasks: BTreeMap<TaskId, task::Detail>,
     queues: HashMap<u64, Weak<QueueStats>>,
-    threads: HashMap<std::thread::ThreadId, ActiveOperation>,
     deployments: HashMap<DeploymentId, DeploymentRecord>,
     close_stage: CloseStage,
 }
@@ -225,6 +224,8 @@ pub(crate) struct Diagnostics {
     pub instance: u64,
     pub options: DiagnosticsOptions,
     state: Mutex<State>,
+    task_counts: [Arc<task::Counts>; task::SHARDS],
+    threads: [task::ThreadShard; task::SHARDS],
     pub dropped_message_traces: AtomicU64,
     in_flight: AtomicUsize,
     full_events: AtomicU64,
@@ -239,6 +240,8 @@ impl Diagnostics {
             in_flight: AtomicUsize::new(0),
             full_events: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
+            task_counts: Default::default(),
+            threads: Default::default(),
             state: Mutex::new(State {
                 close_stage: CloseStage::Running,
                 ..State::default()

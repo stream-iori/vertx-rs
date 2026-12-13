@@ -13,6 +13,7 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 ```
 
 - 每个 Context 同时只有一个队列执行权，每次 poll 后重新排到共享队尾，避免单个 Context 连续独占。
+- Context 首次进入就绪队列或新提交 blocking 时通知一个 Worker。已有执行权的 Context 回到队尾时，当前 Worker 会继续从队首取活。开始关闭和关闭期间最后一个任务退出时唤醒全部等待线程。
 - poll 中发生 wake，记录为再次就绪；已入队任务不重复入队，完成后的迟到 wake 被忽略。
 - 执行器持有全部存活任务，包括 Pending 状态；取消在所属 Worker 的 Context 执行权下完成析构。
 - Future 和 blocking 共用线程。同 Context 的有序队列独立于普通 poll 执行权，仅将队首交给 Worker。`ctx.spawn_blocking(f)?.await?` 等待期间会让出线程。自等待规则见[阻塞工作](timers-and-config.md#阻塞工作)。

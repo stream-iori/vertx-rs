@@ -9,6 +9,44 @@ use std::time::Instant;
 
 pub(super) type MessageTrace = Option<Arc<Trace>>;
 
+// Only requests, message spans and observations need a shared record.
+// A log-only delivery can move its Dispatch with the envelope.
+pub(super) enum Incoming {
+    Dispatch(tracing::Dispatch),
+    Shared(Arc<Trace>),
+}
+
+impl Incoming {
+    pub(super) fn dequeue(&self) {
+        if let Self::Shared(trace) = self {
+            trace.dequeue();
+        }
+    }
+
+    pub(super) fn processing(self, ctx: &Context) -> (Option<TraceScope>, MessageTrace) {
+        match self {
+            Self::Dispatch(dispatch) => {
+                let source = TraceScope {
+                    dispatch,
+                    span: tracing::Span::none(),
+                };
+                // A reload can enable the handler span after enqueue.
+                let scope =
+                    if tracing::level_filters::LevelFilter::current() >= tracing::Level::DEBUG {
+                        Trace::handler_scope(&source, ctx)
+                    } else {
+                        source
+                    };
+                (Some(scope), None)
+            }
+            Self::Shared(trace) => {
+                let scope = trace.processing_scope(ctx);
+                (scope, trace.sampled().then_some(trace))
+            }
+        }
+    }
+}
+
 pub(super) struct Trace {
     pub id: u64,
     source: Option<TraceScope>,
@@ -38,7 +76,45 @@ pub(super) fn empty_scope() -> TraceScope {
 
 impl Trace {
     #[inline]
-    pub(super) fn capture(router: &Router, address: &Arc<str>, request: bool) -> MessageTrace {
+    pub(super) fn delivery<T>(
+        router: &Router,
+        address: &Arc<str>,
+        payload: impl FnOnce() -> (T, super::Headers),
+    ) -> (super::Envelope<T>, MessageTrace) {
+        let propagate = has_dispatch();
+        if !propagate && router.observations.is_none() {
+            let (body, headers) = payload();
+            return (super::Envelope::new(body, headers, None), None);
+        }
+        // Capture the sender and start sampling before a broadcast clones user data.
+        let (incoming, observation) = Self::traced(router, address, propagate);
+        let (body, headers) = payload();
+        (super::Envelope::new(body, headers, incoming), observation)
+    }
+
+    #[cold]
+    fn traced(
+        router: &Router,
+        address: &Arc<str>,
+        propagate: bool,
+    ) -> (Option<Incoming>, MessageTrace) {
+        let sink = router.observations.as_ref().filter(|s| s.sample());
+        if sink.is_none() && !propagate {
+            return (None, None);
+        }
+        // Even when DEBUG spans are globally disabled the sending and
+        // receiving tasks may have different WARN subscribers.
+        if sink.is_none() && tracing::level_filters::LevelFilter::current() < tracing::Level::DEBUG
+        {
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            return (Some(Incoming::Dispatch(dispatch)), None);
+        }
+        let trace = Self::create(router, address, false, sink.cloned(), propagate);
+        let observation = trace.sampled().then(|| trace.clone());
+        (Some(Incoming::Shared(trace)), observation)
+    }
+
+    pub(super) fn request(router: &Router, address: &Arc<str>) -> MessageTrace {
         // Sampling decides all stages of this delivery once. An application
         // subscriber must still see the sender's context on unsampled messages.
         let sink = router.observations.as_ref().filter(|s| s.sample());
@@ -49,7 +125,7 @@ impl Trace {
         Some(Self::create(
             router,
             address,
-            request,
+            true,
             sink.cloned(),
             propagate,
         ))
@@ -91,17 +167,22 @@ impl Trace {
     }
 
     pub(super) fn processing_scope(&self, ctx: &Context) -> Option<TraceScope> {
-        let source = self.source.as_ref()?;
+        self.source
+            .as_ref()
+            .map(|source| Self::handler_scope(source, ctx))
+    }
+
+    fn handler_scope(source: &TraceScope, ctx: &Context) -> TraceScope {
         let task_id = crate::context::current_task_id();
         let span = tracing::dispatcher::with_default(&source.dispatch, || {
-            tracing::debug_span!(parent: &source.span, "message_handler", instance_id = self.instance,
+            tracing::debug_span!(parent: &source.span, "message_handler", instance_id = ctx.diagnostics().instance,
                 deployment_id = ctx.deployment_id().as_ref().map(tracing::field::display), context_id = %ctx.id(),
                 task_id = task_id.as_ref().map(tracing::field::display))
         });
-        Some(TraceScope {
+        TraceScope {
             span,
             dispatch: source.dispatch.clone(),
-        })
+        }
     }
 
     pub(super) fn mark_enqueued(&self) {

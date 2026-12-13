@@ -3,7 +3,7 @@
 use super::envelope::Extract;
 use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
-use super::trace::{MessageTrace, empty_scope};
+use super::trace::{Incoming, empty_scope};
 use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
 use crate::task::{TraceScope, TracedFuture};
@@ -166,7 +166,7 @@ impl<M> Receiver<M> {
         let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
         let scope = (self.extract)(&mut message).map_or_else(empty_scope, |t| {
             t.dequeue();
-            t.processing_scope(&ctx).unwrap_or_else(empty_scope)
+            t.processing(&ctx).0.unwrap_or_else(empty_scope)
         });
         Ok(Some((message, MessageContext(scope))))
     }
@@ -233,7 +233,7 @@ impl<M> Receiver<M> {
     pub(super) async fn receive(
         &mut self,
         mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
-    ) -> Option<(M, MessageTrace)> {
+    ) -> Option<(M, Option<Incoming>)> {
         let Mailbox::Managed(rx) = &mut self.mailbox else {
             unreachable!("handler owns its inbox")
         };

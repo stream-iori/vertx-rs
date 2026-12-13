@@ -50,22 +50,19 @@ impl BlockedThreadChecker {
 }
 
 fn report_blocked_threads(diagnostics: &Diagnostics) {
-    let blocked: Vec<_> = {
-        let mut state = diagnostics.state.lock().unwrap();
-        let now = Instant::now();
-        state
-            .threads
-            .values_mut()
-            .filter_map(|operation| {
-                let elapsed = now.saturating_duration_since(operation.snapshot.started_at);
-                if operation.warned || elapsed < operation.threshold {
-                    return None;
-                }
-                operation.warned = true;
-                Some((operation.snapshot.clone(), elapsed, operation.threshold))
-            })
-            .collect()
-    };
+    let mut blocked = Vec::new();
+    let now = Instant::now();
+    for shard in &diagnostics.threads {
+        let mut threads = shard.0.lock().unwrap();
+        blocked.extend(threads.values_mut().filter_map(|operation| {
+            let elapsed = now.saturating_duration_since(operation.snapshot.started_at);
+            if operation.warned || elapsed < operation.threshold {
+                return None;
+            }
+            operation.warned = true;
+            Some((operation.snapshot.clone(), elapsed, operation.threshold))
+        }));
+    }
     for (thread, elapsed, threshold) in blocked {
         tracing::warn!(
             instance_id = diagnostics.instance, context_id = %thread.context_id,

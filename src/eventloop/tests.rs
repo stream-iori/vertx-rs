@@ -237,6 +237,52 @@ mod shutdown {
     }
 
     #[tokio::test]
+    async fn stopping_during_a_batch_cancels_both_buffered_and_queued_commands() {
+        let pool = Arc::new(EventLoopPool::new(1, 2011, AffinityPlan::Disabled).unwrap());
+        let (release, occupied) = occupy(&pool).await;
+        let target = pool.clone();
+        let (stopped, stop) = oneshot::channel();
+        let first = pool
+            .spawn_pinned(EventLoopId(0), TaskId::next(), move || {
+                target.request_stop();
+                stopped.send(()).unwrap();
+                async { Ok(()) }
+            })
+            .unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..80 {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let guard = OwnerDrop {
+                thread: pool.loops[0].thread,
+                dropped: dropped.clone(),
+            };
+            let task = pool
+                .spawn_pinned(EventLoopId(0), TaskId::next(), move || {
+                    drop(guard);
+                    panic!("factory invoked after stop");
+                    #[allow(unreachable_code)]
+                    async {
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            tasks.push((task, dropped));
+        }
+        release.send(()).unwrap();
+        occupied.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        finish(&pool).await;
+        assert!(first.is_finished());
+        for (task, dropped) in tasks {
+            assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
+            assert!(dropped.load(Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test]
     async fn shutdown_cancels_accepted_commands_on_the_receiver_thread() {
         let pool = EventLoopPool::new(1, 2005, AffinityPlan::Disabled).unwrap();
         let (release, occupied) = occupy(&pool).await;

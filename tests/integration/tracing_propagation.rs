@@ -281,3 +281,75 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
     drop(retained.await.unwrap());
     runtime.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
+    use tracing::instrument::WithSubscriber;
+    if !super::support::in_test_subprocess(
+        "tracing_propagation::warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans",
+    ) {
+        return;
+    }
+    fn warn(output: &TraceOutput) -> tracing::Dispatch {
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(output.clone())
+                .finish(),
+        )
+    }
+    const PUSH: MessageAddress<()> = MessageAddress::new("warn.push");
+    const PULL: MessageAddress<()> = MessageAddress::new("warn.pull");
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = runtime.vertx();
+    let sender = TraceOutput::default();
+    let receiver = TraceOutput::default();
+    let send_dispatch = warn(&sender);
+    let (tx, done) = oneshot::channel();
+    let (pulled, pull_done) = oneshot::channel();
+    vx.deploy_fn(async move |ctx| {
+        let mut tx = Some(tx);
+        ctx.consumer(&PUSH)?.handler(move |_| {
+            tracing::warn!("push sender");
+            tx.take().unwrap().send(()).unwrap();
+            Ok(())
+        })?;
+        let mut inbox = ctx.subscribe(&PULL)?;
+        ctx.spawn(async move {
+            let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
+            trace
+                .instrument(async {
+                    tokio::task::yield_now().await;
+                    tracing::warn!("pull sender");
+                })
+                .await;
+            tracing::warn!("pull restored");
+            pulled.send(()).unwrap();
+        })?;
+        Ok(())
+    })
+    .with_subscriber(warn(&receiver))
+    .await
+    .unwrap();
+    assert!(tracing::level_filters::LevelFilter::current() < tracing::Level::DEBUG);
+    let bus = vx.event_bus();
+    async {
+        bus.try_send(&PUSH, ()).unwrap();
+        bus.send(&PULL, ()).await.unwrap();
+    }
+    .with_subscriber(send_dispatch)
+    .await;
+    done.await.unwrap();
+    pull_done.await.unwrap();
+    runtime.close().await.unwrap();
+    for message in ["push sender", "pull sender"] {
+        assert!(sender.text().contains(message));
+        assert!(!receiver.text().contains(message));
+    }
+    assert!(receiver.text().contains("pull restored"));
+    assert!(!sender.text().contains("pull restored"));
+}

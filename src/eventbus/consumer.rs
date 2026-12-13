@@ -10,7 +10,8 @@ use crate::task::wait_with_context_check;
 use crate::{CallbackOutput, ManagedTask, Result, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
 use std::any::TypeId;
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::task::Poll;
 
 use tokio::sync::oneshot;
 
@@ -266,17 +267,22 @@ where
                     continue;
                 };
                 let mut work = std::pin::pin!(operation.run());
-                tokio::select! {
-                    biased;
-                    result = &mut work => result,
-                    () = &mut cancel => {
-                        // Discard queued requests before waiting for the active
-                        // callback. It may depend on the queued replies closing.
-                        let result = inbox.cancellation_result();
-                        inbox.finish_receiving().await;
-                        return result.and(work.await);
+                // Poll the pinned operation once per turn. Only a suspended
+                // handler needs to register for mailbox cancellation.
+                let completed = poll_fn(|cx| {
+                    if let Poll::Ready(result) = work.as_mut().poll(cx) {
+                        return Poll::Ready(Some(result));
                     }
-                }
+                    cancel.as_mut().poll(cx).map(|()| None)
+                })
+                .await;
+                let Some(result) = completed else {
+                    // The active callback may depend on a queued reply closing.
+                    let result = inbox.cancellation_result();
+                    inbox.finish_receiving().await;
+                    return result.and(work.await);
+                };
+                result
             };
             if let Err(error) = result {
                 break Err(error);

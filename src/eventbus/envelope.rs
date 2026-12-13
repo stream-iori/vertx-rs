@@ -1,14 +1,14 @@
 use super::Headers;
-use super::trace::MessageTrace;
+use super::trace::Incoming;
 
 struct Metadata {
     headers: Headers,
-    trace: MessageTrace,
+    trace: Option<Incoming>,
 }
 
 // Both public mail types carry their own optional metadata inside the queue.
 // A consumer extracts the trace once, before handing the value to the user.
-pub(super) type Extract<M> = fn(&mut M) -> MessageTrace;
+pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 
 /// A received one-way message with headers.
 ///
@@ -26,12 +26,12 @@ pub struct Envelope<T> {
     metadata: Option<Box<Metadata>>,
 }
 impl<T> Envelope<T> {
-    pub(super) fn new(body: T, headers: Headers, trace: MessageTrace) -> Self {
+    pub(super) fn new(body: T, headers: Headers, trace: Option<Incoming>) -> Self {
         let metadata =
             (!headers.is_empty() || trace.is_some()).then(|| Box::new(Metadata { headers, trace }));
         Self { body, metadata }
     }
-    pub(super) fn take_trace(&mut self) -> MessageTrace {
+    pub(super) fn take_trace(&mut self) -> Option<Incoming> {
         self.metadata.as_mut()?.trace.take()
     }
 

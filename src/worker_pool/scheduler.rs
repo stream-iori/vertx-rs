@@ -68,17 +68,23 @@ impl Scheduler {
         let id = task.lane;
         let lane = state.lanes.entry(id).or_default();
         lane.ready_tasks.push_back(task);
+        // A running or queued lane cannot be polled by a second Worker.
         if !lane.scheduled {
             lane.scheduled = true;
             state.ready.push_back(Dispatch::Context(id));
+            self.available.notify_one();
         }
-        self.available.notify_one();
     }
 
     pub(super) fn task_finished(&self, id: TaskId) {
-        let task = self.state.lock().unwrap().live_tasks.remove(&id);
+        let mut state = self.state.lock().unwrap();
+        let task = state.live_tasks.remove(&id);
+        let last = state.closing && state.live_tasks.is_empty();
+        drop(state);
         drop(task);
-        self.available.notify_all();
+        if last {
+            self.available.notify_all();
+        }
     }
 
     pub(super) fn close(&self) {
@@ -131,8 +137,9 @@ impl Scheduler {
         if state.lanes[&id].ready_tasks.is_empty() {
             state.lanes.remove(&id);
         } else {
+            // This Worker is returning to next_dispatch. Requeueing its own
+            // lane does not add parallel work, even when another lane is first.
             state.ready.push_back(Dispatch::Context(id));
-            self.available.notify_one();
         }
     }
 

@@ -1,5 +1,5 @@
 use super::ReplyOutcome;
-use super::trace::MessageTrace;
+use super::trace::{Incoming, MessageTrace};
 use super::{DeliveryOptions, Envelope, Headers, ResponseMessage};
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
@@ -141,8 +141,8 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
         }
     }
 
-    pub(super) fn take_trace(&mut self) -> MessageTrace {
-        self.reply.trace.clone()
+    pub(super) fn take_trace(&mut self) -> Option<Incoming> {
+        self.reply.trace.clone().map(Incoming::Shared)
     }
 
     /// Borrows the request body.

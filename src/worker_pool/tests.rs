@@ -108,6 +108,44 @@ mod scheduling {
     }
 
     #[tokio::test]
+    async fn a_busy_lane_returns_to_the_tail_behind_other_ready_work() {
+        let pool = WorkerPool::new(1, 1011).unwrap();
+        let (entered, started) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut entered = Some(entered);
+        let turns = Arc::new(AtomicUsize::new(0));
+        let seen = turns.clone();
+        let busy = pool
+            .spawn(
+                TaskId::next(),
+                1,
+                Handle::current(),
+                std::future::poll_fn(move |cx| {
+                    if let Some(entered) = entered.take() {
+                        entered.send(()).unwrap();
+                        wait.recv_timeout(std::time::Duration::from_secs(2))
+                            .unwrap();
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Ok(seen.load(Ordering::SeqCst)))
+                }),
+            )
+            .unwrap();
+        started.await.unwrap();
+        let other = pool
+            .spawn(TaskId::next(), 2, Handle::current(), async move {
+                turns.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        release.send(()).unwrap();
+        assert_eq!(busy.await.unwrap(), 1);
+        other.await.unwrap();
+        assert!(pool.shutdown().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_pending_future_can_resume_on_a_different_os_thread() {
         let pool = WorkerPool::new(2, 1002).unwrap();
         let (send, receive) = oneshot::channel();
@@ -170,6 +208,38 @@ mod scheduling {
 mod shutdown {
     //! Join errors and abandoned result destructors.
     use super::*;
+
+    #[rstest::rstest]
+    #[case::single(1)]
+    #[case::multiple(8)]
+    #[tokio::test]
+    async fn close_allows_accepted_work_to_wake_and_releases_idle_threads(#[case] workers: usize) {
+        let pool = WorkerPool::new(workers, 1010).unwrap();
+        let (entered, started) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        let task = pool
+            .spawn(TaskId::next(), 1, Handle::current(), async move {
+                entered.send(()).unwrap();
+                wait.await.unwrap();
+                tokio::task::yield_now().await;
+                Ok(42)
+            })
+            .unwrap();
+        started.await.unwrap();
+        pool.request_stop();
+        assert!(matches!(
+            pool.spawn(TaskId::next(), 2, Handle::current(), async { Ok(()) }),
+            Err(VertxError::VertxClosed)
+        ));
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            assert_eq!(task.await.unwrap(), 42);
+            assert!(pool.shutdown().await.is_empty());
+        })
+        .await
+        .unwrap();
+        assert!(pool.handles.lock().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn shutdown_retains_thread_join_failures() {

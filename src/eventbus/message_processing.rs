@@ -1,5 +1,5 @@
 use super::MessageStage;
-use super::trace::{MessageTrace, Trace, empty_scope};
+use super::trace::{Incoming, Trace, empty_scope};
 use crate::Result;
 use crate::context::{Context, ErrorSource};
 use crate::error::{panic_error, retain_failure};
@@ -22,7 +22,7 @@ impl Handler<'_> {
     #[inline]
     pub(super) fn immediate(
         &self,
-        trace: MessageTrace,
+        trace: Option<Incoming>,
         callback: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if trace.is_some() || self.has_dispatch {
@@ -54,7 +54,7 @@ impl Handler<'_> {
 
     pub(super) fn start<F>(
         &self,
-        trace: MessageTrace,
+        trace: Option<Incoming>,
         callback: impl FnOnce() -> Option<F>,
     ) -> Option<Operation<'_, F>> {
         let activity = Activity::new(self, trace);
@@ -80,12 +80,12 @@ struct Activity<'a> {
 }
 
 impl<'a> Activity<'a> {
-    fn new(handler: &'a Handler<'a>, trace: MessageTrace) -> Self {
-        let scope = trace
-            .as_ref()
-            .and_then(|t| t.processing_scope(handler.context))
-            .or_else(|| handler.has_dispatch.then(empty_scope));
-        let observation = trace.filter(|t| t.sampled()).map(|t| (t, Instant::now()));
+    fn new(handler: &'a Handler<'a>, trace: Option<Incoming>) -> Self {
+        let (scope, observation) = trace
+            .map(|t| t.processing(handler.context))
+            .unwrap_or_default();
+        let scope = scope.or_else(|| handler.has_dispatch.then(empty_scope));
+        let observation = observation.map(|t| (t, Instant::now()));
         handler.context.diagnostics().handler_activity(1);
         Self {
             handler,

@@ -1,12 +1,97 @@
 use super::{
-    ActiveOperation, Diagnostics, DiagnosticsSnapshot, State, TaskSnapshot, TaskStage,
-    ThreadOperation, ThreadSnapshot,
+    ActiveOperation, Diagnostics, DiagnosticsSnapshot, TaskSnapshot, TaskStage, ThreadOperation,
+    ThreadSnapshot,
 };
 use crate::{ContextId, DeploymentId, EventLoopId, TaskId, VertxError};
 use futures::task::{ArcWake, waker};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::Waker;
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+
+pub(super) const SHARDS: usize = 8;
+
+// A task keeps its shard when woken on another thread. Only its own stage
+// lock serializes wake, poll and finish. No instance lock on these paths.
+#[derive(Default)]
+#[repr(align(128))]
+pub(super) struct Counts {
+    active: AtomicUsize,
+    ready: AtomicUsize,
+    blocking_waiting: AtomicUsize,
+    blocking_running: AtomicUsize,
+    completed: AtomicU64,
+    failed: AtomicU64,
+    cancelled: AtomicU64,
+}
+
+impl Counts {
+    fn adjust(&self, stage: TaskStage, delta: isize) {
+        let counter = match stage {
+            TaskStage::Ready => &self.ready,
+            TaskStage::BlockingOrderedWait | TaskStage::BlockingQueued => &self.blocking_waiting,
+            TaskStage::BlockingRunning => &self.blocking_running,
+            _ => return,
+        };
+        counter.fetch_add(delta as usize, Relaxed);
+    }
+
+    pub(super) fn sample(&self, out: &mut DiagnosticsSnapshot) {
+        out.active_tasks += self.active.load(Relaxed);
+        out.ready_tasks += self.ready.load(Relaxed);
+        out.blocking_waiting += self.blocking_waiting.load(Relaxed);
+        out.blocking_running += self.blocking_running.load(Relaxed);
+        out.completed += self.completed.load(Relaxed);
+        out.failed += self.failed.load(Relaxed);
+        out.cancelled += self.cancelled.load(Relaxed);
+    }
+}
+
+#[derive(Default)]
+#[repr(align(128))]
+pub(super) struct ThreadShard(pub(super) Mutex<HashMap<ThreadId, ActiveOperation>>);
+
+thread_local! {
+    static SLOT: usize = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        NEXT.fetch_add(1, Relaxed) % SHARDS
+    };
+}
+
+pub(super) struct Detail {
+    context_id: ContextId,
+    deployment_id: Option<DeploymentId>,
+    started: Instant,
+    state: Arc<Mutex<StageState>>,
+}
+
+impl Detail {
+    pub(super) fn sample(&self, task_id: TaskId, now: Instant) -> Option<TaskSnapshot> {
+        Some(TaskSnapshot {
+            task_id,
+            context_id: self.context_id,
+            deployment_id: self.deployment_id,
+            stage: self.state.lock().unwrap().phase?,
+            elapsed: now.duration_since(self.started),
+        })
+    }
+}
+
+struct StageState {
+    phase: Option<TaskStage>,
+    ready_since: Option<Instant>,
+    counts: Arc<Counts>,
+}
+impl StageState {
+    fn set(&mut self, stage: TaskStage) {
+        if let Some(previous) = self.phase.replace(stage) {
+            self.counts.adjust(previous, -1);
+        }
+        self.counts.adjust(stage, 1);
+    }
+}
 
 impl Diagnostics {
     pub fn task(
@@ -16,48 +101,60 @@ impl Diagnostics {
         deployment_id: Option<DeploymentId>,
         stage: TaskStage,
     ) -> TaskRecord {
-        let record = TaskRecord {
+        let mut record = TaskRecord {
             diagnostics: self.clone(),
             id,
             context_id,
             deployment_id,
-            stage: Arc::new(Mutex::new(StageState {
-                phase: Some(stage),
-                since: Instant::now(),
-            })),
+            stage: None,
+            cached: None,
+            tracked: false,
             outcome: None,
             error_kind: None,
-            started: Instant::now(),
+            started: None,
         };
-        if self.options.enabled {
-            let mut state = self.state.lock().unwrap();
-            state.summary.active_tasks += 1;
-            adjust(&mut state.summary, stage, 1);
-            if self.options.task_details && state.tasks.len() < self.options.max_task_details {
-                state.tasks.insert(
+        if !self.options.enabled {
+            return record;
+        }
+        let started = Instant::now();
+        let counts = self.task_counts[id.0 as usize % SHARDS].clone();
+        counts.active.fetch_add(1, Relaxed);
+        counts.adjust(stage, 1);
+        let state = Arc::new(Mutex::new(StageState {
+            phase: Some(stage),
+            ready_since: (stage == TaskStage::Ready).then_some(started),
+            counts,
+        }));
+        if self.options.task_details {
+            let mut registry = self.state.lock().unwrap();
+            if registry.tasks.len() < self.options.max_task_details {
+                registry.tasks.insert(
                     id,
-                    (
-                        TaskSnapshot {
-                            task_id: id,
-                            context_id,
-                            deployment_id,
-                            stage,
-                            elapsed: Duration::ZERO,
-                        },
-                        record.started,
-                    ),
+                    Detail {
+                        context_id,
+                        deployment_id,
+                        started,
+                        state: state.clone(),
+                    },
                 );
+                record.tracked = true;
             }
         }
+        record.started = Some(started);
+        record.stage = Some(state);
         record
     }
+
     pub fn operation(
-        self: &Arc<Self>,
+        &self,
         task: &TaskRecord,
         event_loop_id: Option<EventLoopId>,
         operation: ThreadOperation,
         threshold: Duration,
-    ) -> OperationGuard {
+    ) -> Option<OperationGuard<'_>> {
+        if !self.options.enabled {
+            return None;
+        }
         let current = ThreadSnapshot {
             thread_id: std::thread::current().id(),
             event_loop_id,
@@ -66,53 +163,23 @@ impl Diagnostics {
             operation,
             started_at: Instant::now(),
         };
-        let prev = if self.options.enabled {
-            self.state.lock().unwrap().threads.insert(
-                current.thread_id,
-                ActiveOperation {
-                    snapshot: current.clone(),
-                    threshold,
-                    warned: false,
-                },
-            )
-        } else {
-            None
-        };
-        OperationGuard {
-            diagnostics: self.clone(),
+        let shard = &self.threads[SLOT.with(|index| *index)];
+        let prev = shard.0.lock().unwrap().insert(
+            current.thread_id,
+            ActiveOperation {
+                snapshot: current.clone(),
+                threshold,
+                warned: false,
+            },
+        );
+        Some(OperationGuard {
+            instance: self.instance,
+            shard,
             current,
             prev,
             threshold,
-        }
+        })
     }
-}
-fn adjust(snapshot: &mut DiagnosticsSnapshot, stage: TaskStage, delta: isize) {
-    let counter = match stage {
-        TaskStage::Ready => &mut snapshot.ready_tasks,
-        TaskStage::BlockingOrderedWait | TaskStage::BlockingQueued => {
-            &mut snapshot.blocking_waiting
-        }
-        TaskStage::BlockingRunning => &mut snapshot.blocking_running,
-        _ => return,
-    };
-    *counter = counter.saturating_add_signed(delta);
-}
-
-impl State {
-    fn update_task_stage(&mut self, id: TaskId, previous: Option<TaskStage>, stage: TaskStage) {
-        if let Some(previous) = previous {
-            adjust(&mut self.summary, previous, -1);
-        }
-        adjust(&mut self.summary, stage, 1);
-        if let Some((detail, _)) = self.tasks.get_mut(&id) {
-            detail.stage = stage;
-        }
-    }
-}
-
-struct StageState {
-    phase: Option<TaskStage>,
-    since: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -137,46 +204,33 @@ pub(crate) struct TaskRecord {
     pub id: TaskId,
     context_id: ContextId,
     deployment_id: Option<DeploymentId>,
-    stage: Arc<Mutex<StageState>>,
+    stage: Option<Arc<Mutex<StageState>>>,
+    cached: Option<Arc<ReadyWake>>,
+    tracked: bool,
     outcome: Option<TaskOutcome>,
     error_kind: Option<&'static str>,
-    started: Instant,
+    started: Option<Instant>,
 }
 impl TaskRecord {
     pub fn pending(&mut self) {
-        if !self.diagnostics.options.enabled {
-            return;
-        }
-        let mut current = self.stage.lock().unwrap();
+        let Some(state) = &self.stage else { return };
+        let mut current = state.lock().unwrap();
+        // A wake during poll has already changed the phase to Ready.
         if current.phase == Some(TaskStage::Polling) {
-            let previous = current.phase.replace(TaskStage::Waiting);
-            current.since = Instant::now();
-            self.diagnostics.state.lock().unwrap().update_task_stage(
-                self.id,
-                previous,
-                TaskStage::Waiting,
-            );
+            current.set(TaskStage::Waiting);
         }
     }
     pub fn stage(&mut self, stage: TaskStage) {
-        if !self.diagnostics.options.enabled {
-            return;
-        }
-        let mut current = self.stage.lock().unwrap();
-        let mut state = self.diagnostics.state.lock().unwrap();
-        let ready_wait = if current.phase == Some(TaskStage::Ready) && stage == TaskStage::Polling {
-            Some(current.since.elapsed())
-        } else {
-            None
-        };
-        current.since = Instant::now();
-        let previous = current.phase.replace(stage);
-        state.update_task_stage(self.id, previous, stage);
-        drop(state);
+        let Some(state) = &self.stage else { return };
+        let mut current = state.lock().unwrap();
+        let since = current.ready_since.take();
+        current.set(stage);
         drop(current);
-        if let Some(ready_queue_wait) = ready_wait {
+        if let Some(since) = since
+            && stage == TaskStage::Polling
+        {
             crate::diagnostics::lifecycle_log(
-                || tracing::trace!(task_id = %self.id, ?ready_queue_wait, "task dequeued for poll"),
+                || tracing::trace!(task_id = %self.id, ready_queue_wait = ?since.elapsed(), "task dequeued for poll"),
             );
         }
     }
@@ -192,29 +246,31 @@ impl TaskRecord {
         self.outcome = Some(TaskOutcome::Failed);
         self.error_kind = Some("panic");
     }
-    pub fn waker(&self, original: &Waker) -> Waker {
-        if !self.diagnostics.options.enabled {
+    pub fn waker(&mut self, original: &Waker) -> Waker {
+        let Some(state) = &self.stage else {
             return original.clone();
+        };
+        if let Some(cached) = &self.cached
+            && cached.original.will_wake(original)
+        {
+            return waker(cached.clone());
         }
-        waker(Arc::new(ReadyWake {
+        let ready = Arc::new(ReadyWake {
             original: original.clone(),
-            diagnostics: Arc::downgrade(&self.diagnostics),
-            stage: Arc::downgrade(&self.stage),
-            id: self.id,
-        }))
+            stage: Arc::downgrade(state),
+        });
+        self.cached = Some(ready.clone());
+        waker(ready)
     }
     pub fn finish(&mut self) {
-        let mut current = self.stage.lock().unwrap();
-        let Some(stage) = current.phase.take() else {
+        let Some(state) = self.stage.take() else {
             return;
         };
-        if !self.diagnostics.options.enabled {
-            return;
-        }
-        let mut state = self.diagnostics.state.lock().unwrap();
-        state.summary.active_tasks -= 1;
-        adjust(&mut state.summary, stage, -1);
-        state.tasks.remove(&self.id);
+        let mut current = state.lock().unwrap();
+        let stage = current.phase.take().expect("active task");
+        let counts = &current.counts;
+        counts.active.fetch_sub(1, Relaxed);
+        counts.adjust(stage, -1);
         let outcome = self.outcome.unwrap_or_else(|| {
             if std::thread::panicking() {
                 TaskOutcome::Failed
@@ -223,17 +279,28 @@ impl TaskRecord {
             }
         });
         match outcome {
-            TaskOutcome::Completed => state.summary.completed += 1,
-            TaskOutcome::Failed => state.summary.failed += 1,
-            TaskOutcome::Cancelled => state.summary.cancelled += 1,
+            TaskOutcome::Completed => &counts.completed,
+            TaskOutcome::Failed => &counts.failed,
+            TaskOutcome::Cancelled => &counts.cancelled,
         }
-        drop(state);
+        .fetch_add(1, Relaxed);
         drop(current);
+        if self.tracked {
+            self.diagnostics
+                .state
+                .lock()
+                .unwrap()
+                .tasks
+                .remove(&self.id);
+        }
+        // Break the task's link back to its executor waker on every exit.
+        // Externally held wrappers only have a weak link to the stage.
+        self.cached = None;
         crate::diagnostics::lifecycle_log(|| {
             tracing::debug!(
                 instance_id = self.diagnostics.instance, deployment_id = self.deployment_id.as_ref().map(tracing::field::display),
                 context_id = %self.context_id, task_id = %self.id, outcome = outcome.as_str(),
-                error_kind = self.error_kind, total_elapsed = ?self.started.elapsed(),
+                error_kind = self.error_kind, total_elapsed = ?self.started.unwrap().elapsed(),
                 "task finished after user drop"
             )
         });
@@ -246,9 +313,7 @@ impl Drop for TaskRecord {
 }
 struct ReadyWake {
     original: Waker,
-    diagnostics: Weak<Diagnostics>,
     stage: Weak<Mutex<StageState>>,
-    id: TaskId,
 }
 impl ArcWake for ReadyWake {
     fn wake_by_ref(this: &Arc<Self>) {
@@ -259,53 +324,131 @@ impl ArcWake for ReadyWake {
 
 impl ReadyWake {
     fn mark_ready(&self) {
-        let (Some(diagnostics), Some(stage)) = (self.diagnostics.upgrade(), self.stage.upgrade())
-        else {
+        let Some(stage) = self.stage.upgrade() else {
             return;
         };
         let mut current = stage.lock().unwrap();
-        if matches!(current.phase, Some(TaskStage::Waiting | TaskStage::Polling))
-            && diagnostics.options.enabled
-        {
-            let previous = current.phase.replace(TaskStage::Ready);
-            current.since = Instant::now();
-            diagnostics.state.lock().unwrap().update_task_stage(
-                self.id,
-                previous,
-                TaskStage::Ready,
-            );
+        if matches!(current.phase, Some(TaskStage::Waiting | TaskStage::Polling)) {
+            current.set(TaskStage::Ready);
+            current.ready_since = Some(Instant::now());
         }
     }
 }
 
-pub(crate) struct OperationGuard {
-    diagnostics: Arc<Diagnostics>,
+pub(crate) struct OperationGuard<'a> {
+    instance: u64,
+    shard: &'a ThreadShard,
     current: ThreadSnapshot,
     prev: Option<ActiveOperation>,
     threshold: Duration,
 }
-impl Drop for OperationGuard {
+impl Drop for OperationGuard<'_> {
     fn drop(&mut self) {
-        if !self.diagnostics.options.enabled {
-            return;
-        }
-        let mut state = self.diagnostics.state.lock().unwrap();
+        let mut threads = self.shard.0.lock().unwrap();
         if let Some(prev) = self.prev.take() {
-            state.threads.insert(self.current.thread_id, prev);
+            threads.insert(self.current.thread_id, prev);
         } else {
-            state.threads.remove(&self.current.thread_id);
+            threads.remove(&self.current.thread_id);
         }
-        drop(state);
+        drop(threads);
         let elapsed = self.current.started_at.elapsed();
         if elapsed >= self.threshold {
             crate::diagnostics::lifecycle_log(|| {
                 tracing::warn!(
-                    instance_id = self.diagnostics.instance, context_id = %self.current.context_id,
+                    instance_id = self.instance, context_id = %self.current.context_id,
                     task_id = %self.current.task_id, thread_id = ?self.current.thread_id,
                     event_loop_id = ?self.current.event_loop_id, operation = self.current.operation.as_str(),
                     synchronous_elapsed = ?elapsed, "slow synchronous operation returned"
                 )
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DiagnosticsOptions;
+
+    #[derive(Default)]
+    struct Probe(AtomicUsize);
+    impl ArcWake for Probe {
+        fn wake_by_ref(this: &Arc<Self>) {
+            this.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn reuses_equivalent_wakers_and_forwards_old_wakes_without_reviving_a_task() {
+        let diag = Diagnostics::new(
+            1,
+            DiagnosticsOptions {
+                task_details: true,
+                ..Default::default()
+            },
+        );
+        let mut record = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
+        let first = Arc::new(Probe::default());
+        let second = Arc::new(Probe::default());
+        let original = waker(first.clone());
+        record.stage(TaskStage::Polling);
+        let old = record.waker(&original);
+        assert!(old.will_wake(&record.waker(&original)));
+        let new = record.waker(&waker(second.clone()));
+        assert!(!old.will_wake(&new));
+        let cross = old.clone();
+        std::thread::spawn(move || cross.wake()).join().unwrap();
+        record.pending();
+        new.wake_by_ref();
+        let snapshot = diag.snapshot();
+        assert_eq!(snapshot.ready_tasks, 1);
+        assert_eq!(snapshot.tasks[0].stage, TaskStage::Ready);
+        assert_eq!(first.0.load(Relaxed), 1);
+        assert_eq!(second.0.load(Relaxed), 1);
+        drop(new);
+        record.finish();
+        assert_eq!(Arc::strong_count(&second), 1);
+        old.wake();
+        assert_eq!(first.0.load(Relaxed), 2);
+        let snapshot = diag.snapshot();
+        assert_eq!(snapshot.ready_tasks, 0);
+        assert_eq!(snapshot.active_tasks, 0);
+        assert!(snapshot.tasks.is_empty());
+    }
+
+    #[test]
+    fn disabled_records_use_the_executor_waker_and_no_stage() {
+        let diag = Diagnostics::new(
+            1,
+            DiagnosticsOptions {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        let mut record = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
+        let original = waker(Arc::new(Probe::default()));
+        assert!(record.waker(&original).will_wake(&original));
+        assert!(record.stage.is_none() && record.cached.is_none());
+        assert!(
+            diag.operation(&record, None, ThreadOperation::FuturePoll, Duration::ZERO)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn nested_operations_restore_the_outer_thread_record() {
+        let diag = Diagnostics::new(1, Default::default());
+        let outer = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
+        let inner = diag.task(TaskId::next(), ContextId(2), None, TaskStage::Ready);
+        let guard = diag.operation(&outer, None, ThreadOperation::FuturePoll, Duration::MAX);
+        {
+            let _nested = diag.operation(&inner, None, ThreadOperation::FutureDrop, Duration::MAX);
+            let threads = diag.snapshot().threads;
+            assert_eq!(threads.len(), 1);
+            assert_eq!(threads[0].task_id, inner.id);
+        }
+        assert_eq!(diag.snapshot().threads[0].task_id, outer.id);
+        drop(guard);
+        assert!(diag.snapshot().threads.is_empty());
     }
 }

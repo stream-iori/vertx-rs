@@ -40,10 +40,11 @@
 | `Unsupported` | 非 Linux 平台显式选择了 `Auto` |
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
-任务销毁时删除详情；晚到的 wake 不复活记录。未采集的任务不会为了补齐列表而被保留。
+任务计数按 TaskId 分片，线程当前操作按执行线程分片。快照分别读取这些分片，任务切换状态时各字段可能来自相邻时刻。等待实例成功关闭后，活动计数归零。
+开启任务详情后，任务登记时有空位才采集，按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
 受管 Handler 通过 `message_id` 关联处理耗时。手动接收用 `recv_traced` 和 `MessageContext::instrument` 显式传播追踪。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
-收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。耗时换算、队列详情复制和排序在锁外完成。
+收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
 | 耗时字段 | 起止 |
@@ -78,7 +79,8 @@ let builder = VertxRuntime::builder().diagnostics(DiagnosticsOptions {
 错误提供稳定的 `VertxError::kind()`。框架在调用 EventBus 回调及其 Future 的每次 poll 和 drop 时恢复消息 Span，跨线程保留发送方 Dispatch。
 消息 Span 保留发送方的因果父链；`message_handler` 子 Span 单独标明接收方 Context/Task，不能把父链当作当前 Context。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
-默认摘要采集仍会在每次 poll 更新状态，并包装 Waker 跟踪就绪；轻量不等于零开销，可用 enabled=false 关闭采集。
+默认摘要采集在每次 poll 更新状态。底层 Waker 唤醒同一任务时复用包装，任务结束时释放缓存。关闭诊断后直接使用执行器 Waker，跳过任务状态登记和慢操作计时。
+消息计时采样和日志传播独立。即使仅启用 WARN，未采样的单向消息也携带发送方 Dispatch，接收方在处理时恢复它。未安装日志订阅器、未命中采样且没有标头的普通消息无需分配元数据。
 队列摘要只统计当前已注册队列，注销即移除，累计满事件保留到实例结束。
 满事件在非阻塞准入返回 Full，或一次异步准入首次等待且观察到容量耗尽时计数；重复 poll 不重复计数，Tokio 的协作让出本身不算队列满。
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。

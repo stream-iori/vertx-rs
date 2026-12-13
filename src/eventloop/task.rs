@@ -84,8 +84,10 @@ impl<T> Drop for Completion<T> {
         }
     }
 }
+// The command factory already returns a TracedFuture with a pinned inner
+// future. The wrapper itself is Unpin, so it needs no second box.
 struct LocalTask<F: Future<Output = Result<T>>, T> {
-    future: Option<Pin<Box<F>>>,
+    future: Option<F>,
     completion: Completion<T>,
 }
 impl<F: Future<Output = Result<T>>, T> LocalTask<F, T> {
@@ -97,7 +99,7 @@ impl<F: Future<Output = Result<T>>, T> LocalTask<F, T> {
         });
     }
 }
-impl<F: Future<Output = Result<T>>, T> Future for LocalTask<F, T> {
+impl<F: Future<Output = Result<T>> + Unpin, T> Future for LocalTask<F, T> {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
@@ -105,7 +107,7 @@ impl<F: Future<Output = Result<T>>, T> Future for LocalTask<F, T> {
             .future
             .as_mut()
             .expect("local task polled after completion");
-        let output = match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+        let output = match catch_unwind(AssertUnwindSafe(|| Pin::new(future).poll(cx))) {
             Ok(Poll::Pending) => return Poll::Pending,
             Ok(Poll::Ready(output)) => output,
             Err(error) => Err(panic_error(error)),
@@ -128,7 +130,7 @@ pub(super) trait Command: Send {
 pub(super) fn spawn_command<F, Fut, T>(id: TaskId, factory: F) -> (Box<dyn Command>, ManagedTask<T>)
 where
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T>> + 'static,
+    Fut: Future<Output = Result<T>> + Unpin + 'static,
     T: Send + 'static,
 {
     let (sender, receiver) = oneshot::channel();
@@ -153,7 +155,7 @@ struct SpawnCommand<F, T> {
 impl<F, Fut, T> Command for SpawnCommand<F, T>
 where
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T>> + 'static,
+    Fut: Future<Output = Result<T>> + Unpin + 'static,
     T: Send + 'static,
 {
     fn run(mut self: Box<Self>) {
@@ -168,7 +170,7 @@ where
         };
         let control = completion.control.clone();
         let task = LocalTask {
-            future: Some(Box::pin(future)),
+            future: Some(future),
             completion,
         };
         let cancelled = control.0.lock().unwrap().cancelled;

@@ -226,11 +226,11 @@ fn with_execution<T>(
     run()
 }
 
-fn operation_guard(
-    ctx: &Context,
+fn operation_guard<'a>(
+    ctx: &'a Context,
     record: &TaskRecord,
     operation: ThreadOperation,
-) -> OperationGuard {
+) -> Option<OperationGuard<'a>> {
     let diagnostics = ctx.diagnostics();
     let event_loop = ctx.event_loop_id();
     let threshold = if event_loop.is_some() {

@@ -57,14 +57,6 @@ pub(crate) trait TaskControl: Send + Sync {
     fn abort(&self);
     fn is_finished(&self) -> bool;
 }
-impl TaskControl for tokio::task::AbortHandle {
-    fn abort(&self) {
-        self.abort();
-    }
-    fn is_finished(&self) -> bool {
-        self.is_finished()
-    }
-}
 /// Awaiting yields one `Result<T>` after user state destruction.
 /// Dropping the handle detaches the waiter; it does not cancel the task.
 /// Use [`Self::abort`] or stop the owning deployment to request cancellation.
@@ -80,17 +72,34 @@ enum TaskBackend<T> {
 /// Cancellation takes effect on the owning executor after an active poll returns.
 #[derive(Clone)]
 pub struct AbortHandle {
-    control: Arc<dyn TaskControl>,
+    control: Control,
 }
+
+#[derive(Clone)]
+enum Control {
+    // Tokio already shares the task allocation through its own abort handle.
+    Tokio(tokio::task::AbortHandle),
+    Managed(Arc<dyn TaskControl>),
+}
+
 impl AbortHandle {
     /// Requests cancellation on the owning executor without preempting an active poll.
     /// User state destruction precedes the finished state.
     pub fn abort(&self) {
-        self.control.abort();
+        match &self.control {
+            Control::Tokio(handle) => handle.abort(),
+            Control::Managed(handle) => handle.abort(),
+        }
     }
     /// Returns true after the executor has destroyed the user Future.
     pub fn is_finished(&self) -> bool {
-        self.control.is_finished()
+        match &self.control {
+            Control::Tokio(handle) => handle.is_finished(),
+            Control::Managed(handle) => handle.is_finished(),
+        }
+    }
+    fn would_deadlock(&self) -> bool {
+        matches!(&self.control, Control::Managed(handle) if handle.would_deadlock())
     }
 }
 
@@ -137,11 +146,13 @@ impl<T> ManagedTask<T> {
         Self {
             id,
             backend: TaskBackend::Channel(receiver),
-            abort: AbortHandle { control },
+            abort: AbortHandle {
+                control: Control::Managed(control),
+            },
         }
     }
     pub(crate) fn from_tokio(id: TaskId, handle: tokio::task::JoinHandle<Result<T>>) -> Self {
-        let control = Arc::new(handle.abort_handle());
+        let control = Control::Tokio(handle.abort_handle());
         Self {
             id,
             backend: TaskBackend::Tokio(handle),
@@ -350,9 +361,7 @@ impl<T> JoinHandle<T> {
 impl<T> Future for JoinHandle<T> {
     type Output = std::result::Result<T, JoinError>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if crate::context::current_task_id() == Some(self.id())
-            || self.0.abort.control.would_deadlock()
-        {
+        if crate::context::current_task_id() == Some(self.id()) || self.0.abort.would_deadlock() {
             return Poll::Ready(Err(JoinError::WouldDeadlock));
         }
         Pin::new(&mut self.0)

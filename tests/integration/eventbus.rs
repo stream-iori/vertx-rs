@@ -330,13 +330,24 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
         clones: clones.clone(),
     };
     assert_eq!(
-        bus.publish(&ADDRESS, reading(1)).unwrap(),
+        bus.publish_with(
+            &ADDRESS,
+            reading(1),
+            DeliveryOptions::new()
+                .header("x", "1")
+                .header("y", "2")
+                .header("x", "3"),
+        )
+        .unwrap(),
         PublishReport {
             enqueued: 2,
             dropped: 0
         },
     );
-    assert_eq!(ready.recv().await.unwrap().body().value, 1);
+    let expected = [("x", "1"), ("y", "2"), ("x", "3")];
+    let first = ready.recv().await.unwrap();
+    assert_eq!(first.body().value, 1);
+    assert!(first.headers().iter().eq(expected));
     let report = bus
         .publish_with(
             &ADDRESS,
@@ -366,7 +377,9 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(runtime: VertxRuntim
     assert_eq!(ready.recv().await.unwrap().body().value, 4);
 
     gate.add_permits(1);
-    assert_eq!(full.recv().await.unwrap().body().value, 1);
+    let second = full.recv().await.unwrap();
+    assert_eq!(second.body().value, 1);
+    assert!(second.headers().iter().eq(expected));
     sending.await.unwrap();
     gate.add_permits(1);
     assert_eq!(full.recv().await.unwrap().body().value, 3);
@@ -805,6 +818,55 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
         Err(VertxError::VertxClosed)
     ));
     assert!(seen.recv().await.is_none());
+}
+
+#[rstest]
+#[tokio::test]
+async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime) {
+    use std::task::Poll;
+
+    struct Guard(Arc<AtomicUsize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    const WORK: RequestAddress<usize, usize> = RequestAddress::new("wake-in-handler");
+    let drops = Arc::new(AtomicUsize::new(0));
+    let observed = drops.clone();
+    let vx = runtime.vertx();
+    vx.deploy(local(move |ctx| async move {
+        ctx.request_consumer(&WORK)?.handler(move |request| {
+            let guard = Guard(observed.clone());
+            async move {
+                let original = std::ptr::from_ref(&guard);
+                let mut polls = 0;
+                std::future::poll_fn(|cx| {
+                    assert!(std::ptr::eq(original, &guard));
+                    polls += 1;
+                    if polls > *request.body() {
+                        return Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                })
+                .await;
+                request.reply(polls)
+            }
+        })?;
+        Ok(())
+    }))
+    .await
+    .unwrap();
+    for pending in [0, 1, 5] {
+        assert_eq!(
+            vx.event_bus().request(&WORK, pending).await.unwrap(),
+            pending + 1
+        );
+    }
+    runtime.close().await.unwrap();
+    assert_eq!(drops.load(Ordering::Relaxed), 3);
 }
 
 #[rstest]

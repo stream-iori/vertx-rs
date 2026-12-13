@@ -171,7 +171,7 @@ impl Diagnostics {
                 ..DiagnosticsSnapshot::default()
             };
         }
-        let (mut out, tasks, queues) = {
+        let (mut out, queues) = {
             let state = self.state.lock().unwrap();
             let mut out = state.summary.clone();
             out.enabled = true;
@@ -182,13 +182,6 @@ impl Diagnostics {
             out.instance_id = self.instance;
             out.close_stage = state.close_stage;
             out.active_deployments = state.deployments.len();
-            out.threads = state
-                .threads
-                .values()
-                .map(|thread| thread.snapshot.clone())
-                .collect();
-            out.task_details_truncated =
-                self.options.task_details && out.active_tasks > state.tasks.len();
             out.deployments = state
                 .deployments
                 .iter()
@@ -198,21 +191,31 @@ impl Diagnostics {
                     stage: record.stage,
                 })
                 .collect();
-            let tasks = state.tasks.values().cloned().collect::<Vec<_>>();
+            if !state.tasks.is_empty() {
+                // Sampling takes the registry lock before the individual stage.
+                // Finish releases the stage before removing the registry entry.
+                let now = Instant::now();
+                out.tasks.reserve(state.tasks.len());
+                out.tasks.extend(
+                    state
+                        .tasks
+                        .iter()
+                        .filter_map(|(&id, detail)| detail.sample(id, now)),
+                );
+            }
             let queues = state.sample_queues(&mut out, &self.options);
-            (out, tasks, queues)
+            (out, queues)
         };
-        if !tasks.is_empty() {
-            let sampled_at = Instant::now();
-            out.tasks = tasks
-                .into_iter()
-                .map(|(mut task, started)| {
-                    task.elapsed = sampled_at.duration_since(started);
-                    task
-                })
-                .collect();
-            out.tasks.sort_by_key(|task| task.task_id);
+        for counts in &self.task_counts {
+            counts.sample(&mut out);
         }
+        for shard in &self.threads {
+            let active = shard.0.lock().unwrap();
+            out.threads
+                .extend(active.values().map(|thread| thread.snapshot.clone()));
+        }
+        out.task_details_truncated =
+            self.options.task_details && out.active_tasks > out.tasks.len();
         out.queues = queues
             .into_iter()
             .map(super::queue::QueueSample::snapshot)
