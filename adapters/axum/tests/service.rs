@@ -23,7 +23,8 @@ const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 struct Echo;
 impl Verticle for Echo {
     async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
-        ctx.event_bus()
+        ctx.vertx()
+            .event_bus()
             .on_request(&WORK, |request| request.reply("pong".to_owned()))?;
         Ok(())
     }

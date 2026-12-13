@@ -27,7 +27,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
     vertx
         .spawn(async move {
             let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-            let bound_bus = ctx.event_bus();
+            let bound_bus = ctx.vertx().event_bus();
             match path {
                 Path::Tokio => {
                     ctx.spawn(async move {

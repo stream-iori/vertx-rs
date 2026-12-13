@@ -12,7 +12,8 @@ impl Vertx {
         Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
     }
 
-    /// A shareable sender for this runtime.
+    /// Returns the shared bus for this instance. Send from any thread.
+    /// Register consumers from a managed Context of this instance.
     pub fn event_bus(&self) -> EventBus {
         self.inner.services.event_bus.clone()
     }

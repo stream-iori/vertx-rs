@@ -76,12 +76,13 @@ impl Subscription {
 /// Configuration for a subscription that receives messages of type `M`.
 ///
 /// Activate the route on the creating Context with `register`, or use `respond`
-/// for automatic replies to requests. Dropping an unused builder has no effect.
+/// for automatic replies to requests. On an EventLoop, `register_local` and
+/// `respond_local` also accept non-Send callbacks and futures.
+/// Dropping an unused builder has no effect.
 /// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
 #[must_use = "call register or respond to activate this subscription"]
-pub struct ConsumerBuilder<M, C = crate::EventLoopContext> {
+pub struct ConsumerBuilder<M> {
     owner: crate::ContextId,
-    _kind: std::marker::PhantomData<fn() -> C>,
     event_bus: EventBus,
     address: String,
     protocol: TypeId,
@@ -89,18 +90,17 @@ pub struct ConsumerBuilder<M, C = crate::EventLoopContext> {
     extract: Extract<M>,
 }
 
-impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
+impl<M: Send + 'static> ConsumerBuilder<M> {
     pub(super) fn new(
-        ctx: &Context,
+        event_bus: &EventBus,
         address: &str,
         protocol: TypeId,
         extract: Extract<M>,
     ) -> Result<Self> {
-        let event_bus = ctx.instance_event_bus();
+        let ctx = event_bus.registration_context()?;
         event_bus.ensure_open()?;
         Ok(Self {
             owner: ctx.id(),
-            _kind: std::marker::PhantomData,
             event_bus: event_bus.clone(),
             address: address.into(),
             protocol,
@@ -134,7 +134,11 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
 
     fn registration_context(&self) -> Result<Context> {
         self.options.validate()?;
-        super::context_bus::registration_context(self.owner)
+        let ctx = self.event_bus.registration_context()?;
+        if ctx.id() != self.owner {
+            return Err(VertxError::ContextMismatch);
+        }
+        Ok(ctx)
     }
 
     fn activate(
@@ -168,23 +172,21 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
             .map_err(|_| context.scope().terminated())?;
         Ok(subscription)
     }
-}
 
-impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// Registers a callback on the current managed Context.
     ///
     /// The callback can return a result directly or through a Future. Messages
     /// start in mailbox order and can overlap up to the subscription's limit.
     ///
     /// ```
-    /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
+    /// use vertx_rs::{eventbus::{EventBus, MessageAddress}, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(ctx: &WorkerContext) -> Result<()> {
-    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| {
+    /// fn register(event_bus: &EventBus) -> Result<()> {
+    ///     event_bus.consumer(&NEWS)?.register(|message| {
     ///         println!("{}", message.into_body());
     ///         Ok(())
     ///     })?;
-    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| async move {
+    ///     event_bus.consumer(&NEWS)?.register(|message| async move {
     ///         tokio::task::yield_now().await;
     ///         println!("{}", message.into_body());
     ///         Ok(())
@@ -194,10 +196,10 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// ```
     ///
     /// ```compile_fail,E0277
-    /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
+    /// use vertx_rs::{eventbus::{EventBus, MessageAddress}, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(ctx: &WorkerContext) -> Result<()> {
-    ///     ctx.event_bus().consumer(&NEWS)?.register(|message| message.into_body())?;
+    /// fn register(event_bus: &EventBus) -> Result<()> {
+    ///     event_bus.consumer(&NEWS)?.register(|message| message.into_body())?;
     ///     Ok(())
     /// }
     /// ```
@@ -210,6 +212,9 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
         Output::Future: Send + 'static,
     {
         let context = self.registration_context()?;
+        if context.event_loop_id().is_some() {
+            return self.register_on_event_loop(context, callback);
+        }
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn(run_subscription(
@@ -221,20 +226,32 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
         ))?;
         self.activate(&context, ready, task)
     }
-}
-impl<M: Send + 'static> ConsumerBuilder<M, crate::EventLoopContext> {
+
     /// Registers a callback on the current EventLoop.
     ///
     /// The callback and its Future can hold thread-local state.
-    pub fn register<Output, Mode>(
+    /// Returns [`VertxError::ContextMismatch`] on a Worker.
+    pub fn register_local<Output, Mode>(
         self,
-        mut callback: impl FnMut(M) -> Output + 'static,
+        callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
     where
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
         let context = self.registration_context()?;
+        self.register_on_event_loop(context, callback)
+    }
+
+    fn register_on_event_loop<Output, Mode>(
+        self,
+        context: Context,
+        mut callback: impl FnMut(M) -> Output + 'static,
+    ) -> Result<Subscription>
+    where
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
+    {
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn_local(run_subscription(

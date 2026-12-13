@@ -48,9 +48,10 @@ async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
     let mut runtime = VertxRuntime::try_new()?;
     support::run_and_close(&mut runtime, async |vertx| {
+        let event_bus = vertx.event_bus();
         let deployment = vertx
-            .deploy_with_start(async |ctx| {
-                let requests = ctx.event_bus().subscribe(&REPORT)?;
+            .deploy_with_start(async move |ctx| {
+                let requests = event_bus.subscribe(&REPORT)?;
                 let stop = ctx.wait_for_stop_signal();
                 ctx.spawn(async move {
                     if let Err(error) = supervise(requests, stop).await {

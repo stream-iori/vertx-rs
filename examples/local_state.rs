@@ -11,8 +11,9 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
         .run(async |vertx| {
+            let event_bus = vertx.event_bus();
             vertx
-                .deploy_with_start(async |ctx| {
+                .deploy_with_start(async move |ctx| {
                     // 进入 EventLoop 后再创建 !Send 状态。
                     let values = Rc::new(RefCell::new(Vec::new()));
                     let writer = Rc::clone(&values);
@@ -24,7 +25,7 @@ async fn main() -> Result<()> {
                     })?;
                     task.await?;
 
-                    ctx.event_bus().respond(&READ, move |_| {
+                    event_bus.respond_local(&READ, move |_| {
                         let snapshot = values.borrow().clone();
                         async move { snapshot }
                     })?;

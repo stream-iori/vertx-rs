@@ -20,8 +20,9 @@ use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let deployment = vertx.deploy_with_start(async |ctx| {
-        ctx.event_bus().respond(&DOUBLE, |n| async move { n * 2 })?;
+    let event_bus = vertx.event_bus();
+    let deployment = vertx.deploy_with_start(async move |_| {
+        event_bus.respond(&DOUBLE, |n| async move { n * 2 })?;
         Ok(())
     }).await?;
     assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await?, 42);
@@ -41,7 +42,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
 | 一组实例任务复用同一线程和 Context | 保存 `vertx.new_task_scope()?` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
-`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。用 `ctx.event_bus()` 在当前 Context 注册消费者。只需跨线程发送时，保存 `ctx.event_bus().shared()`。
+`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。通过 `vertx.event_bus()` 获取总线，注册时自动绑定当前 Context。回调捕获 `Rc` 时在 EventLoop 上用 `respond_local`，见[本地状态](../examples/local_state.rs)。
 
 ## 3. 处理任务结果
 

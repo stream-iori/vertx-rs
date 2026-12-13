@@ -23,7 +23,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Doubler;
 impl Verticle for Doubler {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.event_bus().on_request(&DOUBLE, |request| {
+        ctx.vertx().event_bus().on_request(&DOUBLE, |request| {
             let reply = match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "number is too large"),

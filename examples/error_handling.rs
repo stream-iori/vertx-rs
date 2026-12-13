@@ -21,13 +21,14 @@ async fn main() -> Result<()> {
     support::run_and_close(&mut runtime, async |vertx| {
         let failures = Arc::new(AtomicUsize::new(0));
         let count = failures.clone();
+        let event_bus = vertx.event_bus();
         vertx
             .deploy_with_start(async move |ctx| {
                 // 在出错的线程上执行，只做轻量操作。
                 ctx.set_exception_handler(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                 })?;
-                ctx.event_bus().on_request(&INPUT, |request| {
+                event_bus.on_request(&INPUT, |request| {
                     let value = *request.body();
                     if value == 0 {
                         return Err(VertxError::Other("invalid reading".into()));

@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
-/// Pass the address to methods such as `ctx.event_bus().on_message` and
+/// Pass the address to methods such as `ctx.vertx().event_bus().on_message` and
 /// [`super::EventBus::send`].
 /// Use [`super::RequestAddress`] to share a request and reply type.
 ///
@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
 /// fn subscribe(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.event_bus().on_message(&HEARTBEAT, |message| {
+///     ctx.vertx().event_bus().on_message(&HEARTBEAT, |message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;

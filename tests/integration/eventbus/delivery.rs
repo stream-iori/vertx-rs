@@ -15,7 +15,7 @@ async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
         let consumer = {
             let name = String::from("reading.runtime");
             let address = MessageAddress::<u32>::new(&name);
-            ctx.event_bus().consumer(&address).unwrap()
+            ctx.vertx().event_bus().consumer(&address).unwrap()
         };
         let name = String::from("reading.runtime");
         assert_eq!(consumer.address(), name);
@@ -43,8 +43,8 @@ async fn verticles_communicate_through_their_bound_buses(runtime: VertxRuntime) 
     echo(vertx, &UPSTREAM).await;
     vertx
         .deploy(local(|ctx| async move {
-            let event_bus = ctx.event_bus();
-            ctx.event_bus().on_request(&CALLER, move |env| {
+            let event_bus = ctx.vertx().event_bus();
+            ctx.vertx().event_bus().on_request(&CALLER, move |env| {
                 let event_bus = event_bus.clone();
                 async move {
                     let response = event_bus.request(&UPSTREAM, env.body().clone()).await?;
@@ -74,7 +74,7 @@ async fn registration_in_stopping_deployment_is_rejected(runtime: VertxRuntime) 
     struct LateConsumer(Option<ConsumerBuilder<Message<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> vertx_rs::Result<()> {
-            self.0 = Some(ctx.event_bus().consumer(&LATE)?);
+            self.0 = Some(ctx.vertx().event_bus().consumer(&LATE)?);
             Ok(())
         }
         async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> vertx_rs::Result<()> {
@@ -99,7 +99,7 @@ async fn undeploy_removes_only_its_own_subscribers(runtime: VertxRuntime) {
     let vertx = runtime.vertx();
     const SHARED: MessageAddress<u32> = MessageAddress::new("shared");
     let register = |ctx: vertx_rs::EventLoopContext| async move {
-        observe(ctx.event_bus().consumer(&SHARED)?, None)
+        observe(ctx.vertx().event_bus().consumer(&SHARED)?, None)
     };
     let (first, (removed, _)) = start_local(vertx, register).await;
     let (_second, (_retained, mut retained)) = start_local(vertx, register).await;
@@ -132,17 +132,26 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(runtime: Vertx
         .build()
         .unwrap();
     let other = other_runtime.vertx().clone();
-    let candidate = call_on_context(&other, |ctx| ctx.event_bus().consumer(&FOREIGN))
+    let candidate = call_on_context(&other, |ctx| ctx.vertx().event_bus().consumer(&FOREIGN))
         .await
         .unwrap();
 
+    let foreign_bus = other.event_bus();
     let id = vertx
         .deploy(local(move |ctx| async move {
+            assert!(matches!(
+                foreign_bus.subscribe(&FOREIGN),
+                Err(VertxError::ContextMismatch)
+            ));
+            assert!(matches!(
+                foreign_bus.on_message(&FOREIGN, |_| Ok(())),
+                Err(VertxError::ContextMismatch)
+            ));
             assert!(matches!(
                 candidate.register(|_| Ok(())),
                 Err(VertxError::ContextMismatch)
             ));
-            ctx.event_bus().on_message(&OWNED, |_| Ok(()))?;
+            ctx.vertx().event_bus().on_message(&OWNED, |_| Ok(()))?;
             Ok(())
         }))
         .await
@@ -173,12 +182,12 @@ async fn message_passing_between_consumer_tasks(runtime: VertxRuntime) {
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vertx
         .deploy(local(|ctx| async move {
-            let event_bus = ctx.event_bus();
-            ctx.event_bus().on_request(&DOUBLE, |env| {
+            let event_bus = ctx.vertx().event_bus();
+            ctx.vertx().event_bus().on_request(&DOUBLE, |env| {
                 let n = *env.body() * 2;
                 env.reply(n)
             })?;
-            ctx.event_bus().on_request(&FORWARD, move |env| {
+            ctx.vertx().event_bus().on_request(&FORWARD, move |env| {
                 let event_bus = event_bus.clone();
                 async move {
                     let n = event_bus.request(&DOUBLE, *env.body()).await?;
@@ -208,7 +217,8 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
     let (sent, mut seen) = mpsc::unbounded_channel();
     let handler = call_on_context(vertx, move |ctx| {
         let mut stopping = Some(ctx.wait_for_stop_signal());
-        ctx.event_bus()
+        ctx.vertx()
+            .event_bus()
             .consumer(&PINNED)?
             .max_concurrency(1)
             .register(move |envelope| {
@@ -255,40 +265,63 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
 
 #[rstest]
 #[tokio::test]
-async fn a_bound_bus_restricts_registration_but_shares_delivery(runtime: VertxRuntime) {
-    const PING: RequestAddress<(), u32> = RequestAddress::new("bound.ping");
+async fn a_shared_bus_registers_on_the_calling_context(runtime: VertxRuntime) {
+    const PING: RequestAddress<(), u32> = RequestAddress::new("shared.ping");
+    const LOCAL: RequestAddress<(), u32> = RequestAddress::new("shared.local");
     let vertx = runtime.vertx();
+    let event_bus = vertx.event_bus();
+    assert!(matches!(
+        event_bus.subscribe_requests(&PING),
+        Err(VertxError::ContextMismatch)
+    ));
+    assert!(matches!(
+        event_bus.respond(&PING, |_| async { 0 }),
+        Err(VertxError::ContextMismatch)
+    ));
     let (send, receive) = tokio::sync::oneshot::channel();
-    let deployment = vertx
-        .deploy_worker(crate::support::worker(move |ctx| async move {
-            let event_bus = ctx.event_bus();
+    let worker = vertx
+        .deploy_worker(crate::support::worker(move |_| async move {
+            assert!(matches!(
+                event_bus.respond_local(&LOCAL, |_| async { 0 }),
+                Err(VertxError::ContextMismatch)
+            ));
             event_bus.respond(&PING, |_| async { 42 })?;
-            send.send(event_bus.clone()).ok();
+            let builder = event_bus.request_consumer(&LOCAL)?;
+            assert!(send.send((event_bus, builder)).is_ok());
             Ok(())
         }))
         .await
         .unwrap();
-    let bound = receive.await.unwrap();
-    let retained = bound.clone();
-    let shared = bound.shared();
-    call_on_context(vertx, move |_| {
-        assert!(matches!(
-            bound.subscribe_requests(&PING),
-            Err(VertxError::ContextMismatch)
-        ));
-        assert!(matches!(
-            bound.respond(&PING, |_| async { 0 }),
-            Err(VertxError::ContextMismatch)
-        ));
-        Ok(())
-    })
-    .await
-    .unwrap();
-    assert_eq!(shared.request(&PING, ()).await.unwrap(), 42);
-    deployment.stop().await.unwrap();
+    let (event_bus, worker_builder) = receive.await.unwrap();
+    let retained = event_bus.clone();
+    let service = vertx
+        .deploy_with_start(async move |_| {
+            assert!(matches!(
+                worker_builder.respond(|_| async { 0 }),
+                Err(VertxError::ContextMismatch)
+            ));
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            event_bus.respond_local(&LOCAL, move |_| {
+                let count = count.clone();
+                async move {
+                    tokio::task::yield_now().await;
+                    count.set(count.get() + 1);
+                    count.get()
+                }
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(retained.request(&PING, ()).await.unwrap(), 42);
+    assert_eq!(retained.request(&LOCAL, ()).await.unwrap(), 1);
+    worker.stop().await.unwrap();
     assert!(matches!(
         retained.request(&PING, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
+    assert_eq!(retained.request(&LOCAL, ()).await.unwrap(), 2);
+    service.stop().await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     runtime.close().await.unwrap();
 }

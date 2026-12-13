@@ -63,10 +63,10 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 ## ping_pong：一次请求和回复
 
 ```text
-应用 ── request(&PING, ()) ──→ ctx.event_bus().respond ── "pong" ──→ 应用
+应用 ── request(&PING, ()) ──→ event_bus.respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.event_bus().respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `event_bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 从 `vertx.event_bus()` 取得总线，在 `deploy_with_start` 闭包中用 `event_bus.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `vertx.event_bus().request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -117,7 +117,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 最终收到 [1, 2]
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `ctx.event_bus().subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -216,7 +216,7 @@ let server = vertx_rs_axum::serve_axum_with_options(vertx, addr, router, options
 
 ## 共享状态
 
-消息处理器的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在回调中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`。异步回调里的 `RefCell` 借用应在 `.await` 前结束。跨部署可用 EventBus 协调。 [本地共享状态](../examples/local_state.rs) · [单任务独占计数器](../examples/counter.rs) · [受管任务](lifecycle.md#受管任务)
+消息处理器的闭包可以保存计数等消费状态。要和同一 EventLoop 的本地任务共享状态，可在 `_local` 回调中使用 `Rc<Cell<_>>` 或 `Rc<RefCell<_>>`。异步回调里的 `RefCell` 借用应在 `.await` 前结束。跨部署可用 EventBus 协调。 [本地共享状态](../examples/local_state.rs) · [单任务独占计数器](../examples/counter.rs) · [受管任务](lifecycle.md#受管任务)
 
 ## 相关主题
 

@@ -22,7 +22,7 @@
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`begin_*` 立即发起，`wait_stopped` / `wait_closed` 只观察。关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串 |
-| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | 原 Context 上的 Receiver 或受管 Handler，默认串行，支持显式和自动回复 |
+| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `vertx.event_bus()` 注册时绑定当前受管 Context，回调默认串行并要求 `Send`。EventLoop 上的 `_local` 方法允许 `!Send` |
 | EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。向 EventBus 转发时，逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
 | 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一实例内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |

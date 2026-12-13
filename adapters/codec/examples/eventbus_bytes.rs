@@ -24,7 +24,7 @@ fn decode(bytes: &[u8]) -> Option<u32> {
 struct Double;
 impl Verticle for Double {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.event_bus().on_request(&DOUBLE, double)?;
+        ctx.vertx().event_bus().on_request(&DOUBLE, double)?;
         Ok(())
     }
 }

@@ -19,7 +19,7 @@ impl WorkerVerticle for Worker {
         let lane = self.0.take().unwrap();
         let mut next = 0;
         let mut done = Some(lane.done);
-        ctx.event_bus().on_message(
+        ctx.vertx().event_bus().on_message(
             &MessageAddress::<usize>::new(&lane.address),
             move |message| {
                 assert_eq!(message.into_body(), next);

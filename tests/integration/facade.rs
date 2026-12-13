@@ -78,10 +78,12 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
                 let _peer = listener.accept().await.unwrap();
                 assert_eq!(thread, std::thread::current().id());
             })?;
-            ctx.event_bus().respond(&ECHO, move |n| async move {
-                assert_eq!(thread, std::thread::current().id());
-                n + 1
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .respond(&ECHO, move |n| async move {
+                    assert_eq!(thread, std::thread::current().id());
+                    n + 1
+                })?;
             let job = ctx.spawn_blocking(move || {
                 tx.send(()).unwrap();
                 wait.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -229,6 +231,7 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         ctx.spawn(async move {
             let consumer = observe(
                 vertx_rs::EventLoopContext::try_current()?
+                    .vertx()
                     .event_bus()
                     .consumer(&INSTANCE)?,
                 None,
@@ -335,7 +338,7 @@ async fn retained_handler_handle_allows_event_loop_to_exit_after_runtime_drops()
     let (report, exited) = oneshot::channel();
     let consumer = call_on_context(&vertx, move |ctx| {
         report_on_thread_exit(report);
-        ctx.event_bus().on_message(&RETAINED, |_| Ok(()))
+        ctx.vertx().event_bus().on_message(&RETAINED, |_| Ok(()))
     })
     .await
     .unwrap();

@@ -29,11 +29,11 @@ fn subscribe(
     ctx: &EventLoopContext,
     observations: &RequestAddress<'_, (), Vec<u32>>,
 ) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
     let batch = Arc::new(Batch::new(SEQUENCES.len()));
     let beats = batch.clone();
-    ctx.event_bus()
-        .on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
-    ctx.event_bus().on_request(observations, move |request| {
+    event_bus.on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
+    event_bus.on_request(observations, move |request| {
         batch.collect(request.into_parts().2)
     })?;
     Ok(())

@@ -39,7 +39,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     vertx
         .spawn(async move {
             let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-            let bound_bus = ctx.event_bus();
+            let bound_bus = ctx.vertx().event_bus();
             let complete = finish.clone();
             ctx.spawn(async move {
                 for i in 0..N {

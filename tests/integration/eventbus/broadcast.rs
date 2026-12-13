@@ -130,9 +130,10 @@ async fn publish_reports_admission_with_diagnostics_disabled() {
         PublishReport::default()
     );
     let (enqueued, dropped, mut observed) = call_on_context(vertx, |ctx| {
-        let event_bus = ctx.event_bus();
+        let event_bus = ctx.vertx().event_bus();
         let (_task, observed) = observe(
-            ctx.event_bus()
+            ctx.vertx()
+                .event_bus()
                 .consumer(&BROADCAST)?
                 .queue_capacity(1)
                 .max_concurrency(1),
@@ -177,7 +178,8 @@ async fn publish_skips_only_full_mailboxes(runtime: VertxRuntime) {
     let (report, mut observed) = mpsc::unbounded_channel();
     call_on_context(vertx, move |ctx| {
         let mut signals = Some((entered, gate));
-        ctx.event_bus()
+        ctx.vertx()
+            .event_bus()
             .consumer(&ADDRESS)?
             .queue_capacity(1)
             .max_concurrency(1)
@@ -227,9 +229,11 @@ async fn publish_rechecks_admission_after_reentrant_clone(runtime: VertxRuntime)
     }
     const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
     let vertx = runtime.vertx();
-    let subscription = call_on_context(vertx, |ctx| ctx.event_bus().on_message(&A, |_| Ok(())))
-        .await
-        .unwrap();
+    let subscription = call_on_context(vertx, |ctx| {
+        ctx.vertx().event_bus().on_message(&A, |_| Ok(()))
+    })
+    .await
+    .unwrap();
     let report = vertx
         .event_bus()
         .publish(&A, Revoke(subscription.clone()))

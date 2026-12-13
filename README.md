@@ -47,14 +47,13 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
 
     runtime.run(async |vertx| {
-        let deployment = vertx.deploy_with_start(async |ctx| {
-            let event_bus = ctx.event_bus();
+        let event_bus = vertx.event_bus();
+        let deployment = vertx.deploy_with_start(async move |_| {
             event_bus.respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
 
-        let event_bus = vertx.event_bus();
-        let reply = event_bus.request(&PING, ()).await?;
+        let reply = vertx.event_bus().request(&PING, ()).await?;
         assert_eq!(reply, "pong");
         println!("ping -> {reply}");
         deployment.stop().await
@@ -66,6 +65,8 @@ async fn main() -> Result<()> {
 
 ## 如何选 API
 
+用 `vertx.event_bus()` 获取实例的共享总线。在 Verticle 的 `start` 里可通过 `ctx.vertx().event_bus()` 获取同一总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
+
 | 需求 | 写法 |
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
@@ -73,11 +74,12 @@ async fn main() -> Result<()> {
 | 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `task_scope.spawn(...)` |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
-| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.event_bus().subscribe` 或 `ctx.event_bus().subscribe_requests`，在同一 Context 的任务中循环 `recv` |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.subscribe` 或 `event_bus.subscribe_requests`，在同一 Context 的任务中循环 `recv` |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 每条消息独立处理 | `ctx.event_bus().on_message(&address, ...)` 或自动回复的 `ctx.event_bus().respond`。每个订阅默认串行，按需设置并发 |
-| 延后回复、返回 headers | `ctx.event_bus().on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
+| 每条消息独立处理 | `event_bus.on_message(&address, ...)` 或自动回复的 `event_bus.respond`。每个订阅默认串行，按需设置并发 |
+| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上使用 `on_message_local`、`on_request_local` 或 `respond_local` |
+| 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
 消息类型从 `vertx_rs::eventbus` 导入。任务、部署、TCP、流、诊断和运行时配置分别在 `task`、`deployment`、`net`、`stream`、`diagnostics`、`runtime` 模块。

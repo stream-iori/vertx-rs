@@ -19,7 +19,8 @@ async fn worker_verticle_processes_messages(runtime: VertxRuntime) {
             assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);
 
             let startup = ExecutionInfo::current().unwrap();
-            ctx.event_bus()
+            ctx.vertx()
+                .event_bus()
                 .on_request(&DOUBLE, move |request| async move {
                     assert_eq!(ExecutionInfo::current(), Some(startup));
                     tokio::task::yield_now().await;

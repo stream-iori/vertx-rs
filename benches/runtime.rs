@@ -38,33 +38,35 @@ impl Verticle for Runner {
 
         let (ready, wait) = (self.ready.clone(), self.wait.clone());
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
-        ctx.event_bus().on_request(&address, move |request| {
-            let ctx = vertx_rs::EventLoopContext::try_current()?;
-            let handles = match *request.body() {
-                Command::StartTasks(count) => (0..count)
-                    .map(|_| {
-                        let mut wait = wait.clone();
-                        let ready = ready.clone();
-                        ctx.spawn(async move {
-                            ready.add_permits(1);
-                            wait.wait_for(|released| *released).await.unwrap();
+        ctx.vertx()
+            .event_bus()
+            .on_request(&address, move |request| {
+                let ctx = vertx_rs::EventLoopContext::try_current()?;
+                let handles = match *request.body() {
+                    Command::StartTasks(count) => (0..count)
+                        .map(|_| {
+                            let mut wait = wait.clone();
+                            let ready = ready.clone();
+                            ctx.spawn(async move {
+                                ready.add_permits(1);
+                                wait.wait_for(|released| *released).await.unwrap();
+                            })
                         })
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-                Command::StartSampling => {
-                    let sampling = sampling.clone();
-                    let churn = churn.clone();
-                    let task = ctx.spawn(async move {
-                        sampling.add_permits(1);
-                        while churn.load(Ordering::Relaxed) {
-                            tokio::task::yield_now().await;
-                        }
-                    })?;
-                    vec![task]
-                }
-            };
-            request.reply(handles)
-        })?;
+                        .collect::<Result<Vec<_>>>()?,
+                    Command::StartSampling => {
+                        let sampling = sampling.clone();
+                        let churn = churn.clone();
+                        let task = ctx.spawn(async move {
+                            sampling.add_permits(1);
+                            while churn.load(Ordering::Relaxed) {
+                                tokio::task::yield_now().await;
+                            }
+                        })?;
+                        vec![task]
+                    }
+                };
+                request.reply(handles)
+            })?;
         Ok(())
     }
 }

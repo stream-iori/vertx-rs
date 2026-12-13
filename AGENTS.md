@@ -36,7 +36,7 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 ### API 职责与资源归属
 
 - `VertxRuntime` 由应用持有并负责关闭。`Vertx` 提供实例服务，`vertx.deploy` 创建根部署，`ctx.deploy` 沿用当前归属。跨线程回派用 `ctx.capture_task_scope()`。
-- 按领域组织操作。消息投递和消费统一从消息总线进入。`vertx.event_bus()` 提供共享发送能力，`ctx.event_bus()` 还可在原 Context 注册消费者。只需跨线程发送时用 `event_bus.shared()`。
+- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。默认回调和 Future 要求 `Send`，EventLoop 上捕获 `Rc` 等本地状态时用 `_local`。
 - 常用操作直接调用，高级配置用 Builder。配置对象用 `with_xxx(value)` 设置，`xxx()` 读取。内部共用注册和校验逻辑，避免重复入口。
 - 有资源归属的类型在 Rustdoc 中明确 Drop 的效果和等待清理的方法。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 

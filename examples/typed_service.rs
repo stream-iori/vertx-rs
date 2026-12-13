@@ -14,10 +14,11 @@ async fn main() -> Result<()> {
     let mut runtime = VertxRuntime::try_new()?;
     runtime
         .run(async |vertx| {
+            let event_bus = vertx.event_bus();
             vertx
-                .deploy_with_start(async |ctx| {
+                .deploy_with_start(async move |_| {
                     // 无状态计算可以显式提高并发上限，默认是 1。
-                    ctx.event_bus()
+                    event_bus
                         .request_consumer(&DOUBLE)?
                         .max_concurrency(4)
                         .respond(|n| async move { n.checked_mul(2).ok_or(Overflow) })?;

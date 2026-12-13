@@ -5,11 +5,11 @@
 ### API 变更
 
 - 应用持有不可克隆的 `VertxRuntime`，负责构建、排空和关闭。通过 `runtime.vertx()` 或 `ctx.vertx()` 借用可克隆的 `Vertx`。业务任务通过应用通道请求退出。
-- 部署的消费者通过 `ctx.event_bus()` 注册，跨线程发送用 `event_bus.shared()`。
+- 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。EventLoop 上可用 `_local` 方法捕获本地状态。
 - `deploy_many` 和 `deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
 - Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
-- `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 显式绑定部署任务、消息注册与子部署。`TaskScope` 支持跨线程回派。停止时使用 `StopContext`。
+- `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 管理部署任务、消费者与子部署。`TaskScope` 支持跨线程回派。停止时使用 `StopContext`。
 - 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。`deploy_with_start` 接受异步初始化闭包。
 - `spawn` 接受任意 Future 输出，返回 `Result<JoinHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。
 - `begin_*` 同步发起，异步关闭、停止和注销在首次 poll 发起。`wait_closed()` 和 `wait_stopped()` 只等待结果。`VertxRuntime::run` 等待普通关闭。
@@ -17,7 +17,7 @@
 - 错误分类跟随枚举改名。按日志字段 `error_kind` 筛选请求超时或拒绝时，使用 `request_timeout` 和 `request_rejected`。
 - TCP 和流传输分别从 `net`、`stream` 导入。TCP 保留原始 I/O 错误，`PipeError<E>` 保留传输和关闭错误。
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
-- `ctx.event_bus()` 提供 `subscribe`、`subscribe_requests`、`on_message`、`on_request` 和 `respond`，EventBus 提供 `try_send`。每个 Handler 默认在途 1 条。高级配置用 `consumer` 或 `request_consumer` 创建 Builder，设置容量和并发后调用 `register` 或 `respond`。
+- `EventBus` 提供 `subscribe`、`subscribe_requests`、`on_message`、`on_request`、`respond` 和 `try_send`。每个 Handler 默认在途 1 条。高级配置用 `consumer` 或 `request_consumer` 创建 Builder，设置容量和并发后调用 `register` 或 `respond`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
 - EventBus 增加可克隆的 `event_bus.sender(&address)`。普通发送和预绑定发送共用容量、轮询和关闭检查。
 - 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。

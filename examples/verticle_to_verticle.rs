@@ -10,7 +10,8 @@ struct Uppercase;
 
 impl Verticle for Uppercase {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.event_bus()
+        ctx.vertx()
+            .event_bus()
             .respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
         Ok(())
     }
@@ -20,9 +21,10 @@ struct Greeter;
 
 impl Verticle for Greeter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.event_bus().shared();
-        ctx.event_bus().on_request(&GREET, move |request| {
-            let event_bus = event_bus.clone();
+        let event_bus = ctx.vertx().event_bus();
+        let requester = event_bus.clone();
+        event_bus.on_request(&GREET, move |request| {
+            let event_bus = requester.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
                 let (name, _, reply_sender) = request.into_parts();

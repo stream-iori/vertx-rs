@@ -41,15 +41,16 @@ impl Work {
 }
 
 async fn start(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
     let home = location();
-    ctx.event_bus().respond(&INSPECT, move |_| async move {
+    event_bus.respond(&INSPECT, move |_| async move {
         let here = location();
         assert_eq!(here, home);
         here
     })?;
 
     let task_scope = ctx.capture_task_scope();
-    ctx.event_bus().on_request(&RUN_BLOCKING, move |request| {
+    event_bus.on_request(&RUN_BLOCKING, move |request| {
         let task_scope = task_scope.clone();
         async move {
             let (work, _, reply_sender) = request.into_parts();

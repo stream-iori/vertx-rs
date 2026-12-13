@@ -27,7 +27,10 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
     let mut reader = runtime.take_message_observer().unwrap();
     assert!(runtime.take_message_observer().is_none());
     let vertx = runtime.vertx();
-    let (_, _inbox) = start_local(vertx, |ctx| async move { ctx.event_bus().subscribe(&IN) }).await;
+    let (_, _inbox) = start_local(vertx, |ctx| async move {
+        ctx.vertx().event_bus().subscribe(&IN)
+    })
+    .await;
     vertx.event_bus().send(&IN, 1).await.unwrap();
     assert!(futures::poll!(std::pin::pin!(reader.recv_batch())).is_pending());
     tokio::time::advance(Duration::from_millis(99)).await;
@@ -58,7 +61,7 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
     let mut reader = runtime.take_message_observer().unwrap();
     let vertx = runtime.vertx();
     let service = call_on_context(vertx, |ctx| {
-        ctx.event_bus().respond(&ECHO, |i| async move { i })
+        ctx.vertx().event_bus().respond(&ECHO, |i| async move { i })
     })
     .await
     .unwrap();
@@ -109,7 +112,9 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
     let mut reader = runtime.take_message_observer().unwrap();
     let vertx = runtime.vertx();
     let (_, inbox) = start_local(vertx, |ctx| async move {
-        ctx.event_bus().subscribe_with_capacity(&IN, COUNT + 1)
+        ctx.vertx()
+            .event_bus()
+            .subscribe_with_capacity(&IN, COUNT + 1)
     })
     .await;
     let sender = vertx.event_bus().sender(&IN);
@@ -136,7 +141,7 @@ async fn a_full_trace_channel_cannot_hold_shutdown_open() {
     let mut reader = runtime.take_message_observer().unwrap();
     let vertx = runtime.vertx();
     let (_, inbox) = start_local(vertx, |ctx| async move {
-        ctx.event_bus().subscribe_with_capacity(&IN, 5000)
+        ctx.vertx().event_bus().subscribe_with_capacity(&IN, 5000)
     })
     .await;
     for i in 0..5000 {

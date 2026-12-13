@@ -9,13 +9,12 @@ use crate::scope::{ResourceOwner, ResourceRegistration, WorkScope};
 use std::any::TypeId;
 use std::sync::Arc;
 
-/// Shareable sending side. Use [`super::ContextEventBus`] to register consumers.
+/// One shared bus per Vertx instance. Clones can send from any thread.
 ///
-/// ```compile_fail,E0599
-/// fn invalid(event_bus: &vertx_rs::eventbus::EventBus) {
-///     event_bus.subscribe(&vertx_rs::eventbus::MessageAddress::<u8>::new("news"));
-/// }
-/// ```
+/// Consumer registration binds to the current managed Context of this instance.
+/// Outside that Context, registration returns [`crate::VertxError::ContextMismatch`].
+/// Use [`Self::on_message_local`], [`Self::on_request_local`] or [`Self::respond_local`]
+/// for non-Send handlers on an EventLoop.
 ///
 /// Share a type contract through
 /// [`super::MessageAddress`] and [`super::RequestAddress`].

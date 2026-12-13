@@ -1,9 +1,6 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
-use crate::{
-    ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, eventbus::ContextEventBus,
-    task::JoinHandle,
-};
+use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, task::JoinHandle};
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
 use tokio_util::sync::CancellationToken;
 
@@ -30,17 +27,6 @@ pub struct EventLoopContext {
 /// ```compile_fail,E0599
 /// fn invalid(ctx: &vertx_rs::WorkerContext, addr: std::net::SocketAddr) {
 ///     ctx.listen_tcp(addr);
-/// }
-/// ```
-///
-/// ```compile_fail,E0277
-/// use vertx_rs::{WorkerContext, eventbus::MessageAddress};
-/// fn invalid(ctx: &WorkerContext) {
-///     let local = std::rc::Rc::new(42);
-///     let _ = ctx.event_bus().on_message(&MessageAddress::<()>::new("work"), move |_| {
-///         println!("{local}");
-///         Ok(())
-///     });
 /// }
 /// ```
 pub struct WorkerContext {
@@ -168,11 +154,6 @@ macro_rules! context_methods {
             /// Explicit access to independent, instance-level services.
             pub fn vertx(&self) -> &Vertx {
                 &self.vertx
-            }
-
-            /// Accesses the instance bus with consumer registration bound to this Context.
-            pub fn event_bus(&self) -> ContextEventBus<Self> {
-                ContextEventBus::new(&self.ctx)
             }
 
             /// Captures this execution target for later submissions from any thread.

@@ -32,6 +32,7 @@ async fn span_creation_can_reenter_deployment_admission() {
             {
                 let _builder = vertx_rs::EventLoopContext::try_current()
                     .unwrap()
+                    .vertx()
                     .event_bus()
                     .consumer(&MessageAddress::<()>::new("probe"))
                     .unwrap();
@@ -84,7 +85,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         .deploy(local(move |ctx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             let mut send = Some(send);
-            ctx.event_bus().on_message(&DROP_TRACE, move |_| {
+            ctx.vertx().event_bus().on_message(&DROP_TRACE, move |_| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                 tracing::info!("message callback probe");
                 let send = send.take().unwrap();
@@ -169,7 +170,7 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
     vertx
         .deploy(local(move |ctx| async move {
             let mut signals = Some((entered, gate));
-            ctx.event_bus().on_message(&ADDRESS, move |_| {
+            ctx.vertx().event_bus().on_message(&ADDRESS, move |_| {
                 let (entered, gate) = signals.take().unwrap();
                 async move {
                     entered.send(()).unwrap();
@@ -221,7 +222,7 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
     let (finish, done) = oneshot::channel();
     vertx
         .deploy(local(move |ctx| async move {
-            let mut inbox = ctx.event_bus().subscribe(&INPUT)?;
+            let mut inbox = ctx.vertx().event_bus().subscribe(&INPUT)?;
             ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await?.unwrap();
                 let mut work = Box::pin(trace.instrument(async {
@@ -271,8 +272,12 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
     let value = item.clone();
     let result = vertx
         .deploy(local(move |ctx| async move {
-            let event_bus = ctx.event_bus();
-            assert!(escape.send(ctx.event_bus().subscribe(&INPUT)?).is_ok());
+            let event_bus = ctx.vertx().event_bus();
+            assert!(
+                escape
+                    .send(ctx.vertx().event_bus().subscribe(&INPUT)?)
+                    .is_ok()
+            );
             let parent =
                 tracing::dispatcher::with_default(&sender, || tracing::info_span!("sender_parent"));
             event_bus
@@ -328,12 +333,12 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     vertx
         .deploy_with_start(async move |ctx| {
             let mut tx = Some(tx);
-            ctx.event_bus().on_message(&PUSH, move |_| {
+            ctx.vertx().event_bus().on_message(&PUSH, move |_| {
                 tracing::warn!("push sender");
                 tx.take().unwrap().send(()).unwrap();
                 Ok(())
             })?;
-            let mut inbox = ctx.event_bus().subscribe(&PULL)?;
+            let mut inbox = ctx.vertx().event_bus().subscribe(&PULL)?;
             ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
                 trace

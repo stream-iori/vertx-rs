@@ -19,7 +19,7 @@ struct BatchMember {
 
 impl Verticle for BatchMember {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.event_bus().on_message(&BATCH, |_| Ok(()))?;
+        ctx.vertx().event_bus().on_message(&BATCH, |_| Ok(()))?;
         if self.index == 1 {
             return Err(VertxError::DeploymentStartFailed(format!(
                 "instance {} failed to start",

@@ -86,7 +86,8 @@ pub(super) async fn observe_on_instance<T: Send + 'static>(
     let name = address.address().to_owned();
     call_on_context(vertx, move |ctx| {
         observe(
-            ctx.event_bus()
+            ctx.vertx()
+                .event_bus()
                 .consumer(&vertx_rs::eventbus::MessageAddress::new(&name))?
                 .options(options),
             gate,
@@ -219,7 +220,7 @@ pub(super) async fn echo(
 ) -> Deployment {
     vertx
         .deploy(local(move |ctx| async move {
-            ctx.event_bus().on_request(address, |request| {
+            ctx.vertx().event_bus().on_request(address, |request| {
                 let (body, _, reply_sender) = request.into_parts();
                 reply_sender.send(body)
             })?;

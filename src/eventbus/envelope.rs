@@ -17,7 +17,7 @@ pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
 /// fn reply_to_broadcast(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.event_bus().on_message(&NEWS, |message| message.reply(2))?;
+///     ctx.vertx().event_bus().on_message(&NEWS, |message| message.reply(2))?;
 ///     Ok(())
 /// }
 /// ```

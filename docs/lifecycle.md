@@ -96,9 +96,9 @@ T                  → 可为业务自己的 Result               业务
 | `Receiver` | 注销消费者并丢弃缓冲消息 | `close()` |
 | `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
 | `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
-| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 或 `respond` 激活 |
+| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register`、`respond` 或对应的 `_local` 方法激活 |
 
-例如 `ctx.event_bus().respond(&PING, |_| async { "pong" })?;` 可以直接丢弃返回的 `Subscription`。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
+例如 `event_bus.respond(&PING, |_| async { "pong" })?;` 可以直接丢弃返回的 `Subscription`。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
 
 ## 停止部署
 

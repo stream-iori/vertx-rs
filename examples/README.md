@@ -11,11 +11,11 @@ cargo run --example ping_pong     # ping -> pong
 ```text
 runtime.run
 └─ vertx                              应用持有的实例句柄
+   ├─ vertx.event_bus()               共享总线，注册时绑定当前 Context
    ├─ vertx.spawn                     任务随实例关闭
    └─ vertx.deploy_with_start         初始化完成后返回 deployment
       └─ ctx                          部署的 Context
          ├─ ctx.spawn                 任务随部署停止
-         ├─ ctx.event_bus().respond   注册自动回复处理器
          └─ ctx.capture_task_scope    从其他线程回到这个 Context
 ```
 
@@ -28,7 +28,7 @@ runtime.run
 | [hello_world](hello_world.rs) · 单文件 | 谁持有 `VertxRuntime`，谁打印任务结果 | 打印问候，`run` 等待实例关闭 |
 | [spawn](spawn.rs) · 单文件 | 提交时的 `?` 和等待时的 `await?` | 第一个任务返回 42，第二个得到 `Cancelled` |
 | [ping_pong](ping_pong.rs) · 单文件 | `deploy_with_start` 返回后可直接发请求 | `ping -> pong` |
-| [local_state](local_state.rs) · 单文件 | 进入 EventLoop 后创建 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
+| [local_state](local_state.rs) · 单文件 | 用 `respond_local` 捕获 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
 | [periodic_task](periodic_task.rs) · 单文件 | `ctx.run_until_stopping` 包住整个 Tokio 周期任务 | 打印 3 个节拍，停止部署后发送端关闭 |
 
 ## 02 执行模型

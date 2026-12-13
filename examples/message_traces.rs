@@ -15,11 +15,12 @@ const COUNT: usize = 4096;
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let (finish, done) = oneshot::channel();
+    let event_bus = vertx.event_bus();
     let deployment = vertx
-        .deploy_with_start(async move |ctx| {
+        .deploy_with_start(async move |_| {
             let mut finish = Some(finish);
             let mut next = 0;
-            ctx.event_bus().on_message(&INPUT, move |message| {
+            event_bus.on_message(&INPUT, move |message| {
                 assert_eq!(message.into_body(), next);
                 next += 1;
                 if next == COUNT {

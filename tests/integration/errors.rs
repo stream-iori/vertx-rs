@@ -226,7 +226,8 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                         panic!("broken exception handler");
                     }
                 })?;
-                ctx.event_bus()
+                ctx.vertx()
+                    .event_bus()
                     .on_request(&CHECK, |message| match *message.body() {
                         0 => Err(VertxError::Other("unhandled message".into())),
                         1 => Err(VertxError::InvalidOptions("handled message".into())),
@@ -377,7 +378,8 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                 tx.send((ExecutionInfo::current().unwrap(), error.clone()))
                     .unwrap();
             })?;
-            $ctx.event_bus()
+            $ctx.vertx()
+                .event_bus()
                 .on_request(&ASK, |message| match *message.body() {
                     0 => Err(VertxError::Other("handler".into())),
                     1 => panic!("panic in handler"),
@@ -423,7 +425,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(vertx, move |ctx| {
-        let consumer = ctx.event_bus().consumer(&DROP_PANIC)?;
+        let consumer = ctx.vertx().event_bus().consumer(&DROP_PANIC)?;
         consumer.register(move |_| {
             let entered = entered.clone();
             async move {
@@ -501,7 +503,7 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     vertx
         .deploy(local(|ctx| async move {
             let task_scope = ctx.capture_task_scope();
-            ctx.event_bus().on_request(&CHECK, move |request| {
+            ctx.vertx().event_bus().on_request(&CHECK, move |request| {
                 let services = task_scope.clone();
                 async move {
                     if *request.body() {

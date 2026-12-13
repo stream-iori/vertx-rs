@@ -37,9 +37,10 @@ async fn handle(request: Request<Lookup, u32>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
+    let event_bus = vertx.event_bus();
     vertx
-        .deploy_with_start(async |ctx| {
-            ctx.event_bus().on_request(&LOOKUP, handle)?;
+        .deploy_with_start(async move |_| {
+            event_bus.on_request(&LOOKUP, handle)?;
             Ok(())
         })
         .await?;

@@ -19,12 +19,14 @@ impl WorkerVerticle for Service {
     async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
         // Worker 普通任务需要 Send。等待后仍属于这个 Context，可能换一条 Worker 线程。
         let id = ctx.id();
-        ctx.event_bus().respond(&WHERE, move |_| async move {
-            tokio::task::yield_now().await;
-            let info = here();
-            assert_eq!(info.context_id, id);
-            info.executor_thread
-        })?;
+        ctx.vertx()
+            .event_bus()
+            .respond(&WHERE, move |_| async move {
+                tokio::task::yield_now().await;
+                let info = here();
+                assert_eq!(info.context_id, id);
+                info.executor_thread
+            })?;
         Ok(())
     }
 }

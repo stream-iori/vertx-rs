@@ -55,7 +55,7 @@ impl WorkerVerticle for Worker {
     async fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        ctx.event_bus().on_message(&INPUT, move |message| {
+        ctx.vertx().event_bus().on_message(&INPUT, move |message| {
             assert_eq!(next, message.into_body());
             next += 1;
             if next == N {
@@ -191,7 +191,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
         vertx
             .spawn(async move {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-                let bound_bus = ctx.event_bus();
+                let bound_bus = ctx.vertx().event_bus();
                 let mut confirmations = Vec::new();
                 let mut native = Some(rx);
                 for index in 0..count {
@@ -321,7 +321,7 @@ async fn latency(limit: usize) {
     vertx
         .spawn(async move {
             let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-            let bound_bus = ctx.event_bus();
+            let bound_bus = ctx.vertx().event_bus();
             bound_bus
                 .request_consumer(&ECHO)
                 .unwrap()
@@ -478,10 +478,11 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .deploy_with_start(async move |ctx| {
             let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
             let mut next = 0;
-            ctx.event_bus()
+            ctx.vertx()
+                .event_bus()
                 .consumer(&TIMED)?
                 .max_concurrency(limit)
-                .register(move |message| {
+                .register_local(move |message| {
                     let (i, start) = message.into_body();
                     assert_eq!(i, next);
                     next += 1;
@@ -543,7 +544,12 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
             let mut inboxes = {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
                 (0..subscribers)
-                    .map(|_| ctx.event_bus().subscribe_with_capacity(&INPUT, n).unwrap())
+                    .map(|_| {
+                        ctx.vertx()
+                            .event_bus()
+                            .subscribe_with_capacity(&INPUT, n)
+                            .unwrap()
+                    })
                     .collect::<Vec<_>>()
             };
             ready.send(()).unwrap();
