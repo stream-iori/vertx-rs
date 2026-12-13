@@ -110,7 +110,8 @@ impl Verticle for Catalog {
         let service = QuoteService {
             prices: HashMap::from([(101, 1299), (202, 450)]),
         };
-        ctx.on_request(&QUOTE, move |request| service.handle(request))?;
+        ctx.event_bus()
+            .on_request(&QUOTE, move |request| service.handle(request))?;
         Ok(())
     }
 }

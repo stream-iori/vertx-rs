@@ -52,7 +52,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
             // Pull consumer
-            let mut inbox = router.subscribe(&PULL).unwrap();
+            let mut inbox = router.event_bus().subscribe(&PULL).unwrap();
             let complete = finish.clone();
             v.spawn(async move {
                 for i in 0..N {
@@ -65,6 +65,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             let serial = ConsumerOptions::new().with_max_concurrency(1);
             let mut next = 0;
             router
+                .event_bus()
                 .on_message_with_options(&HANDLER, serial.clone(), move |m| {
                     assert_eq!(next, m.into_body());
                     next += 1;
@@ -75,6 +76,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
                 })
                 .unwrap();
             router
+                .event_bus()
                 .on_request_with_options(
                     &ECHO,
                     ConsumerOptions::new().with_max_concurrency(limit),
@@ -85,6 +87,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
                 )
                 .unwrap();
             router
+                .event_bus()
                 .on_message_with_options(&BLOCKED, serial.with_queue_capacity(1), move |m| {
                     let gate = gate.clone();
                     let entered = blocked.clone();

@@ -55,7 +55,7 @@ impl WorkerVerticle for Worker {
     async fn start(&mut self, vertx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        vertx.on_message(&INPUT, move |message| {
+        vertx.event_bus().on_message(&INPUT, move |message| {
             assert_eq!(next, message.into_body());
             next += 1;
             if next == N {
@@ -219,6 +219,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         }
                         Case::SerialAsync => {
                             router
+                                .event_bus()
                                 .on_message(address, move |m| {
                                     let i = next;
                                     next += 1;
@@ -235,6 +236,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         }
                         Case::Payload1024 => {
                             router
+                                .event_bus()
                                 .on_message(&BYTES, move |m| {
                                     assert_eq!(m.body()[1023], next as u8);
                                     next += 1;
@@ -248,6 +250,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         _ => {
                             let mut expected = [0, 1, 2, 3];
                             router
+                                .event_bus()
                                 .on_message(address, move |m| {
                                     let i = *m.body();
                                     if case == Case::FourProducers {
@@ -318,26 +321,28 @@ async fn latency(limit: usize) {
         .spawn(async move {
             let v = vertx_rs::EventLoopContext::try_current().unwrap();
             let bus = &v;
-            bus.respond_with_options(
-                &ECHO,
-                ConsumerOptions::new().with_max_concurrency(limit),
-                |i| async move { i },
-            )
-            .unwrap();
+            bus.event_bus()
+                .respond_with_options(
+                    &ECHO,
+                    ConsumerOptions::new().with_max_concurrency(limit),
+                    |i| async move { i },
+                )
+                .unwrap();
             let mut finish = Some(finish);
             let mut times = Vec::with_capacity(N);
-            bus.on_message(&TIMED, move |m| {
-                times.push(m.into_body().elapsed());
-                if times.len() == N {
-                    finish
-                        .take()
-                        .unwrap()
-                        .send(std::mem::take(&mut times))
-                        .unwrap();
-                }
-                Ok(())
-            })
-            .unwrap();
+            bus.event_bus()
+                .on_message(&TIMED, move |m| {
+                    times.push(m.into_body().elapsed());
+                    if times.len() == N {
+                        finish
+                            .take()
+                            .unwrap()
+                            .send(std::mem::take(&mut times))
+                            .unwrap();
+                    }
+                    Ok(())
+                })
+                .unwrap();
             ready.send(()).unwrap();
         })
         .unwrap();
@@ -473,7 +478,7 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .deploy_with_start(async move |ctx| {
             let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
             let mut next = 0;
-            ctx.on_message_with_options(
+            ctx.event_bus().on_message_with_options(
                 &TIMED,
                 ConsumerOptions::new().with_max_concurrency(limit),
                 move |message| {
@@ -539,7 +544,7 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
             let mut inboxes = {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
                 (0..subscribers)
-                    .map(|_| ctx.subscribe_with_capacity(&INPUT, n).unwrap())
+                    .map(|_| ctx.event_bus().subscribe_with_capacity(&INPUT, n).unwrap())
                     .collect::<Vec<_>>()
             };
             ready.send(()).unwrap();

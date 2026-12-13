@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
 
     runtime.run(async |vertx| {
         let deployment = vertx.deploy_with_start(async |ctx| {
-            ctx.respond(&PING, |_| async { "pong" })?;
+            ctx.event_bus().respond(&PING, |_| async { "pong" })?;
             Ok(())
         }).await?;
 
@@ -70,11 +70,11 @@ async fn main() -> Result<()> {
 | 从外部线程回派 | 复用 `ctx.capture_task_scope()` 或 `vertx.new_task_scope()?`，调用 `scope.spawn(...)` |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
-| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.subscribe` 或 `ctx.subscribe_requests`，在同一 Context 的任务中循环 `recv` |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `ctx.event_bus().subscribe` 或 `ctx.event_bus().subscribe_requests`，在同一 Context 的任务中循环 `recv` |
 | 重复发送到一个地址 | `let sender = bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 每条消息独立处理 | `ctx.on_message(&address, ...)` 或自动回复的 `ctx.respond`。每个订阅默认串行，按需设置并发 |
-| 延后回复、返回 headers | `ctx.on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
+| 每条消息独立处理 | `ctx.event_bus().on_message(&address, ...)` 或自动回复的 `ctx.event_bus().respond`。每个订阅默认串行，按需设置并发 |
+| 延后回复、返回 headers | `ctx.event_bus().on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender` |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
 消息类型从 `vertx_rs::eventbus` 导入。任务、部署、TCP、流、诊断和运行时配置分别在 `task`、`deployment`、`net`、`stream`、`diagnostics`、`runtime` 模块。

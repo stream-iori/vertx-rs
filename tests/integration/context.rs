@@ -38,7 +38,7 @@ async fn verticle_pinned_to_single_thread(runtime: VertxRuntime) {
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
             let instance = ctx.capture_task_scope();
-            ctx.on_request(&AFFINITY, move |request| {
+            ctx.event_bus().on_request(&AFFINITY, move |request| {
                 let (samples, count, instance) = (samples.clone(), count.clone(), instance.clone());
                 async move {
                     samples.lock().unwrap().push(std::thread::current().id());
@@ -92,7 +92,7 @@ async fn verticle_can_hold_non_send_state_directly(runtime: VertxRuntime) {
     vertx
         .deploy(local(|ctx| async move {
             let count = Cell::new(0u64);
-            ctx.on_request(&INC, move |request| {
+            ctx.event_bus().on_request(&INC, move |request| {
                 count.set(count.get() + 1);
                 request.reply(count.get())
             })?;
@@ -163,13 +163,14 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 let startup = ExecutionInfo::current().unwrap();
                 let id = startup.deployment_id.unwrap();
                 let thread = std::thread::current().id();
-                ctx.on_request(address, move |request| async move {
-                    assert_eq!(ExecutionInfo::current(), Some(startup));
-                    tokio::task::yield_now().await;
-                    assert_eq!(ExecutionInfo::current(), Some(startup));
-                    assert_eq!(std::thread::current().id(), thread);
-                    request.reply(id)
-                })?;
+                ctx.event_bus()
+                    .on_request(address, move |request| async move {
+                        assert_eq!(ExecutionInfo::current(), Some(startup));
+                        tokio::task::yield_now().await;
+                        assert_eq!(ExecutionInfo::current(), Some(startup));
+                        assert_eq!(std::thread::current().id(), thread);
+                        request.reply(id)
+                    })?;
                 Ok(())
             }))
             .await
@@ -228,8 +229,10 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         .build()
         .unwrap();
     let vertx = runtime.vertx();
-    let (first, consumer) =
-        super::support::start_local(vertx, |ctx| async move { ctx.consumer_builder(&FIRST) }).await;
+    let (first, consumer) = super::support::start_local(vertx, |ctx| async move {
+        ctx.event_bus().consumer_builder(&FIRST)
+    })
+    .await;
     let (processed, ready) = oneshot::channel();
     let (second, handler) = super::support::start_local(vertx, move |ctx| async move {
         let execution = ExecutionInfo::current().unwrap();
@@ -250,7 +253,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
             consumer.register(|_| Ok(())),
             Err(VertxError::ContextMismatch)
         ));
-        ctx.on_message(&FIRST, move |_| {
+        ctx.event_bus().on_message(&FIRST, move |_| {
             assert_eq!(ExecutionInfo::current(), Some(execution));
             assert_eq!(std::thread::current().id(), thread);
             if let Some(processed) = processed.take() {

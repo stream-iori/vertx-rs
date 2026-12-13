@@ -25,13 +25,13 @@ struct Calculator {
 
 impl Verticle for Calculator {
     async fn start(&mut self, vertx: &vertx_rs::EventLoopContext) -> Result<()> {
-        vertx.respond(&HEALTH, |_| async { true })?;
+        vertx.event_bus().respond(&HEALTH, |_| async { true })?;
         let services = vertx.capture_task_scope();
         let mut gate = self.gate.take();
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
-        vertx.on_request_with_options(&DOUBLE, options, move |request| {
+        vertx.event_bus().on_request_with_options(&DOUBLE, options, move |request| {
                 let services = services.clone();
                 let n = *request.body();
                 let pause = if n == 21 { gate.take() } else { None };

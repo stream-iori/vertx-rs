@@ -205,7 +205,9 @@ async fn registration_and_stop_share_one_admission_transaction() {
         let register = std::thread::spawn(move || {
             b.wait();
             let _entered = c.enter();
-            crate::WorkerContext::try_current()?.on_message(&RACE, |_| Ok(()))
+            crate::WorkerContext::try_current()?
+                .event_bus()
+                .on_message(&RACE, |_| Ok(()))
         });
         let c = ctx.clone();
         let b = barrier.clone();

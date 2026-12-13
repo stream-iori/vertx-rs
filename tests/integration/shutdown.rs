@@ -369,7 +369,7 @@ async fn stop_error_is_returned_and_resources_still_close(runtime: VertxRuntime)
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
-            ctx.on_message(&BAD_STOP, |_| Ok(()))?;
+            ctx.event_bus().on_message(&BAD_STOP, |_| Ok(()))?;
             Ok(())
         }
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
@@ -604,9 +604,11 @@ async fn deployment_log_panic_cannot_interrupt_shutdown() {
 async fn disabled_close_branches_do_not_change_admission() {
     let runtime = runtime();
     const PING: RequestAddress<(), u32> = RequestAddress::new("keep-alive");
-    let subscription = call_on_context(runtime.vertx(), |ctx| ctx.respond(&PING, |_| async { 42 }))
-        .await
-        .unwrap();
+    let subscription = call_on_context(runtime.vertx(), |ctx| {
+        ctx.event_bus().respond(&PING, |_| async { 42 })
+    })
+    .await
+    .unwrap();
     let group = runtime
         .vertx()
         .deploy_many(2, |_| local(|_| async { Ok(()) }))

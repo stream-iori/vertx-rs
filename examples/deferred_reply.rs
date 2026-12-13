@@ -21,7 +21,7 @@ struct Transformer;
 impl Verticle for Transformer {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let scope = ctx.capture_task_scope();
-        ctx.on_request(&TRANSFORM, move |request| {
+        ctx.event_bus().on_request(&TRANSFORM, move |request| {
             let scope = scope.clone();
             async move { handle_transform(&scope, request).await }
         })?;

@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
                     })?;
                     task.await?;
 
-                    ctx.respond(&READ, move |_| {
+                    ctx.event_bus().respond(&READ, move |_| {
                         let snapshot = values.borrow().clone();
                         async move { snapshot }
                     })?;

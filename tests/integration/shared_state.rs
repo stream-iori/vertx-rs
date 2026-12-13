@@ -18,11 +18,11 @@ async fn rc_refcell_shared_state_across_tasks(runtime: VertxRuntime) {
         .deploy(local(|ctx| async move {
             let values = Rc::new(RefCell::new(Vec::<u32>::new()));
             let writer = values.clone();
-            ctx.on_request(&PUT, move |env| {
+            ctx.event_bus().on_request(&PUT, move |env| {
                 writer.borrow_mut().push(*env.body());
                 env.reply(())
             })?;
-            ctx.on_request(&GET, move |request| {
+            ctx.event_bus().on_request(&GET, move |request| {
                 let n = values.borrow().len();
                 request.reply(n)
             })?;
@@ -45,11 +45,12 @@ async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
         .deploy(local(|ctx| async move {
             let value = Rc::new(Cell::new(0u32));
             let writer = value.clone();
-            ctx.on_request(&PUT, move |env| {
+            ctx.event_bus().on_request(&PUT, move |env| {
                 writer.set(*env.body());
                 env.reply(())
             })?;
-            ctx.on_request(&GET, move |request| request.reply(value.get()))?;
+            ctx.event_bus()
+                .on_request(&GET, move |request| request.reply(value.get()))?;
             Ok(())
         }))
         .await
@@ -69,7 +70,7 @@ async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
         let count = count.clone();
         vertx
             .deploy(local(move |ctx| async move {
-                ctx.on_request(&COUNT, move |request| {
+                ctx.event_bus().on_request(&COUNT, move |request| {
                     let n = count.fetch_add(1, Ordering::SeqCst) + 1;
                     request.reply(n)
                 })?;
@@ -94,7 +95,7 @@ async fn arc_immutable_snapshot_shared_across_verticles(runtime: VertxRuntime) {
         let snapshot = snapshot.clone();
         vertx
             .deploy(local(move |ctx| async move {
-                ctx.on_request(&SNAPSHOT, move |request| {
+                ctx.event_bus().on_request(&SNAPSHOT, move |request| {
                     let values = (*snapshot).clone();
                     request.reply(values)
                 })?;

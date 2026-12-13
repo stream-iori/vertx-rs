@@ -38,10 +38,10 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
     call_on_context(vertx, |ctx| {
         assert!(
-            matches!(ctx.on_message(&OTHER_TYPE, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(ctx.event_bus().on_message(&OTHER_TYPE, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         assert!(
-            matches!(ctx.on_request(&REQUEST, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
+            matches!(ctx.event_bus().on_request(&REQUEST, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
         Ok(())
     }).await.unwrap();
@@ -116,7 +116,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
         move |ctx| {
             let bus = ctx.event_bus();
             let handle = ctx.vertx().clone();
-            ctx.on_message_with_options(
+            ctx.event_bus().on_message_with_options(
                 &ADDRESS,
                 ConsumerOptions::new()
                     .with_queue_capacity(1)
@@ -199,14 +199,14 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
         move |ctx| {
             // Both subscriptions inherit this call's Context and run in separate tasks.
             let bus = ctx.event_bus();
-            let consumer = ctx.consumer_builder_with_options(
+            let consumer = ctx.event_bus().consumer_builder_with_options(
                 &TARGET,
                 ConsumerOptions::new()
                     .with_queue_capacity(1)
                     .with_max_concurrency(1),
             )?;
             let target = observe(consumer, Some(gate))?;
-            let forwarder = ctx.on_message(&FORWARD, move |message| {
+            let forwarder = ctx.event_bus().on_message(&FORWARD, move |message| {
                 let (bus, waiting, report) = (bus.clone(), waiting.clone(), report.clone());
                 async move {
                     let mut send = std::pin::pin!(bus.send(&TARGET, message.into_body()));
@@ -255,7 +255,7 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
     let (deployment, (handler, mut observed)) = start_local(vertx, move |ctx| async move {
-        let consumer = ctx.consumer_builder_with_options(
+        let consumer = ctx.event_bus().consumer_builder_with_options(
             &FULL,
             ConsumerOptions::new()
                 .with_queue_capacity(1)

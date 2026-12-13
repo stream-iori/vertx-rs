@@ -27,7 +27,7 @@ async fn main() -> Result<()> {
                 ctx.set_exception_handler(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                 })?;
-                ctx.on_request(&INPUT, |request| {
+                ctx.event_bus().on_request(&INPUT, |request| {
                     let value = *request.body();
                     if value == 0 {
                         return Err(VertxError::Other("invalid reading".into()));

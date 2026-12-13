@@ -229,11 +229,12 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                         panic!("broken exception handler");
                     }
                 })?;
-                ctx.on_request(&CHECK, |msg| match *msg.body() {
-                    0 => Err(VertxError::Other("unhandled message".into())),
-                    1 => Err(VertxError::InvalidOptions("handled message".into())),
-                    _ => msg.reply(42),
-                })?;
+                ctx.event_bus()
+                    .on_request(&CHECK, |msg| match *msg.body() {
+                        0 => Err(VertxError::Other("unhandled message".into())),
+                        1 => Err(VertxError::InvalidOptions("handled message".into())),
+                        _ => msg.reply(42),
+                    })?;
                 Ok(())
             })
             .await
@@ -379,7 +380,7 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                 tx.send((ExecutionInfo::current().unwrap(), error.clone()))
                     .unwrap();
             })?;
-            $ctx.on_request(&ASK, |msg| match *msg.body() {
+            $ctx.event_bus().on_request(&ASK, |msg| match *msg.body() {
                 0 => Err(VertxError::Other("handler".into())),
                 1 => panic!("panic in handler"),
                 _ => msg.reply(42),
@@ -424,7 +425,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(vertx, move |ctx| {
-        let consumer = ctx.consumer_builder(&DROP_PANIC)?;
+        let consumer = ctx.event_bus().consumer_builder(&DROP_PANIC)?;
         consumer.register(move |_| {
             let entered = entered.clone();
             async move {
@@ -502,7 +503,7 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     vertx
         .deploy(local(|ctx| async move {
             let scope = ctx.capture_task_scope();
-            ctx.on_request(&CHECK, move |request| {
+            ctx.event_bus().on_request(&CHECK, move |request| {
                 let services = scope.clone();
                 async move {
                     if *request.body() {

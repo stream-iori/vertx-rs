@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// An address shared by requesters and consumers, with one request and reply
-/// type. Pass it to [`super::EventBus::request`] and [`crate::EventLoopContext::on_request`].
+/// type. Pass it to [`super::EventBus::request`] and `ctx.event_bus().on_request`.
 /// Independent declarations are checked at runtime.
 ///
 /// ```
@@ -23,7 +23,7 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 ///
 /// impl Verticle for LengthService {
 ///     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-///         ctx.on_request(&LENGTH, |request| {
+///         ctx.event_bus().on_request(&LENGTH, |request| {
 ///             let length = request.body().len();
 ///             request.reply(length)
 ///         })?;
@@ -65,8 +65,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// use vertx_rs::{EventLoopContext, eventbus::RequestAddress, Result};
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn wrong_reply(bus: &EventLoopContext) -> Result<()> {
-///     bus.on_request(&LENGTH, |request| request.reply(String::from("four")))?;
+/// fn wrong_reply(ctx: &EventLoopContext) -> Result<()> {
+///     ctx.event_bus().on_request(&LENGTH, |request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }
 /// ```
@@ -74,8 +74,8 @@ type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 /// ```compile_fail,E0308
 /// use vertx_rs::{EventLoopContext, eventbus::RequestAddress};
 ///
-/// fn wrong_consumer(bus: &EventLoopContext, address: &RequestAddress<'_, String, usize>) {
-///     let _ = bus.on_message(address, |_| Ok(()));
+/// fn wrong_consumer(ctx: &EventLoopContext, address: &RequestAddress<'_, String, usize>) {
+///     let _ = ctx.event_bus().on_message(address, |_| Ok(()));
 /// }
 /// ```
 ///

@@ -16,8 +16,8 @@ pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 /// use vertx_rs::{EventLoopContext, eventbus::MessageAddress, Result};
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-/// fn reply_to_broadcast(bus: &EventLoopContext) -> Result<()> {
-///     bus.on_message(&NEWS, |message| message.reply(2))?;
+/// fn reply_to_broadcast(ctx: &EventLoopContext) -> Result<()> {
+///     ctx.event_bus().on_message(&NEWS, |message| message.reply(2))?;
 ///     Ok(())
 /// }
 /// ```

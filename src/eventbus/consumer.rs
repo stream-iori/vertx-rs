@@ -96,7 +96,6 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
         extract: Extract<M>,
     ) -> Result<Self> {
         options.validate()?;
-        ctx.check_current()?;
         let bus = ctx.instance_event_bus();
         bus.ensure_open()?;
         Ok(Self {
@@ -115,13 +114,6 @@ impl<M: Send + 'static, C> ConsumerBuilder<M, C> {
         &self.address
     }
 
-    fn context(&self) -> Result<Context> {
-        let ctx = Context::current()
-            .filter(|ctx| ctx.id() == self.owner)
-            .ok_or(VertxError::ContextMismatch)?;
-        ctx.check_current()?;
-        Ok(ctx)
-    }
     fn activate(
         self,
         context: &Context,
@@ -164,12 +156,12 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// ```
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(bus: &WorkerContext) -> Result<()> {
-    ///     bus.consumer_builder(&NEWS)?.register(|message| {
+    /// fn register(ctx: &WorkerContext) -> Result<()> {
+    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| {
     ///         println!("{}", message.into_body());
     ///         Ok(())
     ///     })?;
-    ///     bus.consumer_builder(&NEWS)?.register(|message| async move {
+    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| async move {
     ///         tokio::task::yield_now().await;
     ///         println!("{}", message.into_body());
     ///         Ok(())
@@ -181,8 +173,8 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
     /// ```compile_fail,E0277
     /// use vertx_rs::{WorkerContext, eventbus::MessageAddress, Result};
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn register(bus: &WorkerContext) -> Result<()> {
-    ///     bus.consumer_builder(&NEWS)?.register(|message| message.into_body())?;
+    /// fn register(ctx: &WorkerContext) -> Result<()> {
+    ///     ctx.event_bus().consumer_builder(&NEWS)?.register(|message| message.into_body())?;
     ///     Ok(())
     /// }
     /// ```
@@ -194,7 +186,7 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::WorkerContext> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: Send + 'static,
     {
-        let context = self.context()?;
+        let context = super::context_bus::registration_context(self.owner)?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn(run_subscription(
@@ -219,7 +211,7 @@ impl<M: Send + 'static> ConsumerBuilder<M, crate::EventLoopContext> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
-        let context = self.context()?;
+        let context = super::context_bus::registration_context(self.owner)?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn_local(run_subscription(

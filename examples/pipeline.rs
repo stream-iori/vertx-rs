@@ -26,7 +26,7 @@ struct Source;
 
 impl Verticle for Source {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let bus = ctx.event_bus();
+        let bus = ctx.event_bus().shared();
         ctx.spawn(async move {
             for seed in SEEDS {
                 if let Err(error) = bus.send(&HASH, seed).await {
@@ -47,8 +47,8 @@ impl Verticle for Hasher {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let salt = self.salt;
         let scope = ctx.capture_task_scope();
-        let bus = ctx.event_bus();
-        ctx.on_message_with_options(
+        let bus = ctx.event_bus().shared();
+        ctx.event_bus().on_message_with_options(
             &HASH,
             ConsumerOptions::new()
                 .with_queue_capacity(1)
@@ -84,12 +84,12 @@ impl WorkerVerticle for Collector {
         let batch = Arc::new(Batch::new(SEEDS.len()));
 
         let results = batch.clone();
-        ctx.on_message_with_options(
+        ctx.event_bus().on_message_with_options(
             &RESULTS,
             ConsumerOptions::new().with_queue_capacity(1),
             move |message| results.record(message.into_body()),
         )?;
-        ctx.on_request(&COLLECT, move |request| {
+        ctx.event_bus().on_request(&COLLECT, move |request| {
             batch.collect(request.into_parts().2)
         })?;
         Ok(())

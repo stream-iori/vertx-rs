@@ -19,15 +19,16 @@ async fn worker_verticle_processes_messages(runtime: VertxRuntime) {
             assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);
 
             let startup = ExecutionInfo::current().unwrap();
-            ctx.on_request(&DOUBLE, move |request| async move {
-                assert_eq!(ExecutionInfo::current(), Some(startup));
-                tokio::task::yield_now().await;
-                let execution = ExecutionInfo::current().unwrap();
-                assert_eq!(execution, startup);
-                assert_eq!(execution.executor_thread, ExecutorThread::Worker);
-                let doubled = *request.body() * 2;
-                request.reply(doubled)
-            })?;
+            ctx.event_bus()
+                .on_request(&DOUBLE, move |request| async move {
+                    assert_eq!(ExecutionInfo::current(), Some(startup));
+                    tokio::task::yield_now().await;
+                    let execution = ExecutionInfo::current().unwrap();
+                    assert_eq!(execution, startup);
+                    assert_eq!(execution.executor_thread, ExecutorThread::Worker);
+                    let doubled = *request.body() * 2;
+                    request.reply(doubled)
+                })?;
             Ok(())
         }))
         .await

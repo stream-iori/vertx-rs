@@ -17,7 +17,7 @@ struct Counter;
 impl Verticle for Counter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let scope = ctx.capture_task_scope();
-        ctx.on_request(&DETACH_TASK, move |request| {
+        ctx.event_bus().on_request(&DETACH_TASK, move |request| {
             let (_, _, reply) = request.into_parts();
             let task = scope.spawn(async move {
                 if let Err(error) = support::ignore_late_reply(reply.send(())) {
@@ -29,21 +29,22 @@ impl Verticle for Counter {
             Ok(())
         })?;
 
-        ctx.respond(&HEALTH, |_| async { "ready" })?;
+        ctx.event_bus().respond(&HEALTH, |_| async { "ready" })?;
 
         let mut count = 0;
-        let subscription = ctx.on_request(&COUNT, move |request| {
+        let subscription = ctx.event_bus().on_request(&COUNT, move |request| {
             count += 1;
             support::ignore_late_reply(request.reply(count))
         })?;
 
-        ctx.on_request(&UNREGISTER_COUNT, move |request| {
-            let cleanup = subscription.unsubscribe();
-            async move {
-                cleanup.await?;
-                support::ignore_late_reply(request.reply(()))
-            }
-        })?;
+        ctx.event_bus()
+            .on_request(&UNREGISTER_COUNT, move |request| {
+                let cleanup = subscription.unsubscribe();
+                async move {
+                    cleanup.await?;
+                    support::ignore_late_reply(request.reply(()))
+                }
+            })?;
         Ok(())
     }
 }

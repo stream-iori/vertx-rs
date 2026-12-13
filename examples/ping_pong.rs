@@ -12,14 +12,15 @@ async fn main() -> Result<()> {
         .run(async |vertx| {
             let deployment = vertx
                 .deploy_with_start(async |ctx| {
-                    ctx.respond(&PING, |_| async { "pong" })?;
+                    let event_bus = ctx.event_bus();
+                    event_bus.respond(&PING, |_| async { "pong" })?;
                     Ok(())
                 })
                 .await?;
 
             // deploy_with_start 返回时，处理器已经就绪。
-            let bus = vertx.event_bus();
-            let reply = bus.request(&PING, ()).await?;
+            let event_bus = vertx.event_bus();
+            let reply = event_bus.request(&PING, ()).await?;
             assert_eq!(reply, "pong");
             println!("ping -> {reply}");
             deployment.stop().await

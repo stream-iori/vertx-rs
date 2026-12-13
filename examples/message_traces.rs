@@ -19,7 +19,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .deploy_with_start(async move |ctx| {
             let mut finish = Some(finish);
             let mut next = 0;
-            ctx.on_message(&INPUT, move |message| {
+            ctx.event_bus().on_message(&INPUT, move |message| {
                 assert_eq!(message.into_body(), next);
                 next += 1;
                 if next == COUNT {

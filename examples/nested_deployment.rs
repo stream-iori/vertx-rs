@@ -16,7 +16,7 @@ struct Lookup {
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
-        ctx.respond(&LOOKUP, |_| async { 42 })?;
+        ctx.event_bus().respond(&LOOKUP, |_| async { 42 })?;
         Ok(())
     }
 }

@@ -1,7 +1,8 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
 use crate::{
-    ContextId, Deployment, DeploymentId, EventBus, Result, Vertx, VertxError, task::JoinHandle,
+    ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, eventbus::ContextEventBus,
+    task::JoinHandle,
 };
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
 use tokio_util::sync::CancellationToken;
@@ -36,7 +37,7 @@ pub struct EventLoopContext {
 /// use vertx_rs::{WorkerContext, eventbus::MessageAddress};
 /// fn invalid(ctx: &WorkerContext) {
 ///     let local = std::rc::Rc::new(42);
-///     let _ = ctx.on_message(&MessageAddress::<()>::new("work"), move |_| {
+///     let _ = ctx.event_bus().on_message(&MessageAddress::<()>::new("work"), move |_| {
 ///         println!("{local}");
 ///         Ok(())
 ///     });
@@ -169,9 +170,9 @@ macro_rules! context_methods {
                 &self.vertx
             }
 
-            /// A shareable, send-side message bus.
-            pub fn event_bus(&self) -> EventBus {
-                self.vertx.event_bus()
+            /// Accesses the instance bus with consumer registration bound to this Context.
+            pub fn event_bus(&self) -> ContextEventBus<Self> {
+                ContextEventBus::new(&self.ctx)
             }
 
             /// Captures this execution target for later submissions from any thread.

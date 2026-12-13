@@ -21,7 +21,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let deployment = vertx.deploy_with_start(async |ctx| {
-        ctx.respond(&DOUBLE, |n| async move { n * 2 })?;
+        ctx.event_bus().respond(&DOUBLE, |n| async move { n * 2 })?;
         Ok(())
     }).await?;
     assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await?, 42);

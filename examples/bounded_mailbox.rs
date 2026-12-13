@@ -11,7 +11,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let (send, receive) = oneshot::channel();
     vertx
         .deploy_with_start(async move |ctx| {
-            let mut inbox = ctx.subscribe_with_capacity(&MAILBOX, 1)?;
+            let mut inbox = ctx.event_bus().subscribe_with_capacity(&MAILBOX, 1)?;
             let task = ctx.spawn(async move {
                 // 先暂停读取，让应用填满邮箱。
                 resume

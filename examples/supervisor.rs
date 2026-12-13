@@ -50,7 +50,7 @@ async fn main() -> Result<()> {
     support::run_and_close(&mut runtime, async |vertx| {
         let deployment = vertx
             .deploy_with_start(async |ctx| {
-                let requests = ctx.subscribe(&REPORT)?;
+                let requests = ctx.event_bus().subscribe(&REPORT)?;
                 let stop = ctx.wait_for_stop_signal();
                 ctx.spawn(async move {
                     if let Err(error) = supervise(requests, stop).await {

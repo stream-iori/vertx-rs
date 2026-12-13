@@ -2,7 +2,7 @@
 
 [返回文档索引](index.md)
 
-`EventBus` 负责投递，消费者在所属 Context 注册。发送方和消费者共享同一个地址声明。已知通信双方时，直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
+`vertx.event_bus()` 返回可跨线程传递的 `EventBus`，负责发送、广播和请求。`ctx.event_bus()` 返回 `ContextEventBus`，共享同一个路由表，还能在当前 Context 注册消费者。用 `event_bus.shared()` 取出独立的发送句柄。持有总线不会延长部署寿命。发送方和消费者共享同一个地址声明。已知通信双方时，直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
 
 ```text
 单向消息 ┬─ subscribe → recv → Message<T>
@@ -37,7 +37,7 @@ use vertx_rs::eventbus::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-用 `bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `ctx.on_message(&HEARTBEAT, ...)` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
+用 `bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `ctx.event_bus().on_message(&HEARTBEAT, ...)` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
 
 `send` 的 Future 在首次轮询时选定订阅者。邮箱满时，发送任务让出执行权，等待这个邮箱腾出空位。成功返回的 `Ok(())` 表示消息已入队。没有订阅者时返回 `NoConsumer`，地址协议不匹配时返回 `TypeMismatch`，选中的订阅在入队前失效时返回 `ChannelClosed`，实例关闭时返回 `VertxClosed`。
 
@@ -77,10 +77,10 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
 调用方用 `bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
-服务端用 `ctx.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
+服务端用 `ctx.event_bus().on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 用 `into_parts()` 可以把一次性 `ReplySender` 转交给其他任务，用 `send`、`send_with_options` 或 `fail` 回复。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
-简单服务用 `ctx.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
+简单服务用 `ctx.event_bus().respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
 
 串行处理器请求选中自身时，等待容量前返回 `WouldDeadlock`，请求不会入队。同一 Context 的其他订阅可以继续工作。并发处理器有空闲名额时可以嵌套请求，同一订阅的所有名额相互等待或跨地址循环仍可能超时。避免循环依赖。
 
@@ -111,7 +111,7 @@ async fn lookup(bus: &EventBus, configured_name: &str, id: u64) -> Result<String
 ## 手动接收
 
 ```rust
-let mut inbox = ctx.subscribe(&HEARTBEAT)?;
+let mut inbox = ctx.event_bus().subscribe(&HEARTBEAT)?;
 let reader = ctx.spawn(async move {
     while let Some((msg, trace)) = inbox.recv_traced().await? {
         trace.instrument(async move { println!("{}", msg.into_body()) }).await;
@@ -144,7 +144,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 struct Service;
 impl Verticle for Service {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.on_request(&DOUBLE, |request| {
+        ctx.event_bus().on_request(&DOUBLE, |request| {
             match request.body().checked_mul(2) {
                 Some(value) => request.reply(value),
                 None => request.fail(400, "value is too large"),

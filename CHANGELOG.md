@@ -13,7 +13,7 @@
 - TCP 和流传输分别从 `net`、`stream` 导入。TCP 保留原始 I/O 错误，`PipeError<E>` 保留传输和关闭错误。
 
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
-- Context 提供 `subscribe`、`subscribe_requests`、`on_message`、`on_request` 和 `respond`，EventBus 提供 `try_send`。每个 Handler 默认在途 1 条。可在 `eventbus::ConsumerOptions` 上显式设置并发。
+- `ctx.event_bus()` 提供 `subscribe`、`subscribe_requests`、`on_message`、`on_request` 和 `respond`，EventBus 提供 `try_send`。每个 Handler 默认在途 1 条。可在 `eventbus::ConsumerOptions` 上显式设置并发。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
 - EventBus 增加可克隆的 `bus.sender(&address)`。普通发送和预绑定发送共用容量、轮询和关闭检查。
 - 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。

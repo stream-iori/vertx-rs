@@ -63,10 +63,10 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 ## ping_pong：一次请求和回复
 
 ```text
-应用 ── request(&PING, ()) ──→ ctx.respond ── "pong" ──→ 应用
+应用 ── request(&PING, ()) ──→ ctx.event_bus().respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 在 `deploy_with_start` 闭包中用 `ctx.event_bus().respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `bus.request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -117,7 +117,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 最终收到 [1, 2]
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `ctx.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `ctx.event_bus().subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
 
 ## deployment_rollback：失败实例也需要清理
 

@@ -15,7 +15,7 @@ runtime.run
    └─ vertx.deploy_with_start        初始化完成后返回 deployment
       └─ ctx                      部署的 Context
          ├─ ctx.spawn             任务随部署停止
-         ├─ ctx.respond           注册自动回复处理器
+         ├─ ctx.event_bus().respond           注册自动回复处理器
          └─ ctx.capture_task_scope  从其他线程回到这个 Context
 ```
 

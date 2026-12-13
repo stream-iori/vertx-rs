@@ -4,6 +4,7 @@ pub use crate::callback::CallbackOutput;
 mod budget;
 mod bus;
 mod consumer;
+mod context_bus;
 mod delivery;
 mod envelope;
 mod message_address;
@@ -18,6 +19,7 @@ mod trace;
 
 pub use bus::EventBus;
 pub use consumer::{ConsumerBuilder, Subscription};
+pub use context_bus::ContextEventBus;
 pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
 pub use message_address::MessageAddress;

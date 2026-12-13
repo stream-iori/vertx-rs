@@ -31,8 +31,9 @@ fn subscribe(
 ) -> Result<()> {
     let batch = Arc::new(Batch::new(SEQUENCES.len()));
     let beats = batch.clone();
-    ctx.on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
-    ctx.on_request(observations, move |request| {
+    ctx.event_bus()
+        .on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
+    ctx.event_bus().on_request(observations, move |request| {
         batch.collect(request.into_parts().2)
     })?;
     Ok(())

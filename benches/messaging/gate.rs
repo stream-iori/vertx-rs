@@ -39,7 +39,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     .unwrap();
                 }
                 Path::Receiver => {
-                    let mut inbox = router.subscribe(&INPUT).unwrap();
+                    let mut inbox = router.event_bus().subscribe(&INPUT).unwrap();
                     v.spawn(async move {
                         for i in 0..n {
                             assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
@@ -52,6 +52,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     let mut finish = Some(finish);
                     let mut next = 0;
                     router
+                        .event_bus()
                         .on_message(&INPUT, move |m| {
                             let expected = next;
                             next += 1;
@@ -70,6 +71,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     let mut finish = Some(finish);
                     let mut next = 0;
                     router
+                        .event_bus()
                         .on_message(&INPUT, move |m| {
                             assert_eq!(m.into_body(), next);
                             next += 1;

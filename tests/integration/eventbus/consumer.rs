@@ -17,7 +17,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRunt
     let vertx = runtime.vertx();
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let bus = vertx.event_bus();
-    let consumer = call_on_context(vertx, |ctx| ctx.consumer_builder(&DROP))
+    let consumer = call_on_context(vertx, |ctx| ctx.event_bus().consumer_builder(&DROP))
         .await
         .unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -60,7 +60,7 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = ctx.on_message(&SELF, move |_| {
+        let subscription = ctx.event_bus().on_message(&SELF, move |_| {
             let (handle, on_drop) = pending.take().expect("exactly one callback");
             async move {
                 let _on_drop = on_drop;
@@ -113,7 +113,7 @@ async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime
     let vertx = runtime.vertx();
     vertx
         .deploy(local(move |ctx| async move {
-            ctx.on_request(&WORK, move |request| {
+            ctx.event_bus().on_request(&WORK, move |request| {
                 let guard = Guard(observed.clone());
                 async move {
                     let original = std::ptr::from_ref(&guard);
@@ -156,7 +156,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
     let handler_gate = gate.clone();
     vertx
         .deploy(local(move |ctx| async move {
-            let consumer = ctx.request_consumer_builder_with_options(
+            let consumer = ctx.event_bus().request_consumer_builder_with_options(
                 &WORK,
                 ConsumerOptions::new().with_queue_capacity(1),
             )?;
@@ -176,7 +176,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
                     request.reply(value)
                 }
             })?;
-            ctx.on_request(&CHECK, move |request| {
+            ctx.event_bus().on_request(&CHECK, move |request| {
                 assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
                 request.reply(())
             })?;
@@ -219,6 +219,7 @@ async fn invalid_consumer_options_are_rejected(
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
         call_on_context(vertx, move |ctx| ctx
+            .event_bus()
             .consumer_builder_with_options(&INVALID, options))
         .await,
         Err(VertxError::InvalidOptions(_))
@@ -237,7 +238,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     let subscription = call_on_context(vertx, move |ctx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
-        ctx.on_request_with_options(
+        ctx.event_bus().on_request_with_options(
             &WORK,
             ConsumerOptions::new()
                 .with_queue_capacity(1)
@@ -345,7 +346,7 @@ async fn busy_worker_subscription_shares_the_context(
             }
             Ok(())
         };
-        let consumer = ctx.consumer_builder_with_options(
+        let consumer = ctx.event_bus().consumer_builder_with_options(
             &ADDRESS,
             ConsumerOptions::new().with_max_concurrency(limit),
         )?;
@@ -410,7 +411,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
         .deploy_worker(worker(move |ctx| async move {
             let scope = ctx.capture_task_scope();
             let sender = ctx.event_bus().sender(&ADDRESS);
-            ctx.on_message(&ADDRESS, move |message| {
+            ctx.event_bus().on_message(&ADDRESS, move |message| {
                 if let Some(runtime) = owner.take() {
                     scope.spawn(async move { runtime.begin_close().unwrap() })?;
                 }

@@ -21,9 +21,10 @@ async fn main() -> Result<()> {
                 .deploy_with_start(async |ctx| {
                     // 无状态计算可以显式提高并发上限，默认是 1。
                     let options = ConsumerOptions::new().with_max_concurrency(4);
-                    ctx.respond_with_options(&DOUBLE, options, |n| async move {
-                        n.checked_mul(2).ok_or(Overflow)
-                    })?;
+                    ctx.event_bus()
+                        .respond_with_options(&DOUBLE, options, |n| async move {
+                            n.checked_mul(2).ok_or(Overflow)
+                        })?;
                     Ok(())
                 })
                 .await?;

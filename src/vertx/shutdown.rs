@@ -331,7 +331,9 @@ mod tests {
 
         vertx
             .spawn(async move {
-                crate::EventLoopContext::try_current()?.on_message(&ADDRESS, |_| Ok(()))?;
+                crate::EventLoopContext::try_current()?
+                    .event_bus()
+                    .on_message(&ADDRESS, |_| Ok(()))?;
                 Ok::<_, VertxError>(())
             })
             .unwrap()
