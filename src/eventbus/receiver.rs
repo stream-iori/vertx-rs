@@ -19,7 +19,6 @@ use tokio::sync::mpsc;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 type Inbox<M> = mpsc::Receiver<M>;
-const WORKER_BATCH: u8 = 64;
 
 // This token follows the inbox while it is being polled or retired by a
 // concurrent sender. Publish completion only after dropping the queued values.
@@ -231,40 +230,26 @@ impl<M> Receiver<M> {
         drop(self);
     }
 
-    pub(super) async fn receive<const WORKER: bool>(
+    #[inline]
+    pub(super) fn poll_receive(
         &mut self,
-        received: &mut u8,
-        mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
-    ) -> Option<(M, Option<Incoming>)> {
+        cx: &mut std::task::Context<'_>,
+        cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
+    ) -> Poll<Option<(M, Option<Incoming>)>> {
         let Mailbox::Managed(rx) = &mut self.mailbox else {
             unreachable!("handler owns its inbox")
         };
-        let mut message = poll_fn(|cx| {
-            if !self.queue.can_start() {
-                return Poll::Ready(None);
-            }
-            // Native Workers poll outside Tokio's cooperative task budget.
-            // Yield before taking another message, even when callbacks feed this inbox.
-            if WORKER && *received == WORKER_BATCH {
-                *received = 0;
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            match rx.poll_recv(cx) {
-                Poll::Ready(message) => Poll::Ready(message),
-                Poll::Pending => cancellation.as_mut().poll(cx).map(|()| None),
-            }
-        })
-        .await?;
-        if WORKER {
-            *received += 1;
-        }
+        let mut message = match rx.poll_recv(cx) {
+            Poll::Ready(Some(message)) => message,
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Pending => return cancellation.poll(cx).map(|()| None),
+        };
         self.queue.dequeued();
         let trace = (self.extract)(&mut message);
         if let Some(t) = &trace {
             t.dequeue();
         }
-        Some((message, trace))
+        Poll::Ready(Some((message, trace)))
     }
 }
 

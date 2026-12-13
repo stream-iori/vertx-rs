@@ -161,7 +161,9 @@ impl Verticle for Service {
 
 同步处理器在取出消息后直接调用。串行异步处理器先轮询本条 Future，若返回 `Pending`，再同时等待同一个 Future 和注销信号。注销时先释放缓冲请求，再等正在运行的回调。只有显式并发的异步处理器才维护多个在途 Future。三种路径都隔离单条业务异常，并在回调、轮询和析构期间恢复发送方的日志上下文。
 
-Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之前主动让出执行权。同步、串行异步和并发异步处理都按取出的消息计数，处理失败也计入。让出时保持在途 Future 和邮箱顺序。EventLoop 继续使用 Tokio 的协作调度。手动 `Receiver` 的消费循环由业务控制。
+Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之前主动让出执行权。同步、串行异步和并发异步处理都按取出的消息计数，处理失败也计入。等待中、取消或未被 `select!` 选中的接收不扣次数。让出时保持在途 Future 和邮箱顺序。
+
+[消费循环](../src/eventbus/consumer.rs)先检查订阅还能否启动回调，再通过[消费预算](../src/eventbus/budget.rs)决定本次是否读取[邮箱](../src/eventbus/receiver.rs)。Worker 每个订阅独立计数。EventLoop 直接读取，沿用 Tokio 的协作调度。手动 `Receiver` 的消费循环由业务控制。
 
 需要同步计算时用 `ctx.spawn_blocking(f)?.await?`。要求同一来源依次执行时用 `spawn_blocking_ordered`。见[满队列示例](examples.md#bounded_mailbox确定性观察满队列)。
 

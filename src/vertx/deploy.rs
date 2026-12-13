@@ -1,18 +1,14 @@
-use super::lifecycle::{ReadySender, drive_local, drive_worker};
+use super::lifecycle::{drive_local, drive_worker};
+use super::submission::PendingDeployment;
 use super::{Vertx, VertxInner};
 use crate::context::Context;
-use crate::deployment::DeploymentScope;
 use crate::deployment_group::{cleanup_failures, request_stop_all};
-use crate::diagnostics::DeploymentStage;
-use crate::error::panic_error;
 use crate::{
     Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError, WorkerVerticle,
 };
 use std::future::Future;
 use std::mem::DropGuard;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::oneshot;
+use std::sync::{Arc, Weak};
 
 macro_rules! deployment_methods {
     ($ty:ty) => {
@@ -220,12 +216,10 @@ impl VertxInner {
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
             loops.spawn_pinned(loop_id, task_id, move || async move {
-                // The EventLoop builds its frame after submission has returned.
-                let driver = drive_local(ctx.clone(), factory, submission.clone());
-                let task = ctx
-                    .wrap(task_id, driver)
-                    .inspect_err(|error| submission.fail(error))?;
-                drop(submission);
+                // Frame creation is deferred to the owning EventLoop.
+                let task = submission.protect(|submission| {
+                    ctx.wrap(task_id, drive_local(ctx.clone(), factory, submission))
+                })?;
                 task.await
             })?;
             Ok(deployment)
@@ -249,126 +243,6 @@ impl VertxInner {
             ctx.spawn_worker(task_id, future)?;
             Ok(deployment)
         })
-    }
-
-    fn submit_deployment(
-        self: &Arc<Self>,
-        parent_id: Option<DeploymentId>,
-        submit: impl FnOnce(Arc<DeploymentScope>, Arc<Submission>) -> Result<Deployment>,
-    ) -> Result<PendingDeployment> {
-        let diagnostics = &self.services.diagnostics;
-        let id = DeploymentId::next();
-        let (started, ready) = oneshot::channel();
-        let scope = {
-            let mut deployments = self.deployments.lock().unwrap();
-            self.lifetime
-                .scope
-                .instance_admission()
-                .ensure_open_for_ingress()?;
-            let scope = if let Some(parent_id) = parent_id {
-                let parent = deployments
-                    .get(&parent_id)
-                    .ok_or(VertxError::DeploymentTerminated(parent_id))?;
-                let child = Arc::new(DeploymentScope::new_child(id, parent)?);
-                parent.work.register_child(&child)?;
-                child
-            } else {
-                Arc::new(DeploymentScope::new(id, &self.lifetime.scope))
-            };
-            diagnostics.record_deployment(id, parent_id, DeploymentStage::Queued);
-            deployments.insert(id, scope.clone());
-            scope
-        };
-        let submission = Arc::new(Submission {
-            instance: self.clone(),
-            scope: scope.clone(),
-            ready: Mutex::new(Some(started)),
-        });
-        let deployment = catch_unwind(AssertUnwindSafe(|| {
-            diagnostics.trace_deployment(id, parent_id, DeploymentStage::Queued);
-            submit(scope, submission.clone())
-        }))
-        .unwrap_or_else(|payload| Err(panic_error(payload)))
-        .inspect_err(|error| submission.fail(error))?;
-        Ok(PendingDeployment {
-            deployment: Some(deployment),
-            ready,
-        })
-    }
-}
-
-// The submitter and the executor can race. Taking the readiness sender transfers
-// responsibility for finishing this registration to exactly one of them.
-pub(super) struct Submission {
-    instance: Arc<VertxInner>,
-    scope: Arc<DeploymentScope>,
-    ready: Mutex<Option<ReadySender>>,
-}
-
-impl Submission {
-    pub(super) fn start(self: Arc<Self>) -> (Vertx, ReadySender) {
-        let ready = self
-            .ready
-            .lock()
-            .unwrap()
-            .take()
-            .expect("driver starts once");
-        (
-            Vertx {
-                inner: self.instance.clone(),
-            },
-            ready,
-        )
-    }
-
-    fn fail(&self, error: &VertxError) {
-        let ready = self.ready.lock().unwrap().take();
-        if let Some(ready) = ready {
-            self.instance.services.diagnostics.deployment(
-                self.scope.id,
-                self.scope.parent_id(),
-                DeploymentStage::Stopped,
-            );
-            self.instance.forget_deployment(self.scope.id);
-            self.scope.finish(Err(error.clone()));
-            let _ = ready.send(Err(error.clone()));
-        }
-    }
-}
-
-impl Drop for Submission {
-    fn drop(&mut self) {
-        // A queued command can be discarded before the driver's first poll.
-        if self.ready.get_mut().unwrap().is_some() {
-            self.fail(&VertxError::StartFailed(
-                "lifecycle driver never started".into(),
-            ));
-        }
-    }
-}
-
-struct PendingDeployment {
-    deployment: Option<Deployment>,
-    ready: oneshot::Receiver<Result<()>>,
-}
-
-impl PendingDeployment {
-    async fn wait_ready(mut self) -> Result<Deployment> {
-        (&mut self.ready)
-            .await
-            .map_err(|_| VertxError::StartFailed("lifecycle driver terminated".into()))??;
-        Ok(self
-            .deployment
-            .take()
-            .expect("pending deployment owns its handle"))
-    }
-}
-
-impl Drop for PendingDeployment {
-    fn drop(&mut self) {
-        if let Some(deployment) = &self.deployment {
-            deployment.request_stop();
-        }
     }
 }
 
@@ -404,130 +278,4 @@ async fn deploy_group(
         }
     }
     Ok(DeploymentGroup::new(DropGuard::dismiss(members)))
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{Result, Verticle, VertxError};
-    use tokio::sync::oneshot;
-
-    #[tokio::test]
-    async fn discarding_an_accepted_driver_before_first_poll_releases_its_registration() {
-        let runtime = crate::VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
-        let vx = runtime.vertx();
-        let mut outstanding = None;
-        let pending = vx
-            .inner
-            .submit_deployment(None, |scope, submission| {
-                outstanding = Some(submission);
-                let ctx = crate::context::Context::new_worker(&vx.inner, scope);
-                Ok(ctx.deployment().unwrap())
-            })
-            .unwrap();
-        assert_eq!(vx.diagnostics().active_deployments, 1);
-        drop(outstanding);
-        assert!(matches!(
-            pending.wait_ready().await,
-            Err(VertxError::StartFailed(_))
-        ));
-        assert_eq!(vx.diagnostics().active_deployments, 0);
-        runtime.close().await.unwrap();
-    }
-
-    #[rstest::rstest]
-    #[case::error(false)]
-    #[case::panic(true)]
-    #[tokio::test]
-    async fn close_waits_for_a_registered_submission_to_fail(#[case] panics: bool) {
-        let runtime = crate::VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
-        let vertx = runtime.vertx();
-        let (registered, ready) = oneshot::channel();
-        let (fail, release) = std::sync::mpsc::channel();
-        let submitter = vertx.clone();
-        let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(None, |_, _| {
-                registered.send(()).unwrap();
-                release.recv().unwrap();
-                if panics {
-                    panic!("executor rejected submission");
-                }
-                Err(VertxError::Other("executor rejected submission".into()))
-            })
-        });
-        ready.await.unwrap();
-        let closed = runtime.close();
-        tokio::pin!(closed);
-        assert!(futures::poll!(&mut closed).is_pending());
-        assert_eq!(vertx.diagnostics().active_deployments, 1);
-        fail.send(()).unwrap();
-        let failure = submission.join().unwrap().err().unwrap();
-        assert!(matches!(
-            (&failure, panics),
-            (VertxError::Panic(_), true) | (VertxError::Other(_), false)
-        ));
-        assert!(
-            matches!(closed.await, Err(VertxError::CleanupFailed(errors))
-                if matches!(errors.as_slice(), [VertxError::Other(error) | VertxError::Panic(error)] if error == "executor rejected submission")
-            )
-        );
-        assert_eq!(vertx.diagnostics().active_deployments, 0);
-    }
-
-    #[rstest::rstest]
-    #[case::error(false)]
-    #[case::panic(true)]
-    #[tokio::test]
-    async fn parent_stop_covers_child_registered_before_executor_submission(#[case] panics: bool) {
-        struct Parent;
-        impl Verticle for Parent {
-            async fn start(&mut self, _vertx: &crate::LocalContext) -> Result<()> {
-                Ok(())
-            }
-        }
-
-        let runtime = crate::VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
-        let vertx = runtime.vertx();
-        let parent = vertx.deploy(Parent).await.unwrap();
-        let id = parent.id();
-        let (registered, ready) = oneshot::channel();
-        let (fail, release) = std::sync::mpsc::channel();
-        let submitter = vertx.clone();
-        let submission = std::thread::spawn(move || {
-            submitter.inner.submit_deployment(Some(id), |_, _| {
-                registered.send(()).unwrap();
-                release.recv().unwrap();
-                if panics {
-                    panic!("child submission failed");
-                }
-                Err(VertxError::Other("child submission failed".into()))
-            })
-        });
-        ready.await.unwrap();
-        let stopped = parent.stop();
-        tokio::pin!(stopped);
-        assert!(futures::poll!(&mut stopped).is_pending());
-        fail.send(()).unwrap();
-        let failure = submission.join().unwrap().err().unwrap();
-        assert!(matches!(
-            (&failure, panics),
-            (VertxError::Panic(_), true) | (VertxError::Other(_), false)
-        ));
-        assert!(
-            matches!(stopped.await, Err(VertxError::Other(reason) | VertxError::Panic(reason)) if reason == "child submission failed")
-        );
-        assert_eq!(vertx.diagnostics().active_deployments, 0);
-        runtime.close().await.unwrap();
-    }
 }

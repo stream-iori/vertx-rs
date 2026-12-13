@@ -1,8 +1,10 @@
 use super::Receiver;
+use super::budget::{EventLoopBudget, ReceiveBudget, WorkerBudget};
 use super::envelope::Extract;
 use super::message_processing::Handler;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
+use super::trace::Incoming;
 use super::{ConsumerOptions, EventBus};
 use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
@@ -194,8 +196,9 @@ impl<M: Send + 'static> Consumer<M, crate::WorkerContext> {
         let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn(run_subscription::<true, _, _>(
+        let task = context.spawn(run_subscription(
             inbox,
+            WorkerBudget::default(),
             callback,
             self.options.max_in_flight(),
             Output::IMMEDIATE,
@@ -218,8 +221,9 @@ impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
         let context = self.context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn_local(run_subscription::<false, _, _>(
+        let task = context.spawn_local(run_subscription(
             inbox,
+            EventLoopBudget,
             callback,
             self.options.max_in_flight(),
             Output::IMMEDIATE,
@@ -227,8 +231,24 @@ impl<M: Send + 'static> Consumer<M, crate::LocalContext> {
         self.activate(&context, ready, task)
     }
 }
-async fn run_subscription<const WORKER: bool, M, F>(
+
+#[inline]
+fn receive<M>(
+    inbox: &mut Receiver<M>,
+    budget: &mut impl ReceiveBudget,
+    mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
+) -> impl Future<Output = Option<(M, Option<Incoming>)>> {
+    poll_fn(move |cx| {
+        if !inbox.queue.can_start() {
+            return Poll::Ready(None);
+        }
+        budget.poll_next(cx, |cx| inbox.poll_receive(cx, cancellation.as_mut()))
+    })
+}
+
+async fn run_subscription<M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
+    mut budget: impl ReceiveBudget,
     mut callback: impl FnMut(M) -> F,
     max_in_flight: usize,
     immediate: bool,
@@ -245,13 +265,10 @@ where
         has_dispatch: super::trace::has_dispatch(),
     };
     let queue = inbox.queue.clone();
-    let mut received = 0;
     let mut cancel = std::pin::pin!(queue.cancelled());
     if immediate || max_in_flight == 1 {
         let result = loop {
-            let Some((message, trace)) = inbox
-                .receive::<WORKER>(&mut received, cancel.as_mut())
-                .await
+            let Some((message, trace)) = receive(&mut inbox, &mut budget, cancel.as_mut()).await
             else {
                 break inbox.cancellation_result();
             };
@@ -306,7 +323,7 @@ where
                 if let Err(error) = result { break Err(error); }
                 continue;
             }
-            envelope = inbox.receive::<WORKER>(&mut received, no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
+            envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_in_flight => envelope,
         };
         let Some((message, trace)) = envelope else {
             break inbox.cancellation_result();

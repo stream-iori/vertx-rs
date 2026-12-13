@@ -22,6 +22,13 @@ struct Active {
     lane: Option<ContextId>,
     single: bool,
 }
+
+impl Active {
+    fn holds_only_worker(self, instance: u64) -> bool {
+        self.single && self.instance == instance
+    }
+}
+
 thread_local! {
     static ACTIVE: Cell<Option<Active>> = const { Cell::new(None) };
 }
@@ -32,7 +39,7 @@ pub(super) fn is_blocking() -> bool {
 pub(crate) fn holds_only_worker(instance: u64) -> bool {
     ACTIVE
         .get()
-        .is_some_and(|active| active.single && active.instance == instance)
+        .is_some_and(|active| active.holds_only_worker(instance))
 }
 
 const QUEUED: u8 = 0;
@@ -56,7 +63,7 @@ impl TaskControl for Control {
     fn would_deadlock(&self) -> bool {
         ACTIVE.get().is_some_and(|current| {
             !self.is_finished()
-                && ((current.single && current.instance == self.target.instance)
+                && (current.holds_only_worker(self.target.instance)
                     || (current.lane.is_some() && current.lane == self.target.lane))
         })
     }

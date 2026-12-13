@@ -3,6 +3,7 @@ mod deploy;
 mod lifecycle;
 mod services;
 mod shutdown;
+mod submission;
 
 pub use builder::{Builder, ShutdownOptions};
 

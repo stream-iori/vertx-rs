@@ -1,4 +1,4 @@
-use super::deploy::Submission;
+use super::submission::{ReadySender, Submission};
 use crate::context::{Context, TaskResult};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::DeploymentStage;
@@ -9,10 +9,7 @@ use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-
-pub(super) type ReadySender = oneshot::Sender<Result<()>>;
 
 // The drivers share bookkeeping while the compiler checks Send independently.
 pub(super) async fn drive_local<V: Verticle>(
