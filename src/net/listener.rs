@@ -1,3 +1,4 @@
+use super::budget::{PortBudget, PortBudgets};
 use crate::context::Context;
 use crate::scope::{
     InstanceAdmission, ResourceId, ResourceOwner, ResourceRegistration, ScopeOwner, WorkScope,
@@ -15,7 +16,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
@@ -74,12 +74,8 @@ async fn open_tcp(
 ) -> Result<(TcpIncoming, Option<Arc<PortBudget>>)> {
     ctx.ensure_current_event_loop_context()?;
     ctx.scope().instance_admission().ensure_open_for_ingress()?;
-    if let ListenMode::Managed(limit) = mode
-        && limit.get() > Semaphore::MAX_PERMITS
-    {
-        return Err(VertxError::InvalidOptions(
-            "TCP connection limit exceeds Semaphore::MAX_PERMITS".into(),
-        ));
+    if let ListenMode::Managed(limit) = mode {
+        PortBudget::validate_limit(limit)?;
     }
     tokio::select! {
         biased;
@@ -194,7 +190,7 @@ pub(crate) struct TcpListeners {
 struct State {
     closed: bool,
     entries: HashMap<SocketAddr, Slot>,
-    budgets: HashMap<SocketAddr, Weak<PortBudget>>,
+    budgets: PortBudgets,
 }
 
 enum Slot {
@@ -219,45 +215,21 @@ enum ListenMode {
 }
 
 impl ListenMode {
+    fn check_compatible(self, addr: SocketAddr, budget: Option<&PortBudget>) -> Result<()> {
+        if budget.map(|budget| budget.limit) != self.connection_limit() {
+            return Err(VertxError::InvalidOptions(format!(
+                "incompatible TCP listener options for {addr}"
+            )));
+        }
+        Ok(())
+    }
+
     fn connection_limit(self) -> Option<NonZeroUsize> {
         match self {
             Self::Raw => None,
             Self::Managed(limit) => Some(limit),
         }
     }
-}
-
-pub(super) struct PortBudget {
-    limit: NonZeroUsize,
-    capacity: Arc<Semaphore>,
-}
-
-impl PortBudget {
-    fn new(limit: NonZeroUsize) -> Self {
-        Self {
-            limit,
-            capacity: Arc::new(Semaphore::new(limit.get())),
-        }
-    }
-
-    pub(super) async fn acquire(self: &Arc<Self>) -> PortPermit {
-        let capacity = self
-            .capacity
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("the port capacity semaphore is never closed");
-        PortPermit {
-            _capacity: capacity,
-            _budget: self.clone(),
-        }
-    }
-}
-
-pub(super) struct PortPermit {
-    _capacity: OwnedSemaphorePermit,
-    // Keep the address budget available to a replacement listener while this socket lives.
-    _budget: Arc<PortBudget>,
 }
 
 struct Member {
@@ -393,13 +365,13 @@ impl TcpListeners {
             if state.closed {
                 return Err(VertxError::VertxClosed);
             }
-            state.budgets.retain(|_, budget| budget.strong_count() != 0);
-            let mut budget = state.budgets.get(&addr).and_then(Weak::upgrade);
-            let limit = mode.connection_limit();
-            if let Some(retained) = &budget
-                && Some(retained.limit) != limit
-            {
-                return Err(incompatible(addr));
+            let State {
+                entries, budgets, ..
+            } = &mut *state;
+            // A connection may still own capacity after the last listener closed.
+            let mut budget = budgets.retained(addr);
+            if let Some(retained) = &budget {
+                mode.check_compatible(addr, Some(retained))?;
             }
             let registration = ListenerRegistration {
                 registry: Arc::downgrade(&self.state),
@@ -411,12 +383,10 @@ impl TcpListeners {
                 id: registration.id,
                 tracked: admission.track(),
             };
-            let turn = match state.entries.entry(addr) {
+            let turn = match entries.entry(addr) {
                 Entry::Occupied(entry) => match entry.into_mut() {
                     Slot::Open(open) => {
-                        if open.budget.as_ref().map(|budget| budget.limit) != limit {
-                            return Err(incompatible(addr));
-                        }
+                        mode.check_compatible(addr, open.budget.as_deref())?;
                         let Entry::Vacant(member) = open.members.entry(scope.owner) else {
                             return Err(VertxError::InvalidOptions(format!(
                                 "scope already listens on {addr}"
@@ -432,7 +402,9 @@ impl TcpListeners {
                         return Ok(Registration::Unbound);
                     };
                     if budget.is_none() {
-                        budget = limit.map(PortBudget::new).map(Arc::new);
+                        budget = mode
+                            .connection_limit()
+                            .map(|limit| budgets.create(addr, limit));
                     }
                     let turn = Arc::new(AsyncMutex::new(()));
                     let bound = Arc::new(BoundListener {
@@ -448,9 +420,6 @@ impl TcpListeners {
                         members: HashMap::from([(scope.owner, new_member())]),
                         budget: budget.clone(),
                     }));
-                    if let Some(budget) = &budget {
-                        state.budgets.insert(addr, Arc::downgrade(budget));
-                    }
                     turn
                 }
             };
@@ -516,10 +485,6 @@ impl ListenerRegistration {
         drop((member, listener));
         done
     }
-}
-
-fn incompatible(addr: SocketAddr) -> VertxError {
-    VertxError::InvalidOptions(format!("incompatible TCP listener options for {addr}"))
 }
 
 fn bind_managed(addr: SocketAddr) -> io::Result<TcpListener> {

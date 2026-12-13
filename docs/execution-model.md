@@ -132,8 +132,12 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 
 ### 受管 TCP 服务
 
-`net.rs` 导出 TCP 类型。`listener.rs` 管共享监听、作用域登记和按地址复用的连接预算。
-`server.rs` 使用监听登记和连接许可来派发任务，并等待连接排空。
+| 从 [TCP 入口](../src/net.rs) 跟代码 | 负责的工作 |
+|---|---|
+| [listener.rs](../src/net/listener.rs) | 绑定地址、登记共享监听、注销最后一个监听 |
+| [budget.rs](../src/net/budget.rs) | 按地址复用连接额度，旧连接存活时保留额度 |
+| [server/connections.rs](../src/net/server/connections.rs) | 领取许可、接收连接、派发和回收连接任务 |
+| [server.rs](../src/net/server.rs) | 启动服务、协调排空期限、发布关闭结果 |
 
 `vx.serve_tcp(addr, handler)` 启动实例服务，处理器须为 `Send`。`ctx.serve_tcp(addr, handler)` 固定在当前 EventLoop，允许处理器捕获 `Rc`。两者都可在本地连接 Future 里持有 `!Send` 状态。显式配置用 `serve_tcp_with(addr, options, handler)`。处理器借用 `TcpConnection` 读写，调用 `stopping()` 等待排空。原始 I/O 错误保存在 `VertxError::TcpIo` 的 source 中。
 

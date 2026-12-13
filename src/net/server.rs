@@ -1,24 +1,25 @@
-use super::listener::{PortBudget, PortPermit, TcpIncoming, listen_managed};
+//! Service startup, drain deadlines and shutdown completion.
+mod connections;
+
+use super::budget::PortBudget;
+use super::listener::{TcpIncoming, listen_managed};
 use crate::context::Context;
 use crate::error::retain_failure;
-use crate::task::{AbortHandle, ActiveTasks, wait_for_completion, wait_with_context_check};
+use crate::task::{wait_for_completion, wait_with_context_check};
 use crate::{ContextId, Result, TaskId, VertxError};
-use std::cell::RefCell;
+pub use connections::TcpConnection;
+use connections::{ServerState, accept_connections};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::ops::AsyncFn;
-use std::pin::Pin;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
-use tokio::io::{self, AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
+use tokio_util::task::TaskTracker;
 
 /// Configuration for a managed TCP service.
 #[derive(Clone)]
@@ -56,74 +57,6 @@ impl Default for TcpServerOptions {
         Self {
             max_connections_per_address: NonZeroUsize::new(1024).unwrap(),
         }
-    }
-}
-
-/// Borrowed I/O for one managed connection. The serving task owns the socket.
-///
-/// ```compile_fail
-/// use vertx_rs::net::TcpConnection;
-///
-/// fn detach(connection: TcpConnection<'_>) {
-///     tokio::spawn(async move { drop(connection) });
-/// }
-/// ```
-pub struct TcpConnection<'a> {
-    socket: &'a mut TcpStream,
-    peer: SocketAddr,
-    stop: CancellationToken,
-}
-
-impl TcpConnection<'_> {
-    /// Returns the remote address recorded on accept.
-    pub fn peer_addr(&self) -> SocketAddr {
-        self.peer
-    }
-
-    /// Returns a read-only signal that the service is draining.
-    /// The future can be awaited while using the connection for I/O.
-    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
-        self.stop.clone().cancelled_owned()
-    }
-}
-
-impl AsyncRead for TcpConnection<'_> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().socket).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for TcpConnection<'_> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.get_mut().socket).poll_write(cx, buf)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().socket).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().socket).poll_shutdown(cx)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.socket.is_write_vectored()
-    }
-
-    fn poll_write_vectored(
-        self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        bufs: &[std::io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.get_mut().socket).poll_write_vectored(cx, bufs)
     }
 }
 
@@ -226,11 +159,7 @@ impl Context {
             incoming: Some(incoming),
             handler: Rc::new(handler),
             connections: TaskTracker::new(),
-            state: Rc::new(ServerState {
-                control: control.clone(),
-                children: RefCell::default(),
-                outcome: RefCell::new(Ok(())),
-            }),
+            state: Rc::new(ServerState::new(control.clone())),
         };
         self.spawn_local_with_id(
             control.task_id,
@@ -238,27 +167,6 @@ impl Context {
             run_server(self.clone(), task, budget),
         )?;
         Ok(TcpServer { control })
-    }
-}
-
-struct ConnectionPermit {
-    _port: PortPermit,
-    _tracked: TaskTrackerToken,
-    registration: Option<ConnectionRegistration>,
-    _state: Rc<ServerState>,
-}
-
-struct ConnectionRegistration {
-    state: Weak<ServerState>,
-    id: TaskId,
-}
-
-impl Drop for ConnectionRegistration {
-    fn drop(&mut self) {
-        if let Some(state) = self.state.upgrade() {
-            let handle = state.children.borrow_mut().remove(self.id);
-            drop(handle);
-        }
     }
 }
 
@@ -359,79 +267,11 @@ impl Control {
     }
 }
 
-// The accept loop and connection tasks run on this server's EventLoop. A
-// cross-thread shutdown can signal the loop through Control.
-struct ServerState {
-    control: Arc<Control>,
-    children: RefCell<ActiveTasks>,
-    outcome: RefCell<Result<()>>,
-}
-
-impl ServerState {
-    fn register(self: &Rc<Self>, id: TaskId) -> Option<ConnectionRegistration> {
-        if self.control.stop.is_cancelled() || self.control.drain.borrow().is_some() {
-            return None;
-        }
-        self.children.borrow_mut().register(id);
-        Some(ConnectionRegistration {
-            state: Rc::downgrade(self),
-            id,
-        })
-    }
-
-    fn attach(&self, id: TaskId, task: AbortHandle) {
-        let abort = self.children.borrow_mut().attach(id, &task);
-        if abort {
-            task.abort();
-        }
-    }
-
-    fn abort_connections(&self) {
-        let children = self.children.borrow_mut().take_abort_handles();
-        for child in children {
-            child.abort();
-        }
-    }
-}
-
-impl Drop for ServerState {
-    fn drop(&mut self) {
-        // The server task and every connection permit hold this state until
-        // their sockets and registrations have been released.
-        self.control.finish(self.outcome.get_mut().clone());
-    }
-}
-
 struct ServerTask<F> {
     incoming: Option<TcpIncoming>,
     handler: Rc<F>,
     connections: TaskTracker,
     state: Rc<ServerState>,
-}
-
-struct ConnectionTask<F> {
-    handler: Rc<F>,
-    accepted: Accepted,
-    stop: CancellationToken,
-}
-
-// The socket must drop before the capacity and completion guards.
-struct Accepted {
-    socket: TcpStream,
-    peer: SocketAddr,
-    _permit: ConnectionPermit,
-}
-
-async fn handle<F>(mut task: ConnectionTask<F>) -> Result<()>
-where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()>,
-{
-    (task.handler)(TcpConnection {
-        socket: &mut task.accepted.socket,
-        peer: task.accepted.peer,
-        stop: task.stop.clone(),
-    })
-    .await
 }
 
 async fn run_server<F>(ctx: Context, mut task: ServerTask<F>, budget: Arc<PortBudget>) -> Result<()>
@@ -482,186 +322,5 @@ where
     outcome
 }
 
-async fn accept_connections<F>(
-    ctx: &Context,
-    task: &mut ServerTask<F>,
-    budget: Arc<PortBudget>,
-) -> Result<()>
-where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
-{
-    let control = &task.state.control;
-    let incoming = task.incoming.as_mut().unwrap();
-    loop {
-        let accepted = tokio::select! {
-            biased;
-            _ = control.stop.cancelled() => return Ok(()),
-            _ = ctx.scope().cancel.cancelled() => return Ok(()),
-            accepted = async {
-                let permit = ConnectionPermit {
-                    _port: budget.acquire().await,
-                    _tracked: task.connections.token(),
-                    registration: None,
-                    _state: task.state.clone(),
-                };
-                let (socket, peer) = incoming.accept().await?;
-                Ok(Accepted { socket, peer, _permit: permit })
-            } => accepted,
-        };
-        let mut accepted = match accepted {
-            Err(VertxError::TcpIo {
-                operation: "accept",
-                kind: io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted,
-                ..
-            }) => {
-                tokio::task::yield_now().await;
-                continue;
-            }
-            other => other?,
-        };
-        // Commit admission before handing the connection to a managed task.
-        let id = TaskId::next();
-        let Some(registration) = task.state.register(id) else {
-            return Ok(());
-        };
-        accepted._permit.registration = Some(registration);
-        let connection = ctx.spawn_local_with_id(
-            id,
-            crate::context::ErrorSource::Tcp,
-            handle(ConnectionTask {
-                handler: task.handler.clone(),
-                accepted,
-                stop: control.stop.child_token(),
-            }),
-        )?;
-        task.state.attach(id, connection.abort_handle());
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{Context, Instant, TcpConnection, TcpServerOptions, VertxError};
-    use std::future::pending;
-    use std::net::Ipv4Addr;
-    use std::time::Duration;
-    use tokio::net::TcpStream;
-    use tokio::sync::mpsc;
-
-    #[tokio::test]
-    async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
-        let runtime = crate::VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
-        let vx = runtime.vertx();
-        let (events, mut connection) = mpsc::unbounded_channel();
-        let server = vx
-            .serve_tcp_with(
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                TcpServerOptions::default(),
-                async move |socket: TcpConnection<'_>| {
-                    events.send(()).unwrap();
-                    socket.stopping().await;
-                    events.send(()).unwrap();
-                    pending().await
-                },
-            )
-            .await
-            .unwrap();
-        let _client = TcpStream::connect(server.local_addr()).await.unwrap();
-        let limit = Duration::from_secs(2);
-        tokio::time::timeout(limit, connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        server.request_shutdown(Duration::from_secs(30)).unwrap();
-        tokio::time::timeout(limit, connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-
-        // Deliver the instance deadline without running its coordinator.
-        let grace = Duration::from_millis(20);
-        server.request_instance_drain(Instant::now() + grace, grace);
-        assert!(matches!(
-            tokio::time::timeout(limit, server.closed()).await.unwrap(),
-            Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
-        ));
-        runtime.close().await.unwrap();
-    }
-
-    #[test]
-    fn drain_timeout_is_published_once_alongside_the_original_accept_error() {
-        let addr = (Ipv4Addr::LOCALHOST, 8080).into();
-        let control = super::Control::new(crate::ContextId(1), addr, 1);
-        control.request_shutdown(Duration::ZERO).unwrap();
-        control.expire_drain();
-        control.expire_drain();
-        assert!(control.force.is_cancelled());
-        assert!(control.done.borrow().is_none());
-
-        control.finish(Err(VertxError::TcpIo {
-            operation: "accept",
-            addr,
-            kind: std::io::ErrorKind::Other,
-            source: std::io::Error::other("accept failed").into(),
-        }));
-        assert!(matches!(control.done.borrow().as_ref(),
-            Some(Err(VertxError::LifecycleFailed { cause, cleanup }))
-            if matches!(cause.as_ref(), VertxError::TcpIo { operation: "accept", .. })
-                && matches!(cleanup.as_slice(), [VertxError::TcpDrainTimeout { task_id, .. }]
-                    if *task_id == control.task_id)
-        ));
-    }
-
-    #[tokio::test]
-    async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup() {
-        let (tx, mut errors) = mpsc::unbounded_channel();
-        let runtime = crate::VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .exception_handler(move |error| {
-                let _ = tx.send(error.clone());
-            })
-            .build()
-            .unwrap();
-        let vx = runtime.vertx();
-        let options = TcpServerOptions::default();
-
-        let server = vx
-            .spawn(async move {
-                let ctx = Context::current().unwrap();
-                let server = ctx
-                    .serve_tcp((Ipv4Addr::LOCALHOST, 0).into(), options, async |_| Ok(()))
-                    .await?;
-                // Set the failure in the same poll, before the queued accept task runs.
-                ctx.tcp_listeners().fail_first_accept(server.local_addr());
-                Ok::<_, VertxError>(server)
-            })
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
-        let addr = server.local_addr();
-        let deadline = Duration::from_secs(2);
-        assert!(
-            matches!(tokio::time::timeout(deadline, server.closed()).await.unwrap(),
-            Err(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
-        );
-        assert!(
-            matches!(tokio::time::timeout(deadline, errors.recv()).await.unwrap(),
-            Some(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
-        );
-        drop(std::net::TcpListener::bind(addr).unwrap());
-        let closing = runtime.close_with_drain(&[server.clone(), server], deadline);
-        assert!(
-            matches!(closing.await, Err(VertxError::CleanupFailed(failures))
-            if matches!(failures.as_slice(), [VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }] if *failed_addr == addr))
-        );
-        assert!(matches!(
-            errors.try_recv(),
-            Err(mpsc::error::TryRecvError::Disconnected)
-        ));
-    }
-}
+mod tests;
