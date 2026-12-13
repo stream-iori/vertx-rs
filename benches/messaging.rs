@@ -1,6 +1,7 @@
 //! One application producer, one EventLoop consumer. Run with cargo bench --bench messaging.
 #[path = "messaging/gate.rs"]
 mod gate;
+mod support;
 use futures::{StreamExt, stream};
 use std::{
     sync::Arc,
@@ -158,6 +159,13 @@ async fn main() {
     if cfg!(debug_assertions) {
         return;
     }
+    if std::env::args().any(|s| s == "explore") {
+        support::subscriber();
+        tokio::time::timeout(Duration::from_secs(120), gate::explore())
+            .await
+            .expect("exploratory benchmark stalled");
+        return;
+    }
     let passed = tokio::time::timeout(Duration::from_secs(60), gate::run())
         .await
         .expect("messaging gate stalled");
@@ -180,6 +188,9 @@ async fn main() {
                         column[round - 1] = value;
                     }
                 }
+            }
+            if std::env::var_os("VERTX_BENCH_RAW").is_some() {
+                println!("{enabled}/{limit} {values:?}");
             }
             let [m, h, p, r, c] = values.map(|mut v| {
                 v.sort_unstable_by(f64::total_cmp);

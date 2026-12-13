@@ -137,7 +137,7 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 
 ## 性能基准
 
-`cargo bench --bench runtime` 在 release 模式测量同时存活的 1,000 和 10,000 个任务。每组使用 1 或 2 个 EventLoop，分别开启和关闭诊断。
+`cargo bench --bench runtime` 在 release 模式测量同时存活的 1,000 和 10,000 个任务。每组使用 1、2 或 4 个 EventLoop，分别关闭诊断、使用默认诊断、开启任务和队列详情。
 提交耗时包含所有任务到达首次 poll，清理耗时从发出完成信号到全部任务已析构并返回。快照耗时是在后台任务持续让出并重新排队时，采样 128 次得到的均值。
 每组先预热两次，再取七次样本的中位数。前后对比在同一台机器使用相同参数。
 
@@ -157,6 +157,36 @@ cargo bench --bench messaging_load
 第一条命令只验收公开的 `bus.send` 到手动 Receiver 和默认同步 Handler。每个进程的三条路径轮换顺序，预热 2 轮、统计 11 轮各自的吞吐中位数。每轮 15 万条 usize，单外部发送方、一个 EventLoop、一个订阅、容量 256，逐条核对顺序，计时到最后一次接收确认。开启默认诊断，关闭详细观测，不安装日志订阅器。选择空闲机器，避免同时编译或运行其他基准。
 
 第二条额外对比开关诊断、请求并发 1 和 16、满队列等待取消。第三条单列预绑定、串行异步、Worker、四发送方、轮询、地址切换、headers、大消息、观测方式、关闭耗时和尾延迟。测试丢包或顺序错误时基准失败。吞吐折算的单条时间不代表请求延迟。详见[执行记录](../todo/eventbus-performance.md#执行记录)。
+
+### 补充性能场景
+
+在同一台机器上固定工具链和 Cargo.lock，用 `cargo bench --locked --no-run` 预编译，再逐个运行。设置 `VERTX_BENCH_RAW=1` 保留每轮数据。跨版本对比时交替运行两版，记录负载、退出码和失败轮次。正式门禁单独运行，以下场景不计入门禁。
+
+| `cargo bench --bench` 后的参数 | 测量内容 | 预热 + 采样 |
+|---|---|---|
+| `execution -- worker` | 1/4/20 个 Worker，每个 Context 提交 1,500 项。短任务、自唤醒、每 16 项混入一次 blocking、常驻消费者。任务等待列取各 Context 首次执行等待 p99 的最大值，消费者留空 | 1 + 5 |
+| `runtime -- drivers` | 每条 EventLoop 自唤醒 10,000 次、定时等待 16 次或 UDP 回环 500 次 | 2 + 7 |
+| `runtime -- dispatch` | 一万次外部回派，输出首次 poll 等待 p50/p95/p99、心跳与 UDP 往返次数、最大定时器延迟和关闭时间 | 首轮预热，后 5 轮逐行输出 |
+| `messaging -- explore` | 按正式场景轮换四条路径，另测首次 poll 就绪的异步 Handler | 2 + 11 |
+| `messaging_load -- async` | 串行挂起 0、1、3 次和并发上限 16 挂起 1 次。逐条从发送前计到处理完毕 | round=0 预热，后 5 轮逐行输出 |
+| `messaging_load -- logging` | 对照 mpsc、无采样、1/1024、全量和停读，丢失列为吞吐中位轮的观测记录数 | 1 + 5 |
+| `messaging_load -- broadcast` | 向 1、2、4 个订阅者广播 16,384 次，标头 0、1、3 个。每个邮箱放得下整轮消息，发完后逐条核对重复键和顺序 | round=0 预热，后 5 轮逐行输出 |
+
+`dispatch` 中普通轮在任务回收后计关闭耗时。积压关闭轮从请求关闭计到线程回收，只统计成功返回的任务延迟，监测任务被取消时心跳和延迟列为 0。
+
+日志对照用独立进程运行 `explore` 和 `logging`。默认不装订阅器，设置 `VERTX_BENCH_LOG=warn` 或 `debug` 安装写入空设备的订阅器。分配采样与吞吐测试分开，下面的命令会输出 PID 并停留 5 秒，方便读取分配栈。
+
+```sh
+VERTX_BENCH_PROFILE=wake cargo bench --bench runtime -- drivers
+# 另可选 local、instance、ordered、blocking
+VERTX_BENCH_PROFILE=scope cargo bench --bench execution
+# 另可选 tokio、receiver、ready
+VERTX_BENCH_LOG=warn VERTX_BENCH_PROFILE=handler cargo bench --bench messaging -- explore
+# 两个订阅者，标头数可选 0、1、3
+VERTX_BENCH_PROFILE=3 cargo bench --bench messaging_load -- broadcast
+```
+
+分配进程使用 2,000 个任务或 2,048 条消息。自唤醒进程保留 Waker 副本，避免采样工具合并相邻分配和释放。各阶段实测见[性能实施记录](../todo/runtime-performance.md#实施与验收记录)。
 
 ### 早期任务登记优化
 

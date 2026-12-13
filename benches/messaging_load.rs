@@ -1,4 +1,5 @@
 //! Supplemental scenarios. No percentage gate here: see the messaging bench.
+mod support;
 use futures::{StreamExt, stream};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -27,6 +28,9 @@ enum Case {
     TwoConsumers,
     Alternating,
     Headers,
+    MultiHeaders,
+    AlternatingBound,
+    Cold,
     Payload1024,
     Sampled,
     Full,
@@ -76,6 +80,20 @@ async fn produce(bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
                 sender.send(i).await.unwrap();
             }
         }
+        Case::Cold => {
+            let names: Vec<_> = (0..100).map(|i| format!("route-{i}")).collect();
+            for i in 0..N {
+                bus.send(&MessageAddress::new(&names[i % 100]), i)
+                    .await
+                    .unwrap();
+            }
+        }
+        Case::AlternatingBound => {
+            let senders = [bus.sender(&INPUT), bus.sender(&OTHER)];
+            for i in 0..N {
+                senders[i % 2].send(i).await.unwrap();
+            }
+        }
         Case::Alternating => {
             for i in 0..N {
                 bus.send(if i % 2 == 0 { &INPUT } else { &OTHER }, i)
@@ -94,6 +112,20 @@ async fn produce(bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
                 });
             }
             jobs.join_all().await;
+        }
+        Case::MultiHeaders => {
+            for i in 0..N {
+                bus.send_with(
+                    &INPUT,
+                    i,
+                    DeliveryOptions::new()
+                        .header("x", "1")
+                        .header("y", "2")
+                        .header("x", "3"),
+                )
+                .await
+                .unwrap();
+            }
         }
         Case::Headers => {
             for i in 0..N {
@@ -136,7 +168,12 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     });
     let (tx, rx) = mpsc::channel(256);
     let mut confirmations = Vec::new();
-    let count = if matches!(case, Case::TwoConsumers | Case::Alternating) {
+    let count = if case == Case::Cold {
+        100
+    } else if matches!(
+        case,
+        Case::TwoConsumers | Case::Alternating | Case::AlternatingBound
+    ) {
         2
     } else {
         1
@@ -157,7 +194,11 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                 confirmations.push(done);
                 let mut finish = Some(end);
                 let mut next = index;
-                let address = if case == Case::Alternating && index == 1 {
+                let name = format!("route-{index}");
+                let cold = MessageAddress::new(&name);
+                let address = if case == Case::Cold {
+                    &cold
+                } else if matches!(case, Case::Alternating | Case::AlternatingBound) && index == 1 {
                     &OTHER
                 } else {
                     &INPUT
@@ -220,6 +261,13 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                                 }
                                 if case == Case::Headers {
                                     assert_eq!(m.headers().get("x"), Some("1"));
+                                }
+                                if case == Case::MultiHeaders {
+                                    assert!(m.headers().iter().eq([
+                                        ("x", "1"),
+                                        ("y", "2"),
+                                        ("x", "3")
+                                    ]));
                                 }
                                 next += count;
                                 if next >= N {
@@ -321,7 +369,46 @@ async fn main() {
     if cfg!(debug_assertions) {
         return;
     }
+    support::subscriber();
+    if std::env::args().any(|s| s == "broadcast") {
+        if let Ok(profile) = std::env::var("VERTX_BENCH_PROFILE") {
+            let headers = profile.parse().expect("number of headers");
+            broadcast(2, headers, 2048).await;
+            support::profile_pause();
+            return;
+        }
+        for subscribers in [1, 2, 4] {
+            for headers in [0, 1, 3] {
+                for round in 0..6 {
+                    let rate = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        broadcast(subscribers, headers, 16_384),
+                    )
+                    .await
+                    .unwrap();
+                    println!(
+                        "subscribers={subscribers} headers={headers} round={round} per_s={rate:.0}"
+                    );
+                }
+            }
+        }
+        return;
+    }
+    if std::env::args().any(|s| s == "async") {
+        for (pending, limit) in [(0, 1), (1, 1), (3, 1), (1, 16)] {
+            for round in 0..6 {
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    async_latency(pending, limit, round),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        return;
+    }
     println!("case,per_s,shutdown_ms,observations_lost");
+    let logging = std::env::args().any(|s| s == "logging");
     for case in [
         Case::Mpsc,
         Case::Stable,
@@ -331,12 +418,23 @@ async fn main() {
         Case::FourProducers,
         Case::TwoConsumers,
         Case::Alternating,
+        Case::AlternatingBound,
+        Case::Cold,
         Case::Headers,
+        Case::MultiHeaders,
         Case::Payload1024,
         Case::Sampled,
         Case::Full,
         Case::SlowReader,
     ] {
+        if logging
+            && !matches!(
+                case,
+                Case::Mpsc | Case::Stable | Case::Sampled | Case::Full | Case::SlowReader
+            )
+        {
+            continue;
+        }
         let mut values = Vec::new();
         for round in 0..6 {
             let row = tokio::time::timeout(Duration::from_secs(30), sample(case))
@@ -346,13 +444,128 @@ async fn main() {
                 values.push(row);
             }
         }
+        if std::env::var_os("VERTX_BENCH_RAW").is_some() {
+            println!("{case:?} {values:?}");
+        }
         values.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (rate, _, lost) = values[2];
         values.sort_by(|a, b| a.1.total_cmp(&b.1));
         let shutdown = values[2].1;
         println!("{case:?},{rate:.0},{shutdown:.3},{lost}");
     }
+    if logging {
+        return;
+    }
     for limit in [1, 16] {
         latency(limit).await;
     }
+}
+
+// Poll a real pending future with the consumer's waker. A self-wake lets us
+// isolate the cost of suspension without measuring a timer or another thread.
+async fn async_latency(pending: usize, limit: usize, round: usize) {
+    use std::{cell::RefCell, rc::Rc, task::Poll};
+    const TIMED: MessageAddress<(usize, Instant)> = MessageAddress::new("async");
+    let rt = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = rt.vertx();
+    let (tx, rx) = oneshot::channel();
+    vx.deploy_fn(async move |ctx| {
+        let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
+        let mut next = 0;
+        ctx.consumer_with(&TIMED, ConsumerOptions::new().with_max_in_flight(limit))?
+            .handler(move |message| {
+                let (i, start) = message.into_body();
+                assert_eq!(i, next);
+                next += 1;
+                let state = state.clone();
+                async move {
+                    let mut remaining = pending;
+                    std::future::poll_fn(|cx| {
+                        if remaining == 0 {
+                            return Poll::Ready(());
+                        }
+                        remaining -= 1;
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    })
+                    .await;
+                    let mut state = state.borrow_mut();
+                    state.0.push(start.elapsed());
+                    if state.0.len() == N {
+                        let tx = state.1.take().unwrap();
+                        tx.send(std::mem::take(&mut state.0)).unwrap();
+                    }
+                    Ok(())
+                }
+            })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let bus = vx.event_bus();
+    let start = Instant::now();
+    for i in 0..N {
+        bus.send(&TIMED, (i, Instant::now())).await.unwrap();
+    }
+    let times = rx.await.unwrap();
+    let rate = N as f64 / start.elapsed().as_secs_f64();
+    report(
+        &format!("pending={pending} limit={limit} round={round} per_s={rate:.0}"),
+        times,
+    );
+    rt.close().await.unwrap();
+}
+
+// Buffer a complete burst before draining. Every selected subscription must
+// receive every message, so a faster result cannot come from dropping work.
+async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
+    let rt = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = rt.vertx();
+    let bus = vx.event_bus();
+    const ENTRIES: [(&str, &str); 3] = [("x", "1"), ("y", "2"), ("x", "3")];
+    let entries = &ENTRIES[..headers];
+    let (ready, start) = oneshot::channel();
+    let (finished, wait) = oneshot::channel();
+    let drain = vx
+        .spawn(async move {
+            let mut inboxes = {
+                let ctx = vertx_rs::LocalContext::try_current().unwrap();
+                (0..subscribers)
+                    .map(|_| ctx.subscribe_with(&INPUT, n).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            ready.send(()).unwrap();
+            wait.await.unwrap();
+            for inbox in &mut inboxes {
+                for i in 0..n {
+                    let msg = inbox.recv().await.unwrap().unwrap();
+                    assert_eq!(*msg.body(), i);
+                    assert!(msg.headers().iter().eq(entries.iter().copied()));
+                }
+            }
+        })
+        .unwrap();
+    start.await.unwrap();
+    let start = Instant::now();
+    for i in 0..n {
+        let mut options = DeliveryOptions::new();
+        for &(key, value) in entries {
+            options = options.header(key, value);
+        }
+        let report = bus.publish_with(&INPUT, i, options).unwrap();
+        assert_eq!((report.enqueued, report.dropped), (subscribers, 0));
+    }
+    finished.send(()).unwrap();
+    drain.await.unwrap();
+    let rate = n as f64 / start.elapsed().as_secs_f64();
+    rt.close().await.unwrap();
+    rate
 }

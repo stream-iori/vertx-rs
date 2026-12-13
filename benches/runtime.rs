@@ -1,5 +1,8 @@
 //! Measures managed task admission (including EventBus commands), snapshots, and cleanup.
 
+#[path = "runtime/probes.rs"]
+mod probes;
+mod support;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,17 +69,35 @@ impl Verticle for Runner {
     }
 }
 
-async fn sample(loops: usize, enabled: bool, tasks: usize) -> [Duration; 4] {
+fn modes() -> [(&'static str, DiagnosticsOptions); 3] {
+    [
+        (
+            "off",
+            DiagnosticsOptions {
+                enabled: false,
+                ..Default::default()
+            },
+        ),
+        ("default", DiagnosticsOptions::default()),
+        (
+            "detail",
+            DiagnosticsOptions {
+                task_details: true,
+                queue_details: true,
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Duration; 4] {
     let runtime = VertxRuntime::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions {
             task_drain_grace: Duration::from_secs(5),
         })
-        .diagnostics(DiagnosticsOptions {
-            enabled,
-            ..DiagnosticsOptions::default()
-        })
+        .diagnostics(options)
         .build()
         .unwrap();
     let vertx = runtime.vertx();
@@ -155,20 +176,44 @@ fn main() {
     if cfg!(debug_assertions) {
         return;
     }
+    support::subscriber();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     runtime.block_on(async {
+        if std::env::args().any(|arg| arg == "drivers") {
+            return tokio::time::timeout(Duration::from_secs(120), probes::drivers())
+                .await
+                .unwrap();
+        }
+        if std::env::args().any(|arg| arg == "dispatch") {
+            for (producers, burst, close) in [
+                (1, 16, false),
+                (1, 10000, false),
+                (4, 10000, false),
+                (4, 10000, true),
+            ] {
+                for _ in 0..6 {
+                    tokio::time::timeout(
+                        Duration::from_secs(30),
+                        probes::dispatch(producers, burst, close),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            return;
+        }
         println!("loops,diagnostics,tasks,submit_ms,snapshot_us,cleanup_ms,stop_close_ms");
-        for loops in [1, 2] {
-            for enabled in [false, true] {
+        for loops in [1, 2, 4] {
+            for (mode, options) in modes() {
                 for tasks in [1_000, 10_000] {
                     let mut measurements = [[Duration::ZERO; SAMPLES]; 4];
                     for round in 0..(WARMUPS + SAMPLES) {
                         let values = tokio::time::timeout(
                             Duration::from_secs(30),
-                            sample(loops, enabled, tasks),
+                            sample(loops, options.clone(), tasks),
                         )
                         .await
                         .unwrap();
@@ -178,12 +223,15 @@ fn main() {
                             }
                         }
                     }
+                    if std::env::var_os("VERTX_BENCH_RAW").is_some() {
+                        println!("{loops}/{mode}/{tasks} {measurements:?}");
+                    }
                     let [submit, snapshot, cleanup, close] = measurements.map(|mut values| {
                         values.sort_unstable();
                         values[SAMPLES / 2].as_secs_f64()
                     });
                     println!(
-                        "{loops},{enabled},{tasks},{:.3},{:.3},{:.3},{:.3}",
+                        "{loops},{mode},{tasks},{:.3},{:.3},{:.3},{:.3}",
                         submit * 1e3,
                         snapshot * 1e6,
                         cleanup * 1e3,

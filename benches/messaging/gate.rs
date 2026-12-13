@@ -5,14 +5,15 @@ use vertx_rs::{VertxRuntime, eventbus::MessageAddress};
 const N: usize = 150_000;
 const INPUT: MessageAddress<usize> = MessageAddress::new("input");
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Path {
     Tokio,
     Receiver,
     Handler,
+    Ready,
 }
 
-async fn throughput(path: Path) -> f64 {
+async fn throughput(path: Path, n: usize) -> f64 {
     let rt = VertxRuntime::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -29,7 +30,7 @@ async fn throughput(path: Path) -> f64 {
         match path {
             Path::Tokio => {
                 v.spawn(async move {
-                    for i in 0..N {
+                    for i in 0..n {
                         assert_eq!(rx.recv().await, Some(i));
                     }
                     finish.send(()).unwrap();
@@ -39,12 +40,32 @@ async fn throughput(path: Path) -> f64 {
             Path::Receiver => {
                 let mut inbox = router.subscribe(&INPUT).unwrap();
                 v.spawn(async move {
-                    for i in 0..N {
+                    for i in 0..n {
                         assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);
                     }
                     finish.send(()).unwrap();
                 })
                 .unwrap();
+            }
+            Path::Ready => {
+                let mut finish = Some(finish);
+                let mut next = 0;
+                router
+                    .consumer(&INPUT)
+                    .unwrap()
+                    .handler(move |m| {
+                        let expected = next;
+                        next += 1;
+                        let done = (next == n).then(|| finish.take().unwrap());
+                        async move {
+                            assert_eq!(m.into_body(), expected);
+                            if let Some(done) = done {
+                                done.send(()).unwrap();
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
             }
             Path::Handler => {
                 let mut finish = Some(finish);
@@ -55,7 +76,7 @@ async fn throughput(path: Path) -> f64 {
                     .handler(move |m| {
                         assert_eq!(m.into_body(), next);
                         next += 1;
-                        if next == N {
+                        if next == n {
                             finish.take().unwrap().send(()).unwrap();
                         }
                         Ok(())
@@ -70,38 +91,67 @@ async fn throughput(path: Path) -> f64 {
     let now = Instant::now();
     match path {
         Path::Tokio => {
-            for i in 0..N {
+            for i in 0..n {
                 tx.send(i).await.unwrap();
             }
         }
-        Path::Receiver | Path::Handler => {
-            for i in 0..N {
+        Path::Receiver | Path::Handler | Path::Ready => {
+            for i in 0..n {
                 bus.send(&INPUT, i).await.unwrap();
             }
         }
     }
     done.await.unwrap();
-    let rate = N as f64 / now.elapsed().as_secs_f64();
+    let rate = n as f64 / now.elapsed().as_secs_f64();
     rt.close().await.unwrap();
     rate
 }
 
-pub(super) async fn run() -> bool {
-    let paths = [Path::Tokio, Path::Receiver, Path::Handler];
-    let mut values = [[0.; 11]; 3];
+async fn compare<const K: usize>(paths: [Path; K]) -> [f64; K] {
+    let mut values = [[0.; 11]; K];
     for round in 0..13 {
-        for offset in 0..3 {
-            let i = (round + offset) % 3;
-            let rate = throughput(paths[i]).await;
+        for offset in 0..K {
+            let i = (round + offset) % K;
+            let rate = throughput(paths[i], N).await;
             if round >= 2 {
                 values[i][round - 2] = rate;
             }
         }
     }
-    let [m, r, h] = values.map(|mut samples| {
+    std::array::from_fn(|i| {
+        let mut samples = values[i];
+        if std::env::var_os("VERTX_BENCH_RAW").is_some() {
+            println!("{:?} per_s={samples:?}", paths[i]);
+        }
         samples.sort_unstable_by(f64::total_cmp);
         samples[5]
-    });
+    })
+}
+
+pub(super) async fn explore() {
+    if let Ok(path) = std::env::var("VERTX_BENCH_PROFILE") {
+        let path = match path.as_str() {
+            "receiver" => Path::Receiver,
+            "handler" => Path::Handler,
+            "ready" => Path::Ready,
+            "tokio" => Path::Tokio,
+            _ => panic!("unknown profile {path}"),
+        };
+        println!("{path:?} {:.0}/s", throughput(path, 2048).await);
+        super::support::profile_pause();
+        return;
+    }
+    let [m, r, h, a] = compare([Path::Tokio, Path::Receiver, Path::Handler, Path::Ready]).await;
+    println!(
+        "mpsc={m:.0}/s receiver={r:.0}/s ({:.2}%) handler={h:.0}/s ({:.2}%) ready={a:.0}/s ({:.2}%)",
+        r / m * 100.,
+        h / m * 100.,
+        a / m * 100.
+    );
+}
+
+pub(super) async fn run() -> bool {
+    let [m, r, h] = compare([Path::Tokio, Path::Receiver, Path::Handler]).await;
     println!(
         "mpsc={m:.0}/s receiver={r:.0}/s ({:.2}%) handler={h:.0}/s ({:.2}%)",
         r / m * 100.,

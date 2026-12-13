@@ -75,7 +75,18 @@ P0 行为和性能基线
 
 ## P10　后续独立评估
 
-- [ ] 评估 Verticle::run、run_on_context、Receiver 的 Stream 支持、Handler 回调类型简化、任务名称与调度延迟诊断及其他路由策略。本轮不新增 Cron、持久化、分布式路由、自动重试或额外线程池。
+- [x] 2026-12-13 完成独立评估。保留现有接口。[性能实施记录](runtime-performance.md#实施与验收记录)单列运行时改动与实测结果。
+
+| 候选 | 结论 |
+|---|---|
+| `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
+| `run_on_context` | 捕获 `ctx.scope()` 后通过 `TaskScope::spawn` 回派，沿用现有任务取消和等待语义 |
+| Receiver 实现 Stream | 保留 `recv` 和 `recv_traced`。需要先明确 Context 错误后能否继续读取，以及手动追踪如何传递 |
+| Handler 回调简化 | 保留同步和异步共用的 `handler`，本轮只优化串行 Future 的内部轮询 |
+| 任务名称和调度延迟 | 保留任务 ID 与 `ready_queue_wait`，在基准统计等待分位数，暂不为每个任务保存名称 |
+| 其他路由策略 | 保留轮询和预绑定 Sender。扩大缓存、原子游标在冷地址负载有回退 |
+
+本轮不新增 Cron、持久化、分布式路由、自动重试或额外线程池。
 
 ## 执行记录
 

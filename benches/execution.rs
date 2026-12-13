@@ -1,4 +1,7 @@
 //! End-to-end operation costs. Task and blocking cases submit a batch before joining.
+mod support;
+#[path = "execution/worker.rs"]
+mod worker;
 use std::time::Instant;
 use vertx_rs::{VertxError, VertxRuntime, eventbus::MessageAddress};
 
@@ -76,6 +79,15 @@ async fn main() {
     if cfg!(debug_assertions) {
         return;
     }
+    if let Ok(kind) = std::env::var("VERTX_BENCH_PROFILE") {
+        support::subscriber();
+        profile(&kind).await;
+        support::profile_pause();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "worker") {
+        return worker::run().await;
+    }
     println!(
         "loops,workers,instance_us,scope_us,blocking_us,ordered_us,deploy_stop_us,error_message_us"
     );
@@ -87,6 +99,9 @@ async fn main() {
                 row[i] = value;
             }
         }
+        if std::env::var_os("VERTX_BENCH_RAW").is_some() {
+            println!("{loops}/{workers} {times:?}");
+        }
         print!("{loops},{workers}");
         for mut row in times {
             row.sort_unstable_by(f64::total_cmp);
@@ -94,4 +109,43 @@ async fn main() {
         }
         println!();
     }
+}
+
+// One path per process so allocation stacks can be attributed to the caller.
+async fn profile(kind: &str) {
+    let rt = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vx = rt.vertx();
+    let scope = vx.task_scope().unwrap();
+    let jobs: Vec<_> = if kind == "local" {
+        vx.spawn(async {
+            let ctx = vertx_rs::LocalContext::try_current().unwrap();
+            (0..N)
+                .map(|i| ctx.spawn(async move { i }).unwrap())
+                .collect()
+        })
+        .unwrap()
+        .await
+        .unwrap()
+    } else {
+        (0..N)
+            .map(|i| {
+                match kind {
+                    "instance" => vx.spawn(async move { i }),
+                    "scope" => scope.spawn(async move { i }),
+                    "blocking" => scope.spawn_blocking(move || i),
+                    "ordered" => scope.spawn_blocking_ordered(move || i),
+                    _ => panic!("unknown task profile {kind}"),
+                }
+                .unwrap()
+            })
+            .collect()
+    };
+    for (i, job) in jobs.into_iter().enumerate() {
+        assert_eq!(job.await.unwrap(), i);
+    }
+    rt.close().await.unwrap();
 }
