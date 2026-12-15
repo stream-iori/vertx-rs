@@ -91,7 +91,7 @@ impl Deployment {
     }
 
     #[cfg(test)]
-    fn context(&self) -> Result<Context> {
+    pub(crate) fn context(&self) -> Result<Context> {
         self.target
             .upgrade()
             .map(Context::from_data)

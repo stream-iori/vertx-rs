@@ -17,7 +17,10 @@ pub(super) async fn drive_local<V: Verticle>(
     factory: impl FnOnce() -> V,
     submission: Arc<Submission>,
 ) -> TaskResult<()> {
-    let (vertx, ready) = submission.start();
+    let (vertx, ready) = match submission.start() {
+        Ok(started) => started,
+        Err(error) => return TaskResult::Finished(Err(error)),
+    };
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
         let service = crate::EventLoopContext::new(ctx.clone(), vertx);
@@ -47,7 +50,10 @@ pub(super) async fn drive_worker<V: WorkerVerticle>(
     factory: impl FnOnce() -> V,
     submission: Arc<Submission>,
 ) -> TaskResult<()> {
-    let (vertx, ready) = submission.start();
+    let (vertx, ready) = match submission.start() {
+        Ok(started) => started,
+        Err(error) => return TaskResult::Finished(Err(error)),
+    };
     let mut lifecycle = Lifecycle::new(&ctx, ready);
     if let Some(mut verticle) = lifecycle.create(factory) {
         let service = crate::WorkerContext::new(ctx.clone(), vertx);
@@ -191,7 +197,10 @@ impl<'a> Lifecycle<'a> {
         match invoke(self.ctx, start, Some(&scope.cancel)).await {
             CallbackOutcome::Returned(Ok(())) if scope.try_mark_running() => Startup::Started,
             CallbackOutcome::Returned(Ok(())) | CallbackOutcome::Cancelled => {
-                Startup::Cancelled(VertxError::DeploymentUnavailable(self.scope.id))
+                match scope.lock_failures().next() {
+                    Some(error) => Startup::Failed(error),
+                    None => Startup::Cancelled(VertxError::DeploymentUnavailable(self.scope.id)),
+                }
             }
             CallbackOutcome::Returned(Err(error)) => {
                 if matches!(error, VertxError::DeploymentUnavailable(id) if id == self.scope.id && scope.cancel.is_cancelled())
@@ -315,6 +324,9 @@ impl<'a> Lifecycle<'a> {
             .deployment(scope, DeploymentStage::Stopped);
         if let Some(instance) = ctx.instance() {
             instance.forget_deployment(id);
+        }
+        for error in scope.work.lock_failures() {
+            retain_failure(&mut outcome, error);
         }
         scope.finish(outcome.clone());
         if let Some(ready) = ready {

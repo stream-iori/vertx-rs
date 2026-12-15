@@ -52,14 +52,7 @@ impl Vertx {
     /// Returns stoppable handles for running root and child deployments in ID order.
     /// A deployment may begin stopping after it was observed.
     pub fn deployments(&self) -> Vec<Deployment> {
-        let scopes: Vec<_> = self
-            .inner
-            .deployments
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect();
+        let scopes: Vec<_> = self.inner.deployment_registry().values().cloned().collect();
         let mut running: Vec<_> = scopes
             .iter()
             .filter_map(|scope| scope.running_handle())
@@ -71,7 +64,7 @@ impl Vertx {
     /// Looks up a running deployment that has not begun stopping.
     /// This works even when diagnostics are disabled.
     pub fn deployment(&self, id: DeploymentId) -> Option<Deployment> {
-        let scope = self.inner.deployments.lock().unwrap().get(&id).cloned()?;
+        let scope = self.inner.deployment_registry().get(&id).cloned()?;
         scope.running_handle()
     }
 }

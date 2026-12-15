@@ -149,7 +149,9 @@ impl TcpListener {
             .ok_or_else(|| self.stopped())?;
         scope.with_admission(|_| {
             self.check_context()?;
-            let state = registry.lock().unwrap();
+            let state = registry.lock().map_err(|_| VertxError::LockPoisoned {
+                component: "tcp_listeners",
+            })?;
             if state.closed {
                 return Err(VertxError::VertxClosed);
             }
@@ -279,7 +281,11 @@ impl Drop for BoundListener {
     fn drop(&mut self) {
         drop(self.socket.take());
         if let Some(registry) = self.registry.upgrade() {
-            let slot = registry.lock().unwrap().entries.remove(&self.addr);
+            let slot = registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
+                .remove(&self.addr);
             if let Some(Slot::Closing { done, tracked, .. }) = slot {
                 done.cancel();
                 drop(tracked);
@@ -360,7 +366,9 @@ impl TcpListeners {
         ctx.ensure_current_event_loop_context()?;
         let scope = ctx.scope();
         scope.with_admission(|mut admission| {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+                component: "tcp_listeners",
+            })?;
             scope.instance_admission().ensure_open_for_ingress()?;
             if state.closed {
                 return Err(VertxError::VertxClosed);
@@ -435,8 +443,15 @@ impl TcpListeners {
         })
     }
 
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
     pub(crate) fn close_admission(&self) {
-        self.state.lock().unwrap().closed = true;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed = true;
     }
 
     #[cfg(test)]
@@ -456,7 +471,9 @@ impl ListenerRegistration {
     pub fn unregister(&self) -> Option<CancellationToken> {
         let registry = self.registry.upgrade()?;
         let (member, listener, done) = {
-            let mut state = registry.lock().unwrap();
+            let mut state = registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let slot = state.entries.get_mut(&self.addr)?;
             let Slot::Open(open) = slot else {
                 return match slot {

@@ -101,3 +101,68 @@ async fn draining_aborts_a_late_handle_but_ignores_completed_tasks() {
     drop(registration);
     drain.await;
 }
+
+#[test]
+fn poisoned_registration_can_drop_during_unwind() {
+    const CHILD: &str = "VERTX_RS_POISON_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "scope::tests::poisoned_registration_can_drop_during_unwind",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let scope = Arc::new(WorkScope::instance());
+    let task = scope.register_task(TaskId::next()).unwrap();
+    crate::error::poison(&scope.state);
+    assert!(matches!(
+        scope.ensure_open(),
+        Err(crate::VertxError::LockPoisoned {
+            component: "work_scope"
+        })
+    ));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _task = task;
+        panic!("original failure");
+    }));
+    assert!(panic.is_err());
+    scope.begin_stop();
+    assert!(scope.tracker.is_empty());
+    assert_eq!(scope.lock_failures().count(), 1);
+}
+
+#[tokio::test]
+async fn poisoned_scope_retains_stop_failure_and_notifies_waiters() {
+    use crate::{Verticle, VertxError, VertxRuntime};
+    struct Broken;
+    impl Verticle for Broken {
+        async fn start(&mut self, _: &crate::EventLoopContext) -> crate::Result<()> {
+            Ok(())
+        }
+        async fn stop(&mut self, _: &crate::StopContext) -> crate::Result<()> {
+            Err(VertxError::Other("stop failed".into()))
+        }
+    }
+    let runtime = VertxRuntime::try_new().unwrap();
+    let deployment = runtime.vertx().deploy(Broken).await.unwrap();
+    let ctx = deployment.context().unwrap();
+    crate::error::poison(&ctx.scope().state);
+    assert!(runtime.vertx().deployment(deployment.id()).is_none());
+    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(deployment.stop(), deployment.stop())
+    })
+    .await
+    .unwrap();
+    for result in [a, b] {
+        assert!(
+            matches!(result, Err(VertxError::LifecycleFailed{cause,cleanup})
+            if matches!(*cause, VertxError::Other(_)) && matches!(cleanup.as_slice(), [VertxError::LockPoisoned{component:"work_scope"}]))
+        );
+    }
+    runtime.close().await.unwrap();
+}

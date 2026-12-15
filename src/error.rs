@@ -219,6 +219,18 @@ pub type Result<T> = std::result::Result<T, VertxError>;
 
 /// Preserve the first failure and append subsequent lifecycle cleanup failures.
 pub(crate) fn retain_failure(outcome: &mut Result<()>, error: VertxError) {
+    // A rejected operation can already carry the fault observed again during teardown.
+    if let VertxError::LockPoisoned { component } = &error
+        && let Err(previous) = outcome.as_ref()
+    {
+        let same = |e: &VertxError| matches!(e, VertxError::LockPoisoned {component: name} if name == component);
+        if same(previous)
+            || matches!(previous, VertxError::LifecycleFailed {cause, cleanup}
+            if same(cause) || cleanup.iter().any(same))
+        {
+            return;
+        }
+    }
     match outcome {
         Ok(()) => *outcome = Err(error),
         Err(VertxError::LifecycleFailed { cleanup, .. }) => cleanup.push(error),

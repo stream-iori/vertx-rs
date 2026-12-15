@@ -57,6 +57,7 @@ pub(crate) struct WorkScope {
     pub stopping: Arc<AtomicBool>,
     instance_admission: InstanceAdmission,
     state: Mutex<ScopeState>,
+    pub(crate) blocking_poisoned: AtomicBool,
     tracker: TaskTracker,
     blocking: TaskTracker,
 }
@@ -93,6 +94,7 @@ impl WorkScope {
             cancel,
             stopping: Arc::new(AtomicBool::new(false)),
             instance_admission,
+            blocking_poisoned: AtomicBool::new(false),
             state: Mutex::new(ScopeState {
                 phase,
                 tasks: ActiveTasks::default(),
@@ -130,8 +132,32 @@ impl WorkScope {
         }
     }
 
+    // A poisoned registry stays closed to new work. During teardown we can
+    // still take owned entries and release them outside the lock.
+    fn cleanup_state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_failures(&self) -> impl Iterator<Item = VertxError> {
+        [
+            ("work_scope", self.state.is_poisoned()),
+            (
+                "ordered_blocking",
+                self.blocking_poisoned.load(Ordering::Acquire),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(component, poisoned)| {
+            poisoned.then_some(VertxError::LockPoisoned { component })
+        })
+    }
+
     fn admit(&self) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "work_scope",
+        })?;
         self.ensure_admitted(state.phase)?;
         Ok(state)
     }
@@ -181,14 +207,16 @@ impl WorkScope {
     }
 
     pub fn attach_task(&self, id: TaskId, handle: AbortHandle) {
-        let abort = self.state.lock().unwrap().tasks.attach(id, &handle);
+        let abort = self.cleanup_state().tasks.attach(id, &handle);
         if abort {
             handle.abort();
         }
     }
 
     pub fn admit_blocking(&self, cleanup: bool) -> Result<TaskTrackerToken> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "work_scope",
+        })?;
         // Only the stop callback may submit cleanup work after the scope stops.
         if !(cleanup && state.phase == Phase::Stopping) {
             self.ensure_admitted(state.phase)?;
@@ -207,7 +235,7 @@ impl WorkScope {
 
     pub fn forget_finished_child(&self, id: DeploymentId) {
         let removed = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.cleanup_state();
             // A stopping parent keeps completed children for its cleanup result.
             if self.ensure_admitted(state.phase).is_ok() {
                 state.children.remove(&id)
@@ -219,19 +247,23 @@ impl WorkScope {
     }
 
     pub fn take_children(&self) -> Vec<Arc<DeploymentScope>> {
-        let children = std::mem::take(&mut self.state.lock().unwrap().children);
+        let children = std::mem::take(&mut self.cleanup_state().children);
         let mut children: Vec<_> = children.into_values().collect();
         children.sort_unstable_by_key(|scope| scope.id.0);
         children
     }
 
     pub fn is_running(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
         state.phase == Phase::Running && self.ensure_admitted(state.phase).is_ok()
     }
 
     pub fn try_mark_running(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
         if state.phase == Phase::Starting
             && self.ensure_admitted(state.phase).is_ok()
             && self.service.get().is_none_or(Supervisor::start)
@@ -249,7 +281,7 @@ impl WorkScope {
 
     pub fn begin_stop(&self) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.cleanup_state();
             if let Some(service) = self.service.get() {
                 service.stop();
             }
@@ -266,13 +298,13 @@ impl WorkScope {
     }
 
     pub fn forget_resource(&self, id: ResourceId) {
-        let removed = self.state.lock().unwrap().resources.remove(&id);
+        let removed = self.cleanup_state().resources.remove(&id);
         drop(removed);
     }
 
     /// The scope has stopped admitting resources before lifecycle cleanup calls this.
     pub fn unregister_resources(&self) {
-        let registrations = std::mem::take(&mut self.state.lock().unwrap().resources);
+        let registrations = std::mem::take(&mut self.cleanup_state().resources);
         for registration in registrations.into_values() {
             registration.unregister();
         }
@@ -291,7 +323,7 @@ impl WorkScope {
     }
 
     pub fn abort_tasks(&self) {
-        let tasks = self.state.lock().unwrap().tasks.take_abort_handles();
+        let tasks = self.cleanup_state().tasks.take_abort_handles();
         for task in tasks {
             task.abort();
         }
@@ -311,7 +343,7 @@ pub(crate) struct TaskRegistration {
 impl Drop for TaskRegistration {
     fn drop(&mut self) {
         if let Some(scope) = self.scope.upgrade() {
-            let handle = scope.state.lock().unwrap().tasks.remove(self.id);
+            let handle = scope.cleanup_state().tasks.remove(self.id);
             drop(handle);
         }
     }

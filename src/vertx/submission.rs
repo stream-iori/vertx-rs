@@ -5,8 +5,9 @@ use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::diagnostics::DeploymentStage;
 use crate::error::panic_error;
 use crate::{Deployment, DeploymentId, Result, VertxError};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 
 pub(super) type ReadySender = oneshot::Sender<Result<()>>;
@@ -22,7 +23,12 @@ impl VertxInner {
         let id = DeploymentId::next();
         let (started, ready) = oneshot::channel();
         let scope = {
-            let mut deployments = self.deployments.lock().unwrap();
+            let mut deployments =
+                self.deployments
+                    .lock()
+                    .map_err(|_| VertxError::LockPoisoned {
+                        component: "deployments",
+                    })?;
             self.lifetime
                 .scope
                 .instance_admission()
@@ -56,8 +62,18 @@ impl VertxInner {
         })
     }
 
+    // Queries validate each candidate. Cleanup can take entries by ID. Neither
+    // operation clears poison, so close still observes this failure.
+    pub(super) fn deployment_registry(
+        &self,
+    ) -> MutexGuard<'_, HashMap<DeploymentId, Arc<DeploymentScope>>> {
+        self.deployments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn forget_deployment(&self, id: DeploymentId) {
-        let removed = self.deployments.lock().unwrap().remove(&id);
+        let removed = self.deployment_registry().remove(&id);
         drop(removed);
     }
 }
@@ -82,31 +98,48 @@ impl Submission {
             .inspect_err(|error| self.fail(error))
     }
 
-    pub(super) fn start(self: Arc<Self>) -> (Vertx, ReadySender) {
+    pub(super) fn start(self: Arc<Self>) -> Result<(Vertx, ReadySender)> {
         let ready = self
             .ready
             .lock()
-            .unwrap()
-            .take()
-            .expect("driver starts once");
-        (
+            .map(|mut sender| sender.take())
+            .map_err(|_| VertxError::LockPoisoned {
+                component: "submission",
+            })
+            .inspect_err(|error| self.fail(error))?;
+        let ready = ready
+            .ok_or_else(|| VertxError::DeploymentStartFailed("driver already completed".into()))?;
+        Ok((
             Vertx {
                 inner: self.instance.clone(),
             },
             ready,
-        )
+        ))
     }
 
     fn fail(&self, error: &VertxError) {
-        let ready = self.ready.lock().unwrap().take();
+        let ready = self
+            .ready
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(ready) = ready {
             self.instance
                 .services
                 .diagnostics
                 .deployment(&self.scope, DeploymentStage::Stopped);
             self.instance.forget_deployment(self.scope.id);
-            self.scope.finish(Err(error.clone()));
-            let _ = ready.send(Err(error.clone()));
+            let mut outcome = Err(error.clone());
+            if self.ready.is_poisoned() {
+                crate::error::retain_failure(
+                    &mut outcome,
+                    VertxError::LockPoisoned {
+                        component: "submission",
+                    },
+                );
+            }
+            self.scope.finish(outcome.clone());
+            let _ = ready.send(outcome);
         }
     }
 }
@@ -114,7 +147,12 @@ impl Submission {
 impl Drop for Submission {
     fn drop(&mut self) {
         // A queued command can be discarded before the driver's first poll.
-        if self.ready.get_mut().unwrap().is_some() {
+        if self
+            .ready
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+        {
             self.fail(&VertxError::DeploymentStartFailed(
                 "lifecycle driver never started".into(),
             ));
@@ -150,6 +188,31 @@ impl Drop for PendingDeployment {
 #[cfg(test)]
 mod tests {
     use super::DeploymentName;
+
+    #[tokio::test]
+    async fn poisoned_submission_rolls_back_without_running_driver() {
+        let runtime = crate::VertxRuntime::try_new().unwrap();
+        let vertx = runtime.vertx();
+        let result = vertx.inner.submit_deployment(
+            None,
+            DeploymentName::new("test", None),
+            |_, submission| {
+                crate::error::poison(&submission.ready);
+                match submission.start() {
+                    Err(error) => Err(error),
+                    Ok(_) => panic!("unexpected startup"),
+                }
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(crate::VertxError::LockPoisoned {
+                component: "submission"
+            })
+        ));
+        assert!(vertx.inner.deployments.lock().unwrap().is_empty());
+        runtime.close().await.unwrap();
+    }
     use crate::{Result, Verticle, VertxError};
     use tokio::sync::oneshot;
 

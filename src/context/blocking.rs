@@ -82,7 +82,14 @@ pub(super) struct Lane {
 impl Context {
     fn enqueue(&self, job: Job, ordered: bool) -> Result<()> {
         if ordered {
-            let mut lane = self.data.blocking.lock().unwrap();
+            let mut lane = self.data.blocking.lock().map_err(|_| {
+                self.scope()
+                    .blocking_poisoned
+                    .store(true, Ordering::Release);
+                VertxError::LockPoisoned {
+                    component: "ordered_blocking",
+                }
+            })?;
             if lane.active {
                 lane.waiting.push_back(job);
                 return Ok(());
@@ -115,7 +122,18 @@ impl Context {
         }
     }
     fn next_job(&self) -> Option<Job> {
-        let mut lane = self.data.blocking.lock().unwrap();
+        // Do not dispatch a partially updated FIFO. Release queued jobs outside the lock.
+        let mut lane = match self.data.blocking.lock() {
+            Ok(lane) => lane,
+            Err(error) => {
+                self.scope()
+                    .blocking_poisoned
+                    .store(true, Ordering::Release);
+                let waiting = std::mem::take(&mut error.into_inner().waiting);
+                drop(waiting);
+                return None;
+            }
+        };
         let next = lane.waiting.pop_front();
         lane.active = next.is_some();
         next

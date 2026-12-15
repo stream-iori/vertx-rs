@@ -48,6 +48,10 @@ impl EventBus {
         self.router.ensure_open()
     }
 
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.router.is_poisoned()
+    }
+
     pub(crate) fn close(&self) {
         self.router.close();
     }

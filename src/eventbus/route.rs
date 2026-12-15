@@ -150,7 +150,12 @@ impl Router {
         cancel: CancellationToken,
         capacity: usize,
     ) -> Result<Registration<M>> {
-        let _admission = self.admission.read().unwrap();
+        let _admission = self
+            .admission
+            .read()
+            .map_err(|_| VertxError::LockPoisoned {
+                component: "event_bus_routes",
+            })?;
         self.ensure_open()?;
         let id = ResourceId::next();
         let mut route = self
@@ -224,11 +229,18 @@ impl Router {
         removed.cancel();
     }
 
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.admission.is_poisoned()
+    }
+
     pub(super) fn close(&self) {
         self.instance_admission.close();
         self.closed.cancel();
         let removed = {
-            let _admission = self.admission.write().unwrap();
+            let _admission = self
+                .admission
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.remove_all()
         };
         for subscriber in removed {

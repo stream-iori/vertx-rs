@@ -71,7 +71,11 @@ impl QueueState {
     }
 
     fn finish(&self) {
-        let retire = self.retire.lock().unwrap().take();
+        let retire = self
+            .retire
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(retire) = retire {
             retire();
         }
@@ -79,7 +83,10 @@ impl QueueState {
     }
 
     pub(super) fn on_close(&self, retire: impl FnOnce() + Send + 'static) {
-        let mut slot = self.retire.lock().unwrap();
+        let mut slot = self
+            .retire
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = self.commits.0.load(Ordering::Acquire);
         if state & !COUNT != 0 && state & COUNT == 0 {
             drop(slot);

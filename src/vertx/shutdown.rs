@@ -23,13 +23,31 @@ struct DrainRequest {
 }
 
 impl VertxInner {
+    fn lock_failures(&self) -> impl Iterator<Item = VertxError> {
+        let components = [
+            ("deployments", self.deployments.is_poisoned()),
+            (
+                "blocked_thread_checker",
+                self.blocked_thread_checker.is_poisoned(),
+            ),
+            ("tcp_listeners", self.services.tcp.is_poisoned()),
+            ("event_bus_routes", self.services.event_bus.is_poisoned()),
+        ];
+        components
+            .into_iter()
+            .filter_map(|(component, poisoned)| {
+                poisoned.then_some(VertxError::LockPoisoned { component })
+            })
+            .chain(self.lifetime.scope.lock_failures())
+    }
+
     pub(super) fn begin_close(
         self: &Arc<Self>,
         services: &[TcpServer],
         grace: Duration,
     ) -> Result<()> {
         let request = {
-            let deployments = self.deployments.lock().unwrap();
+            let deployments = self.deployment_registry();
             let scope = &self.lifetime.scope;
             let admission = scope.instance_admission();
             if admission.ensure_open_for_ingress().is_err() {
@@ -95,7 +113,7 @@ impl VertxInner {
             self.services.event_bus.close();
             self.lifetime.scope.unregister_resources();
             self.lifetime.scope.abort_tasks();
-            let deployments: Vec<_> = self.deployments.lock().unwrap().values().cloned().collect();
+            let deployments: Vec<_> = self.deployment_registry().values().cloned().collect();
             for deployment in deployments {
                 deployment.work.begin_stop();
                 deployment.work.unregister_resources();
@@ -103,10 +121,20 @@ impl VertxInner {
             }
             self.executors.workers.begin_stop();
             self.executors.event_loops.begin_stop();
-            let checker = self.blocked_thread_checker.lock().unwrap().take();
+            let checker = self
+                .blocked_thread_checker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             drop(checker);
             let mut outcome = Err(error);
-            for cleanup in self.services.exceptions.finish() {
+            for cleanup in self
+                .services
+                .exceptions
+                .finish()
+                .into_iter()
+                .chain(self.lock_failures())
+            {
                 crate::error::retain_failure(&mut outcome, cleanup);
             }
             self.services.event_bus.finish_traces();
@@ -117,7 +145,7 @@ impl VertxInner {
     }
 
     fn close_after_drain(&self) -> Vec<Arc<DeploymentScope>> {
-        let deployments = self.deployments.lock().unwrap();
+        let deployments = self.deployment_registry();
         self.lifetime.scope.close_instance_admission();
         roots(&deployments)
     }
@@ -190,9 +218,14 @@ impl VertxInner {
         errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
 
         errors.extend(self.services.exceptions.finish());
+        errors.extend(self.lock_failures());
         self.services.event_bus.finish_traces();
         diagnostics.close_stage(CloseStage::EventLoopJoin);
-        let checker = self.blocked_thread_checker.lock().unwrap().take();
+        let checker = self
+            .blocked_thread_checker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.executors
             .event_loops
             .finish_shutdown(errors, self.close_result.clone(), checker);
@@ -265,6 +298,34 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 #[cfg(test)]
 mod tests {
     use super::shutdown_workers;
+
+    #[tokio::test]
+    async fn poisoned_registry_allows_queries_and_finishes_shutdown_once() {
+        let runtime = crate::VertxRuntime::try_new().unwrap();
+        let vertx = runtime.vertx();
+        let active = vertx.deployer().start(async |_| Ok(())).await.unwrap();
+        crate::error::poison(&vertx.inner.deployments);
+        assert_eq!(vertx.deployments().len(), 1);
+        assert_eq!(vertx.deployment(active.id()).unwrap().id(), active.id());
+        assert!(matches!(
+            vertx.deployer().start(async |_| Ok(())).await,
+            Err(VertxError::LockPoisoned {
+                component: "deployments"
+            })
+        ));
+        let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(runtime.close(), runtime.wait_closed())
+        })
+        .await
+        .unwrap();
+        for result in [first, second, runtime.close().await] {
+            assert!(matches!(result, Err(VertxError::CleanupFailed(errors)) if
+                matches!(errors.as_slice(), [VertxError::LockPoisoned { component: "deployments" }])));
+        }
+        active.wait_stopped().await.unwrap();
+        assert!(vertx.deployments().is_empty());
+    }
+
     use crate::{DiagnosticsOptions, MessageAddress, VertxError};
     use std::cell::RefCell;
     use std::time::Duration;
