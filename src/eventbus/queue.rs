@@ -4,6 +4,7 @@ use crate::diagnostics::QueueStats;
 use crate::scope::InstanceAdmission;
 use crate::{Result, TaskId, VertxError};
 use std::mem::DropGuard;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::error::TrySendError;
@@ -292,10 +293,11 @@ impl<M> QueueSender<M> {
     }
 
     fn reservation<'a>(&'a self, permit: mpsc::Permit<'a, M>) -> Result<Reservation<'a, M>> {
-        self.track_reservation()?;
+        self.check_reservation()?;
         Ok(Reservation {
             sender: self,
-            permit: Some(permit),
+            count: ReservationCount::new(self.state.stats.as_deref()),
+            permit,
         })
     }
 
@@ -305,27 +307,19 @@ impl<M> QueueSender<M> {
             Some(permit) => permit,
             None => self.wait(false, self.tx.clone().reserve_owned()).await?,
         };
-        self.track_reservation()?;
+        self.check_reservation()?;
         Ok(OwnedReservation {
+            count: ReservationCount::new(self.state.stats.clone()),
             sender: self,
-            permit: Some(permit),
+            permit,
         })
     }
 
-    fn track_reservation(&self) -> Result<()> {
+    fn check_reservation(&self) -> Result<()> {
         if !self.state.can_start() {
             return Err(self.closed_error());
         }
-        if let Some(stats) = &self.state.stats {
-            stats.reserved.fetch_add(1, Ordering::Relaxed);
-        }
         Ok(())
-    }
-
-    fn release_reservation(&self) {
-        if let Some(stats) = &self.state.stats {
-            stats.reserved.fetch_sub(1, Ordering::Relaxed);
-        }
     }
 
     #[inline]
@@ -353,20 +347,45 @@ impl<M> QueueSender<M> {
     }
 }
 
+// Release the count before returning capacity or waking a receiver. The
+// borrowed path only needs a reference, the owned path can outlive the route.
+struct ReservationCount<S: Deref<Target = QueueStats>>(Option<S>);
+
+impl<S: Deref<Target = QueueStats>> ReservationCount<S> {
+    fn new(stats: Option<S>) -> Self {
+        if let Some(stats) = &stats {
+            stats.reserved.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(stats)
+    }
+}
+
+impl<S: Deref<Target = QueueStats>> Drop for ReservationCount<S> {
+    fn drop(&mut self) {
+        if let Some(stats) = &self.0 {
+            stats.reserved.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 pub(super) struct Reservation<'a, M> {
     sender: &'a QueueSender<M>,
-    permit: Option<mpsc::Permit<'a, M>>,
+    count: ReservationCount<&'a QueueStats>,
+    permit: mpsc::Permit<'a, M>,
 }
 
 impl<M> Reservation<'_, M> {
     pub(super) fn send_recover(
-        mut self,
+        self,
         message: M,
         trace: &MessageTrace,
     ) -> std::result::Result<(), M> {
-        let permit = self.permit.take().unwrap();
-        let sender = self.sender;
-        drop(self);
+        let Self {
+            sender,
+            count,
+            permit,
+        } = self;
+        drop(count);
         sender.commit(|message| permit.send(message), message, trace)
     }
 
@@ -377,17 +396,12 @@ impl<M> Reservation<'_, M> {
     }
 }
 
-impl<M> Drop for Reservation<'_, M> {
-    fn drop(&mut self) {
-        self.sender.release_reservation();
-    }
-}
-
 // Holding a slot does not start a commit. Shutdown can retire the inbox
 // even when a producer holds a permit indefinitely.
 pub(super) struct OwnedReservation<M> {
     sender: Arc<QueueSender<M>>,
-    permit: Option<mpsc::OwnedPermit<M>>,
+    count: ReservationCount<Arc<QueueStats>>,
+    permit: mpsc::OwnedPermit<M>,
 }
 
 impl<M> OwnedReservation<M> {
@@ -395,10 +409,14 @@ impl<M> OwnedReservation<M> {
         &self.sender.address
     }
 
-    pub(super) fn send(mut self, message: M, trace: &MessageTrace) -> Result<()> {
-        let permit = self.permit.take().unwrap();
-        self.sender.release_reservation();
-        self.sender
+    pub(super) fn send(self, message: M, trace: &MessageTrace) -> Result<()> {
+        let Self {
+            sender,
+            count,
+            permit,
+        } = self;
+        drop(count);
+        sender
             .commit(
                 |message| {
                     permit.send(message);
@@ -406,14 +424,6 @@ impl<M> OwnedReservation<M> {
                 message,
                 trace,
             )
-            .map_err(|_| self.sender.closed_error())
-    }
-}
-
-impl<M> Drop for OwnedReservation<M> {
-    fn drop(&mut self) {
-        if self.permit.is_some() {
-            self.sender.release_reservation();
-        }
+            .map_err(|_| sender.closed_error())
     }
 }

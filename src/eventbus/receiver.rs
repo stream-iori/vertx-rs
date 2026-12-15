@@ -224,7 +224,7 @@ impl<M> Receiver<M> {
                     cancelled
                         .as_mut()
                         .as_pin_mut()
-                        .unwrap()
+                        .expect("pending receive installed its cancellation future")
                         .poll(cx)
                         .map(|()| Ok(None))
                 }

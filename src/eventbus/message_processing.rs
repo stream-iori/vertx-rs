@@ -144,8 +144,15 @@ impl<F: Future<Output = Result<()>>> Operation<'_, F> {
         let activity = &self.activity;
         let slot = std::pin::pin!(self.future.take());
         let mut guard = DropGuard::new(slot, |mut slot| activity.cleanup(|| slot.set(None)));
-        let future =
-            poll_fn(|cx| activity.in_scope(|| guard.as_mut().as_pin_mut().unwrap().poll(cx)));
+        let future = poll_fn(|cx| {
+            activity.in_scope(|| {
+                guard
+                    .as_mut()
+                    .as_pin_mut()
+                    .expect("handler remains pinned until poll completes or is cancelled")
+                    .poll(cx)
+            })
+        });
         let mut outcome = AssertUnwindSafe(future)
             .catch_unwind()
             .await
