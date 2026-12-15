@@ -10,10 +10,23 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
     Result, VertxError, VertxRuntime,
-    eventbus::MessageAddress,
-    eventbus::RequestAddress,
-    eventbus::{DeliveryOptions, Request, RequestOptions},
+    eventbus::{DeliveryOptions, Headers, MessageAddress, Request, RequestAddress, RequestOptions},
 };
+
+#[test]
+fn header_values_outlive_the_lookup_key() {
+    let mut headers = Headers::new();
+    headers.append("tag", "first");
+    headers.append("Tag", "different key");
+    headers.append("tag", "second");
+
+    let values = {
+        let key = String::from("tag");
+        headers.get_all(&key).collect::<Vec<_>>()
+    };
+    assert_eq!(values, ["first", "second"]);
+    assert_eq!(headers.get_all("missing").next(), None);
+}
 
 #[rstest]
 #[tokio::test]
@@ -584,7 +597,7 @@ async fn requester_owns_its_address_and_resolves_each_call(runtime: VertxRuntime
         let name = GET.address().to_owned();
         bus.requester(&RequestAddress::<Value, Value>::new(&name))
             .with_options(RequestOptions::new().with_header("old", "ignored"))
-            .with_headers(vertx_rs::eventbus::Headers::new())
+            .with_headers(Headers::new())
             .with_header("id", "a")
             .with_header("id", "b")
     };

@@ -27,7 +27,21 @@ impl Headers {
             .map(|(_, v)| v.as_str())
     }
     /// Iterates over values for a case-sensitive key in insertion order.
-    pub fn get_all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    ///
+    /// Each value borrows only from the headers. The iterator also borrows
+    /// the key, so the key must remain alive while iterating.
+    ///
+    /// ```compile_fail,E0597
+    /// use vertx_rs::eventbus::Headers;
+    ///
+    /// let headers = Headers::new();
+    /// let mut values = {
+    ///     let key = String::from("tag");
+    ///     headers.get_all(&key)
+    /// };
+    /// let _ = values.next();
+    /// ```
+    pub fn get_all(&self, key: &str) -> impl Iterator<Item = &str> {
         self.0
             .iter()
             .filter(move |(k, _)| k == key)
