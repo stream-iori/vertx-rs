@@ -4,6 +4,11 @@ use std::{error::Error, fmt, io, sync::Arc};
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum VertxError {
+    /// A framework lock was poisoned. The component cannot accept new work safely.
+    LockPoisoned {
+        /// Stable component name, without user data.
+        component: &'static str,
+    },
     /// Unmodified I/O failure from user or application code.
     Io(Arc<io::Error>),
 
@@ -181,6 +186,7 @@ impl fmt::Display for VertxError {
                 "lifecycle failed: {cause}; cleanup failures: {cleanup:?}"
             ),
             Self::CleanupFailed(errors) => write!(f, "cleanup failures: {errors:?}"),
+            Self::LockPoisoned { component } => write!(f, "poisoned lock in {component}"),
             Self::Other(message) => write!(f, "other: {message}"),
         }
     }
@@ -255,6 +261,7 @@ impl VertxError {
             Self::DeploymentCleanupFailed { .. } => "deployment_cleanup_failed",
             Self::LifecycleFailed { .. } => "lifecycle_failed",
             Self::CleanupFailed(_) => "cleanup_failed",
+            Self::LockPoisoned { .. } => "lock_poisoned",
             Self::Other(_) => "other",
         }
     }
@@ -264,4 +271,34 @@ impl From<io::Error> for VertxError {
     fn from(error: io::Error) -> Self {
         Self::Io(error.into())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn poison<T>(lock: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lock.lock().unwrap();
+        panic!("injected lock failure");
+    }));
+    assert!(lock.is_poisoned());
+}
+
+#[cfg(test)]
+#[test]
+fn lock_failure_keeps_original_cause() {
+    let lock = std::sync::Mutex::new(());
+    poison(&lock);
+    let failure = lock
+        .lock()
+        .map_err(|_| VertxError::LockPoisoned {
+            component: "deployments",
+        })
+        .unwrap_err();
+    assert_eq!(failure.kind(), "lock_poisoned");
+    assert!(failure.to_string().contains("deployments"));
+    let mut outcome = Err(VertxError::TaskCancelled);
+    retain_failure(&mut outcome, failure);
+    assert!(
+        matches!(outcome, Err(VertxError::LifecycleFailed { cause, cleanup })
+        if matches!(*cause, VertxError::TaskCancelled) && cleanup[0].kind()=="lock_poisoned")
+    );
 }
