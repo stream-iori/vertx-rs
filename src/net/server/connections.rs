@@ -171,7 +171,7 @@ struct Accepted {
 
 async fn handle<F>(mut task: ConnectionTask<F>) -> Result<()>
 where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()>,
+    F: AsyncFn(TcpConnection<'_>) -> Result<()>,
 {
     (task.handler)(TcpConnection {
         socket: &mut task.accepted.socket,
@@ -187,7 +187,7 @@ pub(super) async fn accept_connections<F>(
     budget: Arc<PortBudget>,
 ) -> Result<()>
 where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+    F: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
 {
     let control = &task.state.control;
     let incoming = &mut task.incoming;

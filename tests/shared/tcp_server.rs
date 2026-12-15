@@ -39,7 +39,7 @@ pub(super) async fn start<F, H>(
 ) -> Result<(Deployment, TcpServer)>
 where
     F: FnOnce() -> H + Send + 'static,
-    H: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+    H: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
 {
     let (tx, rx) = oneshot::channel();
     let deployment = vertx

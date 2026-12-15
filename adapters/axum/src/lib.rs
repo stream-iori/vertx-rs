@@ -69,7 +69,7 @@ pub async fn serve_axum_local_with_options(
 
 fn connection_handler(
     router: Router,
-) -> impl for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static {
+) -> impl AsyncFn(TcpConnection<'_>) -> Result<()> + Send + 'static {
     async move |connection: TcpConnection<'_>| {
         let peer = ConnectInfo(connection.peer_addr());
         let router = TowerToHyperService::new(router.clone());

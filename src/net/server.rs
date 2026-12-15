@@ -149,7 +149,7 @@ impl Context {
         handler: F,
     ) -> Result<TcpServer>
     where
-        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+        F: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
     {
         let (incoming, budget) =
             listen_managed(self, addr, options.max_connections_per_address()).await?;
@@ -295,7 +295,7 @@ struct ServerTask<F> {
 
 async fn run_server<F>(ctx: Context, mut task: ServerTask<F>, budget: Arc<PortBudget>) -> Result<()>
 where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+    F: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
 {
     let outcome = accept_connections(&ctx, &mut task, budget).await;
     let outcome = match outcome {

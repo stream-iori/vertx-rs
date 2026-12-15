@@ -257,9 +257,9 @@ impl std::io::Write for TraceOutput {
     }
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TraceOutput {
+impl tracing_subscriber::fmt::MakeWriter<'_> for TraceOutput {
     type Writer = Self;
-    fn make_writer(&'a self) -> Self {
+    fn make_writer(&self) -> Self {
         self.clone()
     }
 }

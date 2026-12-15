@@ -3,7 +3,7 @@ use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
 
 pub async fn run_and_close(
     runtime: &mut VertxRuntime,
-    scenario: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<()>,
+    scenario: impl AsyncFnOnce(&Vertx) -> Result<()>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
     runtime

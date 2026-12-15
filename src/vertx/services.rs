@@ -109,7 +109,7 @@ impl Vertx {
         handler: F,
     ) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<F>
     where
-        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
+        F: AsyncFn(TcpConnection<'_>) -> Result<()> + Send + 'static,
     {
         self.serve_tcp_with_options(addr, TcpServerOptions::default(), handler)
     }
@@ -136,7 +136,7 @@ impl Vertx {
         handler: F,
     ) -> impl Future<Output = Result<TcpServer>> + Send + 'static + use<F>
     where
-        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
+        F: AsyncFn(TcpConnection<'_>) -> Result<()> + Send + 'static,
     {
         let ctx = self.create_event_loop_context();
         serve_tcp(ctx, addr, options, handler)
@@ -151,7 +151,7 @@ impl crate::EventLoopContext {
         handler: F,
     ) -> impl Future<Output = Result<TcpServer>> + 'static + use<F>
     where
-        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+        F: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
     {
         self.serve_tcp_with_options(addr, TcpServerOptions::default(), handler)
     }
@@ -164,7 +164,7 @@ impl crate::EventLoopContext {
         handler: F,
     ) -> impl Future<Output = Result<TcpServer>> + 'static + use<F>
     where
-        F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
+        F: AsyncFn(TcpConnection<'_>) -> Result<()> + 'static,
     {
         let ctx = self.ctx.clone();
         async move { ctx.serve_tcp(addr, options, handler).await }
@@ -189,7 +189,7 @@ async fn serve_tcp<F>(
     handler: F,
 ) -> Result<TcpServer>
 where
-    F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + Send + 'static,
+    F: AsyncFn(TcpConnection<'_>) -> Result<()> + Send + 'static,
 {
     let owner = ctx.clone();
     let task = ctx.spawn_pinned(move || async move {

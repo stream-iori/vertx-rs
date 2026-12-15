@@ -78,7 +78,7 @@ const WORKER_INITIALIZER: &str = "worker_initializer";
 struct Initializer<F>(Option<F>);
 impl<F> Verticle for Initializer<F>
 where
-    F: for<'a> AsyncFnOnce(&'a crate::EventLoopContext) -> Result<()> + 'static,
+    F: AsyncFnOnce(&crate::EventLoopContext) -> Result<()> + 'static,
 {
     fn name(&self) -> &str {
         EVENT_LOOP_INITIALIZER
@@ -242,7 +242,7 @@ impl DeploymentBuilder {
         start: F,
     ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F>
     where
-        F: for<'a> AsyncFnOnce(&'a crate::EventLoopContext) -> Result<()> + Send + 'static,
+        F: AsyncFnOnce(&crate::EventLoopContext) -> Result<()> + Send + 'static,
     {
         self.submit_local(move || Initializer(Some(start)), EVENT_LOOP_INITIALIZER)
     }

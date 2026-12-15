@@ -24,7 +24,7 @@ pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
 #[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]
 pub async fn run_and_close(
     runtime: &mut VertxRuntime,
-    scenario: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<()>,
+    scenario: impl AsyncFnOnce(&Vertx) -> Result<()>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
     runtime

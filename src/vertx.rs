@@ -88,10 +88,7 @@ impl VertxRuntime {
     /// Drives an application on the caller's executor and awaits ordinary shutdown.
     /// Dropping the started future requests shutdown. Use wait_closed() to wait again.
     /// For a selected TCP drain use close_with_drain directly instead.
-    pub async fn run<T>(
-        &mut self,
-        app: impl for<'a> AsyncFnOnce(&'a Vertx) -> Result<T>,
-    ) -> Result<T> {
+    pub async fn run<T>(&mut self, app: impl AsyncFnOnce(&Vertx) -> Result<T>) -> Result<T> {
         use futures::FutureExt;
         use std::{
             mem::DropGuard,
