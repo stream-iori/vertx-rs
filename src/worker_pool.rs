@@ -105,12 +105,34 @@ impl WorkerPool {
     // After requesting stop, join from outside the pool. A join can block
     // until the thread finishes running its thread-local destructors.
     pub(crate) fn join_threads(&self) -> Vec<VertxError> {
-        let threads = std::mem::take(&mut *self.handles.lock().unwrap());
+        let threads = std::mem::take(
+            &mut *self
+                .handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let panics: Vec<_> = threads
             .into_iter()
             .filter_map(|handle| handle.join().err())
             .collect();
-        panics.into_iter().map(panic_error).collect()
+        panics
+            .into_iter()
+            .map(panic_error)
+            .chain(
+                self.handles
+                    .is_poisoned()
+                    .then_some(VertxError::LockPoisoned {
+                        component: "worker_handles",
+                    }),
+            )
+            .chain(
+                self.scheduler
+                    .is_poisoned()
+                    .then_some(VertxError::LockPoisoned {
+                        component: "worker_scheduler",
+                    }),
+            )
+            .collect()
     }
 
     async fn wait_for_exit(&self) {
@@ -119,7 +141,7 @@ impl WorkerPool {
             if self
                 .handles
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .all(JoinHandle::is_finished)
             {

@@ -196,6 +196,14 @@ pub(crate) struct Diagnostics {
     rejected: AtomicU64,
 }
 impl Diagnostics {
+    // Only advisory counters and ID-indexed metadata live here. Cleanup
+    // must still remove stale entries when a previous update panicked.
+    fn registry(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn new(instance: u64, options: DiagnosticsOptions) -> Arc<Self> {
         Arc::new(Self {
             instance,
@@ -223,7 +231,7 @@ impl Diagnostics {
         if !self.options.enabled() {
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.registry();
         if stage == DeploymentStage::Stopped {
             state.deployments.remove(&scope.id);
         } else {
@@ -257,7 +265,7 @@ impl Diagnostics {
         if !self.options.enabled() {
             return;
         }
-        self.state.lock().unwrap().close_stage = stage;
+        self.registry().close_stage = stage;
         lifecycle_log(|| {
             tracing::debug!(
                 instance_id = self.instance,
@@ -268,7 +276,7 @@ impl Diagnostics {
     }
     pub fn consumer(&self, delta: isize) {
         if self.options.enabled() {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.registry();
             s.summary.active_consumers = s.summary.active_consumers.saturating_add_signed(delta);
         }
     }
@@ -290,7 +298,7 @@ impl Diagnostics {
 
     pub fn late_reply(&self, automatic: bool) {
         if self.options.enabled() {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.registry();
             state.summary.late_replies += 1;
             state.summary.automatic_reply_failures += u64::from(automatic);
         }
@@ -304,16 +312,12 @@ impl Diagnostics {
 
     pub fn timeout(&self) {
         if self.options.enabled() {
-            self.state.lock().unwrap().summary.request_timeouts += 1;
+            self.registry().summary.request_timeouts += 1;
         }
     }
     pub fn dropped(&self, n: usize) {
         if self.options.enabled() {
-            self.state
-                .lock()
-                .unwrap()
-                .summary
-                .dropped_broadcast_messages += n as u64;
+            self.registry().summary.dropped_broadcast_messages += n as u64;
         }
     }
 }

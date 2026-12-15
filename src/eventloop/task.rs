@@ -17,9 +17,17 @@ struct CancelState {
 #[derive(Default)]
 pub(super) struct LocalTaskControl(Mutex<CancelState>);
 impl LocalTaskControl {
+    // Cancellation and completion are monotonic. Even on unwind the owner
+    // must be able to finish and take the optional abort handle.
+    fn state(&self) -> std::sync::MutexGuard<'_, CancelState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn abort(&self) {
         let abort = {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.state();
             if state.finished {
                 return;
             }
@@ -31,11 +39,11 @@ impl LocalTaskControl {
         }
     }
     pub(super) fn is_finished(&self) -> bool {
-        self.0.lock().unwrap().finished
+        self.state().finished
     }
     pub(super) fn bind(&self, abort: tokio::task::AbortHandle) {
         let cancel = {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.state();
             if state.finished {
                 return;
             }
@@ -62,7 +70,7 @@ struct Completion<T> {
 impl<T> Completion<T> {
     fn finish(&mut self, output: Result<T>) {
         let abort = {
-            let mut state = self.control.0.lock().unwrap();
+            let mut state = self.control.state();
             state.finished = true;
             state.abort.take()
         };
@@ -176,7 +184,7 @@ where
             future: Some(future),
             completion,
         };
-        let cancelled = control.0.lock().unwrap().cancelled;
+        let cancelled = control.state().cancelled;
         if cancelled {
             drop(task);
         } else {

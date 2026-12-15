@@ -176,7 +176,7 @@ impl Diagnostics {
             };
         }
         let (mut out, queues) = {
-            let state = self.state.lock().unwrap();
+            let state = self.registry();
             let mut out = state.summary.clone();
             out.enabled = true;
             out.waiting_replies = self.waiting_replies.load(Ordering::Relaxed);
@@ -198,7 +198,7 @@ impl Diagnostics {
                     stage: record.stage,
                 })
                 .collect();
-            if !state.tasks.is_empty() {
+            if !self.state.is_poisoned() && !state.tasks.is_empty() {
                 // Sampling takes the registry lock before the individual stage.
                 // Finish releases the stage before removing the registry entry.
                 let now = Instant::now();
@@ -217,7 +217,7 @@ impl Diagnostics {
             counts.sample(&mut out);
         }
         for shard in &self.threads {
-            let active = shard.0.lock().unwrap();
+            let Ok(active) = shard.0.lock() else { continue };
             out.active_thread_operations
                 .extend(active.values().map(|thread| thread.snapshot.clone()));
         }

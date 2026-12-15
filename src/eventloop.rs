@@ -73,7 +73,9 @@ impl EventLoopPool {
                 id,
                 affinity.target(index),
                 move || factory(index),
-                pool.handles.get_mut().unwrap(),
+                pool.handles
+                    .get_mut()
+                    .expect("new EventLoop pool is still exclusively owned"),
             );
             match started {
                 Ok((event_loop, error)) => {
@@ -102,16 +104,32 @@ impl EventLoopPool {
     // Join synchronously so a failed build never leaves startup threads behind.
     fn shutdown_initialization(&self) -> Vec<VertxError> {
         self.begin_stop();
-        let mut handles = self
-            .handles
-            .lock()
-            .expect("event loop handles poisoned during initialization");
-        let threads = std::mem::take(&mut *handles);
-        drop(handles);
-        threads
-            .into_iter()
-            .filter_map(|handle| handle.join().err().map(panic_error))
-            .collect()
+        let mut errors = Vec::new();
+        for handle in self.take_handles(&mut errors) {
+            if let Err(error) = handle.join() {
+                errors.push(panic_error(error));
+            }
+        }
+        errors
+    }
+
+    fn take_handles(&self, errors: &mut Vec<VertxError>) -> Vec<std::thread::JoinHandle<()>> {
+        if self
+            .loops
+            .iter()
+            .any(|event_loop| event_loop.admission.is_poisoned())
+        {
+            errors.push(VertxError::LockPoisoned {
+                component: "event_loop_admission",
+            });
+        }
+        let mut handles = self.handles.lock().unwrap_or_else(|error| {
+            errors.push(VertxError::LockPoisoned {
+                component: "event_loop_handles",
+            });
+            error.into_inner()
+        });
+        std::mem::take(&mut *handles)
     }
 
     pub fn driver(&self, id: EventLoopId) -> Handle {
@@ -155,7 +173,13 @@ impl EventLoopPool {
             let future = trace.in_scope(factory);
             crate::task::TracedFuture::new(future, trace)
         };
-        let admission = self.loops[loop_id.0].admission.lock().unwrap();
+        let admission =
+            self.loops[loop_id.0]
+                .admission
+                .lock()
+                .map_err(|_| VertxError::LockPoisoned {
+                    component: "event_loop_admission",
+                })?;
         let sender = admission.as_ref().ok_or(VertxError::VertxClosed)?;
         if self.check_thread(loop_id) && Context::with_current(|current| current.is_some()) {
             // Defer the factory as well: user code never executes inline.
@@ -185,7 +209,7 @@ impl EventLoopPool {
         checker: Option<BlockedThreadChecker>,
     ) {
         self.begin_stop();
-        let handles = std::mem::take(&mut *self.handles.lock().unwrap());
+        let handles = self.take_handles(&mut errors);
         let failed_result = result.clone();
         let mut failed_errors = errors.clone();
         if let Err(error) = std::thread::Builder::new()

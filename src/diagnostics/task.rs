@@ -65,23 +65,24 @@ thread_local! {
 pub(super) struct Detail {
     context_id: ContextId,
     deployment_id: Option<DeploymentId>,
-    started: Instant,
     state: Arc<Mutex<StageState>>,
 }
 
 impl Detail {
     pub(super) fn sample(&self, task_id: TaskId, now: Instant) -> Option<TaskSnapshot> {
+        let state = self.state.lock().ok()?;
         Some(TaskSnapshot {
             task_id,
             context_id: self.context_id,
             deployment_id: self.deployment_id,
-            stage: self.state.lock().unwrap().phase?,
-            elapsed_since_submission: now.duration_since(self.started),
+            stage: state.phase?,
+            elapsed_since_submission: now.duration_since(state.started),
         })
     }
 }
 
 struct StageState {
+    started: Instant,
     phase: Option<TaskStage>,
     ready_since: Option<Instant>,
     counts: Arc<Counts>,
@@ -113,7 +114,6 @@ impl Diagnostics {
             tracked: false,
             outcome: None,
             error_kind: None,
-            started: None,
         };
         if !self.options.enabled() {
             return record;
@@ -123,26 +123,25 @@ impl Diagnostics {
         counts.active.fetch_add(1, Relaxed);
         counts.adjust(stage, 1);
         let state = Arc::new(Mutex::new(StageState {
+            started,
             phase: Some(stage),
             ready_since: (stage == TaskStage::Ready).then_some(started),
             counts,
         }));
-        if self.options.task_details() {
-            let mut registry = self.state.lock().unwrap();
-            if registry.tasks.len() < self.options.max_task_details() {
-                registry.tasks.insert(
-                    id,
-                    Detail {
-                        context_id,
-                        deployment_id,
-                        started,
-                        state: state.clone(),
-                    },
-                );
-                record.tracked = true;
-            }
+        if self.options.task_details()
+            && let Ok(mut registry) = self.state.lock()
+            && registry.tasks.len() < self.options.max_task_details()
+        {
+            registry.tasks.insert(
+                id,
+                Detail {
+                    context_id,
+                    deployment_id,
+                    state: state.clone(),
+                },
+            );
+            record.tracked = true;
         }
-        record.started = Some(started);
         record.stage = Some(state);
         record
     }
@@ -166,7 +165,7 @@ impl Diagnostics {
             started_at: Instant::now(),
         };
         let shard = &self.threads[SLOT.with(|index| *index)];
-        let prev = shard.0.lock().unwrap().insert(
+        let prev = shard.0.lock().ok()?.insert(
             current.thread_id,
             ActiveOperation {
                 snapshot: current.clone(),
@@ -211,12 +210,13 @@ pub(crate) struct TaskRecord {
     tracked: bool,
     outcome: Option<TaskOutcome>,
     error_kind: Option<&'static str>,
-    started: Option<Instant>,
 }
 impl TaskRecord {
     pub fn pending(&mut self) {
         let Some(state) = &self.stage else { return };
-        let mut current = state.lock().unwrap();
+        let Ok(mut current) = state.lock() else {
+            return;
+        };
         // A wake during poll has already changed the phase to Ready.
         if current.phase == Some(TaskStage::Polling) {
             current.set(TaskStage::Waiting);
@@ -224,7 +224,9 @@ impl TaskRecord {
     }
     pub fn stage(&mut self, stage: TaskStage) {
         let Some(state) = &self.stage else { return };
-        let mut current = state.lock().unwrap();
+        let Ok(mut current) = state.lock() else {
+            return;
+        };
         let since = current.ready_since.take();
         current.set(stage);
         drop(current);
@@ -268,11 +270,16 @@ impl TaskRecord {
         let Some(state) = self.stage.take() else {
             return;
         };
-        let mut current = state.lock().unwrap();
-        let stage = current.phase.take().expect("active task");
+        // Even if stage sampling failed, this record still owns one active count.
+        let mut current = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let started = current.started;
+        if let Some(stage) = current.phase.take() {
+            current.counts.adjust(stage, -1);
+        }
         let counts = &current.counts;
         counts.active.fetch_sub(1, Relaxed);
-        counts.adjust(stage, -1);
         let outcome = self.outcome.unwrap_or_else(|| {
             if std::thread::panicking() {
                 TaskOutcome::Failed
@@ -288,12 +295,7 @@ impl TaskRecord {
         .fetch_add(1, Relaxed);
         drop(current);
         if self.tracked {
-            self.diagnostics
-                .state
-                .lock()
-                .unwrap()
-                .tasks
-                .remove(&self.id);
+            self.diagnostics.registry().tasks.remove(&self.id);
         }
         // Break the task's link back to its executor waker on every exit.
         // Externally held wrappers only have a weak link to the stage.
@@ -302,7 +304,7 @@ impl TaskRecord {
             tracing::debug!(
                 instance_id = self.diagnostics.instance, deployment_id = self.deployment_id.as_ref().map(tracing::field::display),
                 context_id = %self.context_id, task_id = %self.id, outcome = outcome.as_str(),
-                error_kind = self.error_kind, total_elapsed = ?self.started.unwrap().elapsed(),
+                error_kind = self.error_kind, total_elapsed = ?started.elapsed(),
                 "task finished after user drop"
             )
         });
@@ -329,7 +331,9 @@ impl ReadyWake {
         let Some(stage) = self.stage.upgrade() else {
             return;
         };
-        let mut current = stage.lock().unwrap();
+        let Ok(mut current) = stage.lock() else {
+            return;
+        };
         if matches!(current.phase, Some(TaskStage::Waiting | TaskStage::Polling)) {
             current.set(TaskStage::Ready);
             current.ready_since = Some(Instant::now());
@@ -346,7 +350,11 @@ pub(crate) struct OperationGuard<'a> {
 }
 impl Drop for OperationGuard<'_> {
     fn drop(&mut self) {
-        let mut threads = self.shard.0.lock().unwrap();
+        let mut threads = self
+            .shard
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(prev) = self.prev.take() {
             threads.insert(self.current.thread_id, prev);
         } else {
@@ -410,6 +418,24 @@ mod tests {
         assert_eq!(snapshot.ready_tasks, 0);
         assert_eq!(snapshot.active_tasks, 0);
         assert!(snapshot.tasks.is_empty());
+    }
+
+    #[test]
+    fn poisoned_diagnostics_skip_details_but_finish_and_forward_wakes() {
+        let diag = Diagnostics::new(1, DiagnosticsOptions::default().with_task_details(true));
+        let mut record = diag.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
+        let probe = Arc::new(Probe::default());
+        let wake = record.waker(&waker(probe.clone()));
+        crate::error::poison(record.stage.as_ref().unwrap());
+        assert!(diag.snapshot().tasks.is_empty());
+        crate::error::poison(&diag.state);
+        record.stage(TaskStage::Polling);
+        record.pending();
+        wake.wake();
+        assert_eq!(probe.0.load(Relaxed), 1);
+        record.finish();
+        assert_eq!(diag.snapshot().active_tasks, 0);
+        assert!(diag.registry().tasks.is_empty());
     }
 
     #[test]

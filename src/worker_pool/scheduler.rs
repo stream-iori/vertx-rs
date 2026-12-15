@@ -42,7 +42,9 @@ impl Scheduler {
 
     pub(super) fn submit(&self, task: Arc<Task>) -> Result<()> {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+                component: "worker_scheduler",
+            })?;
             if state.closing {
                 return Err(VertxError::VertxClosed);
             }
@@ -53,7 +55,9 @@ impl Scheduler {
     }
 
     pub(super) fn submit_blocking(&self, job: impl FnOnce() + Send + 'static) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "worker_scheduler",
+        })?;
         if state.closing {
             return Err(VertxError::VertxClosed);
         }
@@ -64,7 +68,10 @@ impl Scheduler {
 
     // Accepted tasks can still requeue during shutdown.
     pub(super) fn enqueue(&self, task: Arc<Task>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("cannot enqueue into a poisoned worker lane");
         let id = task.lane;
         let lane = state.lanes.entry(id).or_default();
         lane.ready_tasks.push_back(task);
@@ -77,7 +84,10 @@ impl Scheduler {
     }
 
     pub(super) fn task_finished(&self, id: TaskId) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("cannot retire tasks from a poisoned scheduler");
         let task = state.live_tasks.remove(&id);
         let last = state.closing && state.live_tasks.is_empty();
         drop(state);
@@ -87,8 +97,16 @@ impl Scheduler {
         }
     }
 
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
     pub(super) fn close(&self) {
-        self.state.lock().unwrap().closing = true;
+        // Never dispatch from possibly inconsistent lanes. Wake all idle
+        // workers so they can also exit on a poisoned lock.
+        if let Ok(mut state) = self.state.lock() {
+            state.closing = true;
+        }
         self.available.notify_all();
     }
 
@@ -110,7 +128,7 @@ impl Scheduler {
     }
 
     fn next_dispatch(&self) -> Option<Dispatch> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().ok()?;
         loop {
             if let Some(dispatch) = state.ready.pop_front() {
                 return Some(dispatch);
@@ -118,7 +136,7 @@ impl Scheduler {
             if state.closing && state.live_tasks.is_empty() {
                 return None;
             }
-            state = self.available.wait(state).unwrap();
+            state = self.available.wait(state).ok()?;
         }
     }
 
@@ -126,7 +144,7 @@ impl Scheduler {
         let task = self
             .state
             .lock()
-            .unwrap()
+            .expect("cannot dispatch from a poisoned worker lane")
             .lanes
             .get_mut(&id)
             .expect("scheduled lane exists")
@@ -136,7 +154,10 @@ impl Scheduler {
         // Keep the lane scheduled until this poll or user destructor returns.
         task.run(self);
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("cannot reschedule a poisoned worker lane");
         if state.lanes[&id].ready_tasks.is_empty() {
             state.lanes.remove(&id);
         } else {
@@ -149,5 +170,24 @@ impl Scheduler {
     #[cfg(test)]
     pub(super) fn ready_is_empty(&self) -> bool {
         self.state.lock().unwrap().ready.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_scheduler_rejects_jobs_and_exits_without_dispatch() {
+        let scheduler = Scheduler::new(1);
+        crate::error::poison(&scheduler.state);
+        assert!(matches!(
+            scheduler.submit_blocking(|| {}),
+            Err(VertxError::LockPoisoned {
+                component: "worker_scheduler"
+            })
+        ));
+        scheduler.close();
+        assert!(scheduler.next_dispatch().is_none());
     }
 }

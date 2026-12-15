@@ -35,7 +35,11 @@ impl EventBus {
     }
 
     pub(crate) fn take_message_observer(&self) -> Option<super::MessageObservationReceiver> {
-        self.router.reader.lock().unwrap().take()
+        self.router
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     pub(crate) fn finish_traces(&self) {

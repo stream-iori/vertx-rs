@@ -53,7 +53,9 @@ fn report_blocked_threads(diagnostics: &Diagnostics) {
     let mut blocked = Vec::new();
     let now = Instant::now();
     for shard in &diagnostics.threads {
-        let mut threads = shard.0.lock().unwrap();
+        let Ok(mut threads) = shard.0.lock() else {
+            continue;
+        };
         blocked.extend(threads.values_mut().filter_map(|operation| {
             let elapsed = now.saturating_duration_since(operation.snapshot.started_at);
             if operation.warned || elapsed < operation.threshold {

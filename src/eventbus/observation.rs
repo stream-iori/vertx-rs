@@ -127,7 +127,7 @@ impl Observations {
                 .is_multiple_of(self.every)
     }
 
-    fn lost(&self, count: usize) {
+    pub(super) fn lost(&self, count: usize) {
         self.diagnostics
             .dropped_message_observations
             .fetch_add(count as u64, Ordering::Relaxed);
@@ -160,7 +160,14 @@ impl Observations {
 
     fn flush(&self) {
         for buffer in &self.buffers {
-            let batch = std::mem::take(&mut *buffer.lock().unwrap());
+            let batch = match buffer.lock() {
+                Ok(mut batch) => std::mem::take(&mut *batch),
+                Err(error) => {
+                    let discarded = std::mem::take(&mut *error.into_inner());
+                    self.lost(discarded.len());
+                    continue;
+                }
+            };
             if !batch.is_empty() {
                 self.submit(batch);
             }
@@ -209,5 +216,29 @@ impl Drop for MessageObservationReceiver {
         while let Ok(batch) = self.rx.try_recv() {
             self.shared.lost(batch.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_buffer_counts_discarded_samples_once() {
+        let diagnostics = Diagnostics::new(1, Default::default());
+        let (sink, _reader) =
+            Observations::channel(MessageObservationMode::Full, diagnostics.clone());
+        let sink = sink.unwrap();
+        sink.record(MessageObservation {
+            instance_id: 1,
+            message_id: 1,
+            is_request: false,
+            address: "test".into(),
+            stage: MessageStage::Enqueued(Duration::ZERO),
+        });
+        SHARD.with(|shard| crate::error::poison(&sink.buffers[*shard]));
+        sink.flush();
+        sink.flush();
+        assert_eq!(diagnostics.snapshot().dropped_message_observations, 1);
     }
 }

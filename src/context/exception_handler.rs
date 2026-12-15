@@ -89,29 +89,48 @@ impl ExceptionHandlers {
     }
 
     fn get(&self, id: ContextId) -> Option<ExceptionHandler> {
-        let state = self.0.get()?.lock().unwrap();
+        let state = self.0.get()?.lock().ok()?;
         state.contexts.get(&id).or(state.fallback.as_ref()).cloned()
     }
 
-    fn insert(&self, id: ContextId, handler: ExceptionHandler) -> Option<ExceptionHandler> {
+    fn insert(
+        &self,
+        id: ContextId,
+        handler: &ExceptionHandler,
+    ) -> Result<Option<ExceptionHandler>> {
         let registry = self.0.get_or_init(Default::default);
-        registry.lock().unwrap().contexts.insert(id, handler)
+        let mut handlers = registry.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "exception_handlers",
+        })?;
+        Ok(handlers.contexts.insert(id, handler.clone()))
     }
 
     fn remove(&self, id: ContextId) -> Option<ExceptionHandler> {
-        self.0.get()?.lock().unwrap().contexts.remove(&id)
+        self.0
+            .get()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contexts
+            .remove(&id)
     }
 
     pub(crate) fn finish(&self) -> Vec<VertxError> {
         let Some(registry) = self.0.get() else {
             return Vec::new();
         };
-        let state = std::mem::take(&mut *registry.lock().unwrap());
+        let state = std::mem::take(
+            &mut *registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         state
             .contexts
             .into_values()
             .chain(state.fallback)
             .filter_map(|handler| release(handler).err())
+            .chain(registry.is_poisoned().then_some(VertxError::LockPoisoned {
+                component: "exception_handlers",
+            }))
             .collect()
     }
 }
@@ -145,7 +164,7 @@ impl Context {
     pub(super) fn set_exception_handler(&self, handler: ExceptionHandler) -> Result<()> {
         self.check_current()?;
         let old = self.scope().with_admission(|_| {
-            let old = self.data.services.exceptions.insert(self.id(), handler);
+            let old = self.data.services.exceptions.insert(self.id(), &handler)?;
             self.data
                 .has_exception_handler
                 .store(true, Ordering::Relaxed);
@@ -211,5 +230,29 @@ impl Context {
                 ?source, ?phase, error_kind = error.kind(), "framework operation failed"
             )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_handlers_fall_back_to_logging_and_release_on_close() {
+        let handler: ExceptionHandler = Arc::new(|_| panic!("untrusted handler"));
+        let handlers = ExceptionHandlers::new(Some(handler.clone()));
+        crate::error::poison(handlers.0.get().unwrap());
+        assert!(handlers.get(ContextId(1)).is_none());
+        assert!(matches!(
+            handlers.insert(ContextId(1), &handler),
+            Err(VertxError::LockPoisoned { .. })
+        ));
+        assert!(matches!(
+            handlers.finish().as_slice(),
+            [VertxError::LockPoisoned {
+                component: "exception_handlers"
+            }]
+        ));
+        assert_eq!(Arc::strong_count(&handler), 1);
     }
 }

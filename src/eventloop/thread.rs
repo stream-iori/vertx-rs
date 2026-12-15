@@ -61,7 +61,11 @@ impl EventLoop {
     }
 
     pub(super) fn begin_stop(&self) {
-        let sender = self.admission.lock().unwrap().take();
+        let sender = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         drop(sender);
         self.stop.cancel();
     }

@@ -191,23 +191,23 @@ impl Trace {
         }
     }
 
-    pub(super) fn enqueued(&self) {
-        if let Some(timing) = &self.timing {
-            let wait = timing
-                .enqueued
-                .get()
-                .unwrap()
-                .duration_since(timing.created);
-            self.record(MessageStage::Enqueued(wait));
+    fn record_queue_time(&self, stage: impl FnOnce(&Timing, Instant) -> MessageStage) {
+        let Some(timing) = &self.timing else { return };
+        if let Some(&at) = timing.enqueued.get() {
+            self.record(stage(timing, at));
+        } else {
+            timing.sink.lost(1);
         }
     }
 
+    pub(super) fn enqueued(&self) {
+        self.record_queue_time(|timing, at| {
+            MessageStage::Enqueued(at.duration_since(timing.created))
+        });
+    }
+
     pub(super) fn dequeue(&self) {
-        if let Some(timing) = &self.timing {
-            self.record(MessageStage::Dequeued(
-                timing.enqueued.get().unwrap().elapsed(),
-            ));
-        }
+        self.record_queue_time(|_, at| MessageStage::Dequeued(at.elapsed()));
     }
 
     pub(super) fn reply(&self, outcome: super::ReplyOutcome) {
@@ -224,5 +224,31 @@ impl Trace {
                 stage,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{diagnostics::Diagnostics, eventbus::MessageObservationMode, scope::WorkScope};
+
+    #[test]
+    fn missing_enqueue_timestamp_only_loses_observations() {
+        let diagnostics = Diagnostics::new(1, Default::default());
+        let router = Router::new(
+            &WorkScope::instance(),
+            diagnostics.clone(),
+            MessageObservationMode::Full,
+        );
+        let trace = Trace::create(
+            &router,
+            &"test".into(),
+            false,
+            router.observations.clone(),
+            false,
+        );
+        trace.enqueued();
+        trace.dequeue();
+        assert_eq!(diagnostics.snapshot().dropped_message_observations, 2);
     }
 }

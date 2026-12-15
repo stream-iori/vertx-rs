@@ -195,7 +195,10 @@ impl Task {
 
     fn signal(self: &Arc<Self>, signal: TaskSignal) {
         let enqueue = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .expect("worker task state poisoned during signal");
             let (next, enqueue) =
                 std::mem::replace(&mut *state, TaskState::Complete).on_signal(signal);
             *state = next;
@@ -227,7 +230,10 @@ impl Task {
     }
 
     fn take_queued_work(&self) -> (Box<dyn Work>, TaskSignal) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("worker task state poisoned during poll");
         let queued = std::mem::replace(&mut *state, TaskState::Complete);
         let TaskState::Queued { work, signal } = queued else {
             *state = queued;
@@ -240,7 +246,10 @@ impl Task {
     }
 
     fn after_poll(&self, work: Box<dyn Work>, result: Result<Poll<()>>) -> PollOutcome {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("worker task state poisoned during poll completion");
         let TaskState::Running { pending } = *state else {
             panic!("polled task must be running");
         };
