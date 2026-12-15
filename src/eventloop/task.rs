@@ -147,10 +147,12 @@ where
     let (sender, receiver) = oneshot::channel();
     let control = Arc::new(LocalTaskControl::default());
     let command = SpawnCommand {
-        factory: Some(factory),
-        completion: Some(Completion {
-            sender: Some(sender),
-            control: control.clone(),
+        pending: Some(PendingTask {
+            factory,
+            completion: Completion {
+                sender: Some(sender),
+                control: control.clone(),
+            },
         }),
     };
     (
@@ -160,8 +162,12 @@ where
 }
 
 struct SpawnCommand<F, T> {
-    factory: Option<F>,
-    completion: Option<Completion<T>>,
+    pending: Option<PendingTask<F, T>>,
+}
+
+struct PendingTask<F, T> {
+    factory: F,
+    completion: Completion<T>,
 }
 impl<F, Fut, T> Command for SpawnCommand<F, T>
 where
@@ -170,8 +176,13 @@ where
     T: Send + 'static,
 {
     fn run(mut self: Box<Self>) {
-        let factory = self.factory.take().unwrap();
-        let mut completion = self.completion.take().unwrap();
+        let PendingTask {
+            factory,
+            mut completion,
+        } = self
+            .pending
+            .take()
+            .expect("run consumes the command exactly once");
         let future = match catch_unwind(AssertUnwindSafe(factory)) {
             Ok(future) => future,
             Err(error) => {
@@ -196,16 +207,18 @@ where
 }
 impl<F, T> Drop for SpawnCommand<F, T> {
     fn drop(&mut self) {
-        if let Some(factory) = self.factory.take() {
+        if let Some(PendingTask {
+            factory,
+            mut completion,
+        }) = self.pending.take()
+        {
             // The receiver drains commands on its owning EventLoop, including
             // commands which were accepted but never dispatched.
             let dropped = catch_unwind(AssertUnwindSafe(|| drop(factory)));
-            if let Some(mut completion) = self.completion.take() {
-                completion.finish(Err(match dropped {
-                    Ok(()) => VertxError::TaskCancelled,
-                    Err(error) => panic_error(error),
-                }));
-            }
+            completion.finish(Err(match dropped {
+                Ok(()) => VertxError::TaskCancelled,
+                Err(error) => panic_error(error),
+            }));
         }
     }
 }

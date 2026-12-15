@@ -190,7 +190,7 @@ where
     F: for<'a> AsyncFn(TcpConnection<'a>) -> Result<()> + 'static,
 {
     let control = &task.state.control;
-    let incoming = task.incoming.as_mut().unwrap();
+    let incoming = &mut task.incoming;
     loop {
         let accepted = tokio::select! {
             biased;

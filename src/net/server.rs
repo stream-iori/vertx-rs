@@ -52,10 +52,13 @@ impl fmt::Debug for TcpServerOptions {
     }
 }
 
+const DEFAULT_MAX_CONNECTIONS: NonZeroUsize =
+    NonZeroUsize::new(1024).expect("the default connection limit must be positive");
+
 impl Default for TcpServerOptions {
     fn default() -> Self {
         Self {
-            max_connections_per_address: NonZeroUsize::new(1024).unwrap(),
+            max_connections_per_address: DEFAULT_MAX_CONNECTIONS,
         }
     }
 }
@@ -156,7 +159,7 @@ impl Context {
             self.diagnostics().instance,
         ));
         let task = ServerTask {
-            incoming: Some(incoming),
+            incoming,
             handler: Rc::new(handler),
             connections: TaskTracker::new(),
             state: Rc::new(ServerState::new(control.clone())),
@@ -240,7 +243,10 @@ impl Control {
     // Record a deadline before signalling force, even if the owning scope
     // aborts the server driver before it can poll again.
     fn expire_drain(&self) {
-        let mut completion = self.completion.lock().unwrap();
+        let mut completion = self
+            .completion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*completion, Completion::Finished) {
             return;
         }
@@ -251,8 +257,13 @@ impl Control {
     }
 
     fn finish(&self, mut outcome: Result<()>) {
-        let completion =
-            std::mem::replace(&mut *self.completion.lock().unwrap(), Completion::Finished);
+        let completion = std::mem::replace(
+            &mut *self
+                .completion
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Completion::Finished,
+        );
         if let Completion::TimedOut(drain) = completion {
             retain_failure(
                 &mut outcome,
@@ -263,12 +274,20 @@ impl Control {
                 },
             );
         }
+        if self.completion.is_poisoned() {
+            retain_failure(
+                &mut outcome,
+                VertxError::LockPoisoned {
+                    component: "tcp_server_completion",
+                },
+            );
+        }
         self.done.send_replace(Some(outcome));
     }
 }
 
 struct ServerTask<F> {
-    incoming: Option<TcpListener>,
+    incoming: TcpListener,
     handler: Rc<F>,
     connections: TaskTracker,
     state: Rc<ServerState>,
@@ -286,7 +305,8 @@ where
     };
     *task.state.outcome.borrow_mut() = outcome.clone();
 
-    let listener_closed = task.incoming.take().unwrap().unregister();
+    let listener_closed = task.incoming.unregister();
+    drop(task.incoming);
     let control = &task.state.control;
     control.stop.cancel();
     task.connections.close();

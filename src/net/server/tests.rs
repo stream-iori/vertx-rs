@@ -123,3 +123,19 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
         Err(mpsc::error::TryRecvError::Disconnected)
     ));
 }
+
+#[test]
+fn poisoned_completion_still_publishes_the_drain_timeout() {
+    let addr = (Ipv4Addr::LOCALHOST, 8080).into();
+    let control = super::Control::new(crate::ContextId(1), addr, 1);
+    control.begin_close(Duration::ZERO).unwrap();
+    crate::error::poison(&control.completion);
+    control.expire_drain();
+    control.finish(Ok(()));
+    assert!(control.force.is_cancelled());
+    assert!(matches!(control.done.borrow().as_ref(),
+        Some(Err(VertxError::LifecycleFailed { cause, cleanup }))
+        if matches!(cause.as_ref(), VertxError::TcpDrainTimeout { .. })
+            && matches!(cleanup.as_slice(), [VertxError::LockPoisoned { component: "tcp_server_completion" }])
+    ));
+}
