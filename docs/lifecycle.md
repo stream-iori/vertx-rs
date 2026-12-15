@@ -65,6 +65,8 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 查询不依赖诊断开关，也不会阻止并发停止。观察启动、清理进度用[诊断快照](diagnostics.md)。[部署管理示例](../examples/deployment_management.rs)展示按 ID 停止父部署和等待子部署清理。
 
+部署注册表锁中毒后，两个查询入口保留原返回类型。框架逐个检查部署的运行状态，跳过无法确认、启动中或停止中的部署。新部署返回 `LockPoisoned { component: "deployments" }`。已有句柄仍可请求停止。实例关闭时会在 `CleanupFailed` 中报告注册表故障，重复等待得到相同结果。
+
 ### 部署登记的交接
 
 | 阶段 | 由谁负责 | 失败时的处理 |
@@ -124,6 +126,8 @@ T                  → 可为业务自己的 Result               业务
 - `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
+
+有序 blocking 队列中毒后，已运行的作业继续执行。框架在原 Context 释放排队作业的闭包并通知等待者，句柄返回 `JoinError::Executor`。同一队列的新提交返回 `LockPoisoned`，所属部署停止或实例关闭时也会报告该故障。
 
 ## 丢弃句柄时会发生什么
 

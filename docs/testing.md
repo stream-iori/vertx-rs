@@ -121,7 +121,14 @@ fixture 只消除重复创建，时序、消息、断言和清理保留在测试
 
 ## 常用命令
 
-名称过滤为子串匹配：
+核心库的 `unwrap()` 检查只编译生产库，测试和文档示例豁免。锁中毒测试覆盖拒绝新工作、保留原始错误、唤醒等待者、回收资源和诊断降级。析构期间再次 panic 会终止进程，相关测试在子进程中运行。
+
+```sh
+cargo clippy -p vertx-rs --lib -- -D warnings -D clippy::unwrap_used
+cargo test --lib poison
+```
+
+测试名称支持子串匹配。
 
 ```sh
 cargo test --test integration -- --list

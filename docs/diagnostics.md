@@ -151,6 +151,7 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 
 | 错误 | 用途 |
 |---|---|
+| `LockPoisoned { component }` | 框架内部锁中毒。用 `kind() == "lock_poisoned"` 分类，通过固定组件名定位 |
 | 原始错误 | 单次部署失败且没有后续清理错误时保持原类型 |
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `BatchDeploymentFailed { cause, rollback }` | 批量部署成员提交或启动失败时保留原始错误及回滚错误，包含单成员批次 |
@@ -159,6 +160,18 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 
 带 `cause` 的错误可用标准 `Error::source` 继续查看原始错误。Worker join 失败也由实例关闭结果报告。
 任务取消、业务失败、类型错误、请求超时、panic、关闭超时仍保持各自的结构化错误类型。
+
+### 锁中毒后的行为
+
+线程在持有标准库互斥锁或读写锁的写锁时发生 panic，可能使锁中毒。框架按锁保护的数据分别处理。
+
+| 受影响的数据 | 可观察结果 |
+|---|---|
+| 部署、作用域和资源登记 | 拒绝受影响的新登记。清理仍会释放可确认归属的资源，并在停止或关闭结果中保留故障。详见[部署查询](lifecycle.md#查询和停止部署) |
+| 关键任务监督 | 保留已记录的首次退出。无法确认状态且没有退出记录时，报告 `ExecutorFailed`，任务 ID 和名称为空。清理报告 `service_supervision` 锁故障 |
+| 异常处理器 | 回退到框架日志，关闭时释放处理器并报告故障 |
+| 诊断明细、消息耗时 | 跳过不可用的样本，消息观测丢失计入 `dropped_message_observations`。任务仍能被唤醒和完成 |
+| Worker 调度器 | 停止从损坏的队列取任务。内部状态断言仍可能触发 panic，框架不保证修复已经损坏的调度状态 |
 
 ## 相关主题
 

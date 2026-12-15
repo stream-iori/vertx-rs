@@ -4,6 +4,7 @@
 
 ### API 变更
 
+- 新增 `VertxError::LockPoisoned { component }`，可通过 `kind() == "lock_poisoned"` 识别。部署注册表中毒后拒绝新部署，查询仍返回能验证为运行中的部署，实例关闭结果包含该故障。
 - 新增 `ContextHandle::try_current()`。统一使用 `deployer()` 配置部署。初始化闭包使用 `start` 和 `start_worker`，对象可直接用 `deploy` 和 `deploy_worker`。显式 `name(...)` 跳过对象命名回调。
 - 新增 `spawn_critical`、`service_status`、`wait_service_ready` 和 `wait_service_exit`。部署成功、关键任务就绪、服务退出和清理完成可分别观察。
 - 异常回调改收 `&ExceptionEvent<'_>`，默认错误日志省略原始错误正文。聚合清理错误时保留部署 ID。诊断快照新增 `waiting_replies`。

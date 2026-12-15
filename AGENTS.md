@@ -33,6 +33,14 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 | 排版与注释 | 遵循 `rustfmt`，方法和逻辑段落之间留空行。`select!` 分支和较长的日志字段分行写。公开 API 用 Rustdoc 说明调用约束、错误和取消行为，内部注释解释设计原因。 |
 | 测试组织 | 按行为分组，较大的单测移入同名模块下的 `tests.rs`。拆分集成测试时保留整组过滤入口，核对用例清单，更新受影响的命令和文档链接。 |
 
+### 错误处理与 panic 边界
+
+- 核心库生产代码禁用 `unwrap()`。测试和文档示例可以用。CI 单独检查 `vertx-rs --lib`。
+- 调用方能处理的失败用 `Result`，正常缺失用 `Option`。优先用所有权消除无效状态。只有能说明代码为何保证条件成立时才用 `expect`，写明依据。
+- 生命周期和资源注册表锁中毒时拒绝新增工作，返回 `VertxError::LockPoisoned { component }`。组件名用固定字符串，不带用户数据。
+- 清理时仅取回仍能确认归属的资源。先释放锁，再析构、唤醒和通知。保留首错并追加清理错误，禁止统一忽略或清除锁中毒标记。
+- 诊断失败时允许丢失样本，确保任务唤醒、业务结果和清理仍可推进。Worker 调度状态损坏时保留内部断言，禁止从损坏的队列继续调度。
+
 ### API 职责与资源归属
 
 - `VertxRuntime` 由应用持有并负责关闭。`Vertx` 提供实例服务，`vertx.deploy` 创建根部署，`ctx.deploy` 沿用当前归属。部署管理按 ID 查询，业务名称只用于展示。向原 Context 跨线程回派用 `ctx.handle()` 或在受管回调中用 `ContextHandle::try_current()?`，创建独立的实例级 Context 用 `vertx.new_context()?`。这些入口均返回 `ContextHandle`。
@@ -83,6 +91,7 @@ cargo build --lib
 cargo test --tests
 cargo test --doc
 cargo clippy --all-targets -- -D warnings
+cargo clippy -p vertx-rs --lib -- -D warnings -D clippy::unwrap_used
 cargo fmt --all -- --check
 git diff --check
 ```
