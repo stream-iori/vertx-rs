@@ -420,6 +420,32 @@ mod tests {
         assert!(snapshot.tasks.is_empty());
     }
 
+    #[tokio::test]
+    async fn poisoned_diagnostics_do_not_block_requests_or_runtime_close() {
+        use crate::eventbus::RequestAddress;
+        const PING: RequestAddress<(), i32> = RequestAddress::new("ping");
+        let runtime = crate::VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let vertx = runtime.vertx();
+        crate::error::poison(&vertx.inner.services.diagnostics.state);
+        let bus = vertx.event_bus();
+        let deployment = vertx
+            .deployer()
+            .start(async move |_| {
+                bus.respond(&PING, |_| async { 42 })?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(vertx.event_bus().request(&PING, ()).await.unwrap(), 42);
+        deployment.stop().await.unwrap();
+        runtime.close().await.unwrap();
+        assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
+    }
+
     #[test]
     fn poisoned_diagnostics_skip_details_but_finish_and_forward_wakes() {
         let diag = Diagnostics::new(1, DiagnosticsOptions::default().with_task_details(true));

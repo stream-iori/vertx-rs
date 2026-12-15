@@ -276,3 +276,49 @@ async fn rejected_dispatch_releases_its_task_registration() {
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
     assert!(vertx.inner.executors.workers.shutdown().await.is_empty());
 }
+
+#[tokio::test]
+async fn poisoned_ordered_lane_finishes_queued_jobs_without_invoking_them() {
+    use std::time::Duration;
+    let runtime = crate::VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let handle = runtime.vertx().new_context().unwrap();
+    let ctx = handle.resolve().unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let first = handle
+        .spawn_ordered_blocking(move || wait.recv_timeout(Duration::from_secs(5)))
+        .unwrap();
+    let (dropped, probe) = tokio::sync::oneshot::channel();
+    let guard = std::mem::DropGuard::new(dropped, |tx| {
+        let _ = tx.send(Context::current().map(|ctx| ctx.id()));
+    });
+    let second = handle
+        .spawn_ordered_blocking(move || {
+            drop(guard);
+            panic!("queued job must not run");
+        })
+        .unwrap();
+    let abort = second.abort_handle();
+    crate::error::poison(&ctx.data.blocking);
+    assert!(matches!(
+        handle.spawn_ordered_blocking(|| ()),
+        Err(VertxError::LockPoisoned {
+            component: "ordered_blocking"
+        })
+    ));
+    release.send(()).unwrap();
+    first.await.unwrap().unwrap();
+    assert!(matches!(
+        second.await,
+        Err(crate::task::JoinError::Executor(_))
+    ));
+    assert!(abort.is_finished());
+    assert_eq!(probe.await.unwrap(), Some(ctx.id()));
+    assert!(
+        matches!(runtime.close().await, Err(VertxError::CleanupFailed(errors)) if
+        matches!(errors.as_slice(), [VertxError::LockPoisoned {component: "ordered_blocking"}]))
+    );
+}

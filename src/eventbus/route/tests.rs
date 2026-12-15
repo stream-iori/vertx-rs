@@ -155,3 +155,37 @@ fn a_cached_target_is_revoked_even_if_another_sender_retains_it(event_bus: Event
     assert!(!Arc::ptr_eq(&cached, &select()));
     replacement.subscription.unregister();
 }
+
+#[tokio::test]
+async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
+    use crate::{MessageAddress, VertxError, VertxRuntime};
+    let runtime = VertxRuntime::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let vertx = runtime.vertx();
+    let bus = vertx.event_bus();
+    let router = bus.router();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = router.admission.write().unwrap();
+        panic!("injected route failure");
+    }));
+    let result = vertx
+        .deployer()
+        .start(async move |_| {
+            let _inbox = bus.subscribe(&MessageAddress::<u32>::new("poison"))?;
+            Ok(())
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(VertxError::LockPoisoned {
+            component: "event_bus_routes"
+        })
+    ));
+    assert!(
+        matches!(runtime.close().await, Err(VertxError::CleanupFailed(errors)) if
+        matches!(errors.as_slice(), [VertxError::LockPoisoned {component: "event_bus_routes"}]))
+    );
+}

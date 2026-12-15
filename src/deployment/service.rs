@@ -31,7 +31,7 @@ pub enum ServiceExitReason {
     Panicked(String),
     /// A critical task was explicitly aborted.
     Cancelled,
-    /// The executor lost the task without delivering an outcome.
+    /// The executor lost the task or the supervisor could no longer verify its state.
     ExecutorFailed,
     /// The task dropped its readiness signal and continued running.
     ReadinessAbandoned,
@@ -48,9 +48,9 @@ pub struct ServiceExit {
     pub deployment_name: Arc<str>,
     /// Logical execution context.
     pub context_id: ContextId,
-    /// Failing task, absent for orderly shutdown.
+    /// Failing task, absent for orderly shutdown or supervisor failure.
     pub task_id: Option<TaskId>,
-    /// Diagnostic task name, absent for orderly shutdown.
+    /// Diagnostic task name, absent for orderly shutdown or supervisor failure.
     pub task_name: Option<Arc<str>>,
     /// Terminal observation.
     pub reason: ServiceExitReason,

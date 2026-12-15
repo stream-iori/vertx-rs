@@ -71,7 +71,7 @@ impl TaskControl for Control {
 
 struct Job {
     record: TaskRecord,
-    run: Box<dyn FnOnce(TaskRecord, Instant) + Send>,
+    run: Box<dyn FnOnce(TaskRecord, Result<Instant>) + Send>,
 }
 #[derive(Default)]
 pub(super) struct Lane {
@@ -109,7 +109,7 @@ impl Context {
                         let _ = ctx.dispatch_next(next, true);
                     }
                 });
-                (job.run)(job.record, queued);
+                (job.run)(job.record, Ok(queued));
             });
             if result.is_ok() || !ordered {
                 return result;
@@ -130,7 +130,16 @@ impl Context {
                     .blocking_poisoned
                     .store(true, Ordering::Release);
                 let waiting = std::mem::take(&mut error.into_inner().waiting);
-                drop(waiting);
+                // Complete accepted jobs in their own Context. Dropping the
+                // boxed closures here would leave their abort handles unfinished.
+                for job in waiting {
+                    (job.run)(
+                        job.record,
+                        Err(VertxError::LockPoisoned {
+                            component: "ordered_blocking",
+                        }),
+                    );
+                }
                 return None;
             }
         };
@@ -182,18 +191,20 @@ impl Context {
         let mut ctx = self.clone();
         ctx.cleanup = false;
         let admitted = Instant::now();
-        let run = move |mut record: TaskRecord, queued: Instant| {
+        let run = move |mut record: TaskRecord, dispatch_result: Result<Instant>| {
             let result = {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _span = span.enter();
-                lifecycle_log(|| {
-                    tracing::debug!(
-                        task_id = %record.id,
-                        ordered_wait = ?queued.duration_since(admitted),
-                        worker_queue_wait = ?queued.elapsed(),
-                        "blocking dequeued",
-                    )
-                });
+                if let Ok(queued) = &dispatch_result {
+                    lifecycle_log(|| {
+                        tracing::debug!(
+                            task_id = %record.id,
+                            ordered_wait = ?queued.duration_since(admitted),
+                            worker_queue_wait = ?queued.elapsed(),
+                            "blocking dequeued",
+                        )
+                    });
+                }
                 let _active =
                     DropGuard::new(ACTIVE.replace(Some(control.target)), |old| ACTIVE.set(old));
                 let _ctx = ctx.enter();
@@ -207,6 +218,10 @@ impl Context {
                     diag.options.blocking_threshold(),
                 );
                 let result = catch_unwind(AssertUnwindSafe(|| {
+                    if let Err(error) = dispatch_result {
+                        drop(f);
+                        return Err(error);
+                    }
                     if (!cleanup && ctx.scope().cancel.is_cancelled())
                         || control
                             .state

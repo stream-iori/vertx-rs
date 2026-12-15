@@ -51,6 +51,8 @@ deployment_methods!(crate::WorkerContext, ctx => ctx.vertx(), ctx.deployment_id(
 impl Vertx {
     /// Returns stoppable handles for running root and child deployments in ID order.
     /// A deployment may begin stopping after it was observed.
+    /// If the registry is poisoned, only independently verified running
+    /// deployments are included. Runtime shutdown reports the lock failure.
     pub fn deployments(&self) -> Vec<Deployment> {
         let scopes: Vec<_> = self.inner.deployment_registry().values().cloned().collect();
         let mut running: Vec<_> = scopes
@@ -62,7 +64,8 @@ impl Vertx {
     }
 
     /// Looks up a running deployment that has not begun stopping.
-    /// This works even when diagnostics are disabled.
+    /// This works even when diagnostics are disabled. Returns `None` if the
+    /// deployment's running state cannot be verified. Shutdown reports registry failures.
     pub fn deployment(&self, id: DeploymentId) -> Option<Deployment> {
         let scope = self.inner.deployment_registry().get(&id).cloned()?;
         scope.running_handle()

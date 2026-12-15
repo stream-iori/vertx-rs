@@ -298,6 +298,10 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 #[cfg(test)]
 mod tests {
     use super::shutdown_workers;
+    use crate::{DiagnosticsOptions, MessageAddress, VertxError};
+    use std::cell::RefCell;
+    use std::time::Duration;
+    use tokio::sync::{oneshot, watch};
 
     #[tokio::test]
     async fn poisoned_registry_allows_queries_and_finishes_shutdown_once() {
@@ -325,11 +329,6 @@ mod tests {
         active.wait_stopped().await.unwrap();
         assert!(vertx.deployments().is_empty());
     }
-
-    use crate::{DiagnosticsOptions, MessageAddress, VertxError};
-    use std::cell::RefCell;
-    use std::time::Duration;
-    use tokio::sync::{oneshot, watch};
 
     #[tokio::test]
     async fn cleanup_pool_start_failure_still_joins_workers() {
