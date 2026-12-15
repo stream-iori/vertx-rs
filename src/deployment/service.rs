@@ -71,7 +71,7 @@ pub enum ServiceStatus {
     Stopped(Arc<ServiceExit>),
 }
 
-pub(crate) type ServiceSlot = Arc<OnceLock<Supervisor>>;
+pub(crate) type ServiceSlot = Arc<OnceLock<Arc<Supervisor>>>;
 
 #[derive(Debug)]
 struct Member {
@@ -97,6 +97,30 @@ pub(crate) struct Supervisor {
     changed: watch::Sender<()>,
 }
 
+// Created only after the member is registered under the scope admission lock.
+// This does not keep the Context or the deployment's resources alive.
+pub(crate) struct CriticalTaskRegistration {
+    supervisor: Arc<Supervisor>,
+    id: TaskId,
+}
+
+impl CriticalTaskRegistration {
+    pub fn ready(&self) {
+        let mut state = self.supervisor.state();
+        if let Some(task) = state.tasks.get_mut(&self.id) {
+            task.ready = true;
+        } else {
+            self.supervisor.fail_executor(&mut state);
+        }
+        drop(state);
+        self.supervisor.notify();
+    }
+
+    pub fn record(&self, reason: ServiceExitReason) -> bool {
+        self.supervisor.record(self.id, reason)
+    }
+}
+
 impl Supervisor {
     pub fn new(deployment: &Deployment, context_id: ContextId) -> Self {
         Self {
@@ -111,14 +135,40 @@ impl Supervisor {
     pub fn task_name(&self, id: TaskId) -> Option<Arc<str>> {
         self.state
             .lock()
-            .unwrap()
+            .ok()?
             .tasks
             .get(&id)
             .map(|task| task.name.clone())
     }
 
-    pub fn register(&self, id: TaskId, name: Arc<str>) {
-        self.state.lock().unwrap().tasks.insert(
+    pub fn is_poisoned(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
+    fn fail_executor(&self, state: &mut State) {
+        state
+            .exit
+            .get_or_insert_with(|| self.exit(None, None, ServiceExitReason::ExecutorFailed));
+    }
+
+    // Preserve the first exit, but never infer readiness from poisoned state.
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| {
+            let mut state = error.into_inner();
+            self.fail_executor(&mut state);
+            state
+        })
+    }
+
+    pub fn register(
+        self: &Arc<Self>,
+        id: TaskId,
+        name: Arc<str>,
+    ) -> Result<CriticalTaskRegistration> {
+        let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "service_supervision",
+        })?;
+        state.tasks.insert(
             id,
             Member {
                 name,
@@ -126,17 +176,21 @@ impl Supervisor {
                 finished: false,
             },
         );
+        Ok(CriticalTaskRegistration {
+            supervisor: self.clone(),
+            id,
+        })
     }
 
     // Called under the admission lock. Only notify after unlocking.
     pub fn start(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         state.started = state.exit.is_none() && !state.stopping;
         state.started
     }
 
     pub fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state();
         state.stopping = true;
         self.check_stopped(&mut state);
     }
@@ -150,11 +204,6 @@ impl Supervisor {
 
     pub fn notify(&self) {
         self.changed.send_replace(());
-    }
-
-    pub fn ready(&self, id: TaskId) {
-        self.state.lock().unwrap().tasks.get_mut(&id).unwrap().ready = true;
-        self.notify();
     }
 
     fn exit(
@@ -174,9 +223,15 @@ impl Supervisor {
     }
 
     // Returns true when a failure should interrupt a still-pending start.
-    pub fn record(&self, id: TaskId, reason: ServiceExitReason) -> bool {
-        let mut state = self.state.lock().unwrap();
-        let task = state.tasks.get_mut(&id).unwrap();
+    fn record(&self, id: TaskId, reason: ServiceExitReason) -> bool {
+        let mut state = self.state();
+        let Some(task) = state.tasks.get_mut(&id) else {
+            self.fail_executor(&mut state);
+            let interrupt = !state.started && !state.stopping;
+            drop(state);
+            self.notify();
+            return interrupt;
+        };
         task.finished = !matches!(reason, ServiceExitReason::ReadinessAbandoned);
         let name = task.name.clone();
         let expected = matches!(reason, ServiceExitReason::Stopped)
@@ -198,7 +253,7 @@ impl Supervisor {
     }
 
     fn status(&self) -> ServiceStatus {
-        let state = self.state.lock().unwrap();
+        let state = self.state();
         if let Some(exit) = &state.exit {
             return if matches!(exit.reason, ServiceExitReason::Stopped) {
                 ServiceStatus::Stopped(exit.clone())
@@ -225,7 +280,7 @@ impl Supervisor {
 impl Deployment {
     /// Returns None for a deployment without critical tasks.
     pub fn service_status(&self) -> Option<ServiceStatus> {
-        self.service.get().map(Supervisor::status)
+        self.service.get().map(|service| service.status())
     }
 
     /// Waits for current readiness. A failed or stopping service returns an error.
@@ -269,5 +324,48 @@ impl Deployment {
                 updates.changed().await.expect("supervisor owns the sender");
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn poisoned_supervisor_wakes_waiters_and_preserves_cleanup_failure() {
+        let runtime = crate::VertxRuntime::builder()
+            .event_loop_threads(1)
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let deployment = runtime
+            .vertx()
+            .deployer()
+            .start(async |ctx| {
+                ctx.spawn_critical("service", |ready| async move {
+                    ready.mark_ready()?;
+                    std::future::pending().await
+                })?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        deployment.wait_service_ready().await.unwrap();
+        let exit = deployment.wait_service_exit();
+        tokio::pin!(exit);
+        assert!(futures::poll!(&mut exit).is_pending());
+        let supervisor = deployment.service.get().unwrap();
+        crate::error::poison(&supervisor.state);
+        assert!(matches!(
+            deployment.stop().await,
+            Err(VertxError::LockPoisoned {
+                component: "service_supervision"
+            })
+        ));
+        assert!(matches!(
+            exit.await.unwrap().reason,
+            ServiceExitReason::ExecutorFailed
+        ));
+        runtime.close().await.unwrap();
     }
 }

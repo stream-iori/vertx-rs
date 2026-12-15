@@ -1,4 +1,5 @@
 use super::{Context, current_task_id};
+use crate::deployment::service::CriticalTaskRegistration;
 use crate::deployment::{ServiceExitReason as Reason, ServiceReady};
 use crate::task::{AbortHandle, TaskControl};
 use crate::{EventLoopContext, ManagedTask, Result, TaskId, VertxError, WorkerContext};
@@ -9,18 +10,21 @@ use tokio::sync::oneshot;
 // The actual task owns the completion path. No observer task can be
 // cancelled independently or race the user's destructor.
 pub(super) struct Critical {
+    member: CriticalTaskRegistration,
     outcome: OnceLock<Reason>,
     aborted: AtomicBool,
 }
 
 struct CriticalAbort {
     task: AbortHandle,
-    critical: Arc<Critical>,
+    critical: std::sync::Weak<Critical>,
 }
 
 impl TaskControl for CriticalAbort {
     fn abort(&self) {
-        self.critical.aborted.store(true, Ordering::Release);
+        if let Some(critical) = self.critical.upgrade() {
+            critical.aborted.store(true, Ordering::Release);
+        }
         self.task.abort();
     }
 
@@ -30,9 +34,9 @@ impl TaskControl for CriticalAbort {
 }
 
 impl Critical {
-    fn report(ctx: &Context, id: TaskId, reason: Reason) {
+    fn report(&self, ctx: &Context, reason: Reason) {
         let scope = ctx.scope();
-        if scope.service.get().unwrap().record(id, reason) {
+        if self.member.record(reason) {
             scope.begin_stop();
         }
     }
@@ -45,7 +49,7 @@ impl Critical {
         let _ = self.outcome.set(reason);
     }
 
-    pub(super) fn finish(&self, ctx: &Context, id: TaskId) {
+    pub(super) fn finish(&self, ctx: &Context) {
         let reason = self.outcome.get().cloned().unwrap_or_else(|| {
             if ctx.scope().cancel.is_cancelled() || ctx.scope().instance_admission_closed() {
                 Reason::Stopped
@@ -55,10 +59,10 @@ impl Critical {
                 Reason::ExecutorFailed
             }
         });
-        Self::report(ctx, id, reason);
+        self.report(ctx, reason);
     }
 
-    async fn run<F, Fut>(&self, ctx: &Context, id: TaskId, start: F)
+    async fn run<F, Fut>(&self, ctx: &Context, start: F)
     where
         F: FnOnce(ServiceReady) -> Fut,
         Fut: Future<Output = Result<()>>,
@@ -79,9 +83,9 @@ impl Critical {
                 result = &mut ready, if waiting => {
                     waiting = false;
                     if result.is_ok() {
-                        ctx.scope().service.get().unwrap().ready(id);
+                        self.member.ready();
                     } else {
-                        Self::report(ctx, id, Reason::ReadinessAbandoned);
+                        self.report(ctx, Reason::ReadinessAbandoned);
                     }
                 }
             }
@@ -116,10 +120,11 @@ impl Context {
             ));
         }
         let mut frame = self.frame(id);
-        let registration = self
-            .scope()
-            .register_with_service(id, Some((&deployment, self.id(), name)))?;
+        let (registration, member) =
+            self.scope()
+                .register_critical(id, &deployment, self.id(), name)?;
         let critical = Arc::new(Critical {
+            member,
             outcome: OnceLock::new(),
             aborted: AtomicBool::new(false),
         });
@@ -127,7 +132,7 @@ impl Context {
         let runner = critical.clone();
         let ctx = self.clone();
         let task = self.clone().track_future(frame, registration, async move {
-            runner.run(&ctx, id, start).await;
+            runner.run(&ctx, start).await;
             Ok(())
         });
         Ok((critical, task))
@@ -138,7 +143,7 @@ impl Context {
         self.scope().attach_task(task.id(), handle.clone());
         AbortHandle::managed(Arc::new(CriticalAbort {
             task: handle,
-            critical,
+            critical: Arc::downgrade(&critical),
         }))
     }
 }

@@ -212,7 +212,7 @@ impl<F> Drop for ContextFuture<F> {
             }
 
             if let Some(critical) = critical {
-                critical.finish(ctx, record.id);
+                critical.finish(ctx);
             }
             record.finish();
             result

@@ -9,7 +9,7 @@ pub(crate) use resources::{ResourceId, ResourceOwner, ResourceRegistration};
 
 use crate::deployment::{
     DeploymentScope,
-    service::{ServiceSlot, Supervisor},
+    service::{CriticalTaskRegistration, ServiceSlot, Supervisor},
 };
 use crate::task::{AbortHandle, ActiveTasks};
 use crate::{DeploymentId, Result, TaskId, VertxError};
@@ -144,6 +144,12 @@ impl WorkScope {
         [
             ("work_scope", self.state.is_poisoned()),
             (
+                "service_supervision",
+                self.service
+                    .get()
+                    .is_some_and(|service| service.is_poisoned()),
+            ),
+            (
                 "ordered_blocking",
                 self.blocking_poisoned.load(Ordering::Acquire),
             ),
@@ -181,29 +187,35 @@ impl WorkScope {
     }
 
     pub fn register_task(self: &Arc<Self>, id: TaskId) -> Result<TaskRegistration> {
-        self.register_with_service(id, None)
+        let mut state = self.admit()?;
+        Ok(self.track_task(&mut state, id))
     }
 
-    pub fn register_with_service(
+    pub fn register_critical(
         self: &Arc<Self>,
         id: TaskId,
-        critical: Option<(&crate::Deployment, crate::ContextId, Arc<str>)>,
-    ) -> Result<TaskRegistration> {
+        deployment: &crate::Deployment,
+        context: crate::ContextId,
+        name: Arc<str>,
+    ) -> Result<(TaskRegistration, CriticalTaskRegistration)> {
         let mut state = self.admit()?;
-        if let Some((deployment, context, name)) = critical {
-            if state.phase != Phase::Starting {
-                return Err(VertxError::ContextMismatch);
-            }
-            self.service
-                .get_or_init(|| Supervisor::new(deployment, context))
-                .register(id, name);
+        if state.phase != Phase::Starting {
+            return Err(VertxError::ContextMismatch);
         }
+        let member = self
+            .service
+            .get_or_init(|| Arc::new(Supervisor::new(deployment, context)))
+            .register(id, name)?;
+        Ok((self.track_task(&mut state, id), member))
+    }
+
+    fn track_task(self: &Arc<Self>, state: &mut ScopeState, id: TaskId) -> TaskRegistration {
         state.tasks.register(id);
-        Ok(TaskRegistration {
+        TaskRegistration {
             scope: Arc::downgrade(self),
             id,
             _token: self.tracker.token(),
-        })
+        }
     }
 
     pub fn attach_task(&self, id: TaskId, handle: AbortHandle) {
@@ -266,7 +278,7 @@ impl WorkScope {
         };
         if state.phase == Phase::Starting
             && self.ensure_admitted(state.phase).is_ok()
-            && self.service.get().is_none_or(Supervisor::start)
+            && self.service.get().is_none_or(|service| service.start())
         {
             state.phase = Phase::Running;
             drop(state);
