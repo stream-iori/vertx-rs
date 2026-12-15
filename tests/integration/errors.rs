@@ -454,8 +454,11 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
     event_bus.send(&DROP_PANIC, ()).await.unwrap();
     started.recv().await.unwrap();
     event_bus.send(&DROP_PANIC, ()).await.unwrap();
-    assert_eq!(vertx.diagnostics_snapshot().queued_messages, 1);
+    let snapshot = vertx.diagnostics_snapshot();
+    assert_eq!(snapshot.queued_messages, 1);
+    assert_eq!(snapshot.active_message_handlers, 1);
     runtime.close().await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().active_message_handlers, 0);
     assert!(matches!(
         task.wait_closed().await,
         Err(VertxError::TaskCancelled)

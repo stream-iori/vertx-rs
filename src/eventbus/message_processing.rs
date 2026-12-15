@@ -81,21 +81,20 @@ impl Handler<'_> {
 }
 
 struct Activity<'a> {
-    handler: &'a Handler<'a>,
+    context: &'a Context,
     scope: Option<TraceScope>,
     observation: Option<(Arc<Trace>, Instant)>,
 }
 
 impl<'a> Activity<'a> {
-    fn new(handler: &'a Handler<'a>, trace: Option<Incoming>) -> Self {
-        let (scope, observation) = trace
-            .map(|t| t.processing(handler.context))
-            .unwrap_or_default();
+    fn new(handler: &Handler<'a>, trace: Option<Incoming>) -> Self {
+        let context = handler.context;
+        let (scope, observation) = trace.map(|t| t.processing(context)).unwrap_or_default();
         let scope = scope.or_else(|| handler.has_dispatch.then(empty_scope));
         let observation = observation.map(|t| (t, Instant::now()));
-        handler.context.diagnostics().handler_activity(1);
+        context.diagnostics().handler_activity(1);
         Self {
-            handler,
+            context,
             scope,
             observation,
         }
@@ -110,8 +109,7 @@ impl<'a> Activity<'a> {
 
     fn report(&self, error: &crate::VertxError, phase: ErrorPhase) {
         self.in_scope(|| {
-            self.handler
-                .context
+            self.context
                 .report_error(error, ErrorSource::Message, phase)
         });
     }
@@ -125,7 +123,7 @@ impl<'a> Activity<'a> {
 
 impl Drop for Activity<'_> {
     fn drop(&mut self) {
-        self.handler.context.diagnostics().handler_activity(-1);
+        self.context.diagnostics().handler_activity(-1);
         if let Some((trace, started)) = &self.observation {
             trace.record(MessageStage::Processed(started.elapsed()));
         }
@@ -168,7 +166,7 @@ impl<F: Future<Output = Result<()>>> Operation<'_, F> {
             retain_failure(&mut outcome, panic_error(payload));
         }
         if let Err(error) = outcome {
-            if activity.handler.context.is_expected_cancellation(&error) {
+            if activity.context.is_expected_cancellation(&error) {
                 return Err(error);
             }
             activity.report(&error, phase);
