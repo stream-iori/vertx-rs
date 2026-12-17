@@ -95,7 +95,7 @@ async fn main() -> Result<()> {
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
 | 每条消息独立处理 | `event_bus.on_message(&address, ...)` 或自动回复的 `event_bus.respond`。每个订阅默认串行，按需设置并发 |
-| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上使用 `on_message_local`、`on_request_local` 或 `respond_local` |
+| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上用 `event_bus.consumer(&address)?` 创建 Builder，再调用 `register_local` 或 `respond_local` |
 | 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `receiver`，取出一次性的 `ReplySender`，可[观察请求取消](examples/request_cancellation.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 

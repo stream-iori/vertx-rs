@@ -61,19 +61,23 @@ async fn local_callback_can_start_its_own_unregister(vertx: Vertx) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = ctx.vertx().event_bus().on_message_local(&SELF, move |_| {
-            let (handle, on_drop) = pending.take().expect("exactly one callback");
-            async move {
-                let _on_drop = on_drop;
-                let subscription = handle.await.unwrap();
-                assert!(matches!(
-                    subscription.unsubscribe().await,
-                    Err(VertxError::WouldDeadlock)
-                ));
-                subscription.begin_unsubscribe();
-                Ok(())
-            }
-        })?;
+        let subscription = ctx
+            .vertx()
+            .event_bus()
+            .consumer(&SELF)?
+            .register_local(move |_| {
+                let (handle, on_drop) = pending.take().expect("exactly one callback");
+                async move {
+                    let _on_drop = on_drop;
+                    let subscription = handle.await.unwrap();
+                    assert!(matches!(
+                        subscription.unsubscribe().await,
+                        Err(VertxError::WouldDeadlock)
+                    ));
+                    subscription.begin_unsubscribe();
+                    Ok(())
+                }
+            })?;
         let waiter = ctx.spawn(subscription.wait_closed())?;
         Ok((subscription, waiter))
     })
@@ -115,7 +119,8 @@ async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
         .deploy(local(move |ctx| async move {
             ctx.vertx()
                 .event_bus()
-                .on_request_local(&WORK, move |request| {
+                .consumer(&WORK)?
+                .register_local(move |request| {
                     let guard = Guard(observed.clone());
                     async move {
                         let original = std::ptr::from_ref(&guard);

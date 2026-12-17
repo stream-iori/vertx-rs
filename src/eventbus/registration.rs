@@ -112,21 +112,6 @@ impl EventBus {
         self.consumer(address)?.register(callback)
     }
 
-    /// Like [`Self::on_message`], but permits non-Send state on the current EventLoop.
-    /// Returns [`VertxError::ContextMismatch`] on a Worker.
-    pub fn on_message_local<T, Output, Mode>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        callback: impl FnMut(Message<T>) -> Output + 'static,
-    ) -> Result<Subscription>
-    where
-        T: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: 'static,
-    {
-        self.consumer(address)?.register_local(callback)
-    }
-
     /// Registers a handler for explicit replies, failures or deferred replies.
     /// Use [`Self::respond`] for automatic replies from a body-only callback.
     pub fn on_request<Q, R, Output, Mode>(
@@ -143,22 +128,6 @@ impl EventBus {
         self.consumer(address)?.register(callback)
     }
 
-    /// Like [`Self::on_request`], but permits non-Send state on the current EventLoop.
-    /// Returns [`VertxError::ContextMismatch`] on a Worker.
-    pub fn on_request_local<Q, R, Output, Mode>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        callback: impl FnMut(Request<Q, R>) -> Output + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: 'static,
-    {
-        self.consumer(address)?.register_local(callback)
-    }
-
     /// Registers an asynchronous handler whose output becomes the reply body.
     /// If the requester has left, a late reply is counted and the service continues.
     pub fn respond<Q, R, Fut>(
@@ -172,21 +141,6 @@ impl EventBus {
         Fut: Future<Output = R> + Send + 'static,
     {
         self.consumer(address)?.respond(handler)
-    }
-
-    /// Like [`Self::respond`], but permits non-Send state on the current EventLoop.
-    /// Returns [`VertxError::ContextMismatch`] on a Worker.
-    pub fn respond_local<Q, R, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        handler: impl FnMut(Q) -> Fut + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Fut: Future<Output = R> + 'static,
-    {
-        self.consumer(address)?.respond_local(handler)
     }
 }
 

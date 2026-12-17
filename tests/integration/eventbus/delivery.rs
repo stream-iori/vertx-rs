@@ -271,7 +271,13 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
     let worker = vertx
         .deploy_worker(crate::support::worker(move |_| async move {
             assert!(matches!(
-                event_bus.respond_local(&LOCAL, |_| async { 0 }),
+                event_bus.consumer(&LOCAL)?.respond_local(|_| async { 0 }),
+                Err(VertxError::ContextMismatch)
+            ));
+            assert!(matches!(
+                event_bus
+                    .consumer(&LOCAL)?
+                    .register_local(|request| request.reply(0)),
                 Err(VertxError::ContextMismatch)
             ));
             event_bus.respond(&PING, |_| async { 42 })?;
@@ -291,7 +297,7 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
                 Err(VertxError::ContextMismatch)
             ));
             let count = std::rc::Rc::new(std::cell::Cell::new(0));
-            event_bus.respond_local(&LOCAL, move |_| {
+            event_bus.consumer(&LOCAL)?.respond_local(move |_| {
                 let count = count.clone();
                 async move {
                     tokio::task::yield_now().await;

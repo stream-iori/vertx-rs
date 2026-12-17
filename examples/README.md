@@ -30,7 +30,7 @@ cargo run --example ping_pong     # ping -> pong
 | [hello_world](hello_world.rs) · 单文件 | 应用如何创建和关闭 `Vertx` | 取得任务结果，打印问候，等待实例关闭 |
 | [spawn](spawn.rs) · 单文件 | 提交时的 `?` 和等待时的 `await?` | 第一个任务返回 42，第二个得到 `Cancelled` |
 | [ping_pong](ping_pong.rs) · 单文件 | `deployer().start` 返回后可直接发请求 | `ping -> pong` |
-| [local_state](local_state.rs) · 单文件 | 用 `respond_local` 捕获 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
+| [local_state](local_state.rs) · 单文件 | 用 `consumer(&READ)?.respond_local(...)` 捕获 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
 | [periodic_task](periodic_task.rs) · 单文件 | `ctx.run_until_stopping` 包住整个 Tokio 周期任务 | 打印 3 个节拍，停止部署后发送端关闭 |
 
 ## 02 执行模型

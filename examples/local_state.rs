@@ -22,7 +22,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
             })?;
             task.await?;
 
-            event_bus.respond_local(&READ, move |_| {
+            event_bus.consumer(&READ)?.respond_local(move |_| {
                 let snapshot = values.borrow().clone();
                 async move { snapshot }
             })?;

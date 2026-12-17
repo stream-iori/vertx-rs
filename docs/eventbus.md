@@ -163,9 +163,9 @@ let reader = ctx.spawn(async move {
 | 回调及其 Future | 直接注册 | Builder 激活 |
 |---|---|---|
 | 实现 `Send`，可在 EventLoop 或 Worker 注册 | `on_message`、`on_request`、`respond` | `register`、`respond` |
-| 允许 `!Send`，仅在 EventLoop 注册 | `on_message_local`、`on_request_local`、`respond_local` | `register_local`、`respond_local` |
+| 允许 `!Send`，仅在 EventLoop 注册 | — | `register_local`、`respond_local` |
 
-两组方法都返回 `Result<Subscription>`。普通回调在注册时所在的 Context 执行。在 EventLoop 上跨 await 持有 `Rc` 时用 `_local`，见[本地状态](../examples/local_state.rs)。Worker 调用 `_local` 返回 `ContextMismatch`。
+注册成功后返回 `Subscription`。普通回调在注册时所在的 Context 执行。在 EventLoop 上跨 await 持有 `Rc` 时用 `_local`，见[本地状态](../examples/local_state.rs)。Worker 调用 `_local` 返回 `ContextMismatch`。
 
 ```rust
 use vertx_rs::{eventbus::RequestAddress, Result, Verticle, EventLoopContext};

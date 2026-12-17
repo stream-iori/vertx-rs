@@ -194,10 +194,13 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(vertx: Vertx, #[c
     let (_, subscription) = start_local(&vertx, move |ctx| async move {
         let event_bus = ctx.vertx().event_bus();
         let state = Rc::new(42);
-        ctx.vertx().event_bus().respond_local(&OTHER, move |_| {
-            let state = state.clone();
-            async move { *state }
-        })?;
+        ctx.vertx()
+            .event_bus()
+            .consumer(&OTHER)?
+            .respond_local(move |_| {
+                let state = state.clone();
+                async move { *state }
+            })?;
         let handler = move |outer: bool| {
             let event_bus = event_bus.clone();
             seen.fetch_add(1, Ordering::Relaxed);

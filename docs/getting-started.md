@@ -52,7 +52,7 @@ async fn main() -> Result<()> {
 | 一组实例任务复用同一线程和 Context | 复用 `vertx.new_context()?` 返回的 `ContextHandle` | 实例关闭 |
 | 阻塞第三方库 | `ctx.spawn_blocking(f)?.await?` | 未开始可取消，已开始等待返回 |
 
-`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。通过 `vertx.event_bus()` 获取总线，注册时自动绑定当前 Context。回调捕获 `Rc` 时在 EventLoop 上用 `respond_local`，见[本地状态](../examples/local_state.rs)。
+`ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。通过 `vertx.event_bus()` 获取总线，注册时自动绑定当前 Context。回调捕获 `Rc` 时在 EventLoop 上用 `consumer(&address)?.respond_local(...)`，见[本地状态](../examples/local_state.rs)。
 
 ## 3. 处理任务结果
 
