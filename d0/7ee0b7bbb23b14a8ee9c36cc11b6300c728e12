@@ -1,0 +1,41 @@
+CHANGELOG.md
+  s_94d122981a4f03::t_aef9653aad3e3c 15
+README.md
+  s_94d122981a4f03::t_986f78aa9300c2 98
+docs/eventbus.md
+  s_94d122981a4f03::t_c0f0bfddf69298 166,168
+docs/getting-started.md
+  s_94d122981a4f03::t_ed892343dc9365 55
+examples/README.md
+  s_94d122981a4f03::t_7ea534d89d85ff 33
+examples/local_state.rs
+  s_94d122981a4f03::t_a964d626884f2f 25
+src/eventbus/bus.rs
+  s_94d122981a4f03::t_fb428332bc513f 16-17
+tests/integration/context.rs
+  s_94d122981a4f03::t_9b1101d9ff58b0 42-43,255-265
+tests/integration/eventbus/consumer.rs
+  s_94d122981a4f03::t_3d30bd99329f1b 64-80,122-123
+tests/integration/eventbus/delivery.rs
+  s_94d122981a4f03::t_5d0cf6277ade21 274-280,300
+tests/integration/receiver.rs
+  s_94d122981a4f03::t_d3408045388345 197-203
+tests/integration/shared_state.rs
+  s_94d122981a4f03::t_40577be34e47b0 22-30,54-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "d07ee0b7bbb23b14a8ee9c36cc11b6300c728e12",
+  "prompts": {},
+  "sessions": {
+    "s_94d122981a4f03": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278b2-c025-70d1-ae0b-c755e4253df5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "stream.liu <stream.iori97@gmail.com>"
+    }
+  }
+}
