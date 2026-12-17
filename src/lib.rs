@@ -10,7 +10,6 @@ pub mod deployment;
 mod deployment_group;
 pub mod diagnostics;
 mod error;
-/// Typed, bounded, in-process routing and scoped receivers.
 pub mod eventbus;
 mod eventloop;
 mod execution_info;

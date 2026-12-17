@@ -2,33 +2,37 @@
 
 [返回文档索引](index.md)
 
-每个 Vertx 实例有一条共享总线 `EventBus`。用 `vertx.event_bus()` 取得总线，在 Verticle 的 `start` 里也可以写 `ctx.vertx().event_bus()`。
+用 `vertx.event_bus()` 获取实例的共享总线，在部署的 `start` 中可以用 `ctx.vertx().event_bus()`。发送可以跨线程，注册时绑定当前实例的受管 Context。所有通信类型都从 `vertx_rs::eventbus` 导入。
 
-总线可以克隆并跨线程发送消息。注册消费者时，框架自动绑定调用方所在的受管 Context。即使在部署前就取得了总线，在部署中注册的消费者也会随部署停止而注销。
+## 先选通信方式
 
-发送方和消费者共享同一个地址声明。已知通信双方时，直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
+| 需求 | 发起方 | 接收方 |
+|---|---|---|
+| 交给一个订阅者 | `send(&NEWS, value).await?` 等待入队 | `on_message` 处理 `Message<T>` |
+| 广播给所有订阅者 | `publish(&NEWS, value)?` 返回入队和丢弃数 | 邮箱有空位的订阅者各收到一条，满邮箱跳过 |
+| 等一个结果 | `request(&DOUBLE, 21).await?` 等待回复 | `respond` 接收正文，返回的 Future 产出回复正文 |
+| 自己决定何时回复或拒绝 | 同样用 `request` | `on_request` 接收 `Request<Q, R>`，调用 `reply`、`fail` 或转交回复权 |
+
+发送和接收双方共用地址声明。`MessageAddress<T>` 只能传单向消息，`RequestAddress<Q, R>` 还指定了回复类型。两者都实现 `Address`，编译器根据地址推导 `consumer` 和 `receiver` 的接收类型。普通使用无需导入该 trait。
 
 ```text
-单向消息 ┬─ receiver → recv → Message<T>
-         └─ on_message → 回调处理 Message<T>
-
-请求回复 ┬─ receiver → recv → Request<Q, R>
-         ├─ on_request → 回调调用 reply 或 fail，也可转交 ReplySender<R>
-         └─ respond → 回调处理 Q → 自动回复 R
+MessageAddress<T>     → receiver(&NEWS)   → recv().await → Message<T>
+RequestAddress<Q, R>  → receiver(&DOUBLE) → recv().await → Request<Q, R>
 ```
 
-所有地址、发送句柄、消息、接收器、订阅和投递配置都从 `vertx_rs::eventbus` 导入。
+收发双方已经互相持有通道时，可直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
 
-| 入口 | 参数和效果 |
-|---|---|
-| `receiver` / `receiver_with_capacity` | 当前 Context 立即注册，返回单读者 `Receiver`，默认容量 256 或指定容量 |
-| `on_message` / `on_request` | 直接注册消息或请求处理器，返回 `Subscription` |
-| `consumer` | 按需配置或稍后注册。调用 `register` 或请求专用的 `respond` 才激活路由 |
-| `respond` | 注册自动回复处理器，回调接收请求正文并返回回复正文的 Future |
-| `requester` | 返回可复用地址和请求配置的 `eventbus::Requester<Req, Resp>` |
-| `sender` | 返回拥有地址的 `eventbus::Sender<T>`，可克隆并在循环中复用 |
-| `send` / `try_send` / `publish` | 单播等待容量、立即尝试单播、尽力广播 |
-| `request` / `request_full` | 分别返回正文或带 headers 的 `Response` |
+## 再选谁来读取消息
+
+| 入口 | 得到的对象 | 何时注册 | 丢弃对象的效果 |
+|---|---|---|---|
+| `on_message`、`on_request`、`respond` | `Subscription` | 立即注册，框架驱动回调 | 订阅继续运行。提前结束用 `unsubscribe().await` |
+| `consumer` | `ConsumerBuilder` | 调用 `register` 或请求专用的 `respond` 时注册 | 未激活的 Builder 没有订阅 |
+| `receiver`、`receiver_with_capacity` | `Receiver` | 立即注册，应用自行 `recv().await` | 立即注销，丢弃未读消息 |
+
+同一地址可以有多个独立订阅。`receiver` 适合在一个任务里按顺序读写状态，见[计数器](../examples/counter.rs)和[两份广播](../examples/timers.rs)。
+
+## 配置回调消费者
 
 需要配置容量或并发时用 Builder。创建和激活必须在同一个 Context 上。激活时校验最终配置，失败不会留下订阅。用 `.options(options)` 一次替换全部设置，后续的单项设置只覆盖对应字段。
 
@@ -110,11 +114,19 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 多次请求同一地址时，用 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。每次独立选路、计时，默认 30 秒。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。见[计数器示例](../examples/counter.rs)。
 
-调用方用 `event_bus.request(&LOOKUP, id).await` 获取 `String`，需要响应 headers 时用 `event_bus.request_full(&LOOKUP, id).await` 获取 `Response<String>`，可用 `into_parts()` 取出两者。
+单次调用按是否需要自定义配置和回复头选择方法。调用方法只创建 Future，首次被轮询时才选路并开始计时。
+
+| 期望结果 | 默认配置 | 传入 `RequestOptions` |
+|---|---|---|
+| 正文 `R` | `request` | `request_with_options` |
+| 正文和回复头 `Response<R>` | `request_full` | `request_full_with_options` |
+
+例如 `event_bus.request(&LOOKUP, id).await?` 得到 `String`。需要回复头时用 `event_bus.request_full(&LOOKUP, id).await?`，再调用 `into_parts()` 取出正文和回复头。
+
 服务端用 `event_bus.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
 
-`reply_sender.closed().await` 可配合 `tokio::select!` 提前结束工作，见[取消示例](../examples/request_cancellation.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
+用 `reply_sender.closed().await` [观察请求取消](../examples/request_cancellation.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
 简单服务用 `event_bus.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
 
@@ -225,10 +237,6 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 - 框架在同一次作用域准入中登记地址、订阅 ID 和路由。作用域开始停止后拒绝新订阅。
 - 注销时先在路由锁内标记失活、移除目标并更新计数，随后在锁外取消并释放 sender。最后一个订阅注销时一并移除该地址的轮询状态。
 
-## 相关主题
-
-[Stream、Sink 与背压传输](streams.md) · [生命周期与关闭](lifecycle.md) · [异常路由](diagnostics.md#异常路由)。
-
 ## 限制队列外的工作
 
 | 资源 | 限制位置 | 满载后怎么做 |
@@ -241,3 +249,21 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 先算出 `deadline`，用 `tokio::time::timeout_at(deadline, permits.acquire_owned())` 限制准入等待。取得许可后先检查剩余时间，预算耗尽就直接退出。将 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`，持有许可直到请求结束。服务端可监听 `ReplySender::closed()`。
 
 [分组限额示例](../examples/admission_limits.rs)用不同的信号量限制文件作业和控制作业。Worker 数只限制同时执行的线程数。两组共用线程池，信号量不能预留线程，也不会限制已排队消息的字节数。
+
+## API 取舍
+
+本次评估统计了 33 个核心示例里的调用点，包含 `EventBus` 和复用句柄。`request` 有 22 处，`request_full` 只有 1 处，`publish` 有 2 处。集成测试还直接轮询请求 Future，[字节适配器](../adapters/codec/src/lib.rs) 需要按次传入 `RequestOptions`。
+
+| 候选方案 | 评估结论 |
+|---|---|
+| `request(...).with_timeout(...).full().await` | 保留普通 Rust Future。链式配置已有 `requester(&addr).with_timeout(...)`，适合复用。只实现 `IntoFuture` 的配置对象会改变直接轮询的用法 |
+| 请求一律返回 `Response<R>` | 保留默认返回正文。多数调用只读正文，需要回复头时显式用 `request_full`，见[延迟回复](../examples/deferred_reply.rs) |
+| 增加 `Publisher` | 继续用 `publish` 和 `publish_with_options`。[定时广播](../examples/timers.rs) 已能直接复用同一地址，每轮仍需查询全部当前订阅者 |
+
+在 Rust 1.100.1 和 Tokio 1.54.0 下做了最小编译验证。只实现 `IntoFuture` 的对象可直接用于 `.await`、`tokio::select!` 和 `tokio::try_join!`。但用 `pin!` 固定后直接调用 `poll` 会报 E0599，需要先调用 `into_future()`。[请求测试](../tests/integration/typed_request.rs) 用直接轮询区分等待入队和等待回复，现有调用需要继续可用。
+
+若单次链式配置有明确需求，候选类型应实现 `Future`，保留借用地址的生命周期、首次轮询才发请求、取消后释放等待和已入队请求不撤回的行为。还要验证无需为每次请求额外分配堆内存。若多个广播点需要复用同一组配置，再评估独立的 `Publisher`。
+
+## 相关主题
+
+[Stream、Sink 与背压传输](streams.md) · [生命周期与关闭](lifecycle.md) · [异常路由](diagnostics.md#异常路由)

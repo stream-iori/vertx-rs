@@ -17,6 +17,63 @@ impl EventBus {
         Ok(ctx)
     }
 
+    /// Registers a one-way handler on the current EventLoop or Worker.
+    /// Messages run serially by default. The callback may return a result or a future.
+    ///
+    /// ```compile_fail,E0277
+    /// use vertx_rs::eventbus::{EventBus, MessageAddress};
+    /// fn invalid(event_bus: &EventBus) {
+    ///     let local = std::rc::Rc::new(42);
+    ///     let _ = event_bus.on_message(&MessageAddress::<()>::new("work"), move |_| {
+    ///         println!("{local}");
+    ///         Ok(())
+    ///     });
+    /// }
+    /// ```
+    pub fn on_message<T, Output, Mode>(
+        &self,
+        address: &MessageAddress<'_, T>,
+        callback: impl FnMut(Message<T>) -> Output + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        T: Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
+    {
+        self.consumer(address)?.register(callback)
+    }
+
+    /// Registers a handler for explicit replies, failures or deferred replies.
+    /// Use [`Self::respond`] for automatic replies from a body-only callback.
+    pub fn on_request<Q, R, Output, Mode>(
+        &self,
+        address: &RequestAddress<'_, Q, R>,
+        callback: impl FnMut(Request<Q, R>) -> Output + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        Q: Send + 'static,
+        R: Send + 'static,
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: Send + 'static,
+    {
+        self.consumer(address)?.register(callback)
+    }
+
+    /// Registers an asynchronous handler whose output becomes the reply body.
+    /// If the requester has left, a late reply is counted and the service continues.
+    pub fn respond<Q, R, Fut>(
+        &self,
+        address: &RequestAddress<'_, Q, R>,
+        handler: impl FnMut(Q) -> Fut + Send + 'static,
+    ) -> Result<Subscription>
+    where
+        Q: Send + 'static,
+        R: Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+    {
+        self.consumer(address)?.respond(handler)
+    }
+
     /// Configures a callback consumer for a message or request address.
     /// The default capacity is 256. Call [`ConsumerBuilder::register`] or, for a
     /// request address, [`ConsumerBuilder::respond`] on the creating Context to
@@ -84,63 +141,6 @@ impl EventBus {
             capacity,
             binding.extract,
         )
-    }
-
-    /// Registers a one-way handler on the current EventLoop or Worker.
-    /// Messages run serially by default. The callback may return a result or a future.
-    ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::eventbus::{EventBus, MessageAddress};
-    /// fn invalid(event_bus: &EventBus) {
-    ///     let local = std::rc::Rc::new(42);
-    ///     let _ = event_bus.on_message(&MessageAddress::<()>::new("work"), move |_| {
-    ///         println!("{local}");
-    ///         Ok(())
-    ///     });
-    /// }
-    /// ```
-    pub fn on_message<T, Output, Mode>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        callback: impl FnMut(Message<T>) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        T: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        self.consumer(address)?.register(callback)
-    }
-
-    /// Registers a handler for explicit replies, failures or deferred replies.
-    /// Use [`Self::respond`] for automatic replies from a body-only callback.
-    pub fn on_request<Q, R, Output, Mode>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        callback: impl FnMut(Request<Q, R>) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        self.consumer(address)?.register(callback)
-    }
-
-    /// Registers an asynchronous handler whose output becomes the reply body.
-    /// If the requester has left, a late reply is counted and the service continues.
-    pub fn respond<Q, R, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        handler: impl FnMut(Q) -> Fut + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Fut: Future<Output = R> + Send + 'static,
-    {
-        self.consumer(address)?.respond(handler)
     }
 }
 

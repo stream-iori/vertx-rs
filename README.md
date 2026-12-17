@@ -77,28 +77,42 @@ async fn main() -> Result<()> {
 
 用 `vertx.event_bus()` 获取实例的共享总线。在 Verticle 的 `start` 里可通过 `ctx.vertx().event_bus()` 获取同一总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
 
-| 需求 | 写法 |
+### 消息通信
+
+| 想做什么 | 发送方 | 接收方 |
+|---|---|---|
+| 发给一个订阅者 | `send(...).await` 等待入队 | `on_message` 处理消息 |
+| 广播给所有订阅者 | `publish(...)` 返回入队和丢弃数 | `on_message` 处理消息 |
+| 请求一个结果 | `request(...).await` 等待回复 | `respond` 自动回复，`on_request` 手动回复 |
+
+[消息通信详解](docs/eventbus.md) · [请求示例](examples/ping_pong.rs) · [广播示例](examples/timers.rs)
+
+| 进阶需求 | 写法 |
 |---|---|
-| 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
-| 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
 | 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `TaskHandle` 获取结果 |
-| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
-| 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
-| 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
 | 多次请求同一地址 | [`event_bus.requester(&COUNT)`](examples/counter.rs) 复用地址、超时和请求头 |
 | 发送前等待容量 | [`sender.reserve().await?`](examples/bounded_mailbox.rs) 预留一个空位，再构造并发送消息 |
-| 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
-| 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
-| 限制提交量 | [分组获取许可](examples/admission_limits.rs)，再提交任务。许可跟着实际工作释放 |
-| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 每条消息独立处理 | `event_bus.on_message(&address, ...)` 或自动回复的 `event_bus.respond`。每个订阅默认串行，按需设置并发 |
 | 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上用 `event_bus.consumer(&address)?` 创建 Builder，再调用 `register_local` 或 `respond_local` |
 | 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `receiver`，取出一次性的 `ReplySender`，可[观察请求取消](examples/request_cancellation.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
+
+### 任务与部署
+
+| 需求 | 写法 |
+|---|---|
+| 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
+| 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
+| 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
+| 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
+| 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
+| 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
+| 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
+| 限制提交量 | [分组获取许可](examples/admission_limits.rs)，再提交任务。许可跟着实际工作释放 |
+| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 
 `ContextHandle` 从 `vertx_rs` 根目录导入。在受管回调里用 [`ContextHandle::try_current()?`](examples/deferred_reply.rs) 取得当前句柄。通过句柄提交的 Future 和输出都需要 `Send`。在 EventLoop 上使用 `Rc` 等本地状态时，直接用 `ctx.spawn(...)`。
 

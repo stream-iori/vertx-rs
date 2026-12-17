@@ -171,6 +171,52 @@ impl EventBus {
         }
     }
 
+    /// Selects one consumer round-robin and waits for space in that mailbox.
+    /// Success confirms admission to the mailbox. Use [`Self::request`] for a reply.
+    /// Sending to the current subscription requires an immediately available slot.
+    /// A full mailbox in that case returns [`VertxError::WouldDeadlock`].
+    /// Dropping a pending send releases its place among waiting senders.
+    /// Use `tokio::time::timeout` to limit how long to wait for admission.
+    #[inline]
+    pub async fn send<T: Send + 'static>(
+        &self,
+        address: &MessageAddress<'_, T>,
+        body: T,
+    ) -> Result<()> {
+        let sender = self
+            .router()
+            .select(address.address(), address.protocol())?;
+        self.deliver(sender, body, DeliveryOptions::new()).await
+    }
+
+    /// Waits for admission with headers using [`Self::send`] semantics.
+    #[inline]
+    pub async fn send_with_options<T: Send + 'static>(
+        &self,
+        address: &MessageAddress<'_, T>,
+        body: T,
+        options: DeliveryOptions,
+    ) -> Result<()> {
+        let protocol = address.protocol();
+        let address = address.address();
+        let sender = self.router().select::<Message<T>>(address, protocol)?;
+        self.deliver(sender, body, options).await
+    }
+
+    #[inline]
+    async fn deliver<T: Send + 'static>(
+        &self,
+        sender: Arc<QueueSender<Message<T>>>,
+        body: T,
+        options: DeliveryOptions,
+    ) -> Result<()> {
+        let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
+            (body, options.into_headers())
+        });
+        tokio::task::consume_budget().await;
+        sender.send(message, &trace).await
+    }
+
     /// Attempts one round-robin delivery without waiting or rerouting on failure.
     pub fn try_send<T: Send + 'static>(
         &self,
@@ -224,6 +270,7 @@ impl EventBus {
     ) -> Result<PublishReport> {
         self.publish_with_options(address, body, DeliveryOptions::new())
     }
+
     /// Broadcasts with headers using the same drop policy as [`Self::publish`].
     pub fn publish_with_options<T: Clone + Send + 'static>(
         &self,
@@ -271,51 +318,6 @@ impl EventBus {
         Ok(report)
     }
 
-    /// Selects one consumer round-robin and waits for space in that mailbox.
-    /// Success confirms admission to the mailbox. Use [`Self::request`] for a reply.
-    /// Sending to the current subscription requires an immediately available slot.
-    /// A full mailbox in that case returns [`VertxError::WouldDeadlock`].
-    /// Dropping a pending send releases its place among waiting senders.
-    /// Use `tokio::time::timeout` to limit how long to wait for admission.
-    #[inline]
-    pub async fn send<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        body: T,
-    ) -> Result<()> {
-        let sender = self
-            .router()
-            .select(address.address(), address.protocol())?;
-        self.deliver(sender, body, DeliveryOptions::new()).await
-    }
-    /// Waits for admission with headers using [`Self::send`] semantics.
-    #[inline]
-    pub async fn send_with_options<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        body: T,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        let protocol = address.protocol();
-        let address = address.address();
-        let sender = self.router().select::<Message<T>>(address, protocol)?;
-        self.deliver(sender, body, options).await
-    }
-
-    #[inline]
-    async fn deliver<T: Send + 'static>(
-        &self,
-        sender: Arc<QueueSender<Message<T>>>,
-        body: T,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
-            (body, options.into_headers())
-        });
-        tokio::task::consume_budget().await;
-        sender.send(message, &trace).await
-    }
-
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.
     /// Timeout/cancellation does not retract a queued message; late replies return
     /// `ReplyClosed`. Business failures remain `RequestRejected`.
@@ -342,6 +344,7 @@ impl EventBus {
         self.request_with_options(address, body, RequestOptions::new())
             .await
     }
+
     /// Requests a typed body with headers and a timeout covering queueing plus reply.
     /// Reply headers are discarded; use [`Self::request_full_with_options`] to retain them.
     pub async fn request_with_options<Req, Resp>(
@@ -359,6 +362,7 @@ impl EventBus {
             .await?
             .into_body())
     }
+
     /// Requests a response with headers using the default 30-second timeout.
     /// The deadline includes queue admission; queued messages are not retracted.
     pub async fn request_full<Req, Resp>(
@@ -373,6 +377,7 @@ impl EventBus {
         self.request_full_with_options(address, body, RequestOptions::new())
             .await
     }
+
     /// Requests a full response with explicit headers and timeout.
     /// The timeout covers admission and reply; lifecycle, routing, reply, type and
     /// recipient failures retain their distinct error variants.

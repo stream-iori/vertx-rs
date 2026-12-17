@@ -20,9 +20,8 @@ use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let event_bus = vertx.event_bus();
-    let deployment = vertx.deployer().start(async move |_| {
-        event_bus.respond(&DOUBLE, |n| async move { n * 2 })?;
+    let deployment = vertx.deployer().start(async |ctx| {
+        ctx.vertx().event_bus().respond(&DOUBLE, |n| async move { n * 2 })?;
         Ok(())
     }).await?;
     assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await?, 42);
@@ -39,6 +38,14 @@ async fn main() -> Result<()> {
 ```
 
 `deployer().start(...).await` 成功后，初始化和注册已经完成。Worker 服务可用 [`deployer().start_worker`](../examples/worker.rs)。用 [`vertx.deployments()`](../examples/deployment_management.rs) 查看已启动的部署。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。
+
+| 要做什么 | 调用方 | 接收方 |
+|---|---|---|
+| 发一条消息 | `send` 发给一个订阅者，`publish` 广播 | `on_message` |
+| 请求一个结果 | `request` | `respond` 自动回复 |
+| 拒绝请求或延迟回复 | `request` | `on_request` 手动处理 |
+
+自己循环读取时，两种地址都用 `receiver`。设置回调并发或捕获本地状态时用 `consumer`。见[消息通信](eventbus.md)。
 
 需要持续消费时，在 `start` 中完成必要的业务初始化，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[计数器示例](../examples/counter.rs)。
 

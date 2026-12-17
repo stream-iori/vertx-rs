@@ -15,7 +15,7 @@
 
 普通赋值的左边需要一个可写的位置。`*r` 指向这样的地方，所以可以写 `*r = vec![3]`。`&mut batch` 产生的是引用值，`&mut batch = vec![3]` 会编译失败。
 
-## pipeline 为什么用 `mem::take`
+## 回调中为什么用 `mem::take`
 
 [pipeline 的 Collector](../examples/pipeline.rs) 早先用 `.send(std::mem::take(&mut batch))` 发送攒满的一批结果。拆开看：
 
@@ -28,4 +28,4 @@ sender.send(full_batch);
 
 如果写 `send(batch)`，捕获的 `Vec` 会被直接移出闭包。这里的 handler 要满足 `FnMut`，只能通过可变借用访问捕获的状态，不能把其中的 `Vec` 直接移走，即使业务逻辑只发送一次。`mem::take` 在取出旧值时填入空 `Vec`，所以 handler 的状态仍然完整。参见 [Rust 闭包的 Fn、FnMut 和 FnOnce](rust-closure-traits.md)。
 
-现在 Collector 用 EventBus 回包，仍在 [`Batch::take_ready`](../examples/support/batch.rs) 中用 `mem::take` 取出攒满的结果。
+现在 [pipeline 的 `collect`](../examples/pipeline.rs) 在独立任务里持有 `Vec`，收齐后直接返回整个容器。任务只完成一次，返回后无需再访问这个变量。
