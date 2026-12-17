@@ -189,6 +189,7 @@ cargo bench --bench messaging_load
 
 | `cargo bench --bench` 后的参数 | 测量内容 | 预热 + 采样 |
 |---|---|---|
+| `execution -- deployment` | 1/1、2/2、4/4 三组 EventLoop 与 Worker 线程数。分别串行启动并停止 100 个空 EventLoop 部署和 100 个空 Worker 部署 | 1 + 7 |
 | `execution -- worker` | 1/4/20 个 Worker，每个 Context 提交 1,500 项。短任务、自唤醒、每 16 项混入一次 blocking、常驻消费者。任务等待列取各 Context 首次执行等待 p99 的最大值，消费者留空 | 1 + 5 |
 | `runtime -- drivers` | 每条 EventLoop 自唤醒 10,000 次、定时等待 16 次或 UDP 回环 500 次 | 2 + 7 |
 | `runtime -- dispatch` | 一万次外部回派，输出首次 poll 等待 p50/p95/p99、心跳与 UDP 往返次数、最大定时器延迟和关闭时间 | 首轮预热，后 5 轮逐行输出 |
@@ -196,6 +197,8 @@ cargo bench --bench messaging_load
 | `messaging_load -- async` | 串行挂起 0、1、3 次和并发上限 16 挂起 1 次。逐条从发送前计到处理完毕 | round=0 预热，后 5 轮逐行输出 |
 | `messaging_load -- logging` | 对照 mpsc、无采样、1/1024、全量和停读，丢失列为吞吐中位轮的观测记录数 | 1 + 5 |
 | `messaging_load -- broadcast` | 向 1、2、4 个订阅者广播 16,384 次，标头 0、1、3 个。每个邮箱放得下整轮消息，发完后逐条核对重复键和顺序 | round=0 预热，后 5 轮逐行输出 |
+
+`deployment` 从实例外提交。每轮按单次部署计算平均微秒数，`start_us` 计到启动成功，`stop_us` 计到 `stop().await` 返回，`cycle_us` 覆盖两段。三列各取七轮中位数，完整周期取同轮两段之和再求中位数。实例创建和关闭在计时范围外。见[部署基准与结果通道评估](../todo/runtime-performance.md#部署基准与结果通道评估)。
 
 `dispatch` 中普通轮在任务回收后计关闭耗时。积压关闭轮从请求关闭计到线程回收，只统计成功返回的任务延迟，监测任务被取消时心跳和延迟列为 0。
 

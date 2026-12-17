@@ -1,4 +1,6 @@
 //! End-to-end operation costs. Task and blocking cases submit a batch before joining.
+#[path = "execution/deployment.rs"]
+mod deployment;
 mod support;
 #[path = "execution/worker.rs"]
 mod worker;
@@ -90,6 +92,9 @@ async fn main() {
     }
     if std::env::args().any(|arg| arg == "worker") {
         return worker::run().await;
+    }
+    if std::env::args().any(|arg| arg == "deployment") {
+        return deployment::run().await;
     }
     println!(
         "loops,workers,instance_us,scope_us,blocking_us,ordered_us,deploy_stop_us,error_message_us"

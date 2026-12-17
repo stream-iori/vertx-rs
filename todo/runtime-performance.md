@@ -291,3 +291,26 @@ cargo bench --bench execution
 | 运行示例 | 核心 30、Codec 3、Axum 1。独立应用格式、Clippy 和 10 轮 HTTP / EventBus / Worker 启停通过 |
 
 未改依赖、MSRV、TCP/HTTP、下游应用或公开接口。仅验证本机 macOS，没有触发远程 Linux CI。
+
+## 部署基准与结果通道评估
+
+**保留现有执行路径。** 任务结果和部署状态有不同的接收方。空部署的完整耗时涵盖派发、唤醒、启动和清理，单靠这个数值无法算出省去一个结果通道能节约多少时间。
+
+| 场景 | 哪个结果有人等 | 执行器返回的任务句柄 |
+|---|---|---|
+| [EventLoop 部署](../src/vertx/deploy.rs) | [启动通知](../src/vertx/submission.rs)交给部署调用方，停止结果由部署句柄读取 | 提交后即丢弃。跨线程走[命令队列](../src/eventloop/task.rs)，为任务结果创建 `oneshot`。在目标 EventLoop 上直接提交时复用 Tokio 句柄 |
+| [Worker 部署](../src/vertx/deploy.rs) | 同样分别通知启动和停止 | 提交后即丢弃。[Worker](../src/worker_pool/task.rs) 为任务结果创建 `oneshot` |
+| [实例关闭协调任务](../src/vertx/shutdown.rs) | 关闭调用方等待 `close_result`。回收 Worker 线程的作业结果另有等待方 | 协调任务只检查提交是否成功。跨线程提交时有相同的任务结果通道 |
+| [普通任务](../src/task/managed.rs) | 应用通过 `TaskHandle` 等待结果，框架内部也需保留完整错误 | 提交时无法预知调用方何时等待、取消或放弃结果 |
+
+前三种场景可单独研究忽略执行器返回值的成本。即使后续做对照实验，也要保留启动失败回滚、关闭失败通知、所属线程上的析构和异常报告。此次只对比任务句柄改名及模块整理前后的空部署，没有移除通道，也没有测量实例关闭。
+
+### 测量方法
+
+- 2026-12-17，Apple M3 Pro，macOS 27.2.1 arm64，Rust 1.100.1，Cargo 1.100.1。两版使用相同的 `Cargo.lock` 和默认诊断设置。
+- 基线为 `cefe693`，只复制新版的 [execution 入口](../benches/execution.rs)和[部署基准](../benches/execution/deployment.rs)。两版分别执行 `cargo bench --locked --bench execution --no-run`，编译完成后串行运行生成的程序。直接复测可用 `VERTX_BENCH_RAW=1 cargo bench --locked --bench execution -- deployment`。
+- 每个进程测试 1/1、2/2、4/4 三组 EventLoop 与 Worker 线程数，依次测 EventLoop 和 Worker。每个场景预热一轮，采样七轮，每轮从实例外串行启动和停止 100 个空部署。每轮核对已无在运行的部署，实例创建和关闭均在计时外。
+
+### 试跑与限制
+
+两版交替先后顺序试跑了 12 组，24 个进程均正常退出。每个进程输出的启动、停止和完整周期中位数都能从逐轮数据复算。机器同时有其他高负载工作，2/2 配置的 EventLoop 周期在这 12 组中均偏慢，其他配置的快慢顺序有变化。未在空闲机器上复测，本次仅确认基准能运行和统计，性能变化尚无定论。
