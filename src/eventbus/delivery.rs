@@ -1,4 +1,4 @@
-use super::queue::{OwnedReservation, QueueSender};
+use super::queue::QueueSender;
 use super::trace::Trace;
 use super::{
     DeliveryOptions, EventBus, Headers, Message, MessageAddress, Request, RequestAddress,
@@ -47,7 +47,7 @@ impl<T> TrySendError<T> {
 /// Reusable typed destination with per-sender delivery defaults.
 /// Clones share the address, keep independent defaults and never pin a subscription.
 /// Sending always observes the current routing table.
-#[must_use = "use send, try_send or reserve to deliver a message"]
+#[must_use = "use send or try_send to deliver a message"]
 pub struct Sender<T> {
     event_bus: EventBus,
     address: Arc<str>,
@@ -103,19 +103,8 @@ impl<T: Send + 'static> Sender<T> {
         )
     }
 
-    /// Reserves one slot before constructing a message. Cancelling the wait
-    /// or dropping the permit releases capacity. The permit keeps the selected
-    /// route and a snapshot of this sender's defaults.
-    pub async fn reserve(&self) -> Result<SendPermit<T>> {
-        let slot = self.select()?.reserve_owned().await?;
-        Ok(SendPermit {
-            event_bus: self.event_bus.clone(),
-            slot,
-            options: self.options.clone(),
-        })
-    }
-
-    /// Waits for one slot at the selected subscription and sends with the defaults.
+    /// Waits for space and sends with the defaults using [`EventBus::send`] semantics.
+    /// Cancelling while waiting drops the body. Use [`Self::try_send`] to recover it on failure.
     pub async fn send(&self, body: T) -> Result<()> {
         self.send_with_options(body, self.options.clone()).await
     }
@@ -129,33 +118,6 @@ impl<T: Send + 'static> Sender<T> {
     pub fn try_send(&self, body: T) -> std::result::Result<(), TrySendError<T>> {
         self.event_bus
             .try_deliver(self.select(), body, self.options.headers())
-    }
-}
-
-/// One owned mailbox slot returned by [`Sender::reserve`].
-/// Stopping the subscription invalidates the permit without waiting for it.
-#[must_use = "dropping the permit releases the reserved slot"]
-pub struct SendPermit<T> {
-    event_bus: EventBus,
-    slot: OwnedReservation<Message<T>>,
-    options: DeliveryOptions,
-}
-
-impl<T: Send + 'static> SendPermit<T> {
-    /// Sends with the reserved defaults and the tracing context active at send time.
-    /// A closed route is never rerouted.
-    pub fn send(self, body: T) -> Result<()> {
-        let (message, trace) =
-            Trace::delivery(self.event_bus.router(), self.slot.address(), || {
-                (body, self.options.into_headers())
-            });
-        self.slot.send(message, &trace)
-    }
-
-    /// Replaces all reserved defaults for this delivery, even for empty options.
-    pub fn send_with_options(mut self, body: T, options: DeliveryOptions) -> Result<()> {
-        self.options = options;
-        self.send(body)
     }
 }
 
@@ -402,7 +364,7 @@ impl EventBus {
             }
             let trace = Trace::request(self.router(), &sender.address);
             request_id = trace.as_ref().map(|t| t.id);
-            let reservation = sender.reserve().await?;
+            let reservation = sender.reserve_request().await?;
             let (reply_to, reply) = oneshot::channel();
             let message = Request::new(
                 Message::new(body, options.into_headers(), None),

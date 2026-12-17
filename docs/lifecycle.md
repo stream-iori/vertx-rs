@@ -119,7 +119,6 @@ T                  → 可为业务自己的 Result               业务
 | `TaskHandle` | 任务继续运行，调用方放弃结果 | 用 `abort()` 请求取消，再等待句柄 |
 | `TcpServer` | 服务继续接收连接 | `close(grace).await` |
 | `Receiver` 或其消息流 | 注销消费者并丢弃缓冲消息 | 转成流前可调用 `close()` |
-| `SendPermit` | 归还预留的队列空位 | `send` 或 `send_with_options` 消耗许可 |
 | `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
 | `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
 | `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register`、`respond` 或对应的 `_local` 方法激活 |

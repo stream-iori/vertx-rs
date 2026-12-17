@@ -81,36 +81,10 @@ async fn sender_defaults_apply_to_send_and_try_send_without_requiring_clone(vert
     assert_eq!(inbox.recv().await.unwrap().headers(), options.headers());
     other.try_send(Reading(6)).unwrap();
     assert_eq!(inbox.recv().await.unwrap().headers(), &headers);
-    vertx.close().await.unwrap();
-}
 
-#[rstest]
-#[tokio::test]
-async fn permits_keep_the_reserved_defaults_unless_explicitly_replaced(vertx: Vertx) {
-    const INPUT: MessageAddress<u32> = MessageAddress::new("permit.headers");
-    let (_, mut inbox) = observe_on_instance(&vertx, &INPUT, Default::default(), None).await;
-    let sender = vertx
-        .event_bus()
-        .sender(&INPUT)
-        .with_header("tag", "original");
-    let permit = sender.reserve().await.unwrap();
-    let defaults = DeliveryOptions::new().with_header("source", "new");
-    let sender = sender.with_options(defaults.clone());
-
-    permit.send(1).unwrap();
-    assert_eq!(
-        inbox.recv().await.unwrap().headers().get("tag"),
-        Some("original")
-    );
-    let permit = sender.reserve().await.unwrap();
-    permit.send_with_options(2, DeliveryOptions::new()).unwrap();
-    assert!(inbox.recv().await.unwrap().headers().is_empty());
-    let permit = sender.reserve().await.unwrap();
-    let once = DeliveryOptions::new().with_header("once", "yes");
-    permit.send_with_options(3, once.clone()).unwrap();
-    assert_eq!(inbox.recv().await.unwrap().headers(), once.headers());
-    sender.reserve().await.unwrap().send(4).unwrap();
-    assert_eq!(inbox.recv().await.unwrap().headers(), defaults.headers());
+    let replacement = other.with_options(options.clone());
+    replacement.send(Reading(7)).await.unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), options.headers());
     vertx.close().await.unwrap();
 }
 

@@ -22,7 +22,7 @@
 //!
 //! Use [`EventBus::sender`] for repeated sends and [`EventBus::requester`] for
 //! repeated requests. Both own the address and can carry default headers.
-//! [`Sender::reserve`] waits for a slot before constructing a message.
+//! [`Sender::send`] waits for space. [`Sender::try_send`] returns the body on failure.
 //! [`Requester::with_timeout`] limits queue admission and reply together.
 
 pub use crate::callback::CallbackOutput;
@@ -45,7 +45,7 @@ mod trace;
 pub use address::{Address, MessageAddress, RequestAddress};
 pub use bus::EventBus;
 pub use consumer::{ConsumerBuilder, Subscription};
-pub use delivery::{PublishReport, SendPermit, Sender, TrySendError};
+pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
 pub use observation::{
     MessageObservation, MessageObservationMode, MessageObservationReceiver, MessageStage,

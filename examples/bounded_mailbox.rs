@@ -14,9 +14,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
         let mut inbox = event_bus.receiver_with_capacity(&MAILBOX, 1)?;
         let sender = event_bus.sender(&MAILBOX).with_header("source", "sensor");
 
-        // 先预留唯一的空位，再发送第一条消息。
-        let permit = sender.reserve().await?;
-        permit.send(1)?;
+        // 第一条消息占满容量为 1 的邮箱。
+        sender.send(1).await?;
 
         let report = event_bus.publish(&MAILBOX, 99)?;
         assert_eq!((report.enqueued, report.dropped), (0, 1));

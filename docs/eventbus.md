@@ -69,7 +69,7 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 调用方可用 `tokio::time::timeout(duration, event_bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
 
-`try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。
+`try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。见[取回原值后重试的示例](../examples/bounded_mailbox.rs)。
 
 广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
 
@@ -89,19 +89,18 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-单次发送可直接用 `event_bus.send`。循环发送时可以保存 `Sender<T>`，用 `sender.address()` 读取地址。创建时可以没有订阅者，发送或预留容量时才检查订阅者和类型。克隆句柄保留各自的配置，消息体无需实现 `Clone`。
+单次发送可直接用 `event_bus.send`。循环发送时可以保存 `Sender<T>`，用 `sender.address()` 读取地址。创建时可以没有订阅者，发送时才检查订阅者和类型。克隆句柄保留各自的配置，消息体无需实现 `Clone`。
 
 | 操作 | 发送时使用的消息头 |
 |---|---|
 | `sender.with_header` | 追加一个默认值，保留同名键的已有值 |
 | `sender.with_headers` / `sender.with_options` | 分别替换全部默认消息头或全部默认投递配置 |
 | `sender.send` / `sender.try_send` | 当前默认值 |
-| `permit.send` | 调用 `sender.reserve().await?` 时保存的默认值 |
-| `sender.send_with_options` / `permit.send_with_options` | 只用本次配置，传 `DeliveryOptions::new()` 即可清空本次消息头。后续发送仍用原默认值 |
+| `sender.send_with_options` | 只用本次配置，传 `DeliveryOptions::new()` 即可清空本次消息头。后续发送仍用原默认值 |
 
-- 构造消息成本较高时，先 `let permit = sender.reserve().await?;`，再 `permit.send(body)?;` 或 `permit.send_with_options(body, options)?;`。每张 `SendPermit` 占一个队列空位，发送时记录追踪信息。取消等待或丢弃许可会释放资源。订阅停止后发送返回 `ChannelClosed`，实例关闭后返回 `VertxClosed`，不会转发给同名新订阅。见[容量示例](../examples/bounded_mailbox.rs)。
+- 等待空位时，即使同名地址重新注册了订阅，当前发送也不会改投新订阅。下一次调用才会重新选取目标。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
-- 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。
+- 反复调用 `try_send` 不会主动让出执行权，循环发送宜用 `send().await`。
 - 空 headers 且未采样、发送方没有日志订阅器时，队列只存正文和一个空的元数据指针。携带 headers、命中采样或传播日志上下文时按需分配元数据。计时和导出见[事件总线观测](diagnostics.md#事件总线观测)。
 
 ## 固定请求地址
@@ -213,7 +212,7 @@ impl Verticle for Service {
 
 ### 邮箱与在途处理
 
-邮箱容量限制等待或预留的消息数，`max_concurrency(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
+每个订阅的邮箱容量包含已入队的消息和投递时临时占用的槽位。等待空位的发送者不占槽。`max_concurrency(n)` 单独限制每个订阅的在途处理数量。默认每个订阅逐条完成，设置大于 1 的上限可显式并发。消息按出队顺序启动，完成和回复顺序可以不同。达到在途上限时继续保留邮箱消息，邮箱满后向发送方施加背压。
 
 同步处理器在取出消息后直接调用。串行异步处理器先轮询本条 Future，若返回 `Pending`，再同时等待同一个 Future 和注销信号。注销时先释放缓冲请求，再等正在运行的回调。只有显式并发的异步处理器才维护多个在途 Future。三种路径都隔离单条业务异常，并在回调、轮询和析构期间恢复发送方的日志上下文。
 
@@ -243,7 +242,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 |---|---|---|
 | 异步任务 | 在 `spawn` 前获取 Tokio 信号量许可，移入 Future | 上游有界时可等，否则用 `try_acquire_owned` 拒绝。每项工作先建等待任务会让任务数继续增长 |
 | blocking | 提交前按业务分组取许可，移入闭包 | 等待时用 `run_until_stopping` 和截止时间。丢弃句柄不归还许可，排队取消可能要等出队。已开始的作业不能被抢占 |
-| 消息 | 容量按每订阅条数计算，预留也占槽 | 可合并的通知遇到 Full 可以合并，其他错误按路由、类型或关闭处理。必须送达时先等待预留，再构造正文 |
+| 消息 | 邮箱只限制槽位数，等待入队的消息仍占内存 | 构造大消息前可先获取应用层信号量许可，发送结束后再释放，限制同时构造和等待入队的消息数 |
 | 请求 | 调用前限制未完成请求数，服务端单独限制并发 | 等许可和请求共用同一个截止时间。超时未必意味着服务端没有执行，重试写操作要考虑幂等 |
 
 先算出 `deadline`，用 `tokio::time::timeout_at(deadline, permits.acquire_owned())` 限制准入等待。取得许可后先检查剩余时间，预算耗尽就直接退出。将 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`，持有许可直到请求结束。服务端可监听 `ReplySender::closed()`。

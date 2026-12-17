@@ -4,7 +4,6 @@ use crate::diagnostics::QueueStats;
 use crate::scope::InstanceAdmission;
 use crate::{Result, TaskId, VertxError};
 use std::mem::DropGuard;
-use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::error::TrySendError;
@@ -226,14 +225,7 @@ impl<M> QueueSender<M> {
 
     #[inline]
     fn immediate(&self) -> Result<Option<mpsc::Permit<'_, M>>> {
-        self.check_capacity(self.tx.try_reserve())
-    }
-
-    fn check_capacity<P, T>(
-        &self,
-        result: std::result::Result<P, TrySendError<T>>,
-    ) -> Result<Option<P>> {
-        match result {
+        match self.tx.try_reserve() {
             Ok(permit) => Ok(Some(permit)),
             Err(TrySendError::Full(_)) if self.state.can_start() => {
                 if let Some(stats) = &self.state.stats {
@@ -246,11 +238,7 @@ impl<M> QueueSender<M> {
     }
 
     #[cold]
-    async fn wait<P, E>(
-        &self,
-        request: bool,
-        reserve: impl Future<Output = std::result::Result<P, E>>,
-    ) -> Result<P> {
+    async fn wait(&self, request: bool) -> Result<mpsc::Permit<'_, M>> {
         if self.waits_for_self(request) {
             return Err(VertxError::WouldDeadlock);
         }
@@ -263,7 +251,7 @@ impl<M> QueueSender<M> {
         tokio::select! {
             biased;
             () = self.state.cancelled() => Err(self.closed_error()),
-            result = reserve => result.map_err(|_| self.closed_error()),
+            result = self.tx.reserve() => result.map_err(|_| self.closed_error()),
         }
     }
 
@@ -271,19 +259,19 @@ impl<M> QueueSender<M> {
     pub(super) async fn send(&self, message: M, trace: &MessageTrace) -> Result<()> {
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(false, self.tx.reserve()).await?,
+            None => self.wait(false).await?,
         };
-        self.commit(|message| permit.send(message), message, trace)
+        self.commit(permit, message, trace)
             .map_err(|_| self.closed_error())
     }
 
     // These paths can execute user code (Clone, tracing) or construct a
     // reply channel between acquiring a slot and committing the message.
-    pub(super) async fn reserve(&self) -> Result<Reservation<'_, M>> {
+    pub(super) async fn reserve_request(&self) -> Result<Reservation<'_, M>> {
         tokio::task::consume_budget().await;
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(true, self.tx.reserve()).await?,
+            None => self.wait(true).await?,
         };
         self.reservation(permit)
     }
@@ -293,7 +281,9 @@ impl<M> QueueSender<M> {
     }
 
     fn reservation<'a>(&'a self, permit: mpsc::Permit<'a, M>) -> Result<Reservation<'a, M>> {
-        self.check_reservation()?;
+        if !self.state.can_start() {
+            return Err(self.closed_error());
+        }
         Ok(Reservation {
             sender: self,
             count: ReservationCount::new(self.state.stats.as_deref()),
@@ -301,31 +291,10 @@ impl<M> QueueSender<M> {
         })
     }
 
-    pub(super) async fn reserve_owned(self: Arc<Self>) -> Result<OwnedReservation<M>> {
-        tokio::task::consume_budget().await;
-        let permit = match self.check_capacity(self.tx.clone().try_reserve_owned())? {
-            Some(permit) => permit,
-            None => self.wait(false, self.tx.clone().reserve_owned()).await?,
-        };
-        self.check_reservation()?;
-        Ok(OwnedReservation {
-            count: ReservationCount::new(self.state.stats.clone()),
-            sender: self,
-            permit,
-        })
-    }
-
-    fn check_reservation(&self) -> Result<()> {
-        if !self.state.can_start() {
-            return Err(self.closed_error());
-        }
-        Ok(())
-    }
-
     #[inline]
     fn commit(
         &self,
-        deliver: impl FnOnce(M),
+        permit: mpsc::Permit<'_, M>,
         message: M,
         trace: &MessageTrace,
     ) -> std::result::Result<(), M> {
@@ -338,7 +307,7 @@ impl<M> QueueSender<M> {
         if let Some(stats) = &self.state.stats {
             stats.sent.fetch_add(1, Ordering::Relaxed);
         }
-        deliver(message);
+        permit.send(message);
         drop(sending);
         if let Some(trace) = trace {
             trace.enqueued();
@@ -347,22 +316,21 @@ impl<M> QueueSender<M> {
     }
 }
 
-// Release the count before returning capacity or waking a receiver. The
-// borrowed path only needs a reference, the owned path can outlive the route.
-struct ReservationCount<S: Deref<Target = QueueStats>>(Option<S>);
+// Release the count before returning capacity or waking a receiver.
+struct ReservationCount<'a>(Option<&'a QueueStats>);
 
-impl<S: Deref<Target = QueueStats>> ReservationCount<S> {
-    fn new(stats: Option<S>) -> Self {
-        if let Some(stats) = &stats {
+impl<'a> ReservationCount<'a> {
+    fn new(stats: Option<&'a QueueStats>) -> Self {
+        if let Some(stats) = stats {
             stats.reserved.fetch_add(1, Ordering::Relaxed);
         }
         Self(stats)
     }
 }
 
-impl<S: Deref<Target = QueueStats>> Drop for ReservationCount<S> {
+impl Drop for ReservationCount<'_> {
     fn drop(&mut self) {
-        if let Some(stats) = &self.0 {
+        if let Some(stats) = self.0 {
             stats.reserved.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -370,7 +338,7 @@ impl<S: Deref<Target = QueueStats>> Drop for ReservationCount<S> {
 
 pub(super) struct Reservation<'a, M> {
     sender: &'a QueueSender<M>,
-    count: ReservationCount<&'a QueueStats>,
+    count: ReservationCount<'a>,
     permit: mpsc::Permit<'a, M>,
 }
 
@@ -386,44 +354,12 @@ impl<M> Reservation<'_, M> {
             permit,
         } = self;
         drop(count);
-        sender.commit(|message| permit.send(message), message, trace)
+        sender.commit(permit, message, trace)
     }
 
     pub(super) fn send(self, message: M, trace: &MessageTrace) -> Result<()> {
         let sender = self.sender;
         self.send_recover(message, trace)
-            .map_err(|_| sender.closed_error())
-    }
-}
-
-// Holding a slot does not start a commit. Shutdown can retire the inbox
-// even when a producer holds a permit indefinitely.
-pub(super) struct OwnedReservation<M> {
-    sender: Arc<QueueSender<M>>,
-    count: ReservationCount<Arc<QueueStats>>,
-    permit: mpsc::OwnedPermit<M>,
-}
-
-impl<M> OwnedReservation<M> {
-    pub(super) fn address(&self) -> &Arc<str> {
-        &self.sender.address
-    }
-
-    pub(super) fn send(self, message: M, trace: &MessageTrace) -> Result<()> {
-        let Self {
-            sender,
-            count,
-            permit,
-        } = self;
-        drop(count);
-        sender
-            .commit(
-                |message| {
-                    permit.send(message);
-                },
-                message,
-                trace,
-            )
             .map_err(|_| sender.closed_error())
     }
 }

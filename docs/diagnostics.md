@@ -24,7 +24,7 @@
 | `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
 | `dropped_message_observations` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
-| 队列摘要 | queued_messages 为已入队元素，reserved_slots 为已获许可，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
+| 队列摘要 | queued_messages 为已入队元素，reserved_slots 为投递时已占用但尚未入队的槽位数，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | `event_loop_affinities` | 按 EventLoop 顺序共享启动时的绑定记录，包含空闲线程，关闭实例后仍可读取。诊断关闭时为空 |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `name` 和 `parent_id`。阶段日志使用 `deployment_name`，构造和命名完成前展示默认名称。查询可停止的部署见[部署管理](lifecycle.md#查询和停止部署)。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |

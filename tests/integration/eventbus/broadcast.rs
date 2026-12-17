@@ -217,11 +217,18 @@ async fn publish_skips_only_full_mailboxes(vertx: Vertx) {
 #[tokio::test]
 async fn publish_rechecks_admission_after_reentrant_clone(vertx: Vertx) {
     // Clone is user code and may revoke the reservation before commit.
-    struct Revoke(Subscription);
+    struct Revoke {
+        vertx: Vertx,
+        subscription: Subscription,
+    }
     impl Clone for Revoke {
         fn clone(&self) -> Self {
-            self.0.begin_unsubscribe();
-            Self(self.0.clone())
+            assert_eq!(self.vertx.diagnostics_snapshot().reserved_slots, 1);
+            self.subscription.begin_unsubscribe();
+            Self {
+                vertx: self.vertx.clone(),
+                subscription: self.subscription.clone(),
+            }
         }
     }
     const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
@@ -230,10 +237,11 @@ async fn publish_rechecks_admission_after_reentrant_clone(vertx: Vertx) {
     })
     .await
     .unwrap();
-    let report = vertx
-        .event_bus()
-        .publish(&A, Revoke(subscription.clone()))
-        .unwrap();
+    let message = Revoke {
+        vertx: vertx.clone(),
+        subscription: subscription.clone(),
+    };
+    let report = vertx.event_bus().publish(&A, message).unwrap();
     assert_eq!(
         report,
         PublishReport {

@@ -91,7 +91,7 @@ pub struct QueueSnapshot {
     pub capacity: usize,
     /// Messages waiting for the consumer to dequeue them.
     pub queued: usize,
-    /// Queue positions already held by a sender that has yet to enqueue.
+    /// Slots temporarily reserved during delivery before enqueueing.
     pub reserved: usize,
     /// Senders waiting for permission to enqueue.
     pub waiting_senders: usize,
@@ -114,7 +114,7 @@ pub struct DiagnosticsSnapshot {
     pub active_consumers: usize,
     /// Messages queued across registered consumers.
     pub queued_messages: usize,
-    /// Slots held by senders across registered consumers.
+    /// Slots temporarily reserved during delivery across registered consumers.
     pub reserved_slots: usize,
     /// Senders waiting for capacity across registered consumers.
     pub waiting_senders: usize,

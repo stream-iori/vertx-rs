@@ -10,7 +10,7 @@
 - 业务就绪、任务退出和重试策略由应用管理。任务结果通过 `TaskHandle` 返回，异常回调保留任务 ID 和部署名，移除仅用于监督的任务名。
 - 异常回调改收 `&ExceptionEvent<'_>`，默认错误日志省略原始错误正文。聚合清理错误时保留部署 ID。诊断快照新增 `waiting_replies`。
 - `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
-- EventBus 新增可复用的 `Requester`、`Sender::reserve` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
+- EventBus 新增可复用的 `Requester` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
 - 应用通过 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 直接获得可克隆的实例。移除独立的运行时所有者和应用托管入口。应用在成功和错误路径都要显式等待 `vertx.close().await` 或 `vertx.close_with_drain(...).await`。丢弃句柄只释放引用。
 - 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。EventLoop 上通过 `consumer(&address)?` 的 `register_local` 或 `respond_local` 捕获本地状态，移除总线上的三个 `_local` 快捷方法。
 - `deployer().deploy_many` 和 `deployer().deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
@@ -27,7 +27,7 @@
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
 - **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。手动收取用 `receiver` 或 `receiver_with_capacity`，配置回调用 `consumer`。直接注册仍用 `on_message`、`on_request` 或 `respond`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
-- `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send`、`try_send` 和预留许可沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
+- `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send` 和 `try_send` 沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
 - 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。
 - 诊断增加在途处理数、迟到回复、自动回复投递失败和立即发送拒绝计数。
 

@@ -152,14 +152,14 @@ subscription.unsubscribe()   → 等待计数处理器退出
 ## bounded_mailbox：确定性观察满队列
 
 ```text
-reserve → permit.send(1)     唯一的空位已占用
+sender.send(1).await         唯一的空位已占用
 publish(99)                  广播跳过满邮箱，dropped = 1
 try_send(2)                  立即返回 Full(2)
 recv() → 1                   空出一个位置
 send(2).await → recv() → 2   重试成功
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 在同一个任务里按顺序读写容量为 1 的邮箱。预留许可继承 `Sender` 上的默认消息头。示例用 `try_send` 取回未入队的值，读走第一条后再发送。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 在同一个任务里按顺序读写容量为 1 的邮箱。两条消息都使用 `Sender` 的默认消息头。示例用 `try_send` 取回未入队的值，读走第一条后再发送。
 
 ## deployment_rollback：失败实例也需要清理
 

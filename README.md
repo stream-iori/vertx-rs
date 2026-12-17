@@ -91,7 +91,7 @@ async fn main() -> Result<()> {
 |---|---|
 | 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `TaskHandle` 获取结果 |
 | 多次请求同一地址 | [`event_bus.requester(&COUNT)`](examples/counter.rs) 复用地址、超时和请求头 |
-| 发送前等待容量 | [`sender.reserve().await?`](examples/bounded_mailbox.rs) 预留一个空位，再构造并发送消息 |
+| 邮箱已满 | [`send().await` 等待空位，`try_send` 立即返回原值](examples/bounded_mailbox.rs) |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |

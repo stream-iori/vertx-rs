@@ -19,7 +19,7 @@
 | [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
 | [生命周期与关闭](lifecycle.md) | 具名部署、[受管任务](lifecycle.md#受管任务)、父子部署、部署组、排空与关闭 |
-| [EventBus](eventbus.md) | 类型化地址、Requester、容量预留、请求取消、消费者归属及[分组限额](eventbus.md#限制队列外的工作) |
+| [EventBus](eventbus.md) | 类型化地址、Requester、有界邮箱、请求取消、消费者归属及[分组限额](eventbus.md#限制队列外的工作) |
 | [Stream、Sink 与背压传输](streams.md) | Receiver 转消息流、通用 pipe 和向 EventBus 逐条发送 |
 | [Tokio Time 与配置](timers-and-config.md) | Tokio Time、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |

@@ -64,7 +64,7 @@ request_timeout 超时怎么办  request 超时 → recv → 回复失败
 | [counter](counter.rs) · 单文件 | 复用 `Requester`，接收任务独占计数器 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
 | [typed_service](typed_service.rs) · 单文件 | `consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [message_stream](message_stream.rs) · 单文件 | 用 `take` 和 `try_fold` 汇总三条消息 | `sum = 6` |
-| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 用 `reserve` 预留容量，对比满邮箱时的 `try_send` 和 `publish` | 99 被跳过，2 退回后重试，最终收到 `[1, 2]` |
+| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 对比满邮箱时的 `try_send` 和 `publish` | 99 被跳过，2 退回后重试，最终收到 `[1, 2]` |
 | [request_timeout](request_timeout.rs) · 单文件 | 请求超时后再读邮箱 | 发送 21，超时后仍能取出 21，尝试回复 42 时得到 `ReplyClosed` |
 | [request_cancellation](request_cancellation.rs) · 单文件 | 调用方取消等待，服务端感知取消 | `请求已取消` |
 | [deferred_reply](deferred_reply.rs) | 异步等待后带关联标头回复 | `job-0: ALPHA` |
