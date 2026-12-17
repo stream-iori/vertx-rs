@@ -52,10 +52,15 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let deployment = vertx
         .deployer()
         .start(async move |ctx| {
+            let (started, waiting) = oneshot::channel();
             let wait = ctx.run_until_stopping(files.acquire_owned());
             ctx.spawn(async move {
+                let _ = started.send(());
                 let _ = report.send(wait.await.is_none());
             })?;
+            // 同一 EventLoop 上等子任务开始等待许可，再让外层停止部署。
+            // 否则停止可能先于子任务的第一次 poll，收不到 report。
+            waiting.await.expect("等待许可的任务提前退出");
             Ok(())
         })
         .await?;
