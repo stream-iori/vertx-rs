@@ -1,0 +1,35 @@
+docs/eventbus.md
+  s_94d122981a4f03::t_e18b5483858441 78-80,88-97
+src/eventbus/delivery.rs
+  s_94d122981a4f03::t_346fc6bfb1b5d7 130-131
+  s_94d122981a4f03::t_78e854fa49961d 47-50,55,64,70-92,107-108,114,118,120,123,128,141,145-146,150,154-159,170,183,191,203
+CHANGELOG.md
+  s_94d122981a4f03::t_a2eff4659b199d 30
+tests/integration/eventbus/delivery.rs
+  s_94d122981a4f03::t_fb12657649bf66 6-8,38-45,48-63,72-76,81-91,96-100,105-115
+  s_94d122981a4f03::t_346fc6bfb1b5d7 46-47,64-71,77-80,92-95,101-104
+  s_94d122981a4f03::t_c7f24f82c93b73 116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "79b88ac8fa1d26ef452449fb64b367a4bd5958fc",
+  "prompts": {},
+  "sessions": {
+    "s_94d122981a4f03": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278b2-c025-70d1-ae0b-c755e4253df5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "stream.liu <stream.iori97@gmail.com>"
+    }
+  },
+  "trace_turns": {
+    "t_346fc6bfb1b5d7": 45,
+    "t_78e854fa49961d": 45,
+    "t_a2eff4659b199d": 45,
+    "t_e18b5483858441": 45,
+    "t_fb12657649bf66": 45
+  }
+}
