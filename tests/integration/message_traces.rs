@@ -3,7 +3,7 @@ use super::support::{call_on_context, start_local};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use vertx_rs::{
-    VertxRuntime,
+    Vertx,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
     eventbus::{MessageObservationMode, MessageStage, ReplyOutcome},
@@ -12,8 +12,8 @@ use vertx_rs::{
 const IN: MessageAddress<usize> = MessageAddress::new("in");
 const ECHO: RequestAddress<usize, usize> = RequestAddress::new("echo");
 
-fn observed(mode: MessageObservationMode) -> VertxRuntime {
-    VertxRuntime::builder()
+fn observed(mode: MessageObservationMode) -> Vertx {
+    Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .message_observation(mode)
@@ -23,11 +23,10 @@ fn observed(mode: MessageObservationMode) -> VertxRuntime {
 
 #[tokio::test(start_paused = true)]
 async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
-    let runtime = observed(MessageObservationMode::Full);
-    let mut reader = runtime.take_message_observer().unwrap();
-    assert!(runtime.take_message_observer().is_none());
-    let vertx = runtime.vertx();
-    let (_, _inbox) = start_local(vertx, |ctx| async move {
+    let vertx = observed(MessageObservationMode::Full);
+    let mut reader = vertx.take_message_observer().unwrap();
+    assert!(vertx.take_message_observer().is_none());
+    let (_, _inbox) = start_local(&vertx, |ctx| async move {
         ctx.vertx().event_bus().subscribe(&IN)
     })
     .await;
@@ -49,18 +48,17 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
         vertx.diagnostics_snapshot().instance_id
     );
     tokio::time::resume();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(reader.recv_batch().await.is_none());
 }
 
 #[tokio::test]
 async fn requests_share_one_sampling_decision_across_all_stages() {
-    let runtime = observed(MessageObservationMode::Sampled {
+    let vertx = observed(MessageObservationMode::Sampled {
         every: NonZeroU32::new(3).unwrap(),
     });
-    let mut reader = runtime.take_message_observer().unwrap();
-    let vertx = runtime.vertx();
-    let service = call_on_context(vertx, |ctx| {
+    let mut reader = vertx.take_message_observer().unwrap();
+    let service = call_on_context(&vertx, |ctx| {
         ctx.vertx().event_bus().respond(&ECHO, |i| async move { i })
     })
     .await
@@ -69,7 +67,7 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
         assert_eq!(vertx.event_bus().request(&ECHO, i).await.unwrap(), i);
     }
     service.unsubscribe().await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let mut chains = std::collections::HashMap::new();
     while let Some(batch) = reader.recv_batch().await {
         for record in batch {
@@ -108,10 +106,9 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
 #[tokio::test]
 async fn slow_and_disconnected_exporters_lose_only_observations() {
     const COUNT: usize = 6000;
-    let runtime = observed(MessageObservationMode::Full);
-    let mut reader = runtime.take_message_observer().unwrap();
-    let vertx = runtime.vertx();
-    let (_, inbox) = start_local(vertx, |ctx| async move {
+    let vertx = observed(MessageObservationMode::Full);
+    let mut reader = vertx.take_message_observer().unwrap();
+    let (_, inbox) = start_local(&vertx, |ctx| async move {
         ctx.vertx()
             .event_bus()
             .subscribe_with_capacity(&IN, COUNT + 1)
@@ -131,23 +128,22 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
     assert_eq!(stats.dropped_message_observations, (COUNT + 1 - 64) as u64);
     assert_eq!(stats.queued_messages, COUNT + 1);
     assert_eq!(stats.rejected_try_sends, 0);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     drop(inbox);
 }
 
 #[tokio::test]
 async fn a_full_trace_channel_cannot_hold_shutdown_open() {
-    let runtime = observed(MessageObservationMode::Full);
-    let mut reader = runtime.take_message_observer().unwrap();
-    let vertx = runtime.vertx();
-    let (_, inbox) = start_local(vertx, |ctx| async move {
+    let vertx = observed(MessageObservationMode::Full);
+    let mut reader = vertx.take_message_observer().unwrap();
+    let (_, inbox) = start_local(&vertx, |ctx| async move {
         ctx.vertx().event_bus().subscribe_with_capacity(&IN, 5000)
     })
     .await;
     for i in 0..5000 {
         vertx.event_bus().send(&IN, i).await.unwrap();
     }
-    tokio::time::timeout(Duration::from_secs(3), runtime.close())
+    tokio::time::timeout(Duration::from_secs(3), vertx.close())
         .await
         .unwrap()
         .unwrap();

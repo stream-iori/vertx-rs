@@ -1,17 +1,16 @@
 //! Supported ownership patterns for local and cross-Verticle state.
 
-use super::support::{local, runtime};
+use super::support::{local, vertx};
 use rstest::rstest;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::{VertxRuntime, eventbus::RequestAddress};
+use vertx_rs::{Vertx, eventbus::RequestAddress};
 
 #[rstest]
 #[tokio::test]
-async fn rc_refcell_shared_state_across_tasks(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn rc_refcell_shared_state_across_tasks(vertx: Vertx) {
     const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
     const GET: RequestAddress<(), usize> = RequestAddress::new("get");
     vertx
@@ -34,13 +33,12 @@ async fn rc_refcell_shared_state_across_tasks(runtime: VertxRuntime) {
         .unwrap();
     vertx.event_bus().request(&PUT, 1).await.unwrap();
     assert_eq!(vertx.event_bus().request(&GET, ()).await.unwrap(), 1);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn rc_cell_shared_scalar_across_tasks(vertx: Vertx) {
     const PUT: RequestAddress<u32, ()> = RequestAddress::new("put");
     const GET: RequestAddress<(), u32> = RequestAddress::new("get");
     vertx
@@ -60,13 +58,12 @@ async fn rc_cell_shared_scalar_across_tasks(runtime: VertxRuntime) {
         .unwrap();
     vertx.event_bus().request(&PUT, 42).await.unwrap();
     assert_eq!(vertx.event_bus().request(&GET, ()).await.unwrap(), 42);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn arc_atomic_counter_shared_across_verticles(vertx: Vertx) {
     const COUNT: RequestAddress<(), usize> = RequestAddress::new("count");
     let count = Arc::new(AtomicUsize::new(0));
     for _ in 0..3 {
@@ -85,13 +82,12 @@ async fn arc_atomic_counter_shared_across_verticles(runtime: VertxRuntime) {
     for n in 1..=9 {
         assert_eq!(vertx.event_bus().request(&COUNT, ()).await.unwrap(), n);
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn arc_immutable_snapshot_shared_across_verticles(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn arc_immutable_snapshot_shared_across_verticles(vertx: Vertx) {
     const SNAPSHOT: RequestAddress<(), Vec<i32>> = RequestAddress::new("snapshot");
     let snapshot = Arc::new(vec![1, 2, 3]);
     for _ in 0..2 {
@@ -113,5 +109,5 @@ async fn arc_immutable_snapshot_shared_across_verticles(runtime: VertxRuntime) {
         vertx.event_bus().request(&SNAPSHOT, ()).await.unwrap(),
         vec![1, 2, 3]
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

@@ -1,5 +1,5 @@
 //! Immediate admission, ordering, cancellation and reentrant joins.
-use super::support::{runtime, start_local};
+use super::support::{start_local, vertx};
 use rstest::rstest;
 use std::{
     sync::{
@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    VertxError, VertxRuntime,
+    Vertx, VertxError,
     diagnostics::{ExecutionInfo, ExecutorThread},
     task::JoinError,
 };
@@ -21,12 +21,12 @@ use vertx_rs::{
 #[case::same_ordered_lane(true)]
 #[tokio::test]
 async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .worker_threads(if ordered { 2 } else { 1 })
         .event_loop_threads(1)
         .build()
         .unwrap();
-    let context_handle = runtime.vertx().new_context().unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let nested = context_handle.clone();
     let (send, recv) = oneshot::channel();
     let outer = context_handle
@@ -46,13 +46,13 @@ async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool
         .unwrap();
     outer.await.unwrap();
     assert_eq!(recv.await.unwrap().await.unwrap(), 42);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime: VertxRuntime) {
-    let (deployment, context_handle) = start_local(runtime.vertx(), |ctx| async move {
+async fn deployment_offloads_blocking_work_and_restores_its_own_context(vertx: Vertx) {
+    let (deployment, context_handle) = start_local(&vertx, |ctx| async move {
         let info = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         let task = ctx.spawn_blocking(move || {
@@ -73,15 +73,13 @@ async fn deployment_offloads_blocking_work_and_restores_its_own_context(runtime:
     assert!(
         matches!(context_handle.spawn_blocking(||()),Err(VertxError::DeploymentUnavailable(id)) if id==deployment.id())
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(
-    runtime: VertxRuntime,
-) {
-    let context_handle = runtime.vertx().new_context().unwrap();
+async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(vertx: Vertx) {
+    let context_handle = vertx.new_context().unwrap();
     let (tx, rx) = mpsc::channel();
     let jobs: Vec<_> = (0..64)
         .map(|i| {
@@ -98,15 +96,14 @@ async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(
         rx.try_iter().collect::<Vec<_>>(),
         (0..64).collect::<Vec<_>>()
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[case::parallel_default(false)]
 #[case::independent_ordered_lanes(true)]
 #[tokio::test]
-async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn independent_jobs_run_before_join(#[case] ordered: bool, vertx: Vertx) {
     let context_handle = vertx.new_context().unwrap();
     let other = vertx.new_context().unwrap();
     let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
@@ -136,7 +133,7 @@ async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxR
     for handle in handles {
         handle.await.unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -146,12 +143,12 @@ async fn independent_jobs_run_before_join(#[case] ordered: bool, runtime: VertxR
 async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     #[case] ordered: bool,
 ) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .worker_threads(1)
         .event_loop_threads(1)
         .build()
         .unwrap();
-    let context_handle = runtime.vertx().new_context().unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let (enter, ready) = oneshot::channel();
     let (release, wait) = mpsc::channel();
     let slots = Arc::new(tokio::sync::Semaphore::new(2));
@@ -191,7 +188,7 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     dropped.try_recv().unwrap();
     assert_eq!(slots.available_permits(), 2);
     assert!(!executed.load(Ordering::SeqCst));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -205,17 +202,16 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
 ) {
     use futures::FutureExt;
     let build = || {
-        VertxRuntime::builder()
+        Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(workers)
             .build()
             .unwrap()
     };
-    let runtime = build();
+    let vertx = build();
     let other = cross_instance.then(build);
     let (send, recv) = oneshot::channel();
-    runtime
-        .vertx()
+    vertx
         .deploy_worker(super::support::worker(move |ctx| async move {
             send.send(ctx.handle()).ok();
             Ok(())
@@ -230,7 +226,7 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
             42
         })
         .unwrap();
-    let caller = other.as_ref().unwrap_or(&runtime).vertx();
+    let caller = other.as_ref().unwrap_or(&vertx);
     let (first, job) = caller
         .spawn_blocking(move || {
             // One poll also terminates on a broken implementation with no deadlock check.
@@ -251,8 +247,7 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
     let completed = context_handle.spawn(async { 7 }).unwrap();
     context_handle.spawn(async {}).unwrap().await.unwrap();
     assert!(completed.is_finished());
-    let result = runtime
-        .vertx()
+    let result = vertx
         .spawn_blocking(move || futures::executor::block_on(completed))
         .unwrap()
         .await
@@ -261,5 +256,5 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
     if let Some(other) = other {
         other.close().await.unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

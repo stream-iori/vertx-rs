@@ -1,4 +1,4 @@
-use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner, VertxRuntime};
+use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner};
 
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
@@ -77,8 +77,8 @@ impl VertxBuilder {
     /// Without a handler the framework emits a structured `tracing` error.
     ///
     /// ```
-    /// use vertx_rs::VertxRuntime;
-    /// let builder = VertxRuntime::builder().exception_handler(|event| {
+    /// use vertx_rs::Vertx;
+    /// let builder = Vertx::builder().exception_handler(|event| {
     ///     tracing::error!(kind = event.error.kind(), "unhandled failure");
     /// });
     /// ```
@@ -95,7 +95,7 @@ impl VertxBuilder {
         self.diagnostics = options;
         self
     }
-    /// Selects best-effort message observations for [`VertxRuntime::take_message_observer`].
+    /// Selects best-effort message observations for [`Vertx::take_message_observer`].
     pub fn message_observation(mut self, mode: crate::eventbus::MessageObservationMode) -> Self {
         self.message_observation = mode;
         self
@@ -115,8 +115,8 @@ impl VertxBuilder {
     /// is twice the available parallelism.
     ///
     /// ```
-    /// use vertx_rs::{VertxRuntime, runtime::CpuAffinity};
-    /// let builder = VertxRuntime::builder().event_loop_cpu_affinity(CpuAffinity::Disabled);
+    /// use vertx_rs::{Vertx, runtime::CpuAffinity};
+    /// let builder = Vertx::builder().event_loop_cpu_affinity(CpuAffinity::Disabled);
     /// ```
     pub fn event_loop_cpu_affinity(mut self, policy: CpuAffinity) -> Self {
         self.event_loop_cpu_affinity = policy;
@@ -144,19 +144,19 @@ impl VertxBuilder {
     /// [`VertxError::LifecycleFailed`]. No business work runs during rollback.
     ///
     /// ```
-    /// use vertx_rs::{Result, VertxRuntime};
+    /// use vertx_rs::{Result, Vertx};
     ///
     /// #[tokio::main(flavor = "current_thread")]
     /// async fn main() -> Result<()> {
-    ///     let runtime = VertxRuntime::builder().event_loop_threads(1).worker_threads(2).build()?;
-    ///     runtime.close().await
+    ///     let vertx = Vertx::builder().event_loop_threads(1).worker_threads(2).build()?;
+    ///     vertx.close().await
     /// }
     /// ```
-    pub fn build(self) -> Result<VertxRuntime> {
+    pub fn build(self) -> Result<Vertx> {
         self.build_with_pools(EventLoopPool::new, WorkerPool::new)
     }
 
-    fn build_with_pools<E, W>(self, event_loops: E, workers: W) -> Result<VertxRuntime>
+    fn build_with_pools<E, W>(self, event_loops: E, workers: W) -> Result<Vertx>
     where
         E: FnOnce(usize, u64, AffinityPlan) -> Result<EventLoopPool>,
         W: FnOnce(usize, u64) -> Result<WorkerPool>,
@@ -219,7 +219,7 @@ impl VertxBuilder {
         checker: Option<BlockedThreadChecker>,
         event_loops: EventLoopPool,
         workers: WorkerPool,
-    ) -> VertxRuntime {
+    ) -> Vertx {
         let scope = Arc::new(WorkScope::instance());
         let event_bus = EventBus::new(&scope, diagnostics.clone(), message_observation);
         let inner = Arc::new(VertxInner {
@@ -241,9 +241,7 @@ impl VertxBuilder {
             close_result: watch::channel(None).0,
             blocked_thread_checker: Mutex::new(checker),
         });
-        VertxRuntime {
-            vertx: Vertx { inner },
-        }
+        Vertx { inner }
     }
 }
 
@@ -251,7 +249,7 @@ impl VertxBuilder {
 mod tests {
     use crate::eventloop::EventLoopPool;
     use crate::worker_pool::WorkerPool;
-    use crate::{DiagnosticsOptions, Result, VertxError, VertxRuntime};
+    use crate::{DiagnosticsOptions, Result, Vertx, VertxError};
     use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -276,7 +274,7 @@ mod tests {
         #[case] workers: usize,
         #[case] check_interval: Option<Duration>,
     ) {
-        let result = VertxRuntime::builder()
+        let result = Vertx::builder()
             .event_loop_threads(event_loops)
             .worker_threads(workers)
             .diagnostics(
@@ -291,7 +289,7 @@ mod tests {
 
     #[test]
     fn oversized_event_loop_pool_is_rejected_before_starting_threads() {
-        let result = VertxRuntime::builder()
+        let result = Vertx::builder()
             .event_loop_threads(usize::MAX)
             .build_with_pools(
                 |count, instance, affinity| {
@@ -328,7 +326,7 @@ mod tests {
     ) -> VertxError {
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
-        let error = VertxRuntime::builder()
+        let error = Vertx::builder()
             .event_loop_threads(2)
             .worker_threads(worker_threads)
             .diagnostics(

@@ -1,5 +1,4 @@
 mod blocking;
-mod critical;
 mod current;
 mod exception_handler;
 mod future;

@@ -4,14 +4,14 @@
 需要 Rust 1.100.0 或更高版本，使用 Edition 2024。
 
 ```text
-VertxRuntime             应用持有，负责创建、排空与关闭
-└─ Vertx                 实例级任务、根部署、发送消息
+应用                     决定部署顺序、任务退出策略和关闭时机
+└─ Vertx                 实例级任务、根部署、共享 EventBus、显式关闭
    ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
    ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
    └─ ContextHandle      从任意线程向指定 Context 提交任务
 ```
 
-用 `runtime.vertx()` 或 `ctx.vertx()` 借用实例句柄。需要交给其他任务时可以克隆句柄。应用持有运行时并负责等待关闭。各类句柄的释放行为见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
+应用用 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 创建实例，结束时等待 `vertx.close().await`。克隆的句柄和 `ctx.vertx()` 指向同一实例。丢弃句柄只释放引用，仍在运行的任务可能继续持有实例。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 
 ## 运行示例
 
@@ -38,30 +38,39 @@ tokio = { version = "1.54", features = ["rt", "macros", "time"] }
 把以下代码保存为 `src/main.rs`，执行 `cargo run`，预期输出 `ping -> pong`。
 
 ```rust
-use vertx_rs::{eventbus::RequestAddress, Result, VertxRuntime};
+use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-
-    runtime.run(async |vertx| {
-        let event_bus = vertx.event_bus();
-        let deployment = vertx.deployer().start(async move |_| {
+async fn run(vertx: &Vertx) -> Result<()> {
+    let event_bus = vertx.event_bus();
+    let deployment = vertx
+        .deployer()
+        .start(async move |_| {
             event_bus.respond(&PING, |_| async { "pong" })?;
             Ok(())
-        }).await?;
+        })
+        .await?;
 
-        let reply = vertx.event_bus().request(&PING, ()).await?;
-        assert_eq!(reply, "pong");
-        println!("ping -> {reply}");
-        deployment.stop().await
-    }).await
+    // deployer().start 返回时，处理器已经就绪。
+    let reply = vertx.event_bus().request(&PING, ()).await?;
+    assert_eq!(reply, "pong");
+    println!("ping -> {reply}");
+    deployment.stop().await
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }
 ```
 
-部署成功表示初始化已完成。这里的回复处理器已注册，可以直接发请求。常驻服务另用 [关键任务监督](docs/lifecycle.md#常驻服务) 等待业务就绪。需要自己保存状态或做退出清理时，实现 `Verticle` 的 `start(&EventLoopContext)` 和 `stop(&StopContext)`。后台任务由创建它的实例或部署管理。
+应用先保存 `run(&vertx).await` 的结果，保证业务返回错误时也会执行关闭。这里的 `run` 是示例自己的业务函数。`result.and(closed)` 优先返回业务错误。需要同时保留两种错误时，见[关闭示例](examples/graceful_shutdown.rs)。
+
+部署成功表示 `start` 已完成，示例中的处理器已注册。需要自行保存状态或做退出清理时，实现 `Verticle` 的 `start` 和 `stop`。后台任务的结果由应用通过 `JoinHandle` 处理。
 
 ## 如何选 API
 
@@ -71,8 +80,7 @@ async fn main() -> Result<()> {
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
 | 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
-| 常驻任务 | 在 `start` 里用 [`ctx.spawn_critical`](examples/supervisor.rs) 登记，业务初始化完成后调用 `ready.mark_ready()?` |
-| 观察多个服务 | 每个部署提供 `wait_service_ready()` 和 `wait_service_exit()`。用 [FuturesUnordered](examples/service_group.rs) 同时观察，应用决定如何恢复 |
+| 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `JoinHandle` 获取结果 |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
 | 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
@@ -98,9 +106,9 @@ async fn main() -> Result<()> {
 ## 试用时注意
 
 - `vertx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
-- 应用负责关闭。业务需要退出时通过应用提供的通道通知外层。`run` 自动等待普通关闭，指定 TCP 服务排空时由应用显式等待 `close_with_drain`。丢弃所有者只发起关闭。
+- 应用负责关闭。业务可通过通道通知应用退出。需要排空指定 TCP 服务时用 `vertx.close_with_drain(&services, grace).await`。在本实例的受管任务中等待实例关闭会返回 `WouldDeadlock`。
 - 普通任务返回的业务错误交给等待者处理，分离的后台任务自行处理业务错误。[异常回调](docs/diagnostics.md#异常路由) 通过 `ExceptionEvent` 提供错误、来源、阶段和执行身份。
-- 框架捕获异常时优先调用 `ctx.set_exception_handler(...)?` 注册的回调，缺省时调用 `VertxRuntime::builder().exception_handler(...)` 配置的实例回调。两者都没设置时用 `tracing` 记日志。[同步回调](docs/diagnostics.md#异常路由)在出错的线程上执行，必须快速返回。
+- 框架捕获异常时优先调用 `ctx.set_exception_handler(...)?` 注册的回调，缺省时调用 `Vertx::builder().exception_handler(...)` 配置的实例回调。两者都没设置时用 `tracing` 记日志。[同步回调](docs/diagnostics.md#异常路由)在出错的线程上执行，必须快速返回。
 - EventBus 仅限进程内。请求超时后，已入队的消息仍可能被处理。重试写操作前考虑幂等性。
 - 可选的 `vertx-rs-axum` 适配器提供 HTTP/1.1 接入。独立应用可参考 [tests/downstream](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream)。
 

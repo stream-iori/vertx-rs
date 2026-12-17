@@ -1,19 +1,18 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{call_on_context, capture, capture_worker, runtime};
+use super::support::{call_on_context, capture, capture_worker, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxError, VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
+    Result, Vertx, VertxError, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
 };
 
 #[rstest]
 #[tokio::test]
-async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
-    let (ctx, execution) = capture(vertx).await;
+async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vertx: Vertx) {
+    let (ctx, execution) = capture(&vertx).await;
     let target = ctx.clone();
     let task_vertx = vertx.clone();
     ctx.context()
@@ -55,19 +54,18 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(runtime: VertxRuntime
         .unwrap()
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (first, _) = capture(vertx).await;
-    let (second, _) = capture(vertx).await;
+    let (first, _) = capture(&vertx).await;
+    let (second, _) = capture(&vertx).await;
     let first_id = Some(first.id());
     let second_id = Some(second.id());
     let ran = Arc::new(AtomicUsize::new(0));
@@ -96,7 +94,7 @@ async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
         .unwrap()
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -118,13 +116,12 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (ctx, _) = capture(vertx).await;
+    let (ctx, _) = capture(&vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let blocker = ctx
@@ -160,7 +157,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     blocker.await.unwrap();
     assert!(ExecutionInfo::current().is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[derive(Clone, Copy)]
@@ -180,9 +177,8 @@ async fn cancel_during_poll_preserves_ready_result(
     #[values(Some(Ok(42)), Some(Err(VertxError::Other("task error".into()))), None)] output: Option<
         Result<u32>,
     >,
-    runtime: VertxRuntime,
+    vertx: Vertx,
 ) {
-    let vertx = runtime.vertx();
     use std::future::poll_fn;
     use std::task::Poll;
     use std::time::Duration;
@@ -207,17 +203,17 @@ async fn cancel_during_poll_preserves_ready_result(
         }
     });
     let handle = match submission {
-        Submission::Local => call_on_context(vertx, move |ctx| ctx.ctx.spawn_local(task))
+        Submission::Local => call_on_context(&vertx, move |ctx| ctx.ctx.spawn_local(task))
             .await
             .unwrap(),
-        Submission::CrossThread => capture(vertx)
+        Submission::CrossThread => capture(&vertx)
             .await
             .0
             .context()
             .unwrap()
             .spawn(task)
             .unwrap(),
-        Submission::Worker => capture_worker(vertx)
+        Submission::Worker => capture_worker(&vertx)
             .await
             .0
             .context()
@@ -235,5 +231,5 @@ async fn cancel_during_poll_preserves_ready_result(
         None => assert!(matches!(result, Err(VertxError::TaskCancelled))),
     }
     dropped.try_recv().unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

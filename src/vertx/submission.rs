@@ -191,8 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn poisoned_submission_rolls_back_without_running_driver() {
-        let runtime = crate::VertxRuntime::try_new().unwrap();
-        let vertx = runtime.vertx();
+        let vertx = crate::Vertx::try_new().unwrap();
         let result = vertx.inner.submit_deployment(
             None,
             DeploymentName::new("test", None),
@@ -211,19 +210,18 @@ mod tests {
             })
         ));
         assert!(vertx.inner.deployments.lock().unwrap().is_empty());
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
     }
     use crate::{Result, Verticle, VertxError};
     use tokio::sync::oneshot;
 
     #[tokio::test]
     async fn discarding_an_accepted_driver_before_first_poll_releases_its_registration() {
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
         let mut outstanding = None;
         let pending = vertx
             .inner
@@ -244,7 +242,7 @@ mod tests {
             Err(VertxError::DeploymentStartFailed(_))
         ));
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
     }
 
     #[rstest::rstest]
@@ -252,12 +250,11 @@ mod tests {
     #[case::panic(true)]
     #[tokio::test]
     async fn close_waits_for_a_registered_submission_to_fail(#[case] panics: bool) {
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
         let (registered, ready) = oneshot::channel();
         let (fail, release) = std::sync::mpsc::channel();
         let submitter = vertx.clone();
@@ -274,7 +271,7 @@ mod tests {
                 })
         });
         ready.await.unwrap();
-        let closed = runtime.close();
+        let closed = vertx.close();
         tokio::pin!(closed);
         assert!(futures::poll!(&mut closed).is_pending());
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 1);
@@ -304,12 +301,11 @@ mod tests {
             }
         }
 
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
         let parent = vertx.deploy(Parent).await.unwrap();
         let id = parent.id();
         let (registered, ready) = oneshot::channel();
@@ -343,6 +339,6 @@ mod tests {
             matches!(stopped.await, Err(VertxError::DeploymentCleanupFailed {cause, ..}) if matches!(cause.as_ref(), VertxError::Other(reason) | VertxError::Panic(reason) if reason == "child submission failed"))
         );
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
     }
 }

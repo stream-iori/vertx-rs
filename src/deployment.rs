@@ -1,11 +1,9 @@
-pub(crate) mod service;
 use crate::context::{Context, ContextData};
 pub use crate::deployment_group::DeploymentGroup;
 use crate::scope::WorkScope;
 use crate::task::{wait_for_completion, wait_with_context_check};
 pub use crate::vertx::DeploymentBuilder;
 use crate::{Result, VertxError};
-pub use service::{ServiceExit, ServiceExitReason, ServiceReady, ServiceStatus};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -39,7 +37,6 @@ impl std::fmt::Display for DeploymentId {
 pub struct Deployment {
     id: DeploymentId,
     name: Arc<DeploymentName>,
-    service: service::ServiceSlot,
     target: Weak<ContextData>,
     done: watch::Receiver<Option<Result<()>>>,
 }
@@ -49,7 +46,6 @@ impl Deployment {
         Self {
             id: scope.id,
             name: scope.name.clone(),
-            service: scope.work.service.clone(),
             target: ctx.downgrade(),
             done: scope.done.subscribe(),
         }
@@ -140,7 +136,6 @@ impl DeploymentName {
 }
 
 pub(crate) struct DeploymentScope {
-    pub start_task: OnceLock<crate::TaskId>,
     pub name: Arc<DeploymentName>,
     handle: OnceLock<Deployment>,
     pub id: DeploymentId,
@@ -158,7 +153,6 @@ impl DeploymentScope {
     pub fn new(id: DeploymentId, instance: &WorkScope, name: DeploymentName) -> Self {
         Self {
             id,
-            start_task: OnceLock::new(),
             name: Arc::new(name),
             handle: OnceLock::new(),
             work: Arc::new(instance.deployment(id)),

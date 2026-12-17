@@ -3,7 +3,7 @@
 use super::support::{capture, capture_worker};
 use rstest::rstest;
 use tokio::sync::mpsc;
-use vertx_rs::{VertxError, VertxRuntime, diagnostics::ErrorSource};
+use vertx_rs::{Vertx, VertxError, diagnostics::ErrorSource};
 
 #[rstest]
 #[case::event_loop(false)]
@@ -11,7 +11,7 @@ use vertx_rs::{VertxError, VertxRuntime, diagnostics::ErrorSource};
 #[tokio::test]
 async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] worker: bool) {
     let (tx, mut events) = mpsc::unbounded_channel();
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .exception_handler(move |event| {
@@ -21,11 +21,10 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
         })
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (deployment, execution) = if worker {
-        capture_worker(vertx).await
+        capture_worker(&vertx).await
     } else {
-        capture(vertx).await
+        capture(&vertx).await
     };
     let task = deployment
         .context()
@@ -41,5 +40,5 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
     assert_eq!(task, Some(id));
     assert!(matches!(error, VertxError::Panic(message) if message == "task failed"));
     assert!(events.try_recv().is_err());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

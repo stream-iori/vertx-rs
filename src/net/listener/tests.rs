@@ -155,25 +155,23 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
             Ok(())
         }
     }
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     vertx.deploy(Rebind).await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn poisoned_registry_rejects_new_listeners_but_releases_bound_ports() {
-    use crate::{TcpConnection, VertxError, VertxRuntime};
-    let runtime = VertxRuntime::builder()
+    use crate::{TcpConnection, Vertx, VertxError};
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let addr = "127.0.0.1:0".parse().unwrap();
     let server = vertx
         .serve_tcp(addr, async |_: TcpConnection<'_>| Ok(()))
@@ -189,9 +187,7 @@ async fn poisoned_registry_rejects_new_listeners_but_releases_bound_ports() {
             component: "tcp_listeners"
         })
     ));
-    let result = tokio::time::timeout(TIMEOUT, runtime.close())
-        .await
-        .unwrap();
+    let result = tokio::time::timeout(TIMEOUT, vertx.close()).await.unwrap();
     assert!(matches!(result, Err(VertxError::CleanupFailed(errors)) if
         errors.iter().any(|e| matches!(e, VertxError::LockPoisoned {component: "tcp_listeners"}))));
     drop(std::net::TcpListener::bind(bound).unwrap());

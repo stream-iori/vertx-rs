@@ -1,6 +1,6 @@
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{Vertx, eventbus::MessageAddress};
 
 const N: usize = 150_000;
 const INPUT: MessageAddress<usize> = MessageAddress::new("input");
@@ -14,12 +14,11 @@ enum Path {
 }
 
 async fn throughput(path: Path, n: usize) -> f64 {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
@@ -100,7 +99,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
     }
     done.await.unwrap();
     let rate = n as f64 / now.elapsed().as_secs_f64();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     rate
 }
 

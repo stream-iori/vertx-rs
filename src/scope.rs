@@ -7,10 +7,7 @@ pub(crate) use admission::InstanceAdmission;
 use resources::ScopeAdmission;
 pub(crate) use resources::{ResourceId, ResourceOwner, ResourceRegistration};
 
-use crate::deployment::{
-    DeploymentScope,
-    service::{CriticalTaskRegistration, ServiceSlot, Supervisor},
-};
+use crate::deployment::DeploymentScope;
 use crate::task::{AbortHandle, ActiveTasks};
 use crate::{DeploymentId, Result, TaskId, VertxError};
 use std::collections::HashMap;
@@ -51,7 +48,6 @@ struct ScopeState {
 }
 
 pub(crate) struct WorkScope {
-    pub service: ServiceSlot,
     pub owner: ScopeOwner,
     pub cancel: CancellationToken,
     pub stopping: Arc<AtomicBool>,
@@ -90,7 +86,6 @@ impl WorkScope {
         };
         Self {
             owner,
-            service: Default::default(),
             cancel,
             stopping: Arc::new(AtomicBool::new(false)),
             instance_admission,
@@ -144,12 +139,6 @@ impl WorkScope {
         [
             ("work_scope", self.state.is_poisoned()),
             (
-                "service_supervision",
-                self.service
-                    .get()
-                    .is_some_and(|service| service.is_poisoned()),
-            ),
-            (
                 "ordered_blocking",
                 self.blocking_poisoned.load(Ordering::Acquire),
             ),
@@ -188,34 +177,12 @@ impl WorkScope {
 
     pub fn register_task(self: &Arc<Self>, id: TaskId) -> Result<TaskRegistration> {
         let mut state = self.admit()?;
-        Ok(self.track_task(&mut state, id))
-    }
-
-    pub fn register_critical(
-        self: &Arc<Self>,
-        id: TaskId,
-        deployment: &crate::Deployment,
-        context: crate::ContextId,
-        name: Arc<str>,
-    ) -> Result<(TaskRegistration, CriticalTaskRegistration)> {
-        let mut state = self.admit()?;
-        if state.phase != Phase::Starting {
-            return Err(VertxError::ContextMismatch);
-        }
-        let member = self
-            .service
-            .get_or_init(|| Arc::new(Supervisor::new(deployment, context)))
-            .register(id, name)?;
-        Ok((self.track_task(&mut state, id), member))
-    }
-
-    fn track_task(self: &Arc<Self>, state: &mut ScopeState, id: TaskId) -> TaskRegistration {
         state.tasks.register(id);
-        TaskRegistration {
+        Ok(TaskRegistration {
             scope: Arc::downgrade(self),
             id,
             _token: self.tracker.token(),
-        }
+        })
     }
 
     pub fn attach_task(&self, id: TaskId, handle: AbortHandle) {
@@ -276,32 +243,18 @@ impl WorkScope {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        if state.phase == Phase::Starting
-            && self.ensure_admitted(state.phase).is_ok()
-            && self.service.get().is_none_or(|service| service.start())
-        {
-            state.phase = Phase::Running;
-            drop(state);
-            if let Some(service) = self.service.get() {
-                service.notify();
-            }
-            true
-        } else {
-            false
+        if state.phase != Phase::Starting || self.ensure_admitted(state.phase).is_err() {
+            return false;
         }
+        state.phase = Phase::Running;
+        true
     }
 
     pub fn begin_stop(&self) {
         {
             let mut state = self.cleanup_state();
-            if let Some(service) = self.service.get() {
-                service.stop();
-            }
             self.stopping.store(true, Ordering::Release);
             state.phase = Phase::Stopping;
-        }
-        if let Some(service) = self.service.get() {
-            service.notify();
         }
         // Closing trackers and cancelling the token can wake other tasks.
         self.tracker.close();

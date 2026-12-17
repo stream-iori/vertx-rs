@@ -138,7 +138,7 @@ fn poisoned_registration_can_drop_during_unwind() {
 
 #[tokio::test]
 async fn poisoned_scope_retains_stop_failure_and_notifies_waiters() {
-    use crate::{Verticle, VertxError, VertxRuntime};
+    use crate::{Verticle, Vertx, VertxError};
     struct Broken;
     impl Verticle for Broken {
         async fn start(&mut self, _: &crate::EventLoopContext) -> crate::Result<()> {
@@ -148,11 +148,11 @@ async fn poisoned_scope_retains_stop_failure_and_notifies_waiters() {
             Err(VertxError::Other("stop failed".into()))
         }
     }
-    let runtime = VertxRuntime::try_new().unwrap();
-    let deployment = runtime.vertx().deploy(Broken).await.unwrap();
+    let vertx = Vertx::try_new().unwrap();
+    let deployment = vertx.deploy(Broken).await.unwrap();
     let ctx = deployment.context().unwrap();
     crate::error::poison(&ctx.scope().state);
-    assert!(runtime.vertx().deployment(deployment.id()).is_none());
+    assert!(vertx.deployment(deployment.id()).is_none());
     let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(deployment.stop(), deployment.stop())
     })
@@ -164,5 +164,5 @@ async fn poisoned_scope_retains_stop_failure_and_notifies_waiters() {
             if matches!(*cause, VertxError::Other(_)) && matches!(cleanup.as_slice(), [VertxError::LockPoisoned{component:"work_scope"}]))
         );
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

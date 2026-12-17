@@ -6,8 +6,7 @@ mod support;
 use axum::{Router, extract::ConnectInfo, routing::get};
 use std::{collections::HashSet, net::SocketAddr, time::Duration};
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime, diagnostics::ExecutionInfo, net::TcpServer,
-    net::TcpServerOptions,
+    Result, Vertx, VertxError, diagnostics::ExecutionInfo, net::TcpServer, net::TcpServerOptions,
 };
 
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
@@ -68,16 +67,16 @@ async fn run(vertx: &Vertx) -> Result<[TcpServer; 2]> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(1)
         .build()?;
 
-    let outcome = run(runtime.vertx()).await;
+    let outcome = run(&vertx).await;
     match outcome {
-        Ok(services) => runtime.close_with_drain(&services, DRAIN_GRACE).await,
+        Ok(services) => vertx.close_with_drain(&services, DRAIN_GRACE).await,
         Err(cause) => {
-            let close_result = runtime.close().await;
+            let close_result = vertx.close().await;
             match close_result {
                 Ok(()) => Err(cause),
                 Err(cleanup) => Err(VertxError::LifecycleFailed {

@@ -34,8 +34,8 @@ pub fn serve_axum(
 
 /// Serve HTTP/1.1 with explicit TCP service options.
 ///
-/// Pass the server to [`vertx_rs::VertxRuntime::close_with_drain`] or await
-/// [`TcpServer::close`] before closing the runtime. In-flight requests can
+/// Pass the server to [`vertx_rs::Vertx::close_with_drain`] or await
+/// [`TcpServer::close`] before closing the instance. In-flight requests can
 /// continue using application services while draining.
 pub fn serve_axum_with_options(
     vertx: &Vertx,

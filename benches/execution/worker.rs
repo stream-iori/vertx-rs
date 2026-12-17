@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ContextHandle, Result, VertxRuntime, WorkerContext, WorkerVerticle, eventbus::MessageAddress,
+    ContextHandle, Result, Vertx, WorkerContext, WorkerVerticle, eventbus::MessageAddress,
 };
 
 const N: usize = 1500;
@@ -44,12 +44,11 @@ enum Case {
 }
 
 async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, Duration) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     let mut lanes = Vec::new();
     for i in 0..contexts {
@@ -105,7 +104,7 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     }
     let rate = (contexts * N) as f64 / start.elapsed().as_secs_f64();
     let closing = Instant::now();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let close = closing.elapsed();
     let worst = waits
         .iter_mut()

@@ -1,21 +1,20 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{capture, local, runtime, worker};
+use super::support::{capture, local, vertx, worker};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, deployment::Deployment,
-    deployment::DeploymentId, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
-    diagnostics::ThreadingModel, eventbus::MessageAddress, eventbus::RequestAddress,
+    Result, Verticle, Vertx, VertxError, deployment::Deployment, deployment::DeploymentId,
+    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, diagnostics::ThreadingModel,
+    eventbus::MessageAddress, eventbus::RequestAddress,
 };
 
 #[rstest]
 #[tokio::test]
-async fn verticle_pinned_to_single_thread(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn verticle_pinned_to_single_thread(vertx: Vertx) {
     const AFFINITY: RequestAddress<(), u64> = RequestAddress::new("affinity");
     struct Affinity {
         samples: Arc<Mutex<Vec<std::thread::ThreadId>>>,
@@ -85,13 +84,12 @@ async fn verticle_pinned_to_single_thread(runtime: VertxRuntime) {
         assert!(s.len() >= 44);
         assert!(s.iter().all(|t| *t == s[0]));
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn verticle_can_hold_non_send_state_directly(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn verticle_can_hold_non_send_state_directly(vertx: Vertx) {
     const INC: RequestAddress<(), u64> = RequestAddress::new("inc");
     vertx
         .deploy(local(|ctx| async move {
@@ -107,7 +105,7 @@ async fn verticle_can_hold_non_send_state_directly(runtime: VertxRuntime) {
     for n in 1..=3 {
         assert_eq!(vertx.event_bus().request(&INC, ()).await.unwrap(), n);
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -117,9 +115,8 @@ async fn context_current_is_none_outside_vertx() {
 
 #[rstest]
 #[tokio::test]
-async fn context_introspection_event_loop_full(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
-    let (deployment, info) = capture(vertx).await;
+async fn context_introspection_event_loop_full(vertx: Vertx) {
+    let (deployment, info) = capture(&vertx).await;
     assert_eq!(info.threading_model, ThreadingModel::EventLoop);
     assert_eq!(info.deployment_id, Some(deployment.id()));
     assert_eq!(
@@ -127,13 +124,12 @@ async fn context_introspection_event_loop_full(runtime: VertxRuntime) {
         ExecutorThread::EventLoop(info.event_loop_id.unwrap())
     );
     assert!(ExecutionInfo::current().is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn context_introspection_worker_full(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn context_introspection_worker_full(vertx: Vertx) {
     vertx
         .deploy_worker(worker(|_| async move {
             let current = ExecutionInfo::current().unwrap();
@@ -150,7 +146,7 @@ async fn context_introspection_worker_full(runtime: VertxRuntime) {
         }))
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -182,14 +178,13 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
             .unwrap()
     }
 
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let first = start(vertx, &A).await;
-    let second = start(vertx, &B).await;
+    let first = start(&vertx, &A).await;
+    let second = start(&vertx, &B).await;
     let event_bus = vertx.event_bus();
     let (a, b) = tokio::join!(event_bus.request(&A, ()), event_bus.request(&B, ()));
     assert_eq!(a.unwrap(), first.id());
@@ -201,13 +196,12 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
         Err(VertxError::NoConsumer(address)) if address == A.address()
     ));
     assert_eq!(event_bus.request(&B, ()).await.unwrap(), second.id());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn raw_tokio_spawn_has_no_logical_context(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn raw_tokio_spawn_has_no_logical_context(vertx: Vertx) {
     vertx
         .deploy(local(|_| async move {
             let own = ExecutionInfo::current().unwrap().deployment_id;
@@ -222,24 +216,23 @@ async fn raw_tokio_spawn_has_no_logical_context(runtime: VertxRuntime) {
         }))
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
     const FIRST: MessageAddress<()> = MessageAddress::new("first");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (first, consumer) = super::support::start_local(vertx, |ctx| async move {
+    let (first, consumer) = super::support::start_local(&vertx, |ctx| async move {
         ctx.vertx().event_bus().consumer(&FIRST)
     })
     .await;
     let (processed, ready) = oneshot::channel();
-    let (second, handler) = super::support::start_local(vertx, move |ctx| async move {
+    let (second, handler) = super::support::start_local(&vertx, move |ctx| async move {
         let execution = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         let state = Rc::new(Cell::new(0));
@@ -281,13 +274,12 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         handler.wait_closed().await,
         Err(VertxError::DeploymentUnavailable(id)) if id == receiver
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_cannot_obtain_a_local_context() {
-    let runtime = runtime();
-    let vertx = runtime.vertx();
+    let vertx = vertx();
     vertx
         .deploy_worker(worker(|ctx| async move {
             assert!(vertx_rs::EventLoopContext::try_current().is_err());
@@ -297,5 +289,5 @@ async fn worker_cannot_obtain_a_local_context() {
         }))
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

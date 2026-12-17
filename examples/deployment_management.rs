@@ -1,6 +1,6 @@
 //! cargo run --example deployment_management
 
-use vertx_rs::{EventLoopContext, Result, Verticle, VertxRuntime};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 struct Catalog;
 
@@ -15,19 +15,21 @@ impl Verticle for Catalog {
     }
 }
 
+async fn run(vertx: &Vertx) -> Result<()> {
+    let id = vertx.deploy(Catalog).await?.id();
+    for deployment in vertx.deployments() {
+        println!("{} {}", deployment.id(), deployment.name());
+    }
+    let catalog = vertx.deployment(id).expect("服务已就绪");
+    catalog.stop().await?;
+    assert!(vertx.deployments().is_empty());
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime
-        .run(async |vertx| {
-            let id = vertx.deploy(Catalog).await?.id();
-            for deployment in vertx.deployments() {
-                println!("{} {}", deployment.id(), deployment.name());
-            }
-            let catalog = vertx.deployment(id).expect("服务已就绪");
-            catalog.stop().await?;
-            assert!(vertx.deployments().is_empty());
-            Ok(())
-        })
-        .await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

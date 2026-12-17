@@ -8,7 +8,7 @@ use tokio::{
     time::timeout,
 };
 use vertx_rs::{
-    ContextHandle, Result, Verticle, VertxError, VertxRuntime,
+    ContextHandle, Result, Verticle, Vertx, VertxError,
     diagnostics::CloseStage,
     eventbus::RequestAddress,
     eventbus::Requester,
@@ -73,12 +73,7 @@ async fn http(addr: SocketAddr) {
     assert!(response.ends_with("\r\n\r\n42"), "{response}");
 }
 
-async fn cycle() -> Result<()> {
-    let runtime = VertxRuntime::builder()
-        .event_loop_threads(2)
-        .worker_threads(2)
-        .build()?;
-    let vertx = runtime.vertx();
+async fn cycle(vertx: &Vertx) -> Result<()> {
     let (started, ready) = oneshot::channel();
     let (resume, gate) = oneshot::channel();
     let calculator = vertx
@@ -120,8 +115,8 @@ async fn cycle() -> Result<()> {
         notify.send(()).unwrap();
     })?;
     begin_close.await.unwrap();
-    runtime.begin_close_with_drain(&[server], LIMIT)?;
-    let closing = runtime.wait_closed();
+    vertx.begin_close_with_drain(&[server], LIMIT)?;
+    let closing = vertx.wait_closed();
     // Both HTTP requests were accepted before drain and still need the Worker pool.
     resume.send(()).unwrap();
     closing.await?;
@@ -145,9 +140,15 @@ async fn cycle() -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     for _ in 0..10 {
-        timeout(Duration::from_secs(15), cycle())
-            .await
-            .expect("application stalled")?;
+        let vertx = Vertx::builder()
+            .event_loop_threads(2)
+            .worker_threads(2)
+            .build()?;
+        let result = timeout(Duration::from_secs(15), cycle(&vertx)).await;
+        // An early error or timeout can skip the drain. Otherwise close observes its result.
+        let closed = timeout(LIMIT, vertx.close()).await;
+        result.expect("application stalled")?;
+        closed.expect("shutdown stalled")?;
     }
     println!("10 HTTP / EventBus / Worker cycles completed");
     Ok(())

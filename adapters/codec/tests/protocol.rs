@@ -1,15 +1,12 @@
-use vertx_rs::{
-    Result, VertxError, VertxRuntime, eventbus::RequestAddress, eventbus::RequestOptions,
-};
+use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress, eventbus::RequestOptions};
 use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
     vertx
@@ -65,5 +62,5 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         .await
         .unwrap();
     assert_eq!(reply, b"OLLEH");
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

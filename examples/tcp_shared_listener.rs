@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime,
+    Result, Vertx, VertxError,
     diagnostics::{EventLoopId, ExecutionInfo},
     net::TcpListener,
     task::JoinHandle,
@@ -73,6 +73,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::builder().event_loop_threads(2).build()?;
-    runtime.run(run).await
+    let vertx = Vertx::builder().event_loop_threads(2).build()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

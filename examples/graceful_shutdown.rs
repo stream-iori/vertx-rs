@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError,
     diagnostics::{CloseStage, ExecutionInfo, ExecutorThread},
 };
 
@@ -30,7 +30,7 @@ impl Verticle for Service {
         let exited = self.exited.take().expect("只启动一次");
         let stopping = ctx.wait_for_stop_signal();
         ctx.spawn(async move {
-            // 业务只能发信号，由持有 runtime 的应用发起关闭。
+            // 业务发出退出信号，应用收到后再发起关闭。
             let _ = request.send(());
             stopping.await;
             let _ = exited.send(());
@@ -67,8 +67,7 @@ impl BlockingCleanup {
     }
 }
 
-async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
-    let vertx = runtime.vertx();
+async fn run(vertx: &Vertx) -> Result<Arc<AtomicUsize>> {
     let (request, requested) = oneshot::channel();
     let (exited, task_done) = oneshot::channel();
     let (started, cleaning) = oneshot::channel();
@@ -87,7 +86,7 @@ async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
     requested
         .await
         .map_err(|_| support::channel_closed("shutdown request"))?;
-    runtime.begin_close()?;
+    vertx.begin_close()?;
     vertx.wait_for_stop_signal().await;
     task_done
         .await
@@ -97,7 +96,7 @@ async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
         .map_err(|_| support::channel_closed("cleanup startup"))?;
 
     // 只限制这一次等待。清理仍在 Worker 上运行。
-    let wait = tokio::time::timeout(Duration::from_millis(50), runtime.wait_closed()).await;
+    let wait = tokio::time::timeout(Duration::from_millis(50), vertx.wait_closed()).await;
     assert!(wait.is_err());
     assert!(vertx.is_work_admission_closed());
     println!("等待超时，业务任务已退出，Worker 仍在清理");
@@ -111,9 +110,9 @@ async fn run(runtime: &VertxRuntime) -> Result<Arc<AtomicUsize>> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let runtime = VertxRuntime::try_new()?;
+    let vertx = Vertx::try_new()?;
     let limit = Duration::from_secs(5);
-    let outcome = tokio::time::timeout(limit, run(&runtime))
+    let outcome = tokio::time::timeout(limit, run(&vertx))
         .await
         .unwrap_or_else(|_| {
             Err(VertxError::Other(format!(
@@ -124,7 +123,7 @@ async fn main() -> Result<()> {
         Ok(count) => count,
         // 业务失败时也要发起关闭，保留原始错误和可能的清理错误。
         Err(cause) => {
-            return match runtime.close().await {
+            return match vertx.close().await {
                 Ok(()) => Err(cause),
                 Err(cleanup) => Err(VertxError::LifecycleFailed {
                     cause: Box::new(cause),
@@ -133,12 +132,9 @@ async fn main() -> Result<()> {
             };
         }
     };
-    runtime.wait_closed().await?;
+    vertx.wait_closed().await?;
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        runtime.vertx().diagnostics_snapshot().close_stage,
-        CloseStage::Closed
-    );
+    assert_eq!(vertx.diagnostics_snapshot().close_stage, CloseStage::Closed);
     println!("清理执行一次，全部执行器线程已退出");
     Ok(())
 }

@@ -1,8 +1,8 @@
-use super::support::runtime;
+use super::support::vertx;
 use rstest::rstest;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxRuntime, WorkerContext,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, WorkerContext,
     WorkerVerticle, diagnostics::DiagnosticsOptions,
 };
 
@@ -36,8 +36,7 @@ impl Verticle for Service {
 
 #[rstest]
 #[tokio::test]
-async fn only_ready_deployments_are_manageable(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn only_ready_deployments_are_manageable(vertx: Vertx) {
     let (started, starting) = oneshot::channel();
     let (release, ready) = oneshot::channel();
     let (finish, cleanup) = oneshot::channel();
@@ -63,7 +62,7 @@ async fn only_ready_deployments_are_manageable(runtime: VertxRuntime) {
     deployment.wait_stopped().await.unwrap();
     assert_eq!(found.name(), "catalog");
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 struct Worker;
@@ -81,13 +80,12 @@ impl WorkerVerticle for Worker {
 
 #[tokio::test]
 async fn management_includes_children_in_id_order_without_diagnostics() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(false))
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let parent = vertx
         .deployer()
         .start(async |ctx| {
@@ -108,12 +106,12 @@ async fn management_includes_children_in_id_order_without_diagnostics() {
     parent.stop().await.unwrap();
     assert!(vertx.deployments().is_empty());
     all[2].wait_stopped().await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn name_panic_rolls_back_before_start(runtime: VertxRuntime) {
+async fn name_panic_rolls_back_before_start(vertx: Vertx) {
     struct Invalid;
     impl Verticle for Invalid {
         fn name(&self) -> &str {
@@ -123,19 +121,17 @@ async fn name_panic_rolls_back_before_start(runtime: VertxRuntime) {
             panic!("unexpected start")
         }
     }
-    let vertx = runtime.vertx();
     assert!(
         matches!(vertx.deploy(Invalid).await, Err(VertxError::Panic(reason)) if reason == "bad name")
     );
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn worker_initializer_cancellation_and_panic_remove_registration(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn worker_initializer_cancellation_and_panic_remove_registration(vertx: Vertx) {
     let (report, started) = oneshot::channel();
     let task = tokio::spawn(vertx.deployer().start_worker(move |ctx| async move {
         report.send(ctx.deployment().unwrap()).unwrap();
@@ -155,12 +151,12 @@ async fn worker_initializer_cancellation_and_panic_remove_registration(runtime: 
     assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason == "worker start"));
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn explicit_names_override_hooks_and_keep_the_parent(runtime: VertxRuntime) -> Result<()> {
+async fn explicit_names_override_hooks_and_keep_the_parent(vertx: Vertx) -> Result<()> {
     struct Named;
     impl Verticle for Named {
         fn name(&self) -> &str {
@@ -170,7 +166,6 @@ async fn explicit_names_override_hooks_and_keep_the_parent(runtime: VertxRuntime
             Ok(())
         }
     }
-    let vertx = runtime.vertx();
     assert!(matches!(
         vertx.deployer().name("  ").deploy(Named).await,
         Err(VertxError::InvalidOptions(_))
@@ -197,5 +192,5 @@ async fn explicit_names_override_hooks_and_keep_the_parent(runtime: VertxRuntime
     assert!(
         matches!(late.start(async |_| Ok(())).await, Err(VertxError::DeploymentUnavailable(id)) if id == parent.id())
     );
-    runtime.close().await
+    vertx.close().await
 }

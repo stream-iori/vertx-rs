@@ -6,8 +6,8 @@ mod support;
 
 use std::sync::mpsc;
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
-    deployment::DeploymentId, eventbus::MessageAddress,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, deployment::DeploymentId,
+    eventbus::MessageAddress,
 };
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
@@ -89,9 +89,9 @@ fn check_rollback(error: VertxError, stopped: &[(usize, DeploymentId)]) -> Resul
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&mut runtime, run).await
+    support::run_and_close(&vertx, run).await
 }

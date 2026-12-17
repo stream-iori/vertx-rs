@@ -2,7 +2,7 @@
 //! cargo run --example counter
 
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, VertxError, VertxRuntime,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError,
     eventbus::{Receiver, Request, RequestAddress},
     task::JoinHandle,
 };
@@ -50,19 +50,21 @@ impl Verticle for Counter {
     }
 }
 
+async fn run(vertx: &Vertx) -> Result<()> {
+    let deployment = vertx.deploy(Counter::default()).await?;
+    let counter = vertx.event_bus().requester(&COUNT);
+    let first = counter.request(Command::Add(3)).await?;
+    let second = counter.request(Command::Add(4)).await?;
+    let total = counter.request(Command::Read).await?;
+    assert_eq!((first, second, total), (3, 7, 7));
+    println!("Add(3) -> {first}, Add(4) -> {second}, Read -> {total}");
+    deployment.stop().await
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime
-        .run(async |vertx| {
-            let deployment = vertx.deploy(Counter::default()).await?;
-            let counter = vertx.event_bus().requester(&COUNT);
-            let first = counter.request(Command::Add(3)).await?;
-            let second = counter.request(Command::Add(4)).await?;
-            let total = counter.request(Command::Read).await?;
-            assert_eq!((first, second, total), (3, 7, 7));
-            println!("Add(3) -> {first}, Add(4) -> {second}, Read -> {total}");
-            deployment.stop().await
-        })
-        .await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

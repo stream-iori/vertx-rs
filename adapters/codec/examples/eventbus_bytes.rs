@@ -6,7 +6,7 @@ mod support;
 use vertx_rs_codec::ByteRequestAdapter;
 
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, VertxRuntime, eventbus::Request,
+    EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::Request,
     eventbus::RequestAddress,
 };
 
@@ -57,9 +57,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&mut runtime, run).await
+    support::run_and_close(&vertx, run).await
 }

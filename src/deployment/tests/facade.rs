@@ -4,7 +4,7 @@ use std::future::pending;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxRuntime, WorkerVerticle, diagnostics::ExecutionInfo,
+    Result, Verticle, Vertx, WorkerVerticle, diagnostics::ExecutionInfo,
     diagnostics::ExecutorThread, diagnostics::ThreadingModel, runtime::ShutdownOptions,
 };
 
@@ -12,7 +12,7 @@ use vertx_rs::{
 #[case::event_loop(ThreadingModel::EventLoop)]
 #[case::worker(ThreadingModel::Worker)]
 #[tokio::test]
-async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
+async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
     #[case] model: ThreadingModel,
 ) {
     struct Service {
@@ -75,7 +75,7 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         }
     }
 
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(
@@ -83,7 +83,6 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         )
         .build()
         .unwrap();
-    let owner = runtime.vertx().clone();
 
     let (ready, started) = oneshot::channel();
     let (stopped, mut cleaned) = oneshot::channel();
@@ -97,8 +96,8 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         exited: Some(exited),
     };
     let deployment = match model {
-        ThreadingModel::EventLoop => owner.deploy(service).await,
-        ThreadingModel::Worker => owner.deploy_worker(service).await,
+        ThreadingModel::EventLoop => vertx.deploy(service).await,
+        ThreadingModel::Worker => vertx.deploy_worker(service).await,
     }
     .unwrap();
     let timeout = Duration::from_secs(5);
@@ -108,8 +107,9 @@ async fn runtime_drop_stops_deployments_and_tasks_holding_injected_handles(
         .unwrap();
 
     assert!(!observer.is_work_admission_closed());
-    let closed = runtime.wait_closed();
-    drop(runtime);
+    let closed = vertx.wait_closed();
+    vertx.begin_close().unwrap();
+    drop(vertx);
     assert!(observer.is_work_admission_closed());
     tokio::time::timeout(timeout, closed)
         .await

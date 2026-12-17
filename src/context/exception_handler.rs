@@ -52,8 +52,6 @@ pub struct ExceptionEvent<'a> {
     pub context_id: ContextId,
     /// Current managed task, when known.
     pub task_id: Option<crate::TaskId>,
-    /// Critical task name, when registered.
-    pub task_name: Option<&'a str>,
     /// Failing operation.
     pub source: ErrorSource,
     /// Stage within the failing operation.
@@ -187,15 +185,12 @@ impl Context {
 
     #[cold]
     pub(crate) fn report_error(&self, error: &VertxError, source: ErrorSource, phase: ErrorPhase) {
-        let task_id = current_task_id();
-        let task_name = task_id.and_then(|id| self.scope().service.get()?.task_name(id));
         let event = ExceptionEvent {
             instance_id: self.diagnostics().instance,
             deployment_id: self.deployment_id(),
             deployment_name: self.data.deployment.as_ref().map(|scope| scope.name.get()),
             context_id: self.id(),
-            task_id,
-            task_name: task_name.as_deref(),
+            task_id: current_task_id(),
             source,
             phase,
             execution_info: self.execution_info(),
@@ -224,7 +219,7 @@ impl Context {
             tracing::error!(
                 instance_id = event.instance_id,
                 context_id = %self.id(),
-                deployment_name = event.deployment_name, task_name = event.task_name,
+                deployment_name = event.deployment_name,
                 deployment_id = event.deployment_id.as_ref().map(tracing::field::display),
                 task_id = event.task_id.as_ref().map(tracing::field::display),
                 ?source, ?phase, error_kind = error.kind(), "framework operation failed"

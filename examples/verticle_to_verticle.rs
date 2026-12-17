@@ -1,7 +1,7 @@
 //! 应用 → Greeter → Uppercase。两个部署在同一个 EventLoop 上互相请求。
 //! cargo run --example verticle_to_verticle
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxRuntime, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
@@ -51,6 +51,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::builder().event_loop_threads(1).build()?;
-    runtime.run(run).await
+    let vertx = Vertx::builder().event_loop_threads(1).build()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

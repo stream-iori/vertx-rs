@@ -1,4 +1,4 @@
-use crate::support::{call_on_context, local, observe_on_instance, runtime, worker};
+use crate::support::{call_on_context, local, observe_on_instance, vertx, worker};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,15 +9,14 @@ use vertx_rs::diagnostics::ExecutionInfo;
 use vertx_rs::eventbus::{
     ConsumerOptions, Message, MessageAddress, PublishReport, RequestAddress, Subscription,
 };
-use vertx_rs::{VertxError, VertxRuntime};
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
-async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn a_consumer_is_routable_only_after_its_handler_starts(vertx: Vertx) {
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let event_bus = vertx.event_bus();
-    let consumer = call_on_context(vertx, |ctx| ctx.vertx().event_bus().consumer(&DROP))
+    let consumer = call_on_context(&vertx, |ctx| ctx.vertx().event_bus().consumer(&DROP))
         .await
         .unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -34,7 +33,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRunt
         Err(VertxError::ContextMismatch)
     ));
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
-    let (task, mut observed) = observe_on_instance(vertx, &DROP, Default::default(), None).await;
+    let (task, mut observed) = observe_on_instance(&vertx, &DROP, Default::default(), None).await;
     event_bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
     task.unsubscribe().await.unwrap();
@@ -43,17 +42,16 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(runtime: VertxRunt
         event_bus.send(&DROP, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn local_callback_can_start_its_own_unregister(vertx: Vertx) {
     const SELF: MessageAddress<()> = MessageAddress::new("self-unregister");
     let (own, handle) = oneshot::channel::<Subscription>();
     let (finished, mut dropped) = oneshot::channel();
-    let (subscription, same_context_waiter) = call_on_context(vertx, move |ctx| {
+    let (subscription, same_context_waiter) = call_on_context(&vertx, move |ctx| {
         let execution = ExecutionInfo::current().unwrap();
         let thread = std::thread::current().id();
         let local = Rc::new(());
@@ -95,12 +93,12 @@ async fn local_callback_can_start_its_own_unregister(runtime: VertxRuntime) {
         event_bus.send(&SELF, ()).await,
         Err(VertxError::NoConsumer(_))
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime) {
+async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
     use std::task::Poll;
 
     struct Guard(Arc<AtomicUsize>);
@@ -113,7 +111,6 @@ async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime
     const WORK: RequestAddress<usize, usize> = RequestAddress::new("wake-in-handler");
     let drops = Arc::new(AtomicUsize::new(0));
     let observed = drops.clone();
-    let vertx = runtime.vertx();
     vertx
         .deploy(local(move |ctx| async move {
             ctx.vertx()
@@ -146,14 +143,13 @@ async fn serial_handler_keeps_the_same_future_across_wakes(runtime: VertxRuntime
             pending + 1
         );
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert_eq!(drops.load(Ordering::Relaxed), 3);
 }
 
 #[rstest]
 #[tokio::test]
-async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn default_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
@@ -209,7 +205,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
     gate.add_permits(1);
     assert_eq!(next.await.unwrap(), 2);
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 0);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -217,14 +213,10 @@ async fn default_handler_finishes_before_dequeueing_the_next(runtime: VertxRunti
 #[case::above_semaphore_limit(ConsumerOptions::new().with_queue_capacity(usize::MAX))]
 #[case::zero_in_flight_limit(ConsumerOptions::new().with_max_concurrency(0))]
 #[tokio::test]
-async fn invalid_consumer_options_are_rejected(
-    #[case] options: ConsumerOptions,
-    runtime: VertxRuntime,
-) {
-    let vertx = runtime.vertx();
+async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions, vertx: Vertx) {
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
-        call_on_context(vertx, move |ctx| ctx
+        call_on_context(&vertx, move |ctx| ctx
             .vertx()
             .event_bus()
             .consumer(&INVALID)?
@@ -233,18 +225,17 @@ async fn invalid_consumer_options_are_rejected(
         .await,
         Err(VertxError::InvalidOptions(_))
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn handlers_overlap_until_the_in_flight_limit(vertx: Vertx) {
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("overlapping-work");
     let (report, mut started) = mpsc::unbounded_channel();
     let (release_first, first_gate) = oneshot::channel();
     let (release_second, second_gate) = oneshot::channel();
-    let subscription = call_on_context(vertx, move |ctx| {
+    let subscription = call_on_context(&vertx, move |ctx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
         ctx.vertx()
@@ -317,7 +308,7 @@ async fn handlers_overlap_until_the_in_flight_limit(runtime: VertxRuntime) {
     release_first.send(()).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), 1);
     closed.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -333,12 +324,12 @@ async fn busy_worker_subscription_shares_the_context(
 ) {
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("always-ready");
     const TOTAL: usize = 10_000;
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let deploy = runtime.vertx().deploy_worker(worker(move |ctx| async move {
+    let deploy = vertx.deploy_worker(worker(move |ctx| async move {
         let count = Arc::new(AtomicUsize::new(0));
         let processed = count.clone();
         let sender = ctx.vertx().event_bus().sender(&ADDRESS);
@@ -396,27 +387,23 @@ async fn busy_worker_subscription_shares_the_context(
         .await
         .unwrap()
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn queued_close_cancels_a_busy_worker_subscription() {
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("busy-close");
-    let runtime = Arc::new(
-        VertxRuntime::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .shutdown_options(
-                vertx_rs::runtime::ShutdownOptions::default()
-                    .with_task_drain_timeout(Duration::ZERO),
-            )
-            .build()
-            .unwrap(),
-    );
+    let vertx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .shutdown_options(
+            vertx_rs::runtime::ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO),
+        )
+        .build()
+        .unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let processed = count.clone();
-    let mut owner = Some(runtime.clone());
-    let vertx = runtime.vertx();
+    let mut owner = Some(vertx.clone());
     vertx
         .deploy_worker(worker(move |ctx| async move {
             let context_handle = ctx.handle();
@@ -424,8 +411,8 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
             ctx.vertx()
                 .event_bus()
                 .on_message(&ADDRESS, move |message| {
-                    if let Some(runtime) = owner.take() {
-                        context_handle.spawn(async move { runtime.begin_close().unwrap() })?;
+                    if let Some(vertx) = owner.take() {
+                        context_handle.spawn(async move { vertx.begin_close().unwrap() })?;
                     }
                     let index = message.into_body();
                     processed.fetch_add(1, Ordering::Relaxed);
@@ -439,7 +426,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
         .await
         .unwrap();
     vertx.event_bus().send(&ADDRESS, 0).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), runtime.wait_closed())
+    tokio::time::timeout(Duration::from_secs(3), vertx.wait_closed())
         .await
         .unwrap()
         .unwrap();
@@ -450,10 +437,9 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
 
 #[rstest]
 #[tokio::test]
-async fn request_builder_checks_only_final_settings_before_activation(runtime: VertxRuntime) {
+async fn request_builder_checks_only_final_settings_before_activation(vertx: Vertx) {
     const ADDRESS: RequestAddress<u8, u8> = RequestAddress::new("builder.options");
-    let vertx = runtime.vertx();
-    let subscription = call_on_context(vertx, |ctx| {
+    let subscription = call_on_context(&vertx, |ctx| {
         let event_bus = ctx.vertx().event_bus();
         let invalid = ConsumerOptions::default().with_queue_capacity(0);
         let rejected = event_bus
@@ -474,5 +460,5 @@ async fn request_builder_checks_only_final_settings_before_activation(runtime: V
     .unwrap();
     assert_eq!(vertx.event_bus().request(&ADDRESS, 21).await.unwrap(), 42);
     subscription.unsubscribe().await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

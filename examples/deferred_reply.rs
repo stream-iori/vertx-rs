@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxRuntime,
+    ContextHandle, EventLoopContext, Result, Verticle, Vertx,
     eventbus::EventBus,
     eventbus::RequestAddress,
     eventbus::{DeliveryOptions, Request, RequestOptions, Response},
@@ -73,9 +73,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&mut runtime, run).await
+    support::run_and_close(&vertx, run).await
 }

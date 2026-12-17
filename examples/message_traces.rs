@@ -6,7 +6,7 @@ mod support;
 use std::num::NonZeroU32;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Vertx, VertxRuntime,
+    Result, Vertx,
     eventbus::{MessageAddress, MessageObservationMode},
 };
 
@@ -45,7 +45,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .message_observation(MessageObservationMode::Sampled {
@@ -53,7 +53,7 @@ async fn main() -> Result<()> {
         })
         .build()?;
     // 导出任务由应用持有，实例关闭后再等它读完剩余批次。
-    let mut traces = runtime
+    let mut traces = vertx
         .take_message_observer()
         .expect("已启用采样，读取端只能取一次");
     let exporter = tokio::spawn(async move {
@@ -70,14 +70,11 @@ async fn main() -> Result<()> {
         count
     });
 
-    let result = support::run_and_close(&mut runtime, run).await;
+    let result = support::run_and_close(&vertx, run).await;
     let exported = exporter.await.expect("trace reader failed");
     println!(
         "exported={exported} lost={}",
-        runtime
-            .vertx()
-            .diagnostics_snapshot()
-            .dropped_message_observations
+        vertx.diagnostics_snapshot().dropped_message_observations
     );
     result
 }

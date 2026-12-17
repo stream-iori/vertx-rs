@@ -5,17 +5,16 @@ use super::support::capture;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
-use vertx_rs::{VertxError, VertxRuntime};
+use vertx_rs::{Vertx, VertxError};
 
 #[tokio::test]
 async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (deployment, _) = capture(vertx).await;
+    let (deployment, _) = capture(&vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let context = deployment.context().unwrap();
@@ -57,5 +56,5 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     deployment.wait_stopped().await.unwrap();
     assert_eq!(executed.load(Ordering::SeqCst), 0);
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

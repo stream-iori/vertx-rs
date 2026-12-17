@@ -24,7 +24,7 @@ mod verticle;
 mod vertx;
 mod worker_pool;
 
-/// Runtime construction and shutdown settings.
+/// Instance construction and shutdown settings.
 pub mod runtime {
     pub use crate::eventloop::affinity::CpuAffinity;
     pub use crate::vertx::{ShutdownOptions, VertxBuilder};
@@ -44,6 +44,6 @@ pub(crate) use task::{ManagedTask, TaskId};
 pub(crate) use threading_model::ThreadingModel;
 pub use verticle::{Verticle, WorkerVerticle};
 pub(crate) use vertx::ShutdownOptions;
-pub use vertx::{Vertx, VertxRuntime};
+pub use vertx::Vertx;
 #[cfg(test)]
 pub(crate) use {diagnostics::CloseStage, eventbus::MessageAddress};

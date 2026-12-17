@@ -3,7 +3,7 @@
 
 use std::{thread, time::Duration};
 use vertx_rs::{
-    EventLoopContext, Result, VertxRuntime,
+    EventLoopContext, Result, Vertx,
     diagnostics::{ExecutionInfo, ExecutorThread},
 };
 
@@ -23,23 +23,22 @@ async fn run_job() -> Result<[ExecutionInfo; 3]> {
     Ok([before, during, here()])
 }
 
+async fn run(vertx: &Vertx) -> Result<()> {
+    let [before, during, after] = vertx.spawn(run_job())?.await??;
+    assert_eq!(before, after);
+    assert_eq!(before.context_id, during.context_id);
+    assert_eq!(during.executor_thread, ExecutorThread::Worker);
+    println!(
+        "{}  {:?} -> {:?} -> {:?}",
+        before.context_id, before.executor_thread, during.executor_thread, after.executor_thread
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime
-        .run(async |vertx| {
-            let [before, during, after] = vertx.spawn(run_job())?.await??;
-            assert_eq!(before, after);
-            assert_eq!(before.context_id, during.context_id);
-            assert_eq!(during.executor_thread, ExecutorThread::Worker);
-            println!(
-                "{}  {:?} -> {:?} -> {:?}",
-                before.context_id,
-                before.executor_thread,
-                during.executor_thread,
-                after.executor_thread
-            );
-            Ok(())
-        })
-        .await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

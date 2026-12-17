@@ -25,7 +25,7 @@ async fn ping(socket: &UdpSocket, value: u8) {
 }
 
 async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
         .diagnostics(options)
@@ -46,8 +46,7 @@ async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
         let ready = barrier.clone();
         let mut wait = wait.clone();
         tasks.push(
-            runtime
-                .vertx()
+            vertx
                 .spawn(async move {
                     let io = if matches!(work, Work::Io) {
                         Some(socket().await)
@@ -90,7 +89,7 @@ async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
         assert_eq!(task.await.unwrap(), n);
     }
     let rate = (loops * n) as f64 / start.elapsed().as_secs_f64();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     rate
 }
 
@@ -128,13 +127,13 @@ pub(super) async fn drivers() {
 
 pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) {
     const N: usize = 10_000;
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();
-    let context_handle = runtime.vertx().new_context().unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
@@ -180,7 +179,7 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     let mut delays = Vec::new();
     let closing = close_early.then(|| {
         let start = Instant::now();
-        runtime.begin_close().unwrap();
+        vertx.begin_close().unwrap();
         start
     });
     for jobs in batches {
@@ -203,9 +202,9 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
         Err(e) => panic!("{e}"),
     };
     let closing = closing.unwrap_or_else(Instant::now);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let closed = closing.elapsed();
-    assert_eq!(runtime.vertx().diagnostics_snapshot().active_tasks, 0);
+    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
     if !close_early {
         assert_eq!(delays.len(), N);
         assert!(ticks > 0);

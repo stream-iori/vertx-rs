@@ -6,8 +6,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxRuntime, eventbus::MessageAddress,
-    eventbus::PublishReport, eventbus::RequestAddress, task::JoinHandle,
+    EventLoopContext, Result, Verticle, Vertx, eventbus::MessageAddress, eventbus::PublishReport,
+    eventbus::RequestAddress, task::JoinHandle,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -78,9 +78,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()?;
-    support::run_and_close(&mut runtime, run).await
+    support::run_and_close(&vertx, run).await
 }

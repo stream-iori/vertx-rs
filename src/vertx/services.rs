@@ -55,7 +55,7 @@ impl Vertx {
     }
 
     /// Returns whether ordinary work admission has closed. During TCP drain it remains open.
-    /// Cleanup and thread joins may still be in progress. Await [`crate::VertxRuntime::wait_closed`]
+    /// Cleanup and thread joins may still be in progress. Await [`crate::Vertx::wait_closed`]
     /// to confirm that all executor threads have exited.
     pub fn is_work_admission_closed(&self) -> bool {
         self.inner.lifetime.scope.instance_admission_closed()
@@ -215,12 +215,11 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_an_unclaimed_startup_result_releases_the_bound_listener() {
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
 
         let (ticket, server) = vertx
             .spawn(async move {
@@ -247,6 +246,6 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(std::net::TcpListener::bind(addr).unwrap());
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
     }
 }

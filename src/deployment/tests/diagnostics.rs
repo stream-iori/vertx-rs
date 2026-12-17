@@ -1,18 +1,18 @@
 //! Read-only snapshots, bounded details and lifecycle accounting.
 
-use super::support::{TraceOutput, capture, capture_worker, runtime};
+use super::support::{TraceOutput, capture, capture_worker, vertx};
 use rstest::rstest;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, VertxError, VertxRuntime, diagnostics::CloseStage, diagnostics::DiagnosticsOptions,
+    Result, Vertx, VertxError, diagnostics::CloseStage, diagnostics::DiagnosticsOptions,
     diagnostics::ThreadOperation,
 };
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(
@@ -22,8 +22,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
         )
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (ctx, _) = capture(vertx).await;
+    let (ctx, _) = capture(&vertx).await;
     let before = vertx.diagnostics_snapshot();
     let ok = ctx.context().unwrap().spawn(async { Ok(()) }).unwrap();
     ok.await.unwrap();
@@ -65,7 +64,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     assert_eq!(snapshot.completed_tasks, before.completed_tasks + 1);
     assert_eq!(snapshot.failed_tasks, before.failed_tasks + 2);
     assert_eq!(snapshot.cancelled_tasks, before.cancelled_tasks + 4);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_tasks, 0);
     assert!(snapshot.tasks.is_empty());
@@ -88,8 +87,8 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
 
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
-    let runtime = tracing::dispatcher::with_default(&dispatch, || {
-        VertxRuntime::builder()
+    let vertx = tracing::dispatcher::with_default(&dispatch, || {
+        Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .diagnostics(
@@ -101,8 +100,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
             .build()
             .unwrap()
     });
-    let vertx = runtime.vertx();
-    let (ctx, execution) = capture(vertx).await;
+    let (ctx, execution) = capture(&vertx).await;
     let (entered, ready) = oneshot::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let task = tracing::dispatcher::with_default(&dispatch, || {
@@ -171,7 +169,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
         output.text()
     );
     assert!(snapshot.tasks.is_empty(), "details must be opt-in");
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -181,17 +179,16 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
 #[case::worker(TaskSubmission::Worker)]
 #[tokio::test]
 async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSubmission) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_task_details(true))
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (deployment, execution) = if matches!(submission, TaskSubmission::Worker) {
-        capture_worker(vertx).await
+        capture_worker(&vertx).await
     } else {
-        capture(vertx).await
+        capture(&vertx).await
     };
     let (report, observed) = oneshot::channel();
     let (release, wait) = oneshot::channel();
@@ -245,7 +242,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
     }));
     release.send(()).unwrap();
     handle.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 enum TaskSubmission {
@@ -262,7 +259,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
-        let runtime = VertxRuntime::builder()
+        let vertx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .diagnostics(
@@ -272,8 +269,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
             )
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
-        let (ctx, _) = capture(vertx).await;
+        let (ctx, _) = capture(&vertx).await;
         let (entered, ready) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
         let context = ctx.context().unwrap();
@@ -307,7 +303,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
                 "missing {stage:?}: {snapshot:?}"
             );
         }
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
         assert_eq!(vertx.diagnostics_snapshot().running_blocking_tasks, 0);
         assert_eq!(vertx.diagnostics_snapshot().waiting_blocking_tasks, 0);
     }
@@ -326,11 +322,8 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
 
 #[rstest]
 #[tokio::test]
-async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
-    runtime: VertxRuntime,
-) {
-    let vertx = runtime.vertx();
-    let (ctx, _) = capture(vertx).await;
+async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(vertx: Vertx) {
+    let (ctx, _) = capture(&vertx).await;
     let (send, ready) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let task_vertx = vertx.clone();
@@ -352,15 +345,14 @@ async fn diagnostics_keep_detached_blocking_work_until_its_actual_completion(
     assert!(matches!(task.await, Err(VertxError::TaskCancelled)));
     let snapshot = vertx.diagnostics_snapshot();
     release.send(()).unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert_eq!(snapshot.running_blocking_tasks, 1);
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }
 
 #[tokio::test]
 async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
-    let (runtime, mut events) = super::support::reporting_runtime();
-    let vertx = runtime.vertx();
+    let (vertx, mut events) = super::support::reporting_vertx();
     struct DropPanic;
     impl Future for DropPanic {
         type Output = Result<()>;
@@ -376,7 +368,7 @@ async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
             panic!("diagnostic drop panic");
         }
     }
-    let (ctx, _) = capture(vertx).await;
+    let (ctx, _) = capture(&vertx).await;
     let before = vertx.diagnostics_snapshot().failed_tasks;
 
     let result = ctx.context().unwrap().spawn(DropPanic).unwrap().await;
@@ -384,5 +376,5 @@ async fn diagnostics_mark_destructor_panics_failed_and_report_once() {
     assert_eq!(vertx.diagnostics_snapshot().failed_tasks, before + 1);
     assert!(matches!(events.try_recv().unwrap().1, VertxError::Panic(_)));
     assert!(events.try_recv().is_err());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

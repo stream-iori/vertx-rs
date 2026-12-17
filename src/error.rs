@@ -29,10 +29,6 @@ pub enum VertxError {
     },
     /// The selected consumer queue or a channel used for transfer has closed.
     ChannelClosed(String),
-    /// This deployment has no registered critical tasks.
-    NotSupervised(crate::DeploymentId),
-    /// The first critical task failure, with its execution identity.
-    ServiceFailed(Arc<crate::deployment::ServiceExit>),
     /// The owning deployment is stopping or has already finished.
     DeploymentUnavailable(crate::DeploymentId),
     /// The specified child deployment attempted to create a child of its own.
@@ -106,10 +102,6 @@ pub enum VertxError {
 impl Error for VertxError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::ServiceFailed(exit) => match &exit.reason {
-                crate::deployment::ServiceExitReason::Failed(error) => Some(error),
-                _ => None,
-            },
             Self::Io(source) | Self::TcpIo { source, .. } => Some(source.as_ref()),
             Self::BatchDeploymentFailed { cause, .. }
             | Self::DeploymentCleanupFailed { cause, .. }
@@ -131,18 +123,6 @@ impl fmt::Display for VertxError {
                 write!(f, "request rejected ({code}): {message}")
             }
             Self::ChannelClosed(address) => write!(f, "channel closed: {address}"),
-            Self::NotSupervised(id) => write!(f, "{id} has no critical tasks"),
-            Self::ServiceFailed(exit) => {
-                write!(
-                    f,
-                    "{} ({}) service failed",
-                    exit.deployment_name, exit.deployment_id
-                )?;
-                if let (Some(name), Some(id)) = (&exit.task_name, exit.task_id) {
-                    write!(f, " in {name} ({id})")?;
-                }
-                write!(f, ": {:?}", exit.reason)
-            }
             Self::DeploymentUnavailable(id) => write!(f, "deployment {id} is unavailable"),
             Self::DeploymentDepthExceeded(id) => write!(
                 f,
@@ -253,8 +233,6 @@ impl VertxError {
             Self::ReplyClosed => "reply_closed",
             Self::RequestRejected { .. } => "request_rejected",
             Self::ChannelClosed(_) => "channel_closed",
-            Self::NotSupervised(_) => "not_supervised",
-            Self::ServiceFailed(_) => "service_failed",
             Self::DeploymentUnavailable(_) => "deployment_unavailable",
             Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",
             Self::VertxClosed => "vertx_closed",

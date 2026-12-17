@@ -4,7 +4,7 @@
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Vertx, VertxError, VertxRuntime,
+    Result, Vertx, VertxError,
     eventbus::{Request, RequestAddress, RequestOptions},
 };
 
@@ -77,6 +77,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime.run(run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

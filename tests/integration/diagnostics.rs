@@ -1,11 +1,11 @@
 //! Read-only snapshots, bounded details and lifecycle accounting.
 
-use super::support::{call_on_context, runtime};
+use super::support::{call_on_context, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, VertxError, VertxRuntime,
+    Result, Verticle, Vertx, VertxError,
     diagnostics::{AffinityStatus, CloseStage, DeploymentStage, DiagnosticsOptions, ExecutionInfo},
     eventbus::MessageAddress,
     runtime::CpuAffinity,
@@ -18,13 +18,12 @@ use vertx_rs::{
 async fn event_loop_placement_matches_managed_tasks_and_survives_close(
     #[case] policy: CpuAffinity,
 ) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(2)
         .event_loop_cpu_affinity(policy)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let records = vertx.diagnostics_snapshot().event_loop_affinities;
     assert_eq!(records.len(), 2);
     assert_ne!(records[0].thread_id, records[1].thread_id);
@@ -55,7 +54,7 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
             assert_eq!(record.bound_cpu, None);
         }
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(Arc::ptr_eq(
         &records,
         &vertx.diagnostics_snapshot().event_loop_affinities
@@ -64,8 +63,7 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
 
 #[rstest]
 #[tokio::test]
-async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn diagnostics_show_cleanup_stage_while_stop_is_pending(vertx: Vertx) {
     struct StopGate {
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
@@ -92,7 +90,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
         })
         .await
         .unwrap();
-    let close = tokio::spawn(runtime.close());
+    let close = tokio::spawn(vertx.close());
     ready.await.unwrap();
     let snapshot = vertx.diagnostics_snapshot();
     release.send(()).unwrap();
@@ -114,7 +112,7 @@ async fn diagnostics_show_cleanup_stage_while_stop_is_pending(runtime: VertxRunt
 async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bool) {
     const A: MessageAddress<()> = MessageAddress::new("a");
     const B: MessageAddress<()> = MessageAddress::new("b");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(
@@ -125,8 +123,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
         )
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let snapshot = call_on_context(vertx, |ctx| {
+    let snapshot = call_on_context(&vertx, |ctx| {
         let event_bus = ctx.vertx().event_bus();
         ctx.vertx().event_bus().on_message(&A, |_| Ok(()))?;
         ctx.vertx().event_bus().on_message(&B, |_| Ok(()))?;
@@ -141,7 +138,7 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     assert_eq!(snapshot.queues.len(), usize::from(enabled));
     assert_eq!(snapshot.queue_details_truncated, enabled);
     assert_eq!(snapshot.queued_messages, usize::from(enabled));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(

@@ -131,7 +131,7 @@ impl DeploymentBuilder {
     /// Use [`Self::deploy_with_factory`] to construct a Verticle on the EventLoop.
     ///
     /// Parent ownership is captured when the builder is created. Submission occurs on first poll. Keep the
-    /// `VertxRuntime` owner alive while waiting for startup.
+    /// [`Vertx`] instance alive while waiting for startup.
     /// Dropping the waiter after submission requests cleanup.
     pub fn deploy<V>(
         self,

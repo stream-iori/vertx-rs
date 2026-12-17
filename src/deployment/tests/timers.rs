@@ -1,20 +1,19 @@
 //! A task running on either executor inherits the submitting deployment.
-use super::support::{capture, capture_worker, runtime};
+use super::support::{capture, capture_worker, vertx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo};
+use vertx_rs::{Vertx, diagnostics::ExecutionInfo};
 
 #[rstest]
 #[case::event_loop(false)]
 #[case::worker(true)]
 #[tokio::test]
-async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn timed_task_follows_its_scope(#[case] on_worker: bool, vertx: Vertx) {
     let (owner, execution) = if on_worker {
-        capture_worker(vertx).await
+        capture_worker(&vertx).await
     } else {
-        capture(vertx).await
+        capture(&vertx).await
     };
     let (started, running) = oneshot::channel();
     let (destroyed, mut dropped) = oneshot::channel();
@@ -48,5 +47,5 @@ async fn timed_task_follows_its_scope(#[case] on_worker: bool, runtime: VertxRun
     owner.stop().await.unwrap();
     dropped.try_recv().unwrap();
     task.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

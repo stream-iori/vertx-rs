@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, VertxRuntime,
-    WorkerContext, WorkerVerticle, eventbus::RequestAddress,
+    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, WorkerContext,
+    WorkerVerticle, eventbus::RequestAddress,
 };
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
@@ -67,6 +67,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime.run(run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

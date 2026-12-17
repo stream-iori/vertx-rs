@@ -7,12 +7,11 @@ use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (events, mut connection) = mpsc::unbounded_channel();
     let server = vertx
         .serve_tcp_with_options(
@@ -46,7 +45,7 @@ async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
         tokio::time::timeout(limit, server.wait_closed()).await.unwrap(),
         Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[test]
@@ -76,7 +75,7 @@ fn drain_timeout_is_published_once_alongside_the_original_accept_error() {
 #[tokio::test]
 async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup() {
     let (tx, mut errors) = mpsc::unbounded_channel();
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .exception_handler(move |event| {
@@ -85,7 +84,6 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
         })
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let options = TcpServerOptions::default();
 
     let server = vertx
@@ -113,7 +111,7 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
         Some(VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }) if failed_addr == addr)
     );
     drop(std::net::TcpListener::bind(addr).unwrap());
-    let closing = runtime.close_with_drain(&[server.clone(), server], deadline);
+    let closing = vertx.close_with_drain(&[server.clone(), server], deadline);
     assert!(
         matches!(closing.await, Err(VertxError::CleanupFailed(failures))
         if matches!(failures.as_slice(), [VertxError::TcpIo { operation: "accept", addr: failed_addr, .. }] if *failed_addr == addr))

@@ -6,8 +6,7 @@ mod support;
 use std::sync::Arc;
 use support::batch::Batch;
 use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxRuntime, WorkerContext,
-    WorkerVerticle,
+    ContextHandle, EventLoopContext, Result, Verticle, Vertx, WorkerContext, WorkerVerticle,
     eventbus::{EventBus, MessageAddress, RequestAddress},
 };
 
@@ -128,15 +127,12 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
 
-    support::run_and_close(&mut runtime, run).await?;
-    println!(
-        "close={}",
-        runtime.vertx().diagnostics_snapshot().close_stage
-    );
+    support::run_and_close(&vertx, run).await?;
+    println!("close={}", vertx.diagnostics_snapshot().close_stage);
     Ok(())
 }

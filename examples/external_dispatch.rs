@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Vertx, VertxError, VertxRuntime,
+    ContextHandle, EventLoopContext, Result, Vertx, VertxError,
     diagnostics::{ContextId, ExecutionInfo, ThreadOperation},
     eventbus::RequestAddress,
 };
@@ -118,9 +118,9 @@ async fn run(vertx: &Vertx) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .build()?;
-    support::run_and_close(&mut runtime, run).await
+    support::run_and_close(&vertx, run).await
 }

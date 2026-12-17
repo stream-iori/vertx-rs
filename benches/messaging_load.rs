@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Result, VertxRuntime, WorkerVerticle,
+    Result, Vertx, WorkerVerticle,
     eventbus::EventBus,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
@@ -152,15 +152,14 @@ async fn produce(event_bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
 }
 
 async fn sample(case: Case) -> (f64, f64, u64) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .message_observation(case.mode())
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
-    let reader = runtime.take_message_observer();
+    let reader = vertx.take_message_observer();
     let drain = reader.map(|mut reader| {
         tokio::spawn(async move {
             if case == Case::SlowReader {
@@ -292,7 +291,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     }
     let rate = N as f64 / now.elapsed().as_secs_f64();
     let now = Instant::now();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let shutdown = now.elapsed().as_secs_f64() * 1e3;
     let lost = vertx.diagnostics_snapshot().dropped_message_observations;
     if let Some(drain) = drain {
@@ -310,12 +309,11 @@ fn report(name: &str, mut times: Vec<Duration>) {
 async fn latency(limit: usize) {
     const ECHO: RequestAddress<usize, usize> = RequestAddress::new("echo");
     const TIMED: MessageAddress<Instant> = MessageAddress::new("timed");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (finish, done) = oneshot::channel();
     let (ready, start) = oneshot::channel();
     vertx
@@ -362,7 +360,7 @@ async fn latency(limit: usize) {
         .collect()
         .await;
     report(&format!("request/{limit}"), times);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -467,12 +465,11 @@ async fn main() {
 async fn async_latency(pending: usize, limit: usize, round: usize) {
     use std::{cell::RefCell, rc::Rc, task::Poll};
     const TIMED: MessageAddress<(usize, Instant)> = MessageAddress::new("async");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (tx, rx) = oneshot::channel();
     vertx
         .deployer()
@@ -523,18 +520,17 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         &format!("pending={pending} limit={limit} round={round} per_s={rate:.0}"),
         times,
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 // Buffer a complete burst before draining. Every selected subscription must
 // receive every message, so a faster result cannot come from dropping work.
 async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     const ENTRIES: [(&str, &str); 3] = [("x", "1"), ("y", "2"), ("x", "3")];
     let entries = &ENTRIES[..headers];
@@ -577,6 +573,6 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
     finished.send(()).unwrap();
     drain.await.unwrap();
     let rate = n as f64 / start.elapsed().as_secs_f64();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     rate
 }

@@ -9,8 +9,8 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use vertx_rs::{
-    VertxRuntime, diagnostics::DiagnosticsOptions, eventbus::ConsumerOptions,
-    eventbus::MessageAddress, eventbus::RequestAddress,
+    Vertx, diagnostics::DiagnosticsOptions, eventbus::ConsumerOptions, eventbus::MessageAddress,
+    eventbus::RequestAddress,
 };
 
 const N: usize = 20_000;
@@ -21,13 +21,12 @@ const BLOCKED: MessageAddress<usize> = MessageAddress::new("blocked");
 const ECHO: RequestAddress<usize, usize> = RequestAddress::new("echo");
 
 async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(enabled))
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     let (tx, mut rx) = mpsc::channel(256);
     let (ready, start) = oneshot::channel();
@@ -146,7 +145,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let stats = vertx.diagnostics_snapshot();
     assert_eq!(stats.reserved_slots + stats.waiting_senders, 0);
     release.notify_one();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     [
         native,
         handler,

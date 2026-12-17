@@ -1,6 +1,6 @@
 //! Backpressure cancellation, context isolation and pipe ending policies.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, runtime};
+use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vertx};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{
-    VertxError, VertxRuntime, diagnostics::ExecutionInfo, eventbus::ConsumerOptions,
+    Vertx, VertxError, diagnostics::ExecutionInfo, eventbus::ConsumerOptions,
     eventbus::MessageAddress,
 };
 
@@ -20,14 +20,13 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let a = capture(vertx).with_subscriber(dispatch.clone()).await;
-    let b = capture(vertx).with_subscriber(dispatch.clone()).await;
+    let a = capture(&vertx).with_subscriber(dispatch.clone()).await;
+    let b = capture(&vertx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let mut tasks = Vec::new();
     for (ctx, execution) in [a, b] {
@@ -85,7 +84,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
     for task in tasks {
         task.await.unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let text = output.text();
     let lines: Vec<_> = text
         .lines()
@@ -100,8 +99,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
 
 #[rstest]
 #[tokio::test]
-async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vertx: Vertx) {
     const BLOCKED_SEND: MessageAddress<u32> = MessageAddress::new("blocked-send");
     struct DropContext {
         expected: vertx_rs::diagnostics::ContextId,
@@ -113,11 +111,11 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let (ctx, execution) = capture(vertx).await;
+    let (ctx, execution) = capture(&vertx).await;
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (_handler, mut observed) = observe_on_instance(
-        vertx,
+        &vertx,
         &BLOCKED_SEND,
         ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -169,7 +167,7 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     assert_eq!(vertx.diagnostics_snapshot().queued_messages, 0);
     gate.add_permits(1);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
@@ -177,13 +175,12 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(runtime: Ver
 #[case::foreign_source_failed(false)]
 #[tokio::test]
 async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] same_scope: bool) {
-    let (runtime, mut events) = super::support::reporting_runtime();
-    let vertx = runtime.vertx();
-    let (owner, _) = capture(vertx).await;
+    let (vertx, mut events) = super::support::reporting_vertx();
+    let (owner, _) = capture(&vertx).await;
     let source = if same_scope {
         owner.clone()
     } else {
-        capture(vertx).await.0
+        capture(&vertx).await.0
     };
     let stopping = source
         .context()
@@ -236,5 +233,5 @@ async fn pipe_distinguishes_own_shutdown_from_foreign_source_failure(#[case] sam
         after.cancelled_tasks - before.cancelled_tasks,
         u64::from(same_scope)
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

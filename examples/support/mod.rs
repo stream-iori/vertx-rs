@@ -3,7 +3,7 @@
 pub mod batch;
 
 use std::time::Duration;
-use vertx_rs::{Result, Vertx, VertxError, VertxRuntime};
+use vertx_rs::{Result, Vertx, VertxError};
 
 // 持有 guard 直到实例关闭，避免标准错误的慢写入阻塞 EventLoop。
 pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
@@ -23,23 +23,29 @@ pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
 
 #[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]
 pub async fn run_and_close(
-    runtime: &mut VertxRuntime,
+    vertx: &Vertx,
     scenario: impl AsyncFnOnce(&Vertx) -> Result<()>,
 ) -> Result<()> {
     let limit = Duration::from_secs(5);
-    runtime
-        .run(async move |vertx| {
-            tokio::time::timeout(limit, scenario(vertx))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(VertxError::Other(format!(
-                        "example timed out after {limit:?}"
-                    )))
-                })
-        })
-        .await?;
-    assert_closed(runtime.vertx());
-    Ok(())
+    let result = tokio::time::timeout(limit, scenario(vertx))
+        .await
+        .unwrap_or_else(|_| {
+            Err(VertxError::Other(format!(
+                "example timed out after {limit:?}"
+            )))
+        });
+    let closed = vertx.close().await;
+    match (result, closed) {
+        (Err(cause), Err(cleanup)) => Err(VertxError::LifecycleFailed {
+            cause: Box::new(cause),
+            cleanup: vec![cleanup],
+        }),
+        (result, Ok(())) => {
+            assert_closed(vertx);
+            result
+        }
+        (Ok(()), Err(cleanup)) => Err(cleanup),
+    }
 }
 
 #[allow(dead_code, reason = "shared by the request consumer examples")]

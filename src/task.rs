@@ -82,12 +82,6 @@ enum Control {
 }
 
 impl AbortHandle {
-    pub(crate) fn managed(control: Arc<dyn TaskControl>) -> Self {
-        Self {
-            control: Control::Managed(control),
-        }
-    }
-
     /// Requests cancellation on the owning executor without preempting an active poll.
     /// User state destruction precedes the finished state.
     pub fn abort(&self) {

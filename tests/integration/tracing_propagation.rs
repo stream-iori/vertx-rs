@@ -1,12 +1,12 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
-use super::support::{TraceOutput, local, runtime};
+use super::support::{TraceOutput, local, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{VertxRuntime, diagnostics::ExecutionInfo, eventbus::MessageAddress};
+use vertx_rs::{Vertx, diagnostics::ExecutionInfo, eventbus::MessageAddress};
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -41,12 +41,11 @@ async fn span_creation_can_reenter_deployment_admission() {
         }
     }
 
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let reentries = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Probe {
         reentries: reentries.clone(),
@@ -60,15 +59,14 @@ async fn span_creation_can_reenter_deployment_admission() {
         .await
         .unwrap();
     assert_eq!(reentries.load(Ordering::Relaxed), 1);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
 async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_receiver_dispatch(
-    runtime: VertxRuntime,
+    vertx: Vertx,
 ) {
-    let vertx = runtime.vertx();
     use tracing::instrument::WithSubscriber;
     const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
     struct DropProbe(vertx_rs::diagnostics::ContextId);
@@ -108,7 +106,7 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         .await
         .unwrap();
     ready.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     for probe in ["message callback probe", "message destructor probe"] {
         assert!(sender.text().contains(probe));
         assert!(!receiver.text().contains(probe));
@@ -159,12 +157,11 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
     }
 
     const ADDRESS: MessageAddress<()> = MessageAddress::new("handler-trace");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     vertx
@@ -206,17 +203,14 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
         tokio::time::timeout(timeout, events.recv()).await.unwrap(),
         Some(SpanEvent::Closed)
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch(
-    runtime: VertxRuntime,
-) {
+async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     const INPUT: MessageAddress<()> = MessageAddress::new("trace.pull");
-    let vertx = runtime.vertx();
     let receiver = TraceOutput::default();
     let sender = TraceOutput::default();
     let (finish, done) = oneshot::channel();
@@ -248,7 +242,7 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
         .await
         .unwrap();
     done.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     for probe in ["pull poll", "pull drop"] {
         assert!(sender.text().contains(probe));
         assert!(!receiver.text().contains(probe));
@@ -259,12 +253,9 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
 
 #[rstest]
 #[tokio::test]
-async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
-    runtime: VertxRuntime,
-) {
+async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(vertx: Vertx) {
     use tracing::{Instrument, instrument::WithSubscriber};
     const INPUT: MessageAddress<Arc<()>> = MessageAddress::new("trace.rollback");
-    let vertx = runtime.vertx();
     let sender = TraceOutput::default().dispatch();
     let receiver = TraceOutput::default().dispatch();
     let (escape, retained) = oneshot::channel();
@@ -298,7 +289,7 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(
     assert_eq!(Arc::strong_count(&item), 1);
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     drop(retained.await.unwrap());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -319,12 +310,11 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     }
     const PUSH: MessageAddress<()> = MessageAddress::new("warn.push");
     const PULL: MessageAddress<()> = MessageAddress::new("warn.pull");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let sender = TraceOutput::default();
     let receiver = TraceOutput::default();
     let send_dispatch = warn(&sender);
@@ -366,7 +356,7 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     .await;
     done.await.unwrap();
     pull_done.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     for message in ["push sender", "pull sender"] {
         assert!(sender.text().contains(message));
         assert!(!receiver.text().contains(message));
@@ -409,12 +399,11 @@ async fn check_span_rollback(on_worker: bool) {
         }
     }
 
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 1));
     let result = async {
         if on_worker {
@@ -462,7 +451,7 @@ async fn check_span_rollback(on_worker: bool) {
     );
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), runtime.close())
+    tokio::time::timeout(Duration::from_secs(3), vertx.close())
         .await
         .unwrap()
         .unwrap();

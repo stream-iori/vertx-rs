@@ -1,8 +1,8 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
 use super::support::{
-    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance,
-    runtime, worker,
+    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance, vertx,
+    worker,
 };
 use rstest::rstest;
 use std::sync::atomic::Ordering;
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::{
-    VertxError, VertxRuntime, diagnostics::ExecutionInfo, eventbus::MessageAddress,
+    Vertx, VertxError, diagnostics::ExecutionInfo, eventbus::MessageAddress,
     eventbus::RequestAddress, eventbus::RequestOptions,
 };
 
@@ -20,14 +20,13 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
-    let (a, first) = capture(vertx).with_subscriber(dispatch.clone()).await;
-    let (b, second) = capture(vertx).with_subscriber(dispatch.clone()).await;
+    let (a, first) = capture(&vertx).with_subscriber(dispatch.clone()).await;
+    let (b, second) = capture(&vertx).with_subscriber(dispatch.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let alpha = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("alpha"));
     let beta = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("beta"));
@@ -62,7 +61,7 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
     .unwrap();
     ah.await.unwrap();
     bh.await.unwrap();
-    runtime.close().with_subscriber(dispatch).await.unwrap();
+    vertx.close().with_subscriber(dispatch).await.unwrap();
     let text = output.text();
     let lines: Vec<_> = text
         .lines()
@@ -95,24 +94,23 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
     let dispatch = output.dispatch();
     async {
         use crate::eventbus::{MessageObservationMode, MessageStage};
-        let runtime = VertxRuntime::builder()
+        let vertx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .message_observation(MessageObservationMode::Full)
             .build()
             .unwrap();
-        let mut records = runtime.take_message_observer().unwrap();
-        let vertx = runtime.vertx();
+        let mut records = vertx.take_message_observer().unwrap();
         let event_bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
-            vertx,
+            &vertx,
             &STAGES,
             crate::eventbus::ConsumerOptions::new().with_max_concurrency(1),
             Some(gate.clone()),
         )
         .await;
-        call_on_context(vertx, |ctx| {
+        call_on_context(&vertx, |ctx| {
             let context_handle = ctx.handle();
             ctx.vertx().event_bus().on_request(&TIMED, move |request| {
                 let stopping = context_handle.wait_for_stop_signal();
@@ -145,7 +143,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         gate.add_permits(1);
         observed.recv().await.unwrap();
         event_bus.send(&STAGES, ()).await.unwrap();
-        let (ctx, _) = capture(vertx).await;
+        let (ctx, _) = capture(&vertx).await;
 
         assert!(
             ctx.context()
@@ -155,7 +153,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
                 .await
                 .is_err()
         );
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
         let mut stages = Vec::new();
         while let Some(batch) = records.recv_batch().await {
             stages.extend(
@@ -197,8 +195,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
 
 #[rstest]
 #[tokio::test]
-async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn scoped_tracing_follows_worker_migration_and_restores_context(vertx: Vertx) {
     use tracing::Instrument;
     use tracing::instrument::WithSubscriber;
     let output = TraceOutput::default();
@@ -280,7 +277,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
     for job in jobs {
         job.await.unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let text = output.text();
     let lines: Vec<_> = text
         .lines()
@@ -298,10 +295,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(runtime: V
 
 #[rstest]
 #[tokio::test]
-async fn message_span_names_receiving_context_separately_from_sender_ancestry(
-    runtime: VertxRuntime,
-) {
-    let vertx = runtime.vertx();
+async fn message_span_names_receiving_context_separately_from_sender_ancestry(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     const TRACE_HOP: RequestAddress<(), ()> = RequestAddress::new("trace-hop");
     let output = TraceOutput::default();
@@ -324,7 +318,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(
         .await
         .unwrap();
     let receiver_id = receive.await.unwrap();
-    let (source, execution) = capture(vertx).with_subscriber(dispatch.clone()).await;
+    let (source, execution) = capture(&vertx).with_subscriber(dispatch.clone()).await;
     assert_ne!(execution.context_id, receiver_id);
     let event_bus = vertx.event_bus();
     let task = async {
@@ -337,7 +331,7 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(
     .await
     .unwrap();
     task.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     let text = output.text();
     let line = text
         .lines()

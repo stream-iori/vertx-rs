@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
 use vertx_rs::{
-    Result, Verticle, VertxRuntime, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
+    Result, Verticle, Vertx, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
     runtime::ShutdownOptions, task::JoinHandle,
 };
 
@@ -85,7 +85,7 @@ fn modes() -> [(&'static str, DiagnosticsOptions); 3] {
 }
 
 async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Duration; 4] {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(loops)
         .worker_threads(1)
         .shutdown_options(
@@ -94,7 +94,6 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
         .diagnostics(options)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let ready = Arc::new(Semaphore::new(0));
     let (release, wait) = watch::channel(false);
     let sampling = Arc::new(Semaphore::new(0));
@@ -162,7 +161,7 @@ async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Dur
     for group in deployments {
         group.stop().await.unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     [submit, snapshot, cleanup, started.elapsed()]
 }
 

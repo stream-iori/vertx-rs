@@ -5,20 +5,20 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::{Result, VertxError, VertxRuntime, eventbus::RequestAddress};
+use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress};
 
 const INPUT: RequestAddress<u8, u8> = RequestAddress::new("readings");
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = support::init_tracing();
-    let mut runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .exception_handler(|event| tracing::error!(kind = event.error.kind(), "instance failure"))
         .build()?;
 
-    support::run_and_close(&mut runtime, async |vertx| {
+    support::run_and_close(&vertx, async |vertx| {
         let failures = Arc::new(AtomicUsize::new(0));
         let count = failures.clone();
         let event_bus = vertx.event_bus();

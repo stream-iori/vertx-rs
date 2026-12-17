@@ -74,18 +74,17 @@ mod dispatch {
 
     #[tokio::test]
     async fn callback_submission_distinguishes_a_closed_scope_from_an_executor_failure() {
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
         let sender = admission.lock().unwrap().take();
         assert!(!vertx.is_work_admission_closed());
         assert!(vertx.spawn(async {}).is_err());
         *admission.lock().unwrap() = sender;
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
         assert!(matches!(
             vertx.spawn(async {}),
             Err(VertxError::VertxClosed)

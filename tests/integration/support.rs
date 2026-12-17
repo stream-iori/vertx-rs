@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, VertxRuntime, WorkerVerticle,
+    Result, Verticle, Vertx, VertxError, WorkerVerticle,
     deployment::Deployment,
     diagnostics::ExecutionInfo,
     eventbus::RequestAddress,
@@ -14,12 +14,12 @@ use vertx_rs::{
 };
 
 #[fixture]
-pub(super) fn runtime() -> VertxRuntime {
-    runtime_builder().build().unwrap()
+pub(super) fn vertx() -> Vertx {
+    vertx_builder().build().unwrap()
 }
 
-fn runtime_builder() -> vertx_rs::runtime::VertxBuilder {
-    VertxRuntime::builder()
+fn vertx_builder() -> vertx_rs::runtime::VertxBuilder {
+    Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
         .shutdown_options(
@@ -28,19 +28,16 @@ fn runtime_builder() -> vertx_rs::runtime::VertxBuilder {
 }
 
 // Only tests need a record of every call, including its active Context.
-pub(super) fn reporting_runtime() -> (
-    VertxRuntime,
-    mpsc::UnboundedReceiver<(ExecutionInfo, VertxError)>,
-) {
+pub(super) fn reporting_vertx() -> (Vertx, mpsc::UnboundedReceiver<(ExecutionInfo, VertxError)>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let runtime = runtime_builder()
+    let vertx = vertx_builder()
         .exception_handler(move |event| {
             let error = event.error;
             let _ = tx.send((ExecutionInfo::current().unwrap(), error.clone()));
         })
         .build()
         .unwrap();
-    (runtime, rx)
+    (vertx, rx)
 }
 
 type Observed<T> = (Subscription, mpsc::UnboundedReceiver<Message<T>>);

@@ -21,11 +21,10 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
         }
     }
 
-    let runtime = instance();
-    let vertx = runtime.vertx();
+    let vertx = instance();
     let dropped = Arc::new(AtomicBool::new(false));
     let ready = Arc::new(Semaphore::new(0));
-    let (ctx, server) = start(vertx, ephemeral(), options(1), {
+    let (ctx, server) = start(&vertx, ephemeral(), options(1), {
         let dropped = dropped.clone();
         let ready = ready.clone();
         move || {
@@ -68,17 +67,16 @@ async fn drain_deadline_cancels_connections_even_without_polling_the_shutdown_fu
             Err(VertxError::TcpDrainTimeout { grace: actual, .. }) if actual == grace));
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain() {
-    let runtime = instance();
-    let vertx = runtime.vertx();
+    let vertx = instance();
     let entered = Arc::new(Semaphore::new(0));
     let draining = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));
-    let (deployment, server) = start(vertx, ephemeral(), options(1), {
+    let (deployment, server) = start(&vertx, ephemeral(), options(1), {
         let entered = entered.clone();
         let draining = draining.clone();
         let release = release.clone();
@@ -148,15 +146,14 @@ async fn owning_context_can_start_shutdown_and_an_external_waiter_observes_drain
     .await
     .unwrap()
     .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
-    let runtime = instance();
-    let vertx = runtime.vertx();
+    let vertx = instance();
     let entered = Arc::new(Semaphore::new(0));
-    let (deployment, server) = start(vertx, ephemeral(), options(1), {
+    let (deployment, server) = start(&vertx, ephemeral(), options(1), {
         let entered = entered.clone();
         move || {
             async move |_: TcpConnection<'_>| {
@@ -206,17 +203,16 @@ async fn external_shutdown_timeout_leaves_connection_abort_on_the_event_loop() {
         0
     );
     drop(std::net::TcpListener::bind(server.local_addr()).unwrap());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
-    let runtime = instance();
-    let vertx = runtime.vertx();
+    let vertx = instance();
     let reserve = std::net::TcpListener::bind(ephemeral()).unwrap();
     let addr = reserve.local_addr().unwrap();
     let opts = options(2);
-    let result = start(vertx, addr, opts.clone(), || {
+    let result = start(&vertx, addr, opts.clone(), || {
         async |_: TcpConnection<'_>| Ok(())
     })
     .await;
@@ -230,7 +226,7 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     ));
     drop(reserve);
 
-    let (id, server) = start(vertx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
+    let (id, server) = start(&vertx, addr, opts, || async |_: TcpConnection<'_>| Ok(()))
         .await
         .unwrap();
     id.context()
@@ -248,15 +244,13 @@ async fn bind_failure_rolls_back_and_raw_registration_conflicts() {
     server.wait_closed().await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn instance_server_is_independent_of_foreign_deployment() {
-    let origin_runtime = instance();
-    let origin = origin_runtime.vertx().clone();
-    let poller_runtime = instance();
-    let poller = poller_runtime.vertx().clone();
+    let origin = instance();
+    let poller = instance();
     let (deployment, execution) = capture(&origin).await;
     let server = poller
         .serve_tcp(
@@ -284,6 +278,6 @@ async fn instance_server_is_independent_of_foreign_deployment() {
 
     deployment.stop().await.unwrap();
     server.close(DEADLINE).await.unwrap();
-    origin_runtime.close().await.unwrap();
-    poller_runtime.close().await.unwrap();
+    origin.close().await.unwrap();
+    poller.close().await.unwrap();
 }

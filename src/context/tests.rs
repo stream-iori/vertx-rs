@@ -7,12 +7,11 @@ use std::task::{Context as TaskContext, Poll};
 
 #[tokio::test]
 async fn context_restored_when_send_future_moves_between_os_threads() {
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
@@ -56,19 +55,18 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
     assert_ne!(threads[0], threads[1]);
     drop(future);
     assert!(Context::current().is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 #[rstest::rstest]
 #[case::normal_return(false)]
 #[case::unwind(true)]
 #[tokio::test]
 async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool) {
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let make = || {
         Context::new_worker(
             &vertx.inner,
@@ -112,7 +110,7 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
     }
     assert!(Context::current().is_none());
     assert!(thread_identity().is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 #[rstest::rstest]
 #[case::event_loop(false)]
@@ -133,12 +131,11 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
             panic!("injected user destructor panic");
         }
     }
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
@@ -183,19 +180,18 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     .await
     .unwrap();
     assert!(Context::current().is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }
 
 #[tokio::test]
 async fn registration_and_stop_share_one_admission_transaction() {
     const RACE: crate::MessageAddress<()> = crate::MessageAddress::new("race");
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     for _ in 0..50 {
         let scope = Arc::new(DeploymentScope::new(
             DeploymentId::next(),
@@ -237,17 +233,16 @@ async fn registration_and_stop_share_one_admission_transaction() {
             _ => panic!("unexpected registration outcome"),
         }
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn rejected_dispatch_releases_its_task_registration() {
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let scope = Arc::new(DeploymentScope::new(
         DeploymentId::next(),
         &vertx.inner.lifetime.scope,
@@ -280,12 +275,12 @@ async fn rejected_dispatch_releases_its_task_registration() {
 #[tokio::test]
 async fn poisoned_ordered_lane_finishes_queued_jobs_without_invoking_them() {
     use std::time::Duration;
-    let runtime = crate::VertxRuntime::builder()
+    let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let handle = runtime.vertx().new_context().unwrap();
+    let handle = vertx.new_context().unwrap();
     let ctx = handle.resolve().unwrap();
     let (release, wait) = std::sync::mpsc::channel();
     let first = handle
@@ -318,7 +313,7 @@ async fn poisoned_ordered_lane_finishes_queued_jobs_without_invoking_them() {
     assert!(abort.is_finished());
     assert_eq!(probe.await.unwrap(), Some(ctx.id()));
     assert!(
-        matches!(runtime.close().await, Err(VertxError::CleanupFailed(errors)) if
+        matches!(vertx.close().await, Err(VertxError::CleanupFailed(errors)) if
         matches!(errors.as_slice(), [VertxError::LockPoisoned {component: "ordered_blocking"}]))
     );
 }

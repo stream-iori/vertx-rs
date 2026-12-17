@@ -3,18 +3,17 @@ mod support;
 #[path = "execution/worker.rs"]
 mod worker;
 use std::time::Instant;
-use vertx_rs::{VertxError, VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{Vertx, VertxError, eventbus::MessageAddress};
 
 const N: usize = 2000;
 const FAIL: MessageAddress<usize> = MessageAddress::new("execution.fail");
 
 async fn sample(loops: usize, workers: usize) -> [f64; 6] {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(loops)
         .worker_threads(workers)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let context_handle = vertx.new_context().unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
@@ -74,7 +73,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     event_bus.send(&FAIL, N).await.unwrap();
     assert_eq!(finished.await.unwrap(), N);
     result[5] = now.elapsed().as_secs_f64() * 1e6 / N as f64;
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     result
 }
 
@@ -117,12 +116,11 @@ async fn main() {
 
 // One path per process so allocation stacks can be attributed to the caller.
 async fn profile(kind: &str) {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let context_handle = vertx.new_context().unwrap();
     let jobs: Vec<_> = if kind == "local" {
         vertx
@@ -152,5 +150,5 @@ async fn profile(kind: &str) {
     for (i, job) in jobs.into_iter().enumerate() {
         assert_eq!(job.await.unwrap(), i);
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

@@ -1,11 +1,11 @@
-use crate::support::{call_on_context, observe, observe_on_instance, runtime, start_local};
+use crate::support::{call_on_context, observe, observe_on_instance, start_local, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::diagnostics::DiagnosticsOptions;
 use vertx_rs::eventbus::{ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress};
-use vertx_rs::{VertxError, VertxRuntime};
+use vertx_rs::{Vertx, VertxError};
 
 #[tokio::test]
 async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
@@ -13,17 +13,16 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-reading");
     const OTHER_TYPE: MessageAddress<u32> = MessageAddress::new("typed-reading");
     const REQUEST: RequestAddress<Reading, u32> = RequestAddress::new("typed-reading");
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_queue_details(true))
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let (task, mut observed) = observe_on_instance(
-        vertx,
+        &vertx,
         &ADDRESS,
         ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -33,7 +32,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     .await;
     event_bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
-    call_on_context(vertx, |ctx| {
+    call_on_context(&vertx, |ctx| {
         assert!(
             matches!(ctx.vertx().event_bus().on_message(&OTHER_TYPE, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
         );
@@ -88,14 +87,13 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     gate.add_permits(1);
     task.unsubscribe().await.unwrap();
     assert!(vertx.diagnostics_snapshot().queues.is_empty());
-    let _replacement = observe_on_instance(vertx, &OTHER_TYPE, Default::default(), None).await;
-    runtime.close().await.unwrap();
+    let _replacement = observe_on_instance(&vertx, &OTHER_TYPE, Default::default(), None).await;
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn send_to_the_current_subscription_requires_an_available_slot(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn send_to_the_current_subscription_requires_an_available_slot(vertx: Vertx) {
     const ADDRESS: MessageAddress<u32> = MessageAddress::new("self-send");
     const CHECK_FULL: u32 = 0;
     const CHECK_AVAILABLE: u32 = 1;
@@ -107,7 +105,7 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
     let check_full = Arc::new(Notify::new());
     let (report_full, mut full_result) = mpsc::channel(1);
     let (report_message, mut messages) = mpsc::unbounded_channel();
-    let _subscription = call_on_context(vertx, {
+    let _subscription = call_on_context(&vertx, {
         let started = started.clone();
         let check_full = check_full.clone();
         move |ctx| {
@@ -181,21 +179,20 @@ async fn send_to_the_current_subscription_requires_an_available_slot(runtime: Ve
         .unwrap();
     assert_eq!(*follow_up.body(), FOLLOW_UP);
     assert_eq!(follow_up.headers().get("path"), Some("self-send"));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(messages.recv().await.is_none());
 }
 
 #[rstest]
 #[tokio::test]
-async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn send_can_wait_for_another_subscription_in_the_same_context(vertx: Vertx) {
     const TARGET: MessageAddress<u32> = MessageAddress::new("target");
     const FORWARD: MessageAddress<u32> = MessageAddress::new("forward");
 
     let gate = Arc::new(Semaphore::new(0));
     let waiting = Arc::new(Notify::new());
     let (report, mut forwarded) = mpsc::channel(1);
-    let ((_target, mut received), _forwarder) = call_on_context(vertx, {
+    let ((_target, mut received), _forwarder) = call_on_context(&vertx, {
         let gate = gate.clone();
         let waiting = waiting.clone();
         move |ctx| {
@@ -249,18 +246,17 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(runtime: Ver
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);
     gate.add_permits(2);
     assert_eq!(received.recv().await.unwrap().into_body(), 2);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn deployment_stop_releases_a_send_waiting_for_capacity(vertx: Vertx) {
     const FULL: MessageAddress<u32> = MessageAddress::new("deployment-full");
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
     let handler_gate = gate.clone();
-    let (deployment, (handler, mut observed)) = start_local(vertx, move |ctx| async move {
+    let (deployment, (handler, mut observed)) = start_local(&vertx, move |ctx| async move {
         let consumer = ctx
             .vertx()
             .event_bus()
@@ -294,17 +290,16 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(runtime: VertxRunt
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
     assert!(observed.recv().await.is_none());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn closing_unblocks_a_send_waiting_for_capacity(vertx: Vertx) {
     const FULL: MessageAddress<()> = MessageAddress::new("full");
     let event_bus = vertx.event_bus();
     let (_task, mut observed) = observe_on_instance(
-        vertx,
+        &vertx,
         &FULL,
         ConsumerOptions::new()
             .with_queue_capacity(1)
@@ -324,7 +319,7 @@ async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
         sending.await
     });
     started.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(matches!(
         sender.await.unwrap(),
         Err(VertxError::VertxClosed)
@@ -335,9 +330,8 @@ async fn closing_unblocks_a_send_waiting_for_capacity(runtime: VertxRuntime) {
 
 #[rstest]
 #[tokio::test]
-async fn permits_release_capacity_and_never_follow_a_rebound_route(runtime: VertxRuntime) {
+async fn permits_release_capacity_and_never_follow_a_rebound_route(vertx: Vertx) {
     const IN: MessageAddress<u32> = MessageAddress::new("permit");
-    let vertx = runtime.vertx();
     let bus = vertx.event_bus();
     let mailbox = |ctx: vertx_rs::EventLoopContext| async move {
         Ok((
@@ -345,7 +339,7 @@ async fn permits_release_capacity_and_never_follow_a_rebound_route(runtime: Vert
             ctx.handle(),
         ))
     };
-    let (first, _inbox) = start_local(vertx, mailbox).await;
+    let (first, _inbox) = start_local(&vertx, mailbox).await;
     let sender = bus.sender(&IN);
     let slot = sender.reserve().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().reserved_slots, 1);
@@ -370,7 +364,7 @@ async fn permits_release_capacity_and_never_follow_a_rebound_route(runtime: Vert
         .unwrap();
     assert!(matches!(waiting.await, Err(VertxError::ChannelClosed(_))));
 
-    let (_, (mut inbox, owner)) = start_local(vertx, mailbox).await;
+    let (_, (mut inbox, owner)) = start_local(&vertx, mailbox).await;
     assert!(matches!(old.send(2), Err(VertxError::ChannelClosed(_))));
     let slot = sender.reserve().await.unwrap();
     slot.send_with_options(3, DeliveryOptions::new().with_header("id", "abc"))
@@ -386,8 +380,8 @@ async fn permits_release_capacity_and_never_follow_a_rebound_route(runtime: Vert
         .await
         .unwrap();
 
-    let (_, _inbox) = start_local(vertx, mailbox).await;
+    let (_, _inbox) = start_local(&vertx, mailbox).await;
     let slot = sender.reserve().await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(matches!(slot.send(4), Err(VertxError::VertxClosed)));
 }

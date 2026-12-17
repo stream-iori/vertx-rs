@@ -2,7 +2,7 @@
 //! cargo run --example bounded_mailbox
 
 use tokio::sync::oneshot;
-use vertx_rs::{Result, Vertx, VertxError, VertxRuntime, eventbus::MessageAddress};
+use vertx_rs::{Result, Vertx, VertxError, eventbus::MessageAddress};
 
 const MAILBOX: MessageAddress<u32> = MessageAddress::new("mailbox");
 
@@ -63,6 +63,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime.run(run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

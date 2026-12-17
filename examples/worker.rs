@@ -2,7 +2,7 @@
 //! cargo run --example worker
 
 use vertx_rs::{
-    Result, VertxRuntime, WorkerContext,
+    Result, Vertx, WorkerContext,
     diagnostics::{ExecutionInfo, ExecutorThread},
     eventbus::RequestAddress,
 };
@@ -27,18 +27,20 @@ async fn start_worker(ctx: WorkerContext) -> Result<()> {
     Ok(())
 }
 
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deployer().start_worker(start_worker).await?;
+    let ordinary = vertx.spawn(async { here().executor_thread })?.await?;
+    let worker = vertx.event_bus().request(&WHERE, ()).await?;
+    println!("普通任务 {ordinary:?}\nWorker 服务 {worker:?}");
+    assert!(matches!(ordinary, ExecutorThread::EventLoop(_)));
+    assert_eq!(worker, ExecutorThread::Worker);
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::try_new()?;
-    runtime
-        .run(async |vertx| {
-            vertx.deployer().start_worker(start_worker).await?;
-            let ordinary = vertx.spawn(async { here().executor_thread })?.await?;
-            let worker = vertx.event_bus().request(&WHERE, ()).await?;
-            println!("普通任务 {ordinary:?}\nWorker 服务 {worker:?}");
-            assert!(matches!(ordinary, ExecutorThread::EventLoop(_)));
-            assert_eq!(worker, ExecutorThread::Worker);
-            Ok(())
-        })
-        .await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

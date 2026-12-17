@@ -1,17 +1,16 @@
 use crate::support::{
-    call_on_context, echo, local, observe, observe_on_instance, runtime, start_local,
+    call_on_context, echo, local, observe, observe_on_instance, start_local, vertx,
 };
 use rstest::rstest;
 use tokio::sync::mpsc;
 use vertx_rs::eventbus::{ConsumerBuilder, Message, MessageAddress, RequestAddress};
-use vertx_rs::{VertxError, VertxRuntime};
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
-async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn message_consumer_owns_its_runtime_address(vertx: Vertx) {
     let event_bus = vertx.event_bus();
-    let (_task, mut observed) = call_on_context(vertx, |ctx| {
+    let (_task, mut observed) = call_on_context(&vertx, |ctx| {
         let consumer = {
             let name = String::from("reading.runtime");
             let address = MessageAddress::<u32>::new(&name);
@@ -31,16 +30,15 @@ async fn message_consumer_owns_its_runtime_address(runtime: VertxRuntime) {
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     event_bus.send(&address, 2).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 2);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn verticles_communicate_through_their_bound_buses(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn verticles_communicate_through_their_bound_buses(vertx: Vertx) {
     const UPSTREAM: RequestAddress<String, String> = RequestAddress::new("upstream");
     const CALLER: RequestAddress<String, String> = RequestAddress::new("caller");
-    echo(vertx, &UPSTREAM).await;
+    echo(&vertx, &UPSTREAM).await;
     vertx
         .deploy(local(|ctx| async move {
             let event_bus = ctx.vertx().event_bus();
@@ -63,13 +61,12 @@ async fn verticles_communicate_through_their_bound_buses(runtime: VertxRuntime) 
             .unwrap(),
         "hello"
     );
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn registration_in_stopping_deployment_is_rejected(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn registration_in_stopping_deployment_is_rejected(vertx: Vertx) {
     const LATE: MessageAddress<()> = MessageAddress::new("late");
     struct LateConsumer(Option<ConsumerBuilder<Message<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
@@ -90,22 +87,21 @@ async fn registration_in_stopping_deployment_is_rejected(runtime: VertxRuntime) 
     let deployment = vertx.deploy(LateConsumer(None)).await.unwrap();
     deployment.stop().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn undeploy_removes_only_its_own_subscribers(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn undeploy_removes_only_its_own_subscribers(vertx: Vertx) {
     const SHARED: MessageAddress<u32> = MessageAddress::new("shared");
     let register = |ctx: vertx_rs::EventLoopContext| async move {
         observe(ctx.vertx().event_bus().consumer(&SHARED)?, None)
     };
-    let (first, (removed, _)) = start_local(vertx, register).await;
-    let (_second, (_retained, mut retained)) = start_local(vertx, register).await;
+    let (first, (removed, _)) = start_local(&vertx, register).await;
+    let (_second, (_retained, mut retained)) = start_local(&vertx, register).await;
     let event_bus = vertx.event_bus();
     let (_instance, mut instance) =
-        observe_on_instance(vertx, &SHARED, Default::default(), None).await;
+        observe_on_instance(&vertx, &SHARED, Default::default(), None).await;
 
     first.stop().await.unwrap();
 
@@ -117,21 +113,19 @@ async fn undeploy_removes_only_its_own_subscribers(runtime: VertxRuntime) {
         removed.wait_closed().await,
         Err(VertxError::DeploymentUnavailable(id)) if id == first.id()
     ));
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn instance_bus_only_binds_to_contexts_in_the_same_instance(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) {
     const OWNED: MessageAddress<u32> = MessageAddress::new("owned");
     const FOREIGN: MessageAddress<u32> = MessageAddress::new("foreign");
-    let other_runtime = VertxRuntime::builder()
+    let other = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let other = other_runtime.vertx().clone();
     let candidate = call_on_context(&other, |ctx| ctx.vertx().event_bus().consumer(&FOREIGN))
         .await
         .unwrap();
@@ -170,14 +164,13 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(runtime: Vertx
     other.event_bus().send(&FOREIGN, 42).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 42);
 
-    other_runtime.close().await.unwrap();
-    runtime.close().await.unwrap();
+    other.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn message_passing_between_consumer_tasks(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn message_passing_between_consumer_tasks(vertx: Vertx) {
     const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vertx
@@ -199,15 +192,12 @@ async fn message_passing_between_consumer_tasks(runtime: VertxRuntime) {
         .await
         .unwrap();
     assert_eq!(vertx.event_bus().request(&FORWARD, 21).await.unwrap(), 42);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[rstest]
 #[tokio::test]
-async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
-    runtime: VertxRuntime,
-) {
-    let vertx = runtime.vertx();
+async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(vertx: Vertx) {
     struct PinnedMessage {
         value: u32,
         _pin: std::marker::PhantomPinned,
@@ -215,7 +205,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
     const PINNED: MessageAddress<PinnedMessage> = MessageAddress::new("pinned");
     let event_bus = vertx.event_bus();
     let (sent, mut seen) = mpsc::unbounded_channel();
-    let handler = call_on_context(vertx, move |ctx| {
+    let handler = call_on_context(&vertx, move |ctx| {
         let mut stopping = Some(ctx.wait_for_stop_signal());
         ctx.vertx()
             .event_bus()
@@ -255,7 +245,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
         )
         .await
         .unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
     assert!(matches!(
         handler.wait_closed().await,
         Err(VertxError::VertxClosed)
@@ -265,10 +255,9 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(
 
 #[rstest]
 #[tokio::test]
-async fn a_shared_bus_registers_on_the_calling_context(runtime: VertxRuntime) {
+async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
     const PING: RequestAddress<(), u32> = RequestAddress::new("shared.ping");
     const LOCAL: RequestAddress<(), u32> = RequestAddress::new("shared.local");
-    let vertx = runtime.vertx();
     let event_bus = vertx.event_bus();
     assert!(matches!(
         event_bus.subscribe_requests(&PING),
@@ -324,5 +313,5 @@ async fn a_shared_bus_registers_on_the_calling_context(runtime: VertxRuntime) {
     assert_eq!(retained.request(&LOCAL, ()).await.unwrap(), 2);
     service.stop().await.unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

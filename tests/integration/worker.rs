@@ -1,17 +1,16 @@
 //! Native Worker scheduling, parallelism, migration and destructor ownership.
 
-use super::support::{runtime, worker};
+use super::support::{vertx, worker};
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vertx_rs::{
-    VertxRuntime, diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::RequestAddress,
+    Vertx, diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::RequestAddress,
 };
 
 #[rstest]
 #[tokio::test]
-async fn worker_verticle_processes_messages(runtime: VertxRuntime) {
-    let vertx = runtime.vertx();
+async fn worker_verticle_processes_messages(vertx: Vertx) {
     const DOUBLE: RequestAddress<u64, u64> = RequestAddress::new("worker");
     vertx
         .deploy_worker(worker(|ctx| async move {
@@ -35,17 +34,16 @@ async fn worker_verticle_processes_messages(runtime: VertxRuntime) {
         .await
         .unwrap();
     assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await.unwrap(), 42);
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_contexts_can_execute_in_parallel() {
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(4)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let mut jobs = Vec::new();
     for _ in 0..2 {
@@ -67,18 +65,17 @@ async fn worker_contexts_can_execute_in_parallel() {
             .unwrap()
             .unwrap();
     }
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
     use std::collections::HashSet;
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let threads = Arc::new(Mutex::new(HashSet::new()));
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let mut deployments = Vec::new();
@@ -113,18 +110,17 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
     }
     assert_eq!(threads.lock().unwrap().len(), 2);
     assert_eq!(*threads.lock().unwrap(), *blocking_threads.lock().unwrap());
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let runtime = VertxRuntime::builder()
+    let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
         .build()
         .unwrap();
-    let vertx = runtime.vertx();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -164,5 +160,5 @@ async fn worker_can_use_eventloop_io_and_timer_drivers_without_changing_executor
         .await
         .unwrap();
     server.await.unwrap();
-    runtime.close().await.unwrap();
+    vertx.close().await.unwrap();
 }

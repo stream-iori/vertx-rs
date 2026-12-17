@@ -305,8 +305,7 @@ mod tests {
 
     #[tokio::test]
     async fn poisoned_registry_allows_queries_and_finishes_shutdown_once() {
-        let runtime = crate::VertxRuntime::try_new().unwrap();
-        let vertx = runtime.vertx();
+        let vertx = crate::Vertx::try_new().unwrap();
         let active = vertx.deployer().start(async |_| Ok(())).await.unwrap();
         crate::error::poison(&vertx.inner.deployments);
         assert_eq!(vertx.deployments().len(), 1);
@@ -318,11 +317,11 @@ mod tests {
             })
         ));
         let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(runtime.close(), runtime.wait_closed())
+            tokio::join!(vertx.close(), vertx.wait_closed())
         })
         .await
         .unwrap();
-        for result in [first, second, runtime.close().await] {
+        for result in [first, second, vertx.close().await] {
             assert!(matches!(result, Err(VertxError::CleanupFailed(errors)) if
                 matches!(errors.as_slice(), [VertxError::LockPoisoned { component: "deployments" }])));
         }
@@ -335,12 +334,11 @@ mod tests {
         thread_local! {
             static EXIT: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
         }
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
         let executors = &vertx.inner.executors;
         let (exit, mut ended) = oneshot::channel();
         executors
@@ -363,7 +361,7 @@ mod tests {
             ended.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
-        runtime.close().await.unwrap();
+        vertx.close().await.unwrap();
     }
 
     #[rstest::rstest]
@@ -375,7 +373,7 @@ mod tests {
         let guard = std::mem::DropGuard::new(fail_cleanup, |fail| {
             assert!(!fail, "handler cleanup failed");
         });
-        let runtime = crate::VertxRuntime::builder()
+        let vertx = crate::Vertx::builder()
             .exception_handler(move |_| {
                 let _ = &guard;
             })
@@ -387,7 +385,6 @@ mod tests {
             )
             .build()
             .unwrap();
-        let vertx = runtime.vertx();
 
         vertx
             .spawn(async move {
@@ -409,7 +406,7 @@ mod tests {
             .executors
             .event_loops
             .finish_shutdown(Vec::new(), done, None);
-        let failed = runtime.begin_close();
+        let failed = vertx.begin_close();
         assert!(vertx.is_work_admission_closed());
         assert!(vertx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
@@ -423,7 +420,7 @@ mod tests {
         );
 
         let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(runtime.close(), runtime.wait_closed())
+            tokio::join!(vertx.close(), vertx.wait_closed())
         })
         .await
         .unwrap();

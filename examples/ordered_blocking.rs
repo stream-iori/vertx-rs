@@ -2,7 +2,7 @@
 //! cargo run --example ordered_blocking
 
 use std::{sync::mpsc, time::Duration};
-use vertx_rs::{ContextHandle, Result, VertxRuntime};
+use vertx_rs::{ContextHandle, Result, Vertx};
 
 async fn parallel(context_handle: &ContextHandle) -> Result<()> {
     // 第一个工作等第二个放行。等待只发生在 Worker，超时防止示例卡住。
@@ -33,14 +33,16 @@ async fn ordered(context_handle: &ContextHandle) -> Result<()> {
     Ok(())
 }
 
+async fn run(vertx: &Vertx) -> Result<()> {
+    let context_handle = vertx.new_context()?;
+    parallel(&context_handle).await?;
+    ordered(&context_handle).await
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut runtime = VertxRuntime::builder().worker_threads(2).build()?;
-    runtime
-        .run(async |vertx| {
-            let context_handle = vertx.new_context()?;
-            parallel(&context_handle).await?;
-            ordered(&context_handle).await
-        })
-        .await
+    let vertx = Vertx::builder().worker_threads(2).build()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }
