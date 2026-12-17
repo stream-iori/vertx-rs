@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use support::batch::Batch;
 use vertx_rs::{
     EventLoopContext, Result, Verticle, Vertx, eventbus::MessageAddress, eventbus::PublishReport,
-    eventbus::RequestAddress, task::JoinHandle,
+    eventbus::RequestAddress, task::TaskHandle,
 };
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
@@ -39,7 +39,7 @@ fn subscribe(
     Ok(())
 }
 
-fn start_broadcast(vertx: &Vertx) -> Result<JoinHandle<Result<()>>> {
+fn start_broadcast(vertx: &Vertx) -> Result<TaskHandle<Result<()>>> {
     let owner = vertx.clone();
     let event_bus = vertx.event_bus();
     vertx.spawn(async move {

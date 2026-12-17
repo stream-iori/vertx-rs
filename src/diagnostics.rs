@@ -44,7 +44,7 @@ pub enum DeploymentStage {
     Queued,
     /// Constructing the verticle or running its start callback.
     Starting,
-    /// Startup completed. Critical tasks may still be initializing.
+    /// The deployment's start callback completed successfully.
     Running,
     /// Draining tasks, children, or blocking work during teardown.
     Quiescing,

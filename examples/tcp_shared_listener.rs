@@ -11,12 +11,12 @@ use vertx_rs::{
     Result, Vertx, VertxError,
     diagnostics::{EventLoopId, ExecutionInfo},
     net::TcpListener,
-    task::JoinHandle,
+    task::TaskHandle,
 };
 
 struct BoundEcho {
     addr: SocketAddr,
-    exchange: JoinHandle<Result<EventLoopId>>,
+    exchange: TaskHandle<Result<EventLoopId>>,
 }
 
 async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {

@@ -12,7 +12,7 @@
 |---|---|---|
 | P0 | 固定基线、执行身份与单线程进度测试 | 单 EventLoop 和单 Worker，IO、定时器、blocking 等待时消息与心跳可运行 |
 | P1 | 同步 `begin_close`、`begin_stop`、`begin_unsubscribe` 与异步等待分离 | 禁用 select 分支无副作用，拒绝自等待，取消等待不中断已发起的清理 |
-| P2 | 任意 Future 输出、JoinHandle、AbortHandle、JoinError | 提交、执行、业务错误分离，分离等待者、取消、panic、析构与结果顺序 |
+| P2 | 任意 Future 输出、TaskHandle、AbortHandle、JoinError | 提交、执行、业务错误分离，分离等待者、取消、panic、析构与结果顺序 |
 | P3 | EventLoopContext、WorkerContext、StopContext 按能力提供接口 | 本地允许 !Send，Worker 要求 Send，停止只允许清理 |
 | P4 | ContextHandle 捕获固定执行目标，删除 run_on_context | 跨线程回派保持身份，实例与部署独立，保留句柄不阻止关闭 |
 | P5 | 立即提交 spawn_blocking，显式 ordered 按来源 FIFO | 共享固定池、排队取消、运行不可抢占、重入和自等待检查 |
@@ -33,7 +33,7 @@
 | 项目 | 实现和验证入口 |
 |---|---|
 | 亲和、跨线程、生命周期 | [Context 和 ContextHandle](../src/context/public.rs)、[执行测试](../tests/integration/facade.rs)、[生命周期](../docs/lifecycle.md) |
-| 任务与 blocking | [JoinHandle](../src/task.rs)、[共享 Worker 池](../src/context/blocking.rs)、[等待与取消测试](../tests/integration/blocking.rs) |
+| 任务与 blocking | [TaskHandle](../src/task.rs)、[共享 Worker 池](../src/context/blocking.rs)、[等待与取消测试](../tests/integration/blocking.rs) |
 | 关闭和清理 | [关闭实现](../src/vertx/shutdown.rs)、[未轮询、取消、自等待与清理](../tests/integration/shutdown.rs) |
 | 消息和诊断 | [注册与投递](../docs/eventbus.md)、[当前异常路由](../src/context/exception_handler.rs)、[错误隔离测试](../tests/integration/errors.rs) |
 | TCP 和管道 | [TCP 服务](../src/net/server.rs)、[PipeError](../src/stream.rs)、[独立工程](../tests/downstream/src/main.rs) |
@@ -41,7 +41,7 @@
 
 - 一个 EventLoop 加一个 Worker 时，用通道保持同步 Worker 工作未完成。等待中的 TCP 接收、定时心跳与 EventBus 请求仍有进度。该测试不保证用户在 EventLoop 上执行同步阻塞时仍能推进。
 - 验证禁用的 `select!` 分支不会触发部署、部署组、订阅、TCP 或运行时关闭。同步 `begin_*` 可立即发起，取消等待不撤销清理。
-- 有序 blocking 队列需要同时存放不同闭包和返回类型，内部用 `Box<dyn FnOnce(...) + Send>` 统一排队。每个调用者仍通过自己的强类型 `JoinHandle<T>` 取回结果。
+- 有序 blocking 队列需要同时存放不同闭包和返回类型，内部用 `Box<dyn FnOnce(...) + Send>` 统一排队。每个调用者仍通过自己的强类型 `TaskHandle<T>` 取回结果。
 - 克隆后的普通 I/O 和 TCP 绑定错误都能通过 `Error::source` 取得原始 `std::io::Error`，可继续读取系统错误码。
 
 ### P11 性能

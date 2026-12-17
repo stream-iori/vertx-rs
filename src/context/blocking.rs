@@ -3,7 +3,7 @@
 use super::{Context, ContextHandle, ErrorPhase, ErrorSource};
 use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
 use crate::error::panic_error;
-use crate::task::{JoinHandle, TaskControl};
+use crate::task::{TaskControl, TaskHandle};
 use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -148,7 +148,7 @@ impl Context {
         next
     }
 
-    pub(crate) fn submit_blocking<F, T>(&self, f: F, ordered: bool) -> Result<JoinHandle<T>>
+    pub(crate) fn submit_blocking<F, T>(&self, f: F, ordered: bool) -> Result<TaskHandle<T>>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
@@ -253,7 +253,7 @@ impl Context {
             },
             ordered,
         )?;
-        Ok(JoinHandle(handle))
+        Ok(TaskHandle(handle))
     }
 }
 
@@ -261,7 +261,7 @@ macro_rules! blocking_methods {
     ($ty:ty, $get:expr) => {
         impl $ty {
             /// Submits blocking work immediately. Running work cannot be interrupted.
-            pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+            pub fn spawn_blocking<F, T>(&self, f: F) -> Result<TaskHandle<T>>
             where
                 F: FnOnce() -> T + Send + 'static,
                 T: Send + 'static,
@@ -269,7 +269,7 @@ macro_rules! blocking_methods {
                 ($get)(self)?.submit_blocking(f, false)
             }
             /// Submits blocking work in FIFO order within this logical context.
-            pub fn spawn_ordered_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+            pub fn spawn_ordered_blocking<F, T>(&self, f: F) -> Result<TaskHandle<T>>
             where
                 F: FnOnce() -> T + Send + 'static,
                 T: Send + 'static,

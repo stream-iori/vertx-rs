@@ -21,7 +21,7 @@
 原调研发现，完成任务句柄的交接时，心跳的首次数据库写入或依赖探测可能尚未完成。多个服务顺序启动时，应用还要观察已启动任务的退出。处理方式由应用根据依赖关系决定。
 
 - 需要部署成功时就能接活的服务在 `start` 内完成初始化，失败时通过返回值触发回滚。
-- 长期运行的工作使用 `ctx.spawn`。需要观察结果时保留 `JoinHandle`，由应用将任务完成与其他服务、系统信号一起等待。
+- 长期运行的工作使用 `ctx.spawn`。需要观察结果时保留 `TaskHandle`，由应用将任务完成与其他服务、系统信号一起等待。
 - 应用决定重试、停止部署或关闭整个实例。任务返回与部署清理完成是两个不同的事件。
 
 ## P0-2 · 生命周期与资源归属
@@ -34,7 +34,7 @@
 
 | 资源 | 当前归属和释放 | 实施要求 |
 |---|---|---|
-| `ctx.spawn`、`ctx.handle().spawn` | 沿用原作用域。丢弃 JoinHandle 不取消 | 应用自行保留需要观察的任务句柄 |
+| `ctx.spawn`、`ctx.handle().spawn` | 沿用原作用域。丢弃 TaskHandle 不取消 | 应用自行保留需要观察的任务句柄 |
 | [vertx.spawn 和 new_context](../src/vertx/services.rs) | 归实例，部署停止后可继续 | 部署范围的工作通过 ctx 提交 |
 | [Deployment](../src/deployment.rs) 和子部署 | 丢弃已交付句柄不停止。[未交付的部署](../src/vertx/submission.rs) 取消等待会发起停止 | 保持 `begin_stop`、`stop`、`wait_stopped` 的发起与观察区别。等待者取消不撤销清理 |
 | [Subscription](../src/eventbus/consumer.rs) 和 [Receiver](../src/eventbus/receiver.rs) | 丢弃前者仍消费，丢弃后者退订。注销路由与等待在途回调结束是两件事 | 任务持有的 Receiver 随任务释放。作用域登记的回调订阅仍由显式注销或部署停止回收 |

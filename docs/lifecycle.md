@@ -91,14 +91,18 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 ## 受管任务
 
+`vertx.spawn`、`ctx.spawn` 和 blocking 提交方法在提交成功时都返回 `vertx_rs::task::TaskHandle<T>`。提交、等待和业务处理各有自己的结果。
+
 ```text
-ctx.spawn(future)  → Result<JoinHandle<T>, VertxError>   提交
-handle.await       → Result<T, JoinError>                运行
+ctx.spawn(future)  → Result<TaskHandle<T>, VertxError>   提交
+handle.await       → Result<T, JoinError>                等待
 T                  → 可为业务自己的 Result               业务
 ```
 
+例如 [timers](../examples/timers.rs) 的 `heartbeat.await??`，第一个 `?` 处理取消、panic 等等待错误，第二个 `?` 处理广播任务返回的业务错误。
+
 - `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.handle()` 或受管回调内的 `ContextHandle::try_current()?` 返回可跨线程提交任务的 `ContextHandle`。`context_handle.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
-- `JoinHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
+- `TaskHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
 - `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
 
@@ -109,10 +113,10 @@ T                  → 可为业务自己的 Result               业务
 | 丢弃的对象 | Drop 的效果 | 主动结束或确认清理 |
 |---|---|---|
 | `Vertx` | 释放这一份引用。部署和任务仍可能持有实例 | 由应用等待 `vertx.close().await`，或显式排空 TCP 后关闭 |
-| `ContextHandle` | 释放这份句柄，已提交的任务继续受原作用域管理 | 等待任务的 `JoinHandle`，或停止所属部署、关闭实例 |
+| `ContextHandle` | 释放这份句柄，已提交的任务继续受原作用域管理 | 等待任务的 `TaskHandle`，或停止所属部署、关闭实例 |
 | `Deployment` / `DeploymentGroup` | 部署由所属作用域继续管理 | `stop().await` |
 | `Subscription` | 路由继续接收消息，所属作用域停止时自动注销 | `unsubscribe().await` |
-| `JoinHandle` | 任务继续运行，调用方放弃结果 | 用 `abort()` 请求取消，再等待句柄 |
+| `TaskHandle` | 任务继续运行，调用方放弃结果 | 用 `abort()` 请求取消，再等待句柄 |
 | `TcpServer` | 服务继续接收连接 | `close(grace).await` |
 | `Receiver` 或其消息流 | 注销消费者并丢弃缓冲消息 | 转成流前可调用 `close()` |
 | `SendPermit` | 归还预留的队列空位 | `send` 或 `send_with_options` 消耗许可 |
@@ -166,7 +170,7 @@ T                  → 可为业务自己的 Result               业务
 | 应用关心的问题 | 做法 |
 |---|---|
 | 部署完成后能否接收请求 | 在 `start` 中等待必要的初始化，注册处理器后再返回。部署失败时框架回滚本次登记 |
-| 后台任务是否成功 | 保存 `ctx.spawn(...)?` 返回的 `JoinHandle`。应用处理结果并决定是否停止部署或重试。任务返回错误不会自动停止所属部署 |
+| 后台任务是否成功 | 保存 `ctx.spawn(...)?` 返回的 `TaskHandle`。应用处理结果并决定是否停止部署或重试。任务返回错误不会自动停止所属部署 |
 | 什么时候结束应用 | 在应用层等待业务通知、任务结果或外部退出信号。受管任务可以通过通道通知应用 |
 | 什么时候可以释放外部资源 | 等待 `vertx.close().await`，成功后实例线程已退出。已发起关闭时也可用 `vertx.wait_closed().await` |
 

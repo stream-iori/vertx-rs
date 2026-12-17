@@ -456,7 +456,7 @@ async fn cancelled_close_waiter_does_not_cancel_cleanup(vertx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn blocking_admitted_during_stop_can_be_awaited_by_an_external_task(vertx: Vertx) {
-    type Blocking = vertx_rs::task::JoinHandle<u32>;
+    type Blocking = vertx_rs::task::TaskHandle<u32>;
     struct Retained {
         tx: Option<oneshot::Sender<Blocking>>,
         release: Option<oneshot::Receiver<()>>,

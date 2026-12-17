@@ -86,11 +86,11 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 ## task_lifecycle：分离任务与注销订阅
 
-向 `counter.detach_task` 发请求。同步 handler 用 `spawn` 提交子任务后立即丢弃 `JoinHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `deployment.stop().await` 停止该部署。
+向 `counter.detach_task` 发请求。同步 handler 用 `spawn` 提交子任务后立即丢弃 `TaskHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `deployment.stop().await` 停止该部署。
 
 ## 后台任务与分组限额
 
-- [counter](../examples/counter.rs) 在 `start` 里保存消费任务的 `JoinHandle`，在 `stop` 里读取任务结果。
+- [counter](../examples/counter.rs) 在 `start` 里保存消费任务的 `TaskHandle`，在 `stop` 里读取任务结果。
 - [periodic_task](../examples/periodic_task.rs) 用 `ctx.run_until_stopping` 等待节拍或停止信号，应用收到三个节拍后停止部署。
 - [admission_limits](../examples/admission_limits.rs) 用两个 Tokio 信号量分别限制文件和控制作业。丢弃等待句柄后，文件组仍会拒绝新工作，控制作业可继续。停止时取消等待许可。
 

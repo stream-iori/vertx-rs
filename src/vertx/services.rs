@@ -1,7 +1,7 @@
 use super::Vertx;
 use crate::context::Context;
 use crate::diagnostics::CloseStage;
-use crate::task::JoinHandle;
+use crate::task::TaskHandle;
 use crate::{
     ContextHandle, EventBus, Result, TcpConnection, TcpListener, TcpServer, TcpServerOptions,
 };
@@ -37,7 +37,7 @@ impl Vertx {
     ///     vertx.spawn(async move { *value }).unwrap();
     /// }
     /// ```
-    pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
+    pub fn spawn<F>(&self, future: F) -> Result<TaskHandle<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -46,7 +46,7 @@ impl Vertx {
     }
 
     /// Immediately submits independent blocking work to the fixed Worker pool.
-    pub fn spawn_blocking<F, T>(&self, f: F) -> Result<JoinHandle<T>>
+    pub fn spawn_blocking<F, T>(&self, f: F) -> Result<TaskHandle<T>>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,

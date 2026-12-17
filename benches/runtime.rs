@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
 use vertx_rs::{
     Result, Verticle, Vertx, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
-    runtime::ShutdownOptions, task::JoinHandle,
+    runtime::ShutdownOptions, task::TaskHandle,
 };
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;
 const SNAPSHOTS: u32 = 128;
 
-type ControlAddress<'a> = RequestAddress<'a, Command, Vec<JoinHandle<()>>>;
+type ControlAddress<'a> = RequestAddress<'a, Command, Vec<TaskHandle<()>>>;
 
 enum Command {
     StartTasks(usize),

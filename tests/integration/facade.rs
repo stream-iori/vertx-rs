@@ -435,7 +435,7 @@ async fn abort_handle_cancels_a_detached_task_and_notifies_after_drop(vertx: Ver
 #[rstest]
 #[tokio::test]
 async fn self_join_is_rejected_without_waiting_for_a_timeout(vertx: Vertx) {
-    let (send, recv) = oneshot::channel::<vertx_rs::task::JoinHandle<()>>();
+    let (send, recv) = oneshot::channel::<vertx_rs::task::TaskHandle<()>>();
     let (report, result) = oneshot::channel();
     let task = vertx
         .spawn(async move {

@@ -22,7 +22,7 @@
 改后  AbortHandle → Control::Tokio       → Tokio AbortHandle → Tokio 任务
 ```
 
-原来 [ManagedTask::from_tokio](../../src/task.rs) 会调用 `Arc::new(handle.abort_handle())`。Tokio 的取消句柄本身就能克隆。新版用枚举区分它和框架自己管理的控制对象。
+原来 [ManagedTask::from_tokio](../../src/task/managed.rs) 会调用 `Arc::new(handle.abort_handle())`。Tokio 的取消句柄本身就能克隆。新版用枚举区分它和框架自己管理的控制对象。
 
 ```rust
 #[derive(Clone)]
@@ -36,7 +36,7 @@ enum Control {
 
 ## 跨线程回派，确认究竟谁需要固定
 
-命令工厂返回 [TracedFuture](../../src/task.rs)。它已经用 `Pin<Box<F>>` 固定了内层 Future。搬动外层包装时，堆上的内层 Future 仍然待在原地址。
+命令工厂返回 [TracedFuture](../../src/task/trace.rs)。它已经用 `Pin<Box<F>>` 固定了内层 Future。搬动外层包装时，堆上的内层 Future 仍然待在原地址。
 
 ```text
 改前  LocalTask → Pin<Box<TracedFuture>> → Pin<Box<F>>

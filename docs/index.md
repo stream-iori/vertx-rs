@@ -49,6 +49,7 @@
 |---|---|
 | [`Vertx` 的创建与关闭](../src/vertx.rs) | [创建线程池](../src/vertx/builder.rs) · [排空服务和回收线程](../src/vertx/shutdown.rs) |
 | [`Vertx` 的实例服务](../src/vertx/services.rs) | [提交异步任务](../src/context/spawn.rs) · [提交 blocking 任务](../src/context/blocking.rs) |
+| [`TaskHandle` 的等待与取消](../src/task.rs) | [执行器与任务结果](../src/task/managed.rs) · [登记与批量取消](../src/task/registry.rs) · [恢复追踪上下文](../src/task/trace.rs) · [等待清理](../src/task/wait.rs) |
 | [`Vertx` 和 Context 的部署入口](../src/vertx/deploy.rs) | [登记与提交](../src/vertx/submission.rs) · [驱动 start 和 stop](../src/vertx/lifecycle.rs) |
 | [`EventLoopContext`、`WorkerContext` 和 `ContextHandle`](../src/context/public.rs) | [检查当前执行身份](../src/context/current.rs) · [每次 poll 和析构时恢复 Context](../src/context/future.rs) |
 | [`EventBus::respond` 等注册方法](../src/eventbus/registration.rs) | [运行处理器](../src/eventbus/consumer.rs) · [投递消息](../src/eventbus/delivery.rs) |

@@ -4,7 +4,7 @@
 use vertx_rs::{
     EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError,
     eventbus::{Receiver, Request, RequestAddress},
-    task::JoinHandle,
+    task::TaskHandle,
 };
 
 enum Command {
@@ -31,7 +31,7 @@ async fn count(mut inbox: Receiver<Request<Command, u64>>) -> Result<()> {
 
 #[derive(Default)]
 struct Counter {
-    task: Option<JoinHandle<Result<()>>>,
+    task: Option<TaskHandle<Result<()>>>,
 }
 
 impl Verticle for Counter {

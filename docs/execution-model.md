@@ -67,7 +67,7 @@ vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管
 - `ctx.handle().id() == ctx.id()`。克隆句柄保留同一 ID 和停止信号。EventLoop 回派保持原 OS 线程，Worker 回派保持逻辑 Context，执行线程可能改变。
 - 在部署中取得的 `ContextHandle` 通过弱引用访问原 Context。持有句柄不会延长部署寿命，部署停止后提交任务返回 `DeploymentUnavailable`。见[跨线程回派示例](../examples/context_handle.rs)。
 - `vertx.new_context()?` 每次创建新的逻辑 Context，`deployment_id()` 为 `None`。同一个句柄可反复提交任务。两个独立 Context 也可能在同一条 EventLoop 线程上执行，见[隔离示例](../examples/context_isolation.rs)。
-- `context_handle.spawn(future)?` 返回单个任务的 `JoinHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在 Worker 池执行，保留来源 Context 的 ID。
+- `context_handle.spawn(future)?` 返回单个任务的 `TaskHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在 Worker 池执行，保留来源 Context 的 ID。
 
 普通回调内可用 `ContextHandle::try_current()?` 取得当前执行句柄，不创建新 Context。跨线程前用 `ctx.handle()` 保存原目标。需要特定执行器能力时，`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
@@ -105,7 +105,7 @@ Worker 原生线程启动/退出时设置和清除物理线程类型。
 ## EventLoop 直接派发
 
 EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线程保留 Tokio current-thread runtime + LocalSet。
-不再使用 LocalPoolHandle 或等待本地 JoinHandle 的 Tokio 代理任务。
+不再使用 LocalPoolHandle 或等待本地 `tokio::task::JoinHandle` 的代理任务。
 
 ```text
 跨线程派发 → 目标 EventLoop 命令队列 → 一个本地任务 → 用户 Future

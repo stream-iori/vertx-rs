@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
 
 应用先保存 `run(&vertx).await` 的结果，保证业务返回错误时也会执行关闭。这里的 `run` 是示例自己的业务函数。`result.and(closed)` 优先返回业务错误。需要同时保留两种错误时，见[关闭示例](examples/graceful_shutdown.rs)。
 
-部署成功表示 `start` 已完成，示例中的处理器已注册。需要自行保存状态或做退出清理时，实现 `Verticle` 的 `start` 和 `stop`。后台任务的结果由应用通过 `JoinHandle` 处理。
+部署成功表示 `start` 已完成，示例中的处理器已注册。需要自行保存状态或做退出清理时，实现 `Verticle` 的 `start` 和 `stop`。应用通过 [`vertx_rs::task::TaskHandle`](docs/lifecycle.md#受管任务) 等待后台任务的结果。
 
 ## 如何选 API
 
@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
 | 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
-| 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `JoinHandle` 获取结果 |
+| 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `TaskHandle` 获取结果 |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
 | 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |

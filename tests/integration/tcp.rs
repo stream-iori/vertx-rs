@@ -14,7 +14,7 @@ use tokio::sync::{Barrier, oneshot};
 use vertx_rs::{
     Result, Vertx, VertxError, deployment::Deployment, diagnostics::EventLoopId,
     diagnostics::ExecutionInfo, diagnostics::ExecutorThread, net::TcpListener,
-    runtime::ShutdownOptions, task::JoinHandle,
+    runtime::ShutdownOptions, task::TaskHandle,
 };
 
 const EPHEMERAL: SocketAddr =
@@ -37,7 +37,7 @@ async fn serve<F, Fut>(
     vertx: &Vertx,
     addr: SocketAddr,
     run: F,
-) -> (Deployment, SocketAddr, JoinHandle<Result<()>>)
+) -> (Deployment, SocketAddr, TaskHandle<Result<()>>)
 where
     F: FnOnce(TcpListener) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + 'static,

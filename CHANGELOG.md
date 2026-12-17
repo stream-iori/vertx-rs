@@ -4,9 +4,10 @@
 
 ### API 变更
 
+- **破坏性变更**　任务句柄由 `JoinHandle<T>` 改名为 `vertx_rs::task::TaskHandle<T>`，不保留旧别名。显式导入和类型标注需更新，`JoinError`、`AbortHandle` 以及等待和取消行为保持不变。
 - 新增 `VertxError::LockPoisoned { component }`，可通过 `kind() == "lock_poisoned"` 识别。部署注册表中毒后拒绝新部署，查询仍返回能验证为运行中的部署，实例关闭结果包含该故障。
 - 新增 `ContextHandle::try_current()`。统一使用 `deployer()` 配置部署。初始化闭包使用 `start` 和 `start_worker`，对象可直接用 `deploy` 和 `deploy_worker`。显式 `name(...)` 跳过对象命名回调。
-- 业务就绪、任务退出和重试策略由应用管理。任务结果通过 `JoinHandle` 返回，异常回调保留任务 ID 和部署名，移除仅用于监督的任务名。
+- 业务就绪、任务退出和重试策略由应用管理。任务结果通过 `TaskHandle` 返回，异常回调保留任务 ID 和部署名，移除仅用于监督的任务名。
 - 异常回调改收 `&ExceptionEvent<'_>`，默认错误日志省略原始错误正文。聚合清理错误时保留部署 ID。诊断快照新增 `waiting_replies`。
 - `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
 - EventBus 新增可复用的 `Requester`、`Sender::reserve` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
@@ -18,7 +19,7 @@
 - `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 管理部署任务、消费者与子部署。停止时使用 `StopContext`。
 - `ctx.handle()` 取得原 Context 的句柄，`vertx.new_context()?` 创建独立的实例级 Context。两者都返回 `vertx_rs::ContextHandle`，支持跨线程提交任务，用 `id()` 读取逻辑身份。
 - 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。`deployer().start` 接受异步初始化闭包。
-- `spawn` 接受任意 Future 输出，返回 `Result<JoinHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。
+- `spawn` 接受任意 Future 输出，返回 `Result<TaskHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。
 - `begin_*` 同步发起，异步关闭、停止和注销在首次 poll 发起。`wait_closed()` 和 `wait_stopped()` 只等待结果。
 - 异常处理采用同步回调，Context 的 `set_exception_handler` 优先于 `VertxBuilder::exception_handler`，缺省时用 `tracing` 记录错误。普通任务的业务错误只通过任务输出返回。
 - 错误分类跟随枚举改名。按日志字段 `error_kind` 筛选请求超时或拒绝时，使用 `request_timeout` 和 `request_rejected`。

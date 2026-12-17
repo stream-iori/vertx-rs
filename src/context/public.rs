@@ -1,6 +1,6 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
-use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, task::JoinHandle};
+use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, task::TaskHandle};
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
 use tokio_util::sync::CancellationToken;
 
@@ -73,13 +73,13 @@ impl EventLoopContext {
     }
 
     /// Defers a future on the same EventLoop. Both future and output may be !Send.
-    pub fn spawn<F: Future + 'static>(&self, future: F) -> Result<JoinHandle<F::Output>>
+    pub fn spawn<F: Future + 'static>(&self, future: F) -> Result<TaskHandle<F::Output>>
     where
         F::Output: 'static,
     {
         self.ctx
             .spawn_local(async move { Ok(future.await) })
-            .map(JoinHandle)
+            .map(TaskHandle)
     }
 }
 
@@ -102,7 +102,7 @@ impl WorkerContext {
     }
 
     /// Schedules a Send task on this Worker's logical context.
-    pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
+    pub fn spawn<F>(&self, future: F) -> Result<TaskHandle<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -283,7 +283,7 @@ impl ContextHandle {
     /// Queues a task on this Context. An EventLoop keeps its thread, while a Worker
     /// may resume on a different thread in the same pool.
     /// Returns [`VertxError::DeploymentUnavailable`] after the deployment stops.
-    pub fn spawn<F>(&self, future: F) -> Result<JoinHandle<F::Output>>
+    pub fn spawn<F>(&self, future: F) -> Result<TaskHandle<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,

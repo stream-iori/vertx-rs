@@ -28,9 +28,9 @@
 ```rust
 use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
-use vertx_rs::{Result, task::JoinHandle, EventLoopContext};
+use vertx_rs::{Result, task::TaskHandle, EventLoopContext};
 
-fn heartbeat(ctx: &EventLoopContext) -> Result<JoinHandle<()>> {
+fn heartbeat(ctx: &EventLoopContext) -> Result<TaskHandle<()>> {
     let context_handle = ctx.handle();
     ctx.spawn(async move {
         let mut ticks = time::interval(Duration::from_secs(5));
@@ -43,7 +43,7 @@ fn heartbeat(ctx: &EventLoopContext) -> Result<JoinHandle<()>> {
 ```
 
 - `run_until_stopping(future)` 在调用时捕获当前部署，外部或跨实例调用捕获目标实例。它在调用方任务内直接等待，支持借用和 `!Unpin`。同轮就绪时停止优先，返回 `None`，释放未完成的 Future。正常完成返回 `Some(output)`。
-- 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`JoinHandle::abort` 会请求中止整个任务。
+- 如果当前业务必须完成，把停止检查放在两轮之间。单独停止一个循环可用 `oneshot` 配合 `select!`，在等待 tick 时检查退出信号。仍需在部署排空期限内完成。丢弃任务句柄只分离等待者，`TaskHandle::abort` 会请求中止整个任务。
 - 取消等待或超时会丢弃传入的 Future。先确认操作可安全取消。已投递的消息、已开始的 blocking 和外部副作用不会回滚。无法抢占一次同步 poll。
 - 在目标任务里创建计时器，确保已进入带时间驱动的 runtime。跨 runtime 搬运已创建的 Sleep 无法切换其时间驱动。暂停外层测试 runtime 的时钟只影响该 runtime，独立 EventLoop 继续运行。用 `start_paused`、`advance` 验证纯时间逻辑，跨线程测试用通道同步。
 
