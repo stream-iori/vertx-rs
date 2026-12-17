@@ -17,10 +17,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         inbox
             .into_stream()
             .take(3)
-            .try_fold(
-                0,
-                |sum, message| async move { Ok(sum + message.into_body()) },
-            )
+            .try_fold(0, async |sum, message| Ok(sum + message.into_body()))
             .await
     })?;
 

@@ -23,7 +23,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 ```
 
 - `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployer().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
-- 部署成功时，异步 `start` 已完成。在 `start` 里用 `on_message`、`on_request` 或 `respond` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
+- 部署成功时，异步 `start` 已完成。在 `start` 里通过 `consumer(&address)?.register(...)?` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包、name 或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
@@ -68,7 +68,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 根部署的 `EventLoopContext` / `WorkerContext` | 创建直接子部署 |
 | 子部署的 Context | 返回 `DeploymentDepthExceeded` |
 
-调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentUnavailable`。批量部署把拒绝原因放在 `BatchDeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#nested_deployment-父子部署)
+调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentUnavailable`。批量部署把拒绝原因放在 `BatchDeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#父子部署与关闭)
 
 ## 部署组
 
@@ -87,7 +87,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
 - 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
-[成功批量部署](examples.md#pipeline配置多实例与背压) · [批量启动失败](examples.md#deployment_rollback失败实例也需要清理)
+[成功批量部署](examples.md#多实例与背压) · [批量启动失败](../examples/deployment_rollback.rs)
 
 ## 受管任务
 
@@ -121,9 +121,9 @@ T                  → 可为业务自己的 Result               业务
 | `Receiver` 或其消息流 | 注销消费者并丢弃缓冲消息 | 转成流前可调用 `close()` |
 | `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
 | `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
-| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register`、`respond` 或对应的 `_local` 方法激活 |
+| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 或 `register_local` 激活 |
 
-例如 `event_bus.respond(&PING, |_| async { "pong" })?;` 可以直接丢弃返回的 `Subscription`。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
+[ping_pong](../examples/ping_pong.rs) 调用 `register` 后丢弃 `Subscription`，订阅仍然有效。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
 
 ## 停止部署
 
@@ -144,7 +144,7 @@ T                  → 可为业务自己的 Result               业务
 
 中止只能在执行器取得控制权后生效，已开始的 blocking 会自然结束。丢弃 `TcpListener` 会注销监听。最后一个登记退出时释放端口。
 已接收的 socket 由调用者持有，可交给受管任务随任务清理。
-子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署在自己的 Context 上报告清理错误，父部署汇总时不重复调用异常回调。 [父子部署示例](examples.md#nested_deployment-父子部署)
+子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署在自己的 Context 上报告清理错误，父部署汇总时不重复调用异常回调。 [父子部署示例](examples.md#父子部署与关闭)
 
 汇总部署清理错误时，父部署、实例和批量操作用 `DeploymentCleanupFailed` 保留每一层的部署 ID。单独等待本部署仍返回本身的原始错误。父级汇总不重复报告已处理的子部署异常。
 
@@ -180,6 +180,6 @@ let closed = vertx.close().await;
 result.and(closed)
 ```
 
-这里的 `run` 是应用函数。先保存业务结果，避免 `run(&vertx).await?` 提前返回跳过关闭。两者都失败时，上例优先返回业务错误。需要保留两项错误时，可像[关闭示例](../examples/graceful_shutdown.rs)一样构造 `LifecycleFailed`。
+这里的 `run` 是应用函数。先保存业务结果，避免 `run(&vertx).await?` 提前返回跳过关闭。两者都失败时，上例优先返回业务错误。需要保留两项错误时，可像[综合示例的关闭处理](../examples/support/mod.rs)一样构造 `LifecycleFailed`。
 
 如果业务可能超时或被取消，把 `Vertx` 保留在执行超时或取消的外层，再由外层发起并等待关闭。应用自身的 panic 也由应用决定如何处理。仅丢弃业务 Future 无法保证部署已停止或线程已回收。[独立应用](../tests/downstream/src/main.rs)演示带 TCP 排空的关闭流程。

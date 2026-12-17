@@ -1,5 +1,6 @@
 use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress, eventbus::RequestOptions};
 use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
+
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply() {
     let vertx = Vertx::builder()
@@ -12,10 +13,11 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     vertx
         .deployer()
         .start(async |ctx| {
-            ctx.vertx().event_bus().on_request(&ADDRESS, |message| {
-                assert_eq!(message.headers().get("source"), Some("adapter"));
-                let reply = message.body().to_uppercase().into_bytes();
-                message.reply(reply)
+            let event_bus = ctx.vertx().event_bus();
+            event_bus.consumer(&ADDRESS)?.register(|request| {
+                assert_eq!(request.headers().get("source"), Some("adapter"));
+                let reply = request.body().to_uppercase().into_bytes();
+                request.reply(reply)
             })?;
             Ok(())
         })
@@ -62,5 +64,39 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         .await
         .unwrap();
     assert_eq!(reply, b"OLLEH");
+    vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn byte_adapter_preserves_raw_payloads_and_service_rejections() {
+    const RAW: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("raw");
+    let vertx = Vertx::builder()
+        .event_loop_threads(1)
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    vertx
+        .deployer()
+        .start(async |ctx| {
+            let event_bus = ctx.vertx().event_bus();
+            event_bus.consumer(&RAW)?.register(|request| {
+                let (bytes, reply) = request.into_body_and_reply();
+                if bytes.len() != 4 {
+                    return reply.fail(400, "expected four bytes");
+                }
+                reply.send(bytes)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let adapter = ByteRequestAdapter::new(&vertx.event_bus(), RAW);
+    let payload = [0xff, 0, 0x80, 42];
+    assert_eq!(adapter.request(&payload).await.unwrap(), payload);
+    assert!(matches!(
+        adapter.request(&payload[..3]).await,
+        Err(VertxError::RequestRejected { code: 400, message }) if message == "expected four bytes"
+    ));
     vertx.close().await.unwrap();
 }

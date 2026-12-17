@@ -1,16 +1,14 @@
-//! 等待一个任务的返回值，主动取消另一个任务。
+//! 提交一个任务并读取结果，再取消另一个任务。
 //! cargo run --example spawn
 
 use std::future::pending;
 use vertx_rs::{Result, Vertx, task::JoinError};
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let task = vertx.spawn(async { 21 * 2 })?;
-    let answer = task.await?;
-    assert_eq!(answer, 42);
-    println!("任务返回 {answer}");
+    let greeting = vertx.spawn(async { "Hello, Vertx!" })?;
+    println!("{}", greeting.await?);
 
-    // 丢弃句柄只会放弃等待。abort 发出取消请求，await 确认任务结束。
+    // pending 永远不会自己完成。abort 请求取消，await 确认任务已结束。
     let waiting = vertx.spawn(pending::<()>())?;
     waiting.abort();
     assert!(matches!(waiting.await, Err(JoinError::Cancelled)));

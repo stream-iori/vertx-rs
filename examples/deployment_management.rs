@@ -1,28 +1,49 @@
+//! 父部署启动一个 Worker 服务，按 ID 停止父部署时一起清理。
 //! cargo run --example deployment_management
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
+use vertx_rs::{
+    EventLoopContext, Result, Vertx, VertxError, WorkerContext, eventbus::RequestAddress,
+};
 
-struct Catalog;
+const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
-impl Verticle for Catalog {
-    fn name(&self) -> &str {
-        "catalog"
-    }
+async fn start_lookup(ctx: WorkerContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus
+        .consumer(&LOOKUP)?
+        .register(|request| request.reply(42))?;
+    Ok(())
+}
 
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.deployer().start_worker(|_| async { Ok(()) }).await?;
-        Ok(())
-    }
+async fn start_catalog(ctx: &EventLoopContext) -> Result<()> {
+    // 用 ctx 启动，lookup 归 catalog 管理。
+    ctx.deployer()
+        .name("lookup")
+        .start_worker(start_lookup)
+        .await?;
+    Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let id = vertx.deploy(Catalog).await?.id();
+    let catalog_id = vertx
+        .deployer()
+        .name("catalog")
+        .start(start_catalog)
+        .await?
+        .id();
     for deployment in vertx.deployments() {
         println!("{} {}", deployment.id(), deployment.name());
     }
-    let catalog = vertx.deployment(id).expect("服务已就绪");
-    catalog.stop().await?;
+
+    let event_bus = vertx.event_bus();
+    assert_eq!(event_bus.request(&LOOKUP, ()).await?, 42);
+
+    let parent = vertx.deployment(catalog_id).expect("父部署已就绪");
+    parent.stop().await?;
     assert!(vertx.deployments().is_empty());
+    let result = event_bus.request(&LOOKUP, ()).await;
+    assert!(matches!(result, Err(VertxError::NoConsumer(_))));
+    println!("停止 catalog 后，lookup 也已停止");
     Ok(())
 }
 

@@ -15,7 +15,7 @@
 
 | 文档 | 阅读用途 |
 |---|---|
-| [可运行示例](../examples/README.md) | 按六个主题选程序，查看预期输出和单文件接入方法 |
+| [可运行示例](../examples/README.md) | 按问题选程序，查看预期输出和单文件接入方法 |
 | [新手学习路径](getting-started.md) | 运行第一个 Verticle，再学习服务调用、任务和关闭 |
 | [执行模型与 Context](execution-model.md) | 线程亲和性、Context 隔离、EventLoop 派发、共享 TCP 监听及初始化 |
 | [生命周期与关闭](lifecycle.md) | 具名部署、[受管任务](lifecycle.md#受管任务)、父子部署、部署组、排空与关闭 |
@@ -23,14 +23,14 @@
 | [Stream、Sink 与背压传输](streams.md) | Receiver 转消息流、通用 pipe 和向 EventBus 逐条发送 |
 | [Tokio Time 与配置](timers-and-config.md) | Tokio Time、默认配置、blocking 顺序及工具链依赖 |
 | [错误与可观测性](diagnostics.md) | 异常路由、错误聚合、诊断快照、日志及 panic 边界 |
-| [示例与共享状态](examples.md) | 示例介绍及共享状态建议 |
+| [示例运行顺序](examples.md) | 用图看清请求、排队、回复和停止的顺序 |
 | [与 Vert.x 5 的对照与范围](scope.md) | 能力对照、范围边界及官方语义依据 |
 | [原生 Worker 调度与 Future 组合](worker-and-futures.md) | Worker 调度、wake 合并及 Future 组合语义 |
 | [验收与测试组织](testing.md) | 验收要求、测试分组、fixture 及常用命令 |
 
 ## 建议阅读顺序
 
-- **初次了解**　[可运行示例](../examples/README.md) → [新手学习路径](getting-started.md) → [示例与共享状态](examples.md) → 按需读主题文档。
+- **初次了解**　[可运行示例](../examples/README.md) → [新手学习路径](getting-started.md) → [示例运行顺序](examples.md) → 按需读主题文档。
 - **开发维护**　按下表进入对应主题，再核对[验收与测试要求](testing.md)。
 
 | 修改内容 | 优先阅读 |
@@ -52,7 +52,7 @@
 | [`TaskHandle` 的等待与取消](../src/task.rs) | [执行器与任务结果](../src/task/managed.rs) · [登记与批量取消](../src/task/registry.rs) · [恢复追踪上下文](../src/task/trace.rs) · [等待清理](../src/task/wait.rs) |
 | [`Vertx` 和 Context 的部署入口](../src/vertx/deploy.rs) | [登记与提交](../src/vertx/submission.rs) · [驱动 start 和 stop](../src/vertx/lifecycle.rs) |
 | [`EventLoopContext`、`WorkerContext` 和 `ContextHandle`](../src/context/public.rs) | [检查当前执行身份](../src/context/current.rs) · [每次 poll 和析构时恢复 Context](../src/context/future.rs) |
-| [`EventBus::respond` 等注册方法](../src/eventbus/registration.rs) | [运行处理器](../src/eventbus/consumer.rs) · [投递消息](../src/eventbus/delivery.rs) |
+| [`EventBus::consumer` 和手动收件](../src/eventbus/registration.rs) | [运行处理器](../src/eventbus/consumer.rs) · [投递消息](../src/eventbus/delivery.rs) |
 
 ## 维护约定
 

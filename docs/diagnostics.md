@@ -73,7 +73,7 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 
 该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。
 
-应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [外部采样示例](examples.md#external_dispatch-外部派发)
+应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [线程采样测试](../src/deployment/tests/diagnostics.rs)
 
 结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
 错误提供稳定的 `VertxError::kind()`。框架在调用 EventBus 回调及其 Future 的每次 poll 和 drop 时恢复消息 Span，跨线程保留发送方 Dispatch。
@@ -133,7 +133,7 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
+通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离测试](../tests/integration/errors.rs)和[主动拒绝与处理器失败](../examples/error_handling.rs)。
 
 - 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `TaskHandle`、`wait_stopped()` 或 `wait_closed()`。

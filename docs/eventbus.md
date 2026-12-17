@@ -30,7 +30,7 @@ RequestAddress<Q, R>  → receiver(&DOUBLE) → recv().await → Request<Q, R>
 | `consumer` | `ConsumerBuilder` | 调用 `register` 或请求专用的 `respond` 时注册 | 未激活的 Builder 没有订阅 |
 | `receiver`、`receiver_with_capacity` | `Receiver` | 立即注册，应用自行 `recv().await` | 立即注销，丢弃未读消息 |
 
-同一地址可以有多个独立订阅。`receiver` 适合在一个任务里按顺序读写状态，见[计数器](../examples/counter.rs)和[两份广播](../examples/timers.rs)。
+同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `receiver_with_capacity(&address, n)?` [限制排队数量](../examples/admission_limits.rs)。
 
 ## 配置回调消费者
 
@@ -69,9 +69,9 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 调用方可用 `tokio::time::timeout(duration, event_bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
 
-`try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。见[取回原值后重试的示例](../examples/bounded_mailbox.rs)。
+`try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。见[满邮箱拒绝新文件](../examples/admission_limits.rs)。
 
-广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#timers定时广播) · [满队列示例](examples.md#bounded_mailbox确定性观察满队列)
+广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#定时广播) · [满队列示例](examples.md#邮箱满了怎么办)
 
 ## 重复发送
 
@@ -125,7 +125,7 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 服务端用 `event_bus.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
 
-用 `reply_sender.closed().await` [观察请求取消](../examples/request_cancellation.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
+用 `reply_sender.closed().await` [观察调用方停止等待](../examples/request_timeout.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
 简单服务用 `event_bus.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
 
@@ -171,7 +171,7 @@ let reader = ctx.spawn(async move {
 - `into_stream()` 支持流组合器，沿用原 Context 校验和退订规则，见[流传输](streams.md)。
 - `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。需要传播消息追踪时用 `recv_traced` 配合 `instrument`。
 - `close()`、丢弃 Receiver 或停止作用域会摘路由、唤醒等待者、丢弃缓冲消息。外部仍持有 Receiver 也会清理。部署停止会等待已提交的发送释放队列。已取走的消息由调用方负责。
-- 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，让一个任务在循环内收消息。[计数器](../examples/counter.rs)
+- 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，可以让一个任务在循环内收消息，也可以像[计数器](../examples/counter.rs)一样让处理器闭包保存状态。
 
 ## 消费循环
 
@@ -208,7 +208,7 @@ impl Verticle for Service {
 }
 ```
 
-手动回复和处理完成是两个事件。请求方等待回复。处理器返回错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#deferred_reply定时延迟回复)
+手动回复和处理完成是两个事件。请求方等待回复。处理器返回错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#延迟回复)
 
 ### 邮箱与在途处理
 
@@ -220,7 +220,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 [消费循环](../src/eventbus/consumer.rs)先检查订阅还能否启动回调，再通过[消费预算](../src/eventbus/budget.rs)决定本次是否读取[邮箱](../src/eventbus/receiver.rs)。Worker 每个订阅独立计数。EventLoop 直接读取，沿用 Tokio 的协作调度。手动 `Receiver` 的消费循环由业务控制。
 
-需要同步计算时用 `ctx.spawn_blocking(f)?.await?`。要求同一来源依次执行时用 `spawn_ordered_blocking`。见[满队列示例](examples.md#bounded_mailbox确定性观察满队列)。
+需要同步计算时用 `ctx.spawn_blocking(f)?.await?`。要求同一来源依次执行时用 [`spawn_ordered_blocking`](../examples/ordered_blocking.rs)。
 
 ## 归属与竞态
 
@@ -228,7 +228,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 要让订阅跟随实例，在 `vertx.spawn(...)` 或 `vertx.new_context()?.spawn(...)` 的任务内通过 `event_bus` 注册。
 
-在 Verticle 的 `start` 中注册消费者，应用侧用 `deploy(...).await?` 确认注册完成，再发送第一条消息。调用某个业务可复用同一地址，由 `send` 或 `request` 轮询选择一个消费者。需要命中指定实例时，为它配置独立地址，例如 `inventory.warehouse-42`，调用方按同一名称构造类型化地址。该实例完成停止且地址无其他消费者时，新请求得到 `NoConsumer`。 [外部派发示例](examples.md#external_dispatch-外部派发)
+在 Verticle 的 `start` 中注册消费者，应用侧用 `deploy(...).await?` 确认注册完成，再发送第一条消息。调用某个业务可复用同一地址，由 `send` 或 `request` 轮询选择一个消费者。需要命中指定实例时，为它配置独立地址，例如 `inventory.warehouse-42`，调用方按同一名称构造类型化地址。该实例完成停止且地址无其他消费者时，新请求得到 `NoConsumer`。 [停止服务后再请求](../examples/deployment_management.rs)
 
 - 丢弃 `Subscription` 后，订阅继续由所属作用域管理。`begin_unsubscribe()` 立即摘路由。`unsubscribe().await` 首次轮询才发起注销，清掉排队消息，并等待在途回调和析构。
 - `wait_closed()` 可反复观察结果。回调可调用 `begin_unsubscribe()` 自行注销。在自身任务里等待会返回 `WouldDeadlock`。
@@ -238,20 +238,24 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 ## 限制队列外的工作
 
-| 资源 | 限制位置 | 满载后怎么做 |
-|---|---|---|
-| 异步任务 | 在 `spawn` 前获取 Tokio 信号量许可，移入 Future | 上游有界时可等，否则用 `try_acquire_owned` 拒绝。每项工作先建等待任务会让任务数继续增长 |
-| blocking | 提交前按业务分组取许可，移入闭包 | 等待时用 `run_until_stopping` 和截止时间。丢弃句柄不归还许可，排队取消可能要等出队。已开始的作业不能被抢占 |
-| 消息 | 邮箱只限制槽位数，等待入队的消息仍占内存 | 构造大消息前可先获取应用层信号量许可，发送结束后再释放，限制同时构造和等待入队的消息数 |
-| 请求 | 调用前限制未完成请求数，服务端单独限制并发 | 等许可和请求共用同一个截止时间。超时未必意味着服务端没有执行，重试写操作要考虑幂等 |
+[文件与控制指令示例](../examples/admission_limits.rs)用两个独立邮箱。文件邮箱只能排一份，消费者一次处理一份。取走文件 1 后，文件 2 就能入队。文件 3 被拒绝时，控制指令仍能送达。
 
-先算出 `deadline`，用 `tokio::time::timeout_at(deadline, permits.acquire_owned())` 限制准入等待。取得许可后先检查剩余时间，预算耗尽就直接退出。将 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`，持有许可直到请求结束。服务端可监听 `ReplySender::closed()`。
+| 想限制什么 | 怎么做 |
+|---|---|
+| 等待处理的消息数 | 给邮箱设置容量。满时用 `send().await` 等空位，或用 `try_send` 取回未入队的值 |
+| 正在处理的消息数 | 回调用 `max_concurrency(n)`。手动收件时先处理完这一条，再 `recv` 下一条 |
+| 已提交的 blocking 工作 | 每个消费者提交后等待工作完成，再接下一份。已开始的工作会运行到返回，丢弃句柄不能抢占它 |
+| 等待回复的请求数 | 用固定数量的调用任务从有界通道取工作，每个任务等到回复或超时再取下一份 |
 
-[文件与控制指令示例](../examples/admission_limits.rs)用两个独立邮箱。消费者取出文件后，邮箱就能再排一份，即使第一份还没处理完。文件邮箱满时，控制指令仍能送达。
+邮箱容量只计算排队的消息和投递时占用的槽位。每来一条消息就 `spawn` 一个任务去等空位，仍可能堆积大量任务。让生产者直接等待发送，能把压力传回上游。
+
+排队和请求共用一个时间预算时，先算出截止时间 `deadline`。从上游通道取出工作后，检查剩余时间，再把 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`。预算耗尽就跳过这次请求。超时后服务端仍可能执行，重试写操作要考虑幂等。
 
 ## API 取舍
 
-本次评估统计了 33 个核心示例里的调用点，包含 `EventBus` 和复用句柄。`request` 有 22 处，`request_full` 只有 1 处，`publish` 有 2 处。集成测试还直接轮询请求 Future，[字节适配器](../adapters/codec/src/lib.rs) 需要按次传入 `RequestOptions`。
+手动收件只有一个读取者，容量可以在创建邮箱时直接指定。`max_concurrency` 控制框架驱动的回调数量，只在 `ConsumerBuilder` 上配置。
+
+[计数器](../examples/counter.rs)只需要回复正文，[延迟回复](../examples/deferred_reply.rs)还需要回复头。集成测试还直接轮询请求 Future，[字节适配器](../adapters/codec/src/lib.rs) 需要按次传入 `RequestOptions`。
 
 | 候选方案 | 评估结论 |
 |---|---|

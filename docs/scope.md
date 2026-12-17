@@ -22,13 +22,13 @@
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`begin_*` 立即发起，`wait_stopped` / `wait_closed` 只观察。关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串，重复使用可创建 `Sender` 或 `Requester` |
-| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `vertx.event_bus()` 注册时绑定当前受管 Context，回调默认串行并要求 `Send`。EventLoop 上的 `_local` 方法允许 `!Send` |
+| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer(&address)?.register(...)?` 注册同步或异步回调，用 `request.reply(...)` 回复。默认串行并要求 `Send`，EventLoop 上用 `register_local` 捕获 `!Send` 状态 |
 | EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。`Receiver::into_stream` 可直接作为源。逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
 | 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一实例内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
-| TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp_framed_request-tcp-分帧与类型化请求) |
+| TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp-分帧与类型化请求) |
 | Timer 与 Periodic | `setTimer`、`setPeriodic` 注册回调，通过 ID 取消。`timer()` 提供可取消的单次 Future | 在受管任务里直接使用 Tokio Time，用 `run_until_stopping` 等待本轮或停止 |
 | Future 与组合 | `Future`、`Promise`，`Future.any` 等待任一个成功 | Rust Future、`Result`、oneshot。用 `futures::future::select_ok` 等待任一个成功 |
 | 共享数据与集群 | `SharedData` 提供 map、锁和计数器，集群可跨实例共享数据与 EventBus | 单进程 EventBus，应用使用 std/Tokio 的共享原语 |
@@ -51,8 +51,8 @@ vertx-rs 当前的部署深度是 `根部署 → 直接子部署`。应用可用
 | 子启动与父停止并发 | 子启动成功后若无法登记到父，卸载该子部署并返回部署失败 | 子部署在派发前登记。父停止会等待已登记子部署完成清理，之后的新提交被拒绝 |
 | 平级部署的启停顺序 | 应用可按部署 ID 和 Future 串联启停 | 应用可按顺序等待 `deploy().await` 和 `stop().await` |
 
-[Vert.x 停止顺序测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L572) · [Vert.x 启动回滚测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L608) · [vertx-rs 父子部署示例](examples.md#nested_deployment-父子部署)
+[Vert.x 停止顺序测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L572) · [Vert.x 启动回滚测试](https://github.com/eclipse-vertx/vert.x/blob/435a2a4ac4bd6e074d5102e5e48a16e1e65bdffa/vertx-core/src/test/java/io/vertx/tests/deployment/DeploymentTest.java#L608) · [vertx-rs 父子部署示例](examples.md#父子部署与关闭)
 
 ## 相关主题
 
-[执行模型与 Context](execution-model.md)、[示例与共享状态](examples.md)。
+[执行模型与 Context](execution-model.md)、[示例运行顺序](examples.md)。

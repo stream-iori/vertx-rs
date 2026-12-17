@@ -115,7 +115,7 @@ fixture 只消除重复创建，时序、消息、断言和清理保留在测试
 - 简单无参数用例可用原生 test，不必强制添加 rstest。
 - 按修改风险补充失败、panic、取消、析构、满队列、超时及注册/清扫或关闭竞争的回归。
 - 文档示例用 `cargo test --workspace --doc` 验证。公共库目标通过 `RUSTFLAGS="-D missing-docs" cargo check --workspace --lib`。
-- 用 `cargo run --example <示例名>` 验证[示例目录](../examples/README.md)里的预期结果。`exception_handler` 会打印两次 panic，`deployment_rollback` 会打印错误日志，成功时两者退出码均为 0。回归用例放在测试目录或对应的实现模块。
+- 用 `cargo run --example <示例名>` 验证[示例目录](../examples/README.md)里的预期结果。`deployment_rollback` 会打印预期的启动和清理错误，成功时退出码为 0。回归用例放在测试目录或对应的实现模块。
 - 区分断言失败、超时与环境拦截，准确报告实际执行的命令和结果，不绕过验证。当前工具链通过不代表 MSRV 已验证。
 - 已通过的检查只在新增改动、失败或未解决疑点需要时补验。
 
@@ -145,7 +145,7 @@ cargo test --test integration read_and_close_errors
 cargo test --lib eventloop::tests::cancellation::
 ```
 
-网络示例先运行 `cargo run --example tcp_echo`，共享监听再运行 `cargo run --example tcp_shared_listener` 和 `cargo run -p vertx-rs-axum --example axum_http1`。
+网络示例先运行 `cargo run --example tcp_echo`，共享监听运行 `cargo run --example tcp_shared_listener`，HTTP 路由运行 `cargo run -p vertx-rs-axum --example axum_http1`。
 [示例说明](examples.md#tcp-与-http-示例)
 
 ## 独立项目与 CI

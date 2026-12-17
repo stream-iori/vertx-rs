@@ -1,193 +1,80 @@
-//! 在应用边界处理二进制报价协议，EventBus 内传递类型化请求和回复。
+//! 两个字节表示商品数量。解码后交给报价服务，返回四字节的总价。
 //! cargo run -p vertx-rs-codec --example eventbus_codec
 
-mod support;
-
-use vertx_rs_codec::{ByteRequestAdapter, Codec};
-
 use vertx_rs::{
-    Result, Vertx, VertxError,
+    EventLoopContext, Result, Vertx, VertxError,
     eventbus::{Request, RequestAddress},
 };
+use vertx_rs_codec::{ByteRequestAdapter, Codec, U32BeCodec};
 
-const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
+struct Quantity(u16);
 
-struct QuoteRequest {
-    lines: Vec<LineItem>,
-}
-
-struct LineItem {
-    sku: u16,
-    quantity: u16,
-}
-
-struct Quote {
-    total_units: u32,
-    total_cents: u64,
-}
+const QUOTE: RequestAddress<Quantity, u32> = RequestAddress::new("quote");
+const UNIT_CENTS: u32 = 450;
 
 mod wire {
-    use super::{LineItem, Quote, QuoteRequest};
+    use super::Quantity;
     use vertx_rs::{Result, VertxError};
     use vertx_rs_codec::Codec;
 
-    const VERSION: u8 = 1;
-    const MAX_LINES: u8 = 16;
+    pub(super) struct QuantityCodec;
 
-    pub(super) struct RequestCodec;
-    pub(super) struct ReplyCodec;
-
-    // Version and count, followed by count pairs of big-endian SKU and quantity.
-    impl Codec<QuoteRequest> for RequestCodec {
-        fn encode(&self, request: QuoteRequest) -> Result<Vec<u8>> {
-            let count = u8::try_from(request.lines.len())
-                .ok()
-                .filter(|count| (1..=MAX_LINES).contains(count))
-                .ok_or_else(|| VertxError::Other("invalid quote line count or length".into()))?;
-            let mut bytes = Vec::with_capacity(2 + usize::from(count) * 4);
-            bytes.extend([VERSION, count]);
-            for line in request.lines {
-                bytes.extend(line.sku.to_be_bytes());
-                bytes.extend(line.quantity.to_be_bytes());
-            }
-            Ok(bytes)
+    impl Codec<Quantity> for QuantityCodec {
+        fn encode(&self, quantity: Quantity) -> Result<Vec<u8>> {
+            Ok(quantity.0.to_be_bytes().to_vec())
         }
 
-        fn decode(&self, frame: &[u8]) -> Result<QuoteRequest> {
-            let &[version, count, ref payload @ ..] = frame else {
-                return Err(VertxError::Other("quote header is incomplete".into()));
-            };
-            if version != VERSION {
-                return Err(VertxError::Other("unsupported quote version".into()));
-            }
-            let (lines, remainder) = payload.as_chunks::<4>();
-            if !(1..=MAX_LINES).contains(&count)
-                || lines.len() != usize::from(count)
-                || !remainder.is_empty()
-            {
-                return Err(VertxError::Other(
-                    "invalid quote line count or length".into(),
-                ));
-            }
-            let lines = lines
-                .iter()
-                .map(|&[sku_hi, sku_lo, qty_hi, qty_lo]| LineItem {
-                    sku: u16::from_be_bytes([sku_hi, sku_lo]),
-                    quantity: u16::from_be_bytes([qty_hi, qty_lo]),
-                })
-                .collect();
-            Ok(QuoteRequest { lines })
-        }
-    }
-
-    // Version, total units (u32) and total cents (u64), both big-endian.
-    impl Codec<Quote> for ReplyCodec {
-        fn encode(&self, quote: Quote) -> Result<Vec<u8>> {
-            let mut frame = Vec::with_capacity(13);
-            frame.push(VERSION);
-            frame.extend(quote.total_units.to_be_bytes());
-            frame.extend(quote.total_cents.to_be_bytes());
-            Ok(frame)
-        }
-
-        fn decode(&self, frame: &[u8]) -> Result<Quote> {
-            match frame {
-                [VERSION, a, b, c, d, e, f, g, h, i, j, k, l] => Ok(Quote {
-                    total_units: u32::from_be_bytes([*a, *b, *c, *d]),
-                    total_cents: u64::from_be_bytes([*e, *f, *g, *h, *i, *j, *k, *l]),
-                }),
-                _ => Err(VertxError::Other("invalid quote reply".into())),
-            }
+        fn decode(&self, bytes: &[u8]) -> Result<Quantity> {
+            let pair = bytes
+                .try_into()
+                .map_err(|_| VertxError::Other("数量需要两个字节".into()))?;
+            Ok(Quantity(u16::from_be_bytes(pair)))
         }
     }
 }
 
-fn quote(request: Request<QuoteRequest, Quote>) -> Result<()> {
-    let mut total_units = 0;
-    let mut total_cents = 0;
-    for line in &request.body().lines {
-        if line.quantity == 0 {
-            return request.fail(422, "quantity must be positive");
-        }
-        let price = match line.sku {
-            101 => 1299,
-            202 => 450,
-            sku => return request.fail(404, format!("unknown SKU {sku}")),
-        };
-        total_units += u32::from(line.quantity);
-        total_cents += price * u64::from(line.quantity);
+fn quote(request: Request<Quantity, u32>) -> Result<()> {
+    let units = request.body().0;
+    if units == 0 {
+        return request.fail(422, "数量必须大于零");
     }
-    request.reply(Quote {
-        total_units,
-        total_cents,
-    })
+    request.reply(u32::from(units) * UNIT_CENTS)
+}
+
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus.consumer(&QUOTE)?.register(quote)?;
+    Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx
-        .deployer()
-        .start(async |ctx| {
-            ctx.vertx()
-                .event_bus()
-                .on_request(&QUOTE, |request| support::ignore_late_reply(quote(request)))?;
-            Ok(())
-        })
-        .await?;
-    let adapter = ByteRequestAdapter::with_codecs(
-        &vertx.event_bus(),
-        QUOTE,
-        wire::RequestCodec,
-        wire::ReplyCodec,
-    );
+    vertx.deployer().start(start_service).await?;
+    let event_bus = vertx.event_bus();
+    let adapter =
+        ByteRequestAdapter::with_codecs(&event_bus, QUOTE, wire::QuantityCodec, U32BeCodec);
 
-    // 商品 101 买两件，商品 202 买三件。
-    let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];
-    let encoded_order = wire::RequestCodec.encode(QuoteRequest {
-        lines: vec![
-            LineItem {
-                sku: 101,
-                quantity: 2,
-            },
-            LineItem {
-                sku: 202,
-                quantity: 3,
-            },
-        ],
-    })?;
-    assert_eq!(encoded_order, order);
+    let order = wire::QuantityCodec.encode(Quantity(3))?;
     let reply = adapter.request(&order).await?;
-    assert_eq!(reply, [1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0x0f, 0x6c]);
-    let quote = wire::ReplyCodec.decode(&reply)?;
-    println!(
-        "{} units quoted at {} cents",
-        quote.total_units, quote.total_cents
-    );
+    let cents = U32BeCodec.decode(&reply)?;
+    assert_eq!(cents, 1350);
+    println!("3 件商品共 {cents} 分");
 
+    // 一个字节无法解码。两个零字节能解码，但数量为零，服务会拒绝。
     assert!(matches!(
-        adapter.request(&[2, 1, 0, 101, 0, 1]).await,
-        Err(VertxError::Other(message)) if message == "unsupported quote version"
+        adapter.request(&[0]).await,
+        Err(VertxError::Other(_))
     ));
     assert!(matches!(
-        adapter.request(&[1, 2, 0, 101, 0, 1]).await,
-        Err(VertxError::Other(message)) if message == "invalid quote line count or length"
-    ));
-    assert!(matches!(
-        adapter.request(&[1, 1, 0, 99, 0, 1]).await,
-        Err(VertxError::RequestRejected { code: 404, .. })
-    ));
-    assert!(matches!(
-        adapter.request(&[1, 1, 0, 101, 0, 0]).await,
+        adapter.request(&[0, 0]).await,
         Err(VertxError::RequestRejected { code: 422, .. })
     ));
-    println!("协议错误在解码时拒绝，业务错误由报价服务返回");
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&vertx, run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

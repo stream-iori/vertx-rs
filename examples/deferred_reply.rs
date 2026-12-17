@@ -1,11 +1,9 @@
 //! 保留回复句柄，等定时器触发后再带上原来的关联消息头回复。
 //! cargo run --example deferred_reply
 
-mod support;
-
 use std::time::Duration;
 use vertx_rs::{
-    ContextHandle, Result, Vertx,
+    ContextHandle, EventLoopContext, Result, Vertx,
     eventbus::{DeliveryOptions, Request, RequestAddress},
 };
 
@@ -16,7 +14,7 @@ const REPLY_DELAY: Duration = Duration::from_millis(100);
 async fn handle_transform(request: Request<String, String>) -> Result<()> {
     let (body, headers, mut reply_sender) = request.into_parts();
     let Some(correlation) = headers.get(CORRELATION_ID) else {
-        return support::ignore_late_reply(reply_sender.fail(400, "missing correlation-id"));
+        return reply_sender.fail(400, "missing correlation-id");
     };
 
     // 在等待期间，调用方取消请求或部署停止都能提前退出。
@@ -29,19 +27,22 @@ async fn handle_transform(request: Request<String, String>) -> Result<()> {
 
     let response = body.to_uppercase();
     let options = DeliveryOptions::new().with_header(CORRELATION_ID, correlation);
-    support::ignore_late_reply(reply_sender.send_with_options(response, options))
+    reply_sender.send_with_options(response, options)
+}
+
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    // 一个请求等待定时器时，其他请求也能开始处理。
+    event_bus
+        .consumer(&TRANSFORM)?
+        .queue_capacity(8)
+        .max_concurrency(4)
+        .register(handle_transform)?;
+    Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx
-        .deployer()
-        .start(async |ctx| {
-            ctx.vertx()
-                .event_bus()
-                .on_request(&TRANSFORM, handle_transform)?;
-            Ok(())
-        })
-        .await?;
+    vertx.deployer().start(start_service).await?;
 
     let client = vertx
         .event_bus()
@@ -56,10 +57,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&vertx, run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

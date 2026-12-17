@@ -42,7 +42,7 @@ async fn send_updates(event_bus: &EventBus) -> Result<()> {
 }
 ```
 
-用 `Message::into_parts` 取出消息体和 headers，再通过 `send_with_options` 的 `DeliveryOptions` 显式设置要转发的 headers。手动接收用 `receiver_with_capacity(&UPDATES, capacity)` 并在原 Context 中逐次 `recv().await`。受管 Handler 通过 `eventbus::ConsumerOptions` 设置邮箱容量。 [手动接收](eventbus.md#手动接收) · [EventBus 发送](eventbus.md#固定消息地址) · [pipeline](examples.md#pipeline配置多实例与背压)
+用 `Message::into_parts` 取出消息体和 headers，再通过 `send_with_options` 的 `DeliveryOptions` 显式设置要转发的 headers。手动接收用 `receiver_with_capacity(&UPDATES, capacity)` 并在原 Context 中逐次 `recv().await`。受管 Handler 通过 `eventbus::ConsumerOptions` 设置邮箱容量。 [手动接收](eventbus.md#手动接收) · [EventBus 发送](eventbus.md#固定消息地址) · [pipeline](examples.md#多实例与背压)
 
 ## 相关主题
 

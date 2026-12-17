@@ -8,11 +8,11 @@ use vertx_rs_codec::{ByteRequestAdapter, Codec, U32BeCodec};
 use futures::{SinkExt, TryStreamExt};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    Result, Vertx, VertxError,
+    EventLoopContext, Result, Vertx, VertxError,
     eventbus::{EventBus, Request, RequestAddress},
     net::TcpConnection,
 };
@@ -21,11 +21,10 @@ const NUMBER_BYTES: usize = size_of::<u32>();
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 fn double(request: Request<u32, u32>) -> Result<()> {
-    let reply = match request.body().checked_mul(2) {
+    match request.body().checked_mul(2) {
         Some(value) => request.reply(value),
         None => request.fail(400, "number is too large"),
-    };
-    support::ignore_late_reply(reply)
+    }
 }
 
 fn framed<T: AsyncRead + AsyncWrite>(io: T) -> Framed<T, LengthDelimitedCodec> {
@@ -45,40 +44,31 @@ async fn serve_connection(event_bus: &EventBus, connection: TcpConnection<'_>) -
 }
 
 async fn check_client(addr: SocketAddr) -> Result<()> {
-    let mut client = TcpStream::connect(addr).await?;
-    let length_prefix = (NUMBER_BYTES as u32).to_be_bytes();
-    let (first_half, second_half) = length_prefix.split_at(2);
-    // 拆开第一帧的长度前缀，把剩余字节和第二帧放在同一次写入里。
-    client.write_all(first_half).await?;
-    let remaining = [
-        second_half,
-        &21_u32.to_be_bytes(),
-        &length_prefix,
-        &7_u32.to_be_bytes(),
-    ]
-    .concat();
+    let connection = TcpStream::connect(addr).await?;
+    let mut client = framed(connection);
+    for value in [21, 7] {
+        let bytes = U32BeCodec.encode(value)?;
+        client.send(bytes.as_slice()).await?;
 
-    client.write_all(&remaining).await?;
-    let mut replies = framed(client);
-    for expected in [42, 14] {
-        let frame = replies
+        let frame = client
             .try_next()
             .await?
-            .ok_or_else(|| VertxError::Other("TCP server closed before replying".into()))?;
-        assert_eq!(U32BeCodec.decode(&frame)?, expected);
+            .ok_or_else(|| VertxError::Other("服务器提前关闭了连接".into()))?;
+        let answer = U32BeCodec.decode(&frame)?;
+        assert_eq!(answer, value * 2);
+        println!("{value} -> {answer}");
     }
-    println!("decoded two TCP responses: 42 and 14");
+    Ok(())
+}
+
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus.consumer(&DOUBLE)?.register(double)?;
     Ok(())
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx
-        .deployer()
-        .start(async |ctx| {
-            ctx.vertx().event_bus().on_request(&DOUBLE, double)?;
-            Ok(())
-        })
-        .await?;
+    vertx.deployer().start(start_service).await?;
 
     let event_bus = vertx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();
@@ -94,9 +84,6 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
+    let vertx = Vertx::try_new()?;
     support::run_and_close(&vertx, run).await
 }

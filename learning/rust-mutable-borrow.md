@@ -28,4 +28,4 @@ sender.send(full_batch);
 
 如果写 `send(batch)`，捕获的 `Vec` 会被直接移出闭包。这里的 handler 要满足 `FnMut`，只能通过可变借用访问捕获的状态，不能把其中的 `Vec` 直接移走，即使业务逻辑只发送一次。`mem::take` 在取出旧值时填入空 `Vec`，所以 handler 的状态仍然完整。参见 [Rust 闭包的 Fn、FnMut 和 FnOnce](rust-closure-traits.md)。
 
-现在 [pipeline 的 `collect`](../examples/pipeline.rs) 在独立任务里持有 `Vec`，收齐后直接返回整个容器。任务只完成一次，返回后无需再访问这个变量。
+现在 [pipeline 的 `collect`](../examples/pipeline.rs) 这个异步块持有 `Vec`，与发送方通过 `try_join!` 一起运行。收齐后直接返回整个容器，之后无需再访问这个变量。

@@ -1,60 +1,61 @@
-//! Context 内同步计数，普通任务的业务错误交给等待者。
+//! 比较主动拒绝请求和处理器自身出错。两种情况下都可以继续收件。
 //! cargo run --example error_handling
 
-mod support;
+use tokio::sync::mpsc;
+use vertx_rs::{
+    Result, Vertx, VertxError,
+    eventbus::{Request, RequestAddress},
+};
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress};
+const READ: RequestAddress<i32, i32> = RequestAddress::new("read");
 
-const INPUT: RequestAddress<u8, u8> = RequestAddress::new("readings");
+fn read(request: Request<i32, i32>) -> Result<()> {
+    match *request.body() {
+        n if n < 0 => request.fail(400, "编号不能为负数"),
+        0 => Err(VertxError::Other("传感器故障".into())),
+        value => request.reply(value),
+    }
+}
+
+async fn run(vertx: &Vertx) -> Result<()> {
+    // 回调只负责通知，应用负责读取和打印异常。
+    let (report, mut errors) = mpsc::channel(1);
+    vertx
+        .deployer()
+        .start(async move |ctx| {
+            ctx.set_exception_handler(move |event| {
+                let _ = report.try_send(event.error.kind());
+            })?;
+            let event_bus = ctx.vertx().event_bus();
+            event_bus.consumer(&READ)?.register(read)?;
+            Ok(())
+        })
+        .await?;
+
+    let reader = vertx.event_bus().requester(&READ);
+    let rejected = reader.request(-1).await;
+    assert!(matches!(
+        rejected,
+        Err(VertxError::RequestRejected { code: 400, .. })
+    ));
+    assert!(errors.try_recv().is_err());
+    println!("编号无效，调用方收到 400");
+
+    let failed = reader.request(0).await;
+    assert!(matches!(failed, Err(VertxError::ReplyClosed)));
+    let kind = errors.recv().await.expect("Context 已上报异常");
+    println!("处理器出错，Context 收到 {kind}，调用方收到 ReplyClosed");
+
+    let value = reader.request(42).await?;
+    assert_eq!(value, 42);
+    println!("下一条请求仍能收到 {value}");
+    Ok(())
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .exception_handler(|event| tracing::error!(kind = event.error.kind(), "instance failure"))
-        .build()?;
-
-    support::run_and_close(&vertx, async |vertx| {
-        let failures = Arc::new(AtomicUsize::new(0));
-        let count = failures.clone();
-        vertx
-            .deployer()
-            .start(async move |ctx| {
-                // 在出错的线程上执行，只做轻量操作。
-                ctx.set_exception_handler(move |_| {
-                    count.fetch_add(1, Ordering::Relaxed);
-                })?;
-                ctx.vertx().event_bus().on_request(&INPUT, |request| {
-                    let value = *request.body();
-                    if value == 0 {
-                        return Err(VertxError::Other("invalid reading".into()));
-                    }
-                    request.reply(value)
-                })?;
-
-                let output = ctx
-                    .spawn(async { Err::<(), _>("missing reading") })?
-                    .await?;
-                assert_eq!(output, Err("missing reading"));
-                Ok(())
-            })
-            .await?;
-
-        assert_eq!(failures.load(Ordering::Relaxed), 0);
-        let event_bus = vertx.event_bus();
-        assert!(matches!(
-            event_bus.request(&INPUT, 0).await,
-            Err(VertxError::ReplyClosed)
-        ));
-        assert_eq!(event_bus.request(&INPUT, 42).await?, 42);
-        assert_eq!(failures.load(Ordering::Relaxed), 1);
-        println!("普通任务的 Err 由等待者接收");
-        println!("处理器失败触发 1 次 Context 回调，下一条请求返回 42");
-        Ok(())
-    })
-    .await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

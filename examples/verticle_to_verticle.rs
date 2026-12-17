@@ -1,7 +1,10 @@
 //! 应用 → Greeter → Uppercase。两个部署在同一个 EventLoop 上互相请求。
 //! cargo run --example verticle_to_verticle
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
+use vertx_rs::{
+    EventLoopContext, Result, Verticle, Vertx,
+    eventbus::{Request, RequestAddress, Requester},
+};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");
@@ -10,9 +13,11 @@ struct Uppercase;
 
 impl Verticle for Uppercase {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.vertx()
-            .event_bus()
-            .respond(&UPPERCASE, |s| async move { s.to_uppercase() })?;
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&UPPERCASE)?.register(|request| {
+            let uppercase = request.body().to_uppercase();
+            request.reply(uppercase)
+        })?;
         Ok(())
     }
 }
@@ -23,17 +28,21 @@ impl Verticle for Greeter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let event_bus = ctx.vertx().event_bus();
         let uppercase = event_bus.requester(&UPPERCASE);
-        event_bus.on_request(&GREET, move |request| {
-            let uppercase = uppercase.clone();
-            async move {
-                // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let name = request.body().trim().to_owned();
-                let name = uppercase.request(name).await?;
-                request.reply(format!("Hello, {name}!"))
-            }
+        event_bus.consumer(&GREET)?.register(move |request| {
+            // 每个请求各持有一个句柄，等待期间 Uppercase 可以继续处理。
+            greet(uppercase.clone(), request)
         })?;
         Ok(())
     }
+}
+
+async fn greet(
+    uppercase: Requester<String, String>,
+    request: Request<String, String>,
+) -> Result<()> {
+    let name = request.body().trim().to_owned();
+    let name = uppercase.request(name).await?;
+    request.reply(format!("Hello, {name}!"))
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {

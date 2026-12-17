@@ -27,13 +27,6 @@ pub async fn run_and_close(
     }
 }
 
-pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
-    match result {
-        Err(VertxError::ReplyClosed) => Ok(()),
-        result => result,
-    }
-}
-
 fn assert_closed(vertx: &Vertx) {
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_deployments, 0);

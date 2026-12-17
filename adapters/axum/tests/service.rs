@@ -11,10 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, diagnostics::CloseStage, diagnostics::ExecutionInfo,
-    diagnostics::ExecutorThread, eventbus::RequestAddress, net::TcpServerOptions,
+    Result, Verticle, Vertx, VertxError,
+    diagnostics::CloseStage,
+    diagnostics::ExecutionInfo,
+    diagnostics::ExecutorThread,
+    eventbus::RequestAddress,
+    net::{TcpServer, TcpServerOptions},
 };
 
 const WORK: RequestAddress<(), String> = RequestAddress::new("work");
@@ -24,7 +28,8 @@ impl Verticle for Echo {
     async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
         ctx.vertx()
             .event_bus()
-            .on_request(&WORK, |request| request.reply("pong".to_owned()))?;
+            .consumer(&WORK)?
+            .register(|request| request.reply("pong".to_owned()))?;
         Ok(())
     }
 }
@@ -32,6 +37,27 @@ impl Verticle for Echo {
 struct RequestState {
     entered: Semaphore,
     finish: Semaphore,
+}
+
+async fn deploy_local(
+    vertx: &Vertx,
+    addr: SocketAddr,
+    router: Router,
+    options: TcpServerOptions,
+) -> (TcpServer, ExecutionInfo) {
+    let (ready, started) = oneshot::channel();
+    vertx
+        .deployer()
+        .start(async move |ctx| {
+            let server =
+                vertx_rs_axum::serve_axum_local_with_options(ctx, addr, router, options).await?;
+            let execution = ExecutionInfo::current().unwrap();
+            assert!(ready.send((server, execution)).is_ok());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    started.await.unwrap()
 }
 
 async fn graceful() {
@@ -71,9 +97,7 @@ async fn graceful() {
         )
         .with_state(request_state.clone());
     let (first, first_execution) =
-        support::deploy(&vertx, support::loopback(), router, Some(options.clone()))
-            .await
-            .unwrap();
+        deploy_local(&vertx, support::loopback(), router, options.clone()).await;
     let addr = first.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     let peer = client.local_addr().unwrap();
@@ -92,9 +116,7 @@ async fn graceful() {
             )
         }),
     );
-    let (second, second_execution) = support::deploy(&vertx, addr, router, Some(options))
-        .await
-        .unwrap();
+    let (second, second_execution) = deploy_local(&vertx, addr, router, options).await;
     assert_ne!(
         first_execution.event_loop_id,
         second_execution.event_loop_id

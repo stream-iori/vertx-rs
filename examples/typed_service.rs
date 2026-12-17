@@ -1,7 +1,7 @@
-//! 用两层 Result 区分请求失败和业务拒绝。
+//! 请求成功送达后，业务仍可能返回溢出错误。
 //! cargo run --example typed_service
 
-use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
 
 #[derive(Debug, PartialEq)]
 struct Overflow;
@@ -9,21 +9,19 @@ struct Overflow;
 type Answer = std::result::Result<u32, Overflow>;
 const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    vertx
-        .deployer()
-        .start(async |ctx| {
-            // 无状态计算可以显式提高并发上限，默认是 1。
-            ctx.vertx()
-                .event_bus()
-                .consumer(&DOUBLE)?
-                .max_concurrency(4)
-                .respond(|n| async move { n.checked_mul(2).ok_or(Overflow) })?;
-            Ok(())
-        })
-        .await?;
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus.consumer(&DOUBLE)?.register(|request| {
+        let answer = request.body().checked_mul(2).ok_or(Overflow);
+        request.reply(answer)
+    })?;
+    Ok(())
+}
 
-    // ? 传播路由、超时等请求错误，业务结果仍交给调用方。
+async fn run(vertx: &Vertx) -> Result<()> {
+    vertx.deployer().start(start_service).await?;
+
+    // ? 处理路由、超时等请求错误。剩下的 Answer 由业务判断。
     let double = vertx.event_bus().requester(&DOUBLE);
     let normal = double.request(21).await?;
     let overflow = double.request(u32::MAX).await?;

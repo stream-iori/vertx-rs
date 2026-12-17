@@ -37,6 +37,7 @@ async fn process_files(event_bus: EventBus) -> Result<()> {
         Ok(())
     };
 
+    // 两边一起推进。文件 2 要等消费者取走文件 1 才能入队。
     tokio::try_join!(producer, consumer)?;
     Ok(())
 }

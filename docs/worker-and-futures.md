@@ -12,7 +12,7 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
                      └─ Ready / abort：析构后通知完成
 ```
 
-- 只需要初始化时用 [`deployer().start_worker`](../examples/worker.rs)。闭包拥有 `WorkerContext`，闭包与返回的 Future 均需 `Send`。需要自定义停止逻辑时实现 `WorkerVerticle`。
+- 只需要初始化时用 [`deployer().start_worker`](../examples/deployment_management.rs)。闭包拥有 `WorkerContext`，闭包与返回的 Future 均需 `Send`。需要自定义停止逻辑时实现 `WorkerVerticle`。
 - 每个 Context 同时只有一个队列执行权，每次 poll 后重新排到共享队尾，避免单个 Context 连续独占。
 - Context 首次进入就绪队列或新提交 blocking 时通知一个 Worker。已有执行权的 Context 回到队尾时，当前 Worker 会继续从队首取活。开始关闭和关闭期间最后一个任务退出时唤醒全部等待线程。
 - poll 中发生 wake，记录为再次就绪；已入队任务不重复入队，完成后的迟到 wake 被忽略。

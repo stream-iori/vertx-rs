@@ -18,9 +18,9 @@
 在仓库根目录运行，三个程序都会自行退出。
 
 ```sh
-cargo run --example hello_world   # 在 EventLoop 上执行第一个任务
-cargo run --example spawn         # 取得返回值，取消另一个任务
-cargo run --example ping_pong     # 部署服务并收到 pong
+cargo run --example spawn       # 取得第一个任务的问候，取消第二个任务
+cargo run --example ping_pong   # 部署服务并收到 pong
+cargo run --example counter     # 两次累加，依次收到 3 和 7
 ```
 
 [按学习顺序选择示例](examples/README.md) · [运行过程与预期结果](docs/examples.md)
@@ -38,26 +38,25 @@ tokio = { version = "1.54", features = ["rt", "macros", "time"] }
 把以下代码保存为 `src/main.rs`，执行 `cargo run`，预期输出 `ping -> pong`。
 
 ```rust
-use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    let deployment = vertx
-        .deployer()
-        .start(async |ctx| {
-            ctx.vertx()
-                .event_bus()
-                .respond(&PING, |_| async { "pong" })?;
-            Ok(())
-        })
-        .await?;
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus
+        .consumer(&PING)?
+        .register(|request| request.reply("pong"))?;
+    Ok(())
+}
 
-    // deployer().start 返回时，处理器已经就绪。
+async fn run(vertx: &Vertx) -> Result<()> {
+    // start 返回时，服务已经可以接收请求。
+    let service = vertx.deployer().start(start_service).await?;
     let reply = vertx.event_bus().request(&PING, ()).await?;
     assert_eq!(reply, "pong");
     println!("ping -> {reply}");
-    deployment.stop().await
+    service.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -69,7 +68,7 @@ async fn main() -> Result<()> {
 }
 ```
 
-应用先保存 `run(&vertx).await` 的结果，保证业务返回错误时也会执行关闭。这里的 `run` 是示例自己的业务函数。`result.and(closed)` 优先返回业务错误。需要同时保留两种错误时，见[关闭示例](examples/graceful_shutdown.rs)。
+应用先保存 `run(&vertx).await` 的结果，保证业务返回错误时也会执行关闭。这里的 `run` 是示例自己的业务函数。`result.and(closed)` 优先返回业务错误。需要同时保留两种错误时，见[综合示例的关闭处理](examples/support/mod.rs)。
 
 部署成功表示 `start` 已完成，示例中的处理器已注册。需要自行保存状态或做退出清理时，实现 `Verticle` 的 `start` 和 `stop`。应用通过 [`vertx_rs::task::TaskHandle`](docs/lifecycle.md#受管任务) 等待后台任务的结果。
 
@@ -79,25 +78,27 @@ async fn main() -> Result<()> {
 
 ### 消息通信
 
+回调统一用 `event_bus.consumer(&address)?.register(...)?` 注册。地址决定回调收到的类型。要自己控制何时取下一条消息，用 `event_bus.receiver(&address)?`。
+
 | 想做什么 | 发送方 | 接收方 |
 |---|---|---|
-| 发给一个订阅者 | `send(...).await` 等待入队 | `on_message` 处理消息 |
-| 广播给所有订阅者 | `publish(...)` 返回入队和丢弃数 | `on_message` 处理消息 |
-| 请求一个结果 | `request(...).await` 等待回复 | `respond` 自动回复，`on_request` 手动回复 |
+| 发给一个订阅者 | `send(...).await` 等待入队 | 回调收到 `Message<T>` |
+| 广播给所有订阅者 | `publish(...)` 返回入队和丢弃数 | 回调收到 `Message<T>` |
+| 请求一个结果 | `request(...).await` 等待回复 | 回调收到 `Request<Q, R>`，调用 `reply` 或 `fail` |
 
 [消息通信详解](docs/eventbus.md) · [请求示例](examples/ping_pong.rs) · [广播示例](examples/timers.rs)
 
 | 进阶需求 | 写法 |
 |---|---|
-| 持续消费 | 用 [`ctx.spawn`](examples/counter.rs) 启动消费任务，保留 `TaskHandle` 获取结果 |
-| 多次请求同一地址 | [`event_bus.requester(&COUNT)`](examples/counter.rs) 复用地址、超时和请求头 |
-| 邮箱已满 | [`send().await` 等待空位，`try_send` 立即返回原值](examples/bounded_mailbox.rs) |
+| 记住上次请求的结果 | 在[计数器](examples/counter.rs)的回调中累加，直接用 `request.reply(total)` 回复 |
+| 多次请求同一地址 | [`event_bus.requester(&ADD)`](examples/counter.rs) 复用地址、超时和请求头 |
+| 邮箱已满 | [`send().await` 等待空位，`try_send` 立即返回原值](examples/admission_limits.rs) |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
-| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上用 `event_bus.consumer(&address)?` 创建 Builder，再调用 `register_local` 或 `respond_local` |
-| 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `receiver`，取出一次性的 `ReplySender`，可[观察请求取消](examples/request_cancellation.rs) |
+| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上用 `event_bus.consumer(&address)?.register_local(...)?` |
+| 延后回复、返回 headers | 从 `Request` 取出一次性的 `ReplySender`，可[感知调用方超时](examples/request_timeout.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
 ### 任务与部署
@@ -108,7 +109,7 @@ async fn main() -> Result<()> {
 | 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
-| 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
+| 启动 Worker 子部署 | [`ctx.deployer().start_worker(start)`](examples/deployment_management.rs)，闭包和 Future 都满足 `Send` |
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
 | 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
 | 限制排队数量 | [文件与指令分开收](examples/admission_limits.rs)，文件队列满时拒绝新文件，仍可接收继续指令 |

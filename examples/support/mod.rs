@@ -19,7 +19,6 @@ pub fn init_tracing() -> tracing_appender::non_blocking::WorkerGuard {
     guard
 }
 
-#[allow(dead_code, reason = "graceful_shutdown manages its own cleanup")]
 pub async fn run_and_close(
     vertx: &Vertx,
     scenario: impl AsyncFnOnce(&Vertx) -> Result<()>,
@@ -44,19 +43,6 @@ pub async fn run_and_close(
         }
         (Ok(()), Err(cleanup)) => Err(cleanup),
     }
-}
-
-#[allow(dead_code, reason = "shared by the request consumer examples")]
-pub fn ignore_late_reply(result: Result<()>) -> Result<()> {
-    match result {
-        Err(VertxError::ReplyClosed) => Ok(()),
-        result => result,
-    }
-}
-
-#[allow(dead_code, reason = "used by examples with coordination channels")]
-pub fn channel_closed(name: &str) -> VertxError {
-    VertxError::Other(format!("{name} channel closed"))
 }
 
 fn assert_closed(vertx: &Vertx) {

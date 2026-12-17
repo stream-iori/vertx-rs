@@ -1,26 +1,25 @@
-//! 部署一个服务，发送一次请求，收到 pong 后停止部署。
+//! 先启动服务，再发一次请求。
 //! cargo run --example ping_pong
 
-use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    let deployment = vertx
-        .deployer()
-        .start(async |ctx| {
-            ctx.vertx()
-                .event_bus()
-                .respond(&PING, |_| async { "pong" })?;
-            Ok(())
-        })
-        .await?;
+async fn start_service(ctx: &EventLoopContext) -> Result<()> {
+    let event_bus = ctx.vertx().event_bus();
+    event_bus
+        .consumer(&PING)?
+        .register(|request| request.reply("pong"))?;
+    Ok(())
+}
 
-    // deployer().start 返回时，处理器已经就绪。
+async fn run(vertx: &Vertx) -> Result<()> {
+    // start 返回时，服务已经可以接收请求。
+    let service = vertx.deployer().start(start_service).await?;
     let reply = vertx.event_bus().request(&PING, ()).await?;
     assert_eq!(reply, "pong");
     println!("ping -> {reply}");
-    deployment.stop().await
+    service.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]

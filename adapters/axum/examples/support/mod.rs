@@ -1,77 +1,13 @@
-//! HTTP 示例与适配器集成测试共用的启动和客户端代码。
+//! HTTP 示例和适配器集成测试共用的本机客户端。
 
-use axum::Router;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, diagnostics::ExecutionInfo,
-    net::TcpServer, net::TcpServerOptions,
-};
-
-struct HttpStartup {
-    addr: SocketAddr,
-    router: Router,
-    options: Option<TcpServerOptions>,
-    ready: oneshot::Sender<(TcpServer, ExecutionInfo)>,
-}
-
-struct Http {
-    startup: Option<HttpStartup>,
-}
-
-impl Verticle for Http {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let HttpStartup {
-            addr,
-            router,
-            options,
-            ready,
-        } = self.startup.take().expect("start called once");
-        let server = match options {
-            Some(options) => {
-                vertx_rs_axum::serve_axum_local_with_options(ctx, addr, router, options).await?
-            }
-            None => vertx_rs_axum::serve_axum_local(ctx, addr, router).await?,
-        };
-        let execution = ExecutionInfo::current().expect("managed start");
-        ready
-            .send((server, execution))
-            .map_err(|_| startup_channel_closed())
-    }
-}
-
-fn startup_channel_closed() -> VertxError {
-    VertxError::Other("HTTP service startup channel closed".into())
-}
 
 pub fn loopback() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, 0).into()
-}
-
-pub async fn deploy(
-    vertx: &Vertx,
-    addr: SocketAddr,
-    router: Router,
-    options: Option<TcpServerOptions>,
-) -> Result<(TcpServer, ExecutionInfo)> {
-    let (ready, started) = oneshot::channel();
-    let startup = HttpStartup {
-        addr,
-        router,
-        options,
-        ready,
-    };
-    let http = Http {
-        startup: Some(startup),
-    };
-
-    vertx.deploy(http).await?;
-
-    started.await.map_err(|_| startup_channel_closed())
 }
 
 pub async fn request(addr: SocketAddr) -> io::Result<String> {
