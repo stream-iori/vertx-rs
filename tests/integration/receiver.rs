@@ -29,10 +29,10 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
     let (give, rx) = oneshot::channel();
     let (_, (mut inbox, task)) = start_local(&vertx, move |ctx| async move {
         assert!(matches!(
-            ctx.vertx().event_bus().subscribe_with_capacity(&IN, 0),
+            ctx.vertx().event_bus().receiver_with_capacity(&IN, 0),
             Err(VertxError::InvalidOptions(_))
         ));
-        let mut inbox = ctx.vertx().event_bus().subscribe(&IN)?;
+        let mut inbox = ctx.vertx().event_bus().receiver(&IN)?;
         tokio::select! { biased;
             _ = inbox.recv() => panic!("empty inbox"),
             _ = std::future::ready(()) => {}
@@ -91,7 +91,7 @@ async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(vertx: Ver
     let deployment = vertx
         .deploy_worker(worker(move |ctx| async move {
             let event_bus = ctx.vertx().event_bus();
-            let mut inbox = ctx.vertx().event_bus().subscribe_requests(&ECHO)?;
+            let mut inbox = ctx.vertx().event_bus().receiver(&ECHO)?;
             ctx.spawn(async move {
                 let request = inbox.recv().await?.unwrap();
                 assert!(matches!(
@@ -122,10 +122,8 @@ async fn stop_drains_a_retained_mailbox_and_wakes_senders_and_requesters(vertx: 
     let event_bus = vertx.event_bus();
     let (owner, retained) = start_local(&vertx, |ctx| async move {
         Ok((
-            ctx.vertx().event_bus().subscribe_with_capacity(&M, 1)?,
-            ctx.vertx()
-                .event_bus()
-                .subscribe_requests_with_capacity(&Q, 1)?,
+            ctx.vertx().event_bus().receiver_with_capacity(&M, 1)?,
+            ctx.vertx().event_bus().receiver_with_capacity(&Q, 1)?,
         ))
     })
     .await;
@@ -159,8 +157,8 @@ async fn immediate_delivery_preserves_values_and_does_not_reroute(vertx: Vertx) 
     ));
     let (_, (a, b)) = start_local(&vertx, |ctx| async move {
         Ok((
-            ctx.vertx().event_bus().subscribe_with_capacity(&M, 1)?,
-            ctx.vertx().event_bus().subscribe_with_capacity(&M, 2)?,
+            ctx.vertx().event_bus().receiver_with_capacity(&M, 1)?,
+            ctx.vertx().event_bus().receiver_with_capacity(&M, 2)?,
         ))
     })
     .await;
@@ -220,7 +218,7 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(vertx: Vertx, #[c
         } else {
             ctx.vertx()
                 .event_bus()
-                .request_consumer(&ASK)?
+                .consumer(&ASK)?
                 .max_concurrency(limit)
                 .respond(handler)
         }
@@ -305,7 +303,7 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(vertx:
     let (entered, ready) = oneshot::channel();
     let (resume, release) = oneshot::channel();
     let (owner, retained) = start_local(&vertx, move |ctx| async move {
-        let mut inbox = ctx.vertx().event_bus().subscribe(&IN)?;
+        let mut inbox = ctx.vertx().event_bus().receiver(&IN)?;
         let waker = Waker::from(Arc::new(Pause {
             entered: Mutex::new(Some(entered)),
             release: Mutex::new(Some(release)),
@@ -361,7 +359,7 @@ async fn a_buffered_destructor_panic_does_not_interrupt_scope_cleanup(vertx: Ver
     }
     const INPUT: MessageAddress<Payload> = MessageAddress::new("drop.payload");
     let (owner, inbox) = start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().subscribe(&INPUT)
+        ctx.vertx().event_bus().receiver(&INPUT)
     })
     .await;
     vertx.event_bus().send(&INPUT, Payload).await.unwrap();
@@ -432,7 +430,7 @@ async fn changing_routes_during_backpressure_never_retargets_a_selected_send(ver
     const A: MessageAddress<u32> = MessageAddress::new("stable-target");
     let event_bus = vertx.event_bus();
     let (_, inbox) = start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().subscribe_with_capacity(&A, 1)
+        ctx.vertx().event_bus().receiver_with_capacity(&A, 1)
     })
     .await;
     let bound = event_bus.sender(&A);
@@ -440,7 +438,7 @@ async fn changing_routes_during_backpressure_never_retargets_a_selected_send(ver
     let mut blocked = std::pin::pin!(bound.send(2));
     assert!(futures::poll!(&mut blocked).is_pending());
     let (_, retained) = start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().subscribe_with_capacity(&A, 1)
+        ctx.vertx().event_bus().receiver_with_capacity(&A, 1)
     })
     .await;
     drop(inbox);
@@ -458,7 +456,7 @@ async fn stream_preserves_messages_across_context_mismatch_and_unregisters_on_dr
     const IN: MessageAddress<u32> = MessageAddress::new("stream");
     let bus = vertx.event_bus();
     let (_, (receiver, owner)) = start_local(&vertx, |ctx| async move {
-        Ok((ctx.vertx().event_bus().subscribe(&IN)?, ctx.handle()))
+        Ok((ctx.vertx().event_bus().receiver(&IN)?, ctx.handle()))
     })
     .await;
     let mut stream = Box::pin(receiver.into_stream());
@@ -488,7 +486,7 @@ async fn closed_request_stream_stays_ended(vertx: Vertx) {
     use futures::StreamExt;
     const JOB: RequestAddress<(), ()> = RequestAddress::new("job.stream");
     start_local(&vertx, |ctx| async move {
-        let mut receiver = ctx.vertx().event_bus().subscribe_requests(&JOB)?;
+        let mut receiver = ctx.vertx().event_bus().receiver(&JOB)?;
         receiver.close();
         let mut stream = std::pin::pin!(receiver.into_stream());
         assert!(stream.next().await.is_none());

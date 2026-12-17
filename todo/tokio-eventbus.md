@@ -41,7 +41,7 @@ P0 行为和性能基线
 
 ## P4　受管 Receiver
 
-- [x] subscribe / subscribe_requests 及 _with_capacity 版本注册单消费者，分别接收 `Message<T>` 与 `Request<Q,R>`。recv 返回 `Result<Option<M>>`。在 start 注册后可交给同 Context 任务，逐次 poll 检查归属，错误环境返回 ContextMismatch，关闭返回 None。
+- [x] receiver / receiver_with_capacity注册单消费者，分别接收 `Message<T>` 与 `Request<Q,R>`。recv 返回 `Result<Option<M>>`。在 start 注册后可交给同 Context 任务，逐次 poll 检查归属，错误环境返回 ContextMismatch，关闭返回 None。
 - [x] recv 支持 select! 取消安全。close / Drop / 作用域停止摘路由、关闭准入、唤醒双方、释放排队消息和回复句柄。外部保留 Receiver 不拖住清理。
 - [x] 共用有界 mpsc、许可、诊断及路由。实际消费任务明确后才检查自等待。直接消费由调用方负责错误边界，可显式包装 Future 传播消息追踪。
 

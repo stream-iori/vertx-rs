@@ -1,4 +1,5 @@
 use super::Receiver;
+use super::address::Binding;
 use super::budget::{EventLoopBudget, ReceiveBudget, WorkerBudget};
 use super::envelope::Extract;
 use super::message_processing::Handler;
@@ -91,21 +92,16 @@ pub struct ConsumerBuilder<M> {
 }
 
 impl<M: Send + 'static> ConsumerBuilder<M> {
-    pub(super) fn new(
-        event_bus: &EventBus,
-        address: &str,
-        protocol: TypeId,
-        extract: Extract<M>,
-    ) -> Result<Self> {
+    pub(super) fn new(event_bus: &EventBus, binding: Binding<'_, M>) -> Result<Self> {
         let ctx = event_bus.registration_context()?;
         event_bus.ensure_open()?;
         Ok(Self {
             owner: ctx.id(),
             event_bus: event_bus.clone(),
-            address: address.into(),
-            protocol,
+            address: binding.name.into(),
+            protocol: binding.protocol,
             options: ConsumerOptions::default(),
-            extract,
+            extract: binding.extract,
         })
     }
 

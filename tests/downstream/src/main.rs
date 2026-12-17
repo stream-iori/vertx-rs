@@ -34,7 +34,7 @@ impl Verticle for Calculator {
             .with_max_concurrency(1);
         ctx.vertx()
             .event_bus()
-            .request_consumer(&DOUBLE)?
+            .consumer(&DOUBLE)?
             .options(options)
             .register(move |request| {
                 let n = *request.body();

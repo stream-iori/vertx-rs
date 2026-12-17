@@ -91,12 +91,12 @@ async fn main() -> Result<()> {
 | 限制提交量 | [分组获取许可](examples/admission_limits.rs)，再提交任务。许可跟着实际工作释放 |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 | 已知接收端的直接通信 | Tokio 的 `mpsc`、`oneshot`、`watch` |
-| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.subscribe` 或 `event_bus.subscribe_requests`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
+| 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 批量导出消息耗时 | 启用 `MessageObservationMode::Sampled`，在应用自己的 Tokio 任务里读取 [观测批次](docs/diagnostics.md#事件总线观测) |
 | 每条消息独立处理 | `event_bus.on_message(&address, ...)` 或自动回复的 `event_bus.respond`。每个订阅默认串行，按需设置并发 |
 | 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上使用 `on_message_local`、`on_request_local` 或 `respond_local` |
-| 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `subscribe_requests`，取出一次性的 `ReplySender`，可[观察请求取消](examples/request_cancellation.rs) |
+| 延后回复、返回 headers | `event_bus.on_request(&address, ...)` 或 `receiver`，取出一次性的 `ReplySender`，可[观察请求取消](examples/request_cancellation.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
 `ContextHandle` 从 `vertx_rs` 根目录导入。在受管回调里用 [`ContextHandle::try_current()?`](examples/deferred_reply.rs) 取得当前句柄。通过句柄提交的 Future 和输出都需要 `Send`。在 EventLoop 上使用 `Rc` 等本地状态时，直接用 `ctx.spawn(...)`。

@@ -1,118 +1,15 @@
-use super::ReplyOutcome;
+use super::address::RequestTypes;
 use super::trace::{Incoming, MessageTrace};
-use super::{DeliveryOptions, EventBus, Headers, Message, RequestOptions, Response};
+use super::{
+    DeliveryOptions, EventBus, Headers, Message, ReplyOutcome, RequestAddress, RequestOptions,
+    Response,
+};
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
-use std::any::TypeId;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-
-type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
-
-/// An address shared by requesters and consumers, with one request and reply
-/// type. Pass it to [`super::EventBus::request`] and `ctx.vertx().event_bus().on_request`.
-/// Independent declarations are checked at runtime.
-///
-/// ```
-/// use vertx_rs::{eventbus::RequestAddress, Result, Verticle, EventLoopContext, Vertx};
-///
-/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-///
-/// struct LengthService;
-///
-/// impl Verticle for LengthService {
-///     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-///         ctx.vertx().event_bus().on_request(&LENGTH, |request| {
-///             let length = request.body().len();
-///             request.reply(length)
-///         })?;
-///         Ok(())
-///     }
-/// }
-///
-/// # #[tokio::main(flavor = "current_thread")]
-/// # async fn main() -> Result<()> {
-/// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
-/// let result = async {
-///     vertx.deploy(LengthService).await?;
-///     vertx.event_bus().request(&LENGTH, String::from("rust")).await
-/// }.await;
-/// let closed = vertx.close().await;
-/// assert_eq!(result?, 4);
-/// closed
-/// # }
-/// ```
-///
-/// ```compile_fail,E0308
-/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress};
-///
-/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-///
-/// async fn wrong_request(event_bus: &EventBus) {
-///     let _ = event_bus.request(&LENGTH, 42u32).await;
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress, Result};
-///
-/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// async fn wrong_expected_reply(event_bus: &EventBus) -> Result<()> {
-///     let _: String = event_bus.request(&LENGTH, String::from("rust")).await?;
-///     Ok(())
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// use vertx_rs::{EventLoopContext, eventbus::RequestAddress, Result};
-///
-/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn wrong_reply(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().on_request(&LENGTH, |request| request.reply(String::from("four")))?;
-///     Ok(())
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// use vertx_rs::{EventLoopContext, eventbus::RequestAddress};
-///
-/// fn wrong_consumer(ctx: &EventLoopContext, address: &RequestAddress<'_, String, usize>) {
-///     let _ = ctx.vertx().event_bus().on_message(address, |_| Ok(()));
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// use vertx_rs::{eventbus::EventBus, eventbus::RequestAddress};
-///
-/// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
-/// fn publish_to_request_address(event_bus: &EventBus) {
-///     let _ = event_bus.publish(&LENGTH, String::from("rust"));
-/// }
-/// ```
-pub struct RequestAddress<'a, Req, Resp> {
-    address: &'a str,
-    types: RequestTypes<Req, Resp>,
-}
-
-impl<'a, Req: Send + 'static, Resp: Send + 'static> RequestAddress<'a, Req, Resp> {
-    /// Declares an address from a string literal or a borrowed runtime name.
-    pub const fn new(address: &'a str) -> Self {
-        Self {
-            address,
-            types: PhantomData,
-        }
-    }
-    pub(super) fn protocol(&self) -> TypeId {
-        TypeId::of::<RequestAddress<'static, Req, Resp>>()
-    }
-
-    /// Returns the configured address.
-    pub fn address(&self) -> &'a str {
-        self.address
-    }
-}
 
 /// Reusable typed destination with owned address and per-request defaults.
 /// Every call selects a current consumer and starts a new timeout.

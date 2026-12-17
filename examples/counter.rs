@@ -36,7 +36,7 @@ struct Counter {
 
 impl Verticle for Counter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let inbox = ctx.vertx().event_bus().subscribe_requests(&COUNT)?;
+        let inbox = ctx.vertx().event_bus().receiver(&COUNT)?;
         self.task = Some(ctx.spawn(count(inbox))?);
         Ok(())
     }

@@ -27,7 +27,7 @@ async fn partial_batches_flush_while_waiting_and_survive_recv_cancellation() {
     let mut reader = vertx.take_message_observer().unwrap();
     assert!(vertx.take_message_observer().is_none());
     let (_, _inbox) = start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().subscribe(&IN)
+        ctx.vertx().event_bus().receiver(&IN)
     })
     .await;
     vertx.event_bus().send(&IN, 1).await.unwrap();
@@ -111,7 +111,7 @@ async fn slow_and_disconnected_exporters_lose_only_observations() {
     let (_, inbox) = start_local(&vertx, |ctx| async move {
         ctx.vertx()
             .event_bus()
-            .subscribe_with_capacity(&IN, COUNT + 1)
+            .receiver_with_capacity(&IN, COUNT + 1)
     })
     .await;
     let sender = vertx.event_bus().sender(&IN);
@@ -137,7 +137,7 @@ async fn a_full_trace_channel_cannot_hold_shutdown_open() {
     let vertx = observed(MessageObservationMode::Full);
     let mut reader = vertx.take_message_observer().unwrap();
     let (_, inbox) = start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().subscribe_with_capacity(&IN, 5000)
+        ctx.vertx().event_bus().receiver_with_capacity(&IN, 5000)
     })
     .await;
     for i in 0..5000 {

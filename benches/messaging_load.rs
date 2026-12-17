@@ -321,7 +321,7 @@ async fn latency(limit: usize) {
             let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
             let bound_bus = ctx.vertx().event_bus();
             bound_bus
-                .request_consumer(&ECHO)
+                .consumer(&ECHO)
                 .unwrap()
                 .max_concurrency(limit)
                 .respond(|i| async move { i })
@@ -544,7 +544,7 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
                     .map(|_| {
                         ctx.vertx()
                             .event_bus()
-                            .subscribe_with_capacity(&INPUT, n)
+                            .receiver_with_capacity(&INPUT, n)
                             .unwrap()
                     })
                     .collect::<Vec<_>>()

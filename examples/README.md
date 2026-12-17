@@ -53,7 +53,7 @@ cargo run --example ping_pong     # ping -> pong
 |---|---|---|
 | [verticle_to_verticle](verticle_to_verticle.rs) · 单文件 | 同一 EventLoop 上的服务互相调用 | `Hello, VERTX!` |
 | [counter](counter.rs) · 单文件 | 复用 `Requester`，接收任务独占计数器 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
-| [typed_service](typed_service.rs) · 单文件 | `request_consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
+| [typed_service](typed_service.rs) · 单文件 | `consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [message_stream](message_stream.rs) · 单文件 | 用 `take` 和 `try_fold` 汇总三条消息 | `sum = 6` |
 | [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 用 `reserve` 预留容量，对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
 | [request_timeout](request_timeout.rs) · 单文件 | 请求超时后再读邮箱 | 发送 21，超时后仍能取出 21，尝试回复 42 时得到 `ReplyClosed` |

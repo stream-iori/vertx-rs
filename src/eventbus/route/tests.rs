@@ -173,7 +173,7 @@ async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
     let result = vertx
         .deployer()
         .start(async move |_| {
-            let _inbox = bus.subscribe(&MessageAddress::<u32>::new("poison"))?;
+            let _inbox = bus.receiver(&MessageAddress::<u32>::new("poison"))?;
             Ok(())
         })
         .await;

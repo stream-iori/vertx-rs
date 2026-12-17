@@ -148,7 +148,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 最终收到 [1, 2]
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.subscribe_with_capacity(&MAILBOX, 1)` 注册邮箱。发送方先 `reserve` 预留空位，检查 `reserved_slots=1` 后提交消息 1。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.receiver_with_capacity(&MAILBOX, 1)` 注册邮箱。发送方先 `reserve` 预留空位，检查 `reserved_slots=1` 后提交消息 1。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
 
 ## deployment_rollback：失败实例也需要清理
 

@@ -10,7 +10,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let event_bus = vertx.event_bus();
     let task = vertx.spawn(async move {
         // 1. 注册一个手动读取的邮箱，先不取消息。
-        let mut inbox = event_bus.subscribe_requests(&DOUBLE)?;
+        let mut inbox = event_bus.receiver(&DOUBLE)?;
 
         // 2. 发出请求。没人回复，30 毫秒后调用方超时。
         let client = event_bus

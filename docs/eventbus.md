@@ -9,10 +9,10 @@
 发送方和消费者共享同一个地址声明。已知通信双方时，直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
 
 ```text
-单向消息 ┬─ subscribe → recv → Message<T>
+单向消息 ┬─ receiver → recv → Message<T>
          └─ on_message → 回调处理 Message<T>
 
-请求回复 ┬─ subscribe_requests → recv → Request<Q, R>
+请求回复 ┬─ receiver → recv → Request<Q, R>
          ├─ on_request → 回调调用 reply 或 fail，也可转交 ReplySender<R>
          └─ respond → 回调处理 Q → 自动回复 R
 ```
@@ -21,9 +21,9 @@
 
 | 入口 | 参数和效果 |
 |---|---|
-| `subscribe` / `subscribe_requests` | 当前 Context 立即注册，返回单读者 `Receiver`。对应的 `_with_capacity` 直接接收容量 |
+| `receiver` / `receiver_with_capacity` | 当前 Context 立即注册，返回单读者 `Receiver`，默认容量 256 或指定容量 |
 | `on_message` / `on_request` | 直接注册消息或请求处理器，返回 `Subscription` |
-| `consumer` / `request_consumer` | 按需配置或稍后注册。调用 `register` 或请求专用的 `respond` 才激活路由 |
+| `consumer` | 按需配置或稍后注册。调用 `register` 或请求专用的 `respond` 才激活路由 |
 | `respond` | 注册自动回复处理器，回调接收请求正文并返回回复正文的 Future |
 | `requester` | 返回可复用地址和请求配置的 `eventbus::Requester<Req, Resp>` |
 | `sender` | 返回拥有地址的 `eventbus::Sender<T>`，可克隆并在循环中复用 |
@@ -40,7 +40,7 @@ event_bus.consumer(&HEARTBEAT)?
         println!("{}", message.body());
         Ok(())
     })?;
-event_bus.request_consumer(&LOOKUP)?
+event_bus.consumer(&LOOKUP)?
     .max_concurrency(4)
     .respond(|id| async move { id.to_string() })?;
 ```
@@ -136,7 +136,7 @@ async fn lookup(event_bus: &EventBus, configured_name: &str, id: u64) -> Result<
 ## 手动接收
 
 ```rust
-let mut inbox = event_bus.subscribe(&HEARTBEAT)?;
+let mut inbox = event_bus.receiver(&HEARTBEAT)?;
 let reader = ctx.spawn(async move {
     while let Some((message, trace)) = inbox.recv_traced().await? {
         trace.instrument(async move { println!("{}", message.into_body()) }).await;

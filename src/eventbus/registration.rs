@@ -1,13 +1,11 @@
 //! Typed registration on the current Context of the bus owner.
-use super::envelope::Extract;
 use super::queue::ConsumerTask;
 use super::{
-    ConsumerBuilder, ConsumerOptions, EventBus, Message, MessageAddress, Receiver, Request,
-    RequestAddress, Subscription,
+    Address, ConsumerBuilder, ConsumerOptions, EventBus, Message, MessageAddress, Receiver,
+    Request, RequestAddress, Subscription,
 };
 use crate::context::Context;
 use crate::{CallbackOutput, Result, VertxError};
-use std::any::TypeId;
 use std::sync::Arc;
 
 impl EventBus {
@@ -19,35 +17,18 @@ impl EventBus {
         Ok(ctx)
     }
 
-    /// Configures a one-way consumer with a mailbox capacity of 256.
-    /// Call `register` on this same Context when ready to receive messages.
-    ///
-    /// ```compile_fail,E0308
-    /// use vertx_rs::EventLoopContext;
-    /// fn register_without_address_type(ctx: &EventLoopContext) {
-    ///     let _ = ctx.vertx().event_bus().consumer("numbers");
-    /// }
-    /// ```
-    pub fn consumer<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-    ) -> Result<ConsumerBuilder<Message<T>>> {
-        ConsumerBuilder::new(
-            self,
-            address.address(),
-            address.protocol(),
-            Message::take_trace,
-        )
-    }
-
-    /// Configures a request consumer with a mailbox capacity of 256.
+    /// Configures a callback consumer for a message or request address.
+    /// The default capacity is 256. Call [`ConsumerBuilder::register`] or, for a
+    /// request address, [`ConsumerBuilder::respond`] on the creating Context to
+    /// activate the route. Creating the builder requires a managed Context of
+    /// this instance and an open bus.
     ///
     /// ```
     /// use vertx_rs::{Vertx, Result, eventbus::RequestAddress};
     /// const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
     ///
     /// fn register(vertx: &Vertx) -> Result<()> {
-    ///     vertx.event_bus().request_consumer(&DOUBLE)?
+    ///     vertx.event_bus().consumer(&DOUBLE)?
     ///         .queue_capacity(16)
     ///         .max_concurrency(2)
     ///         .respond(|value| async move { value * 2 })?;
@@ -55,93 +36,53 @@ impl EventBus {
     /// }
     /// ```
     ///
-    /// Call `register` or `respond` on this same Context when ready to receive messages.
-    ///
-    /// ```compile_fail,E0308
-    /// use vertx_rs::{EventLoopContext, eventbus::MessageAddress};
-    /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn wrong_consumer(ctx: &EventLoopContext) {
-    ///     let _ = ctx.vertx().event_bus().request_consumer(&NEWS);
+    /// ```compile_fail,E0277
+    /// use vertx_rs::EventLoopContext;
+    /// fn register_without_address_type(ctx: &EventLoopContext) {
+    ///     let _ = ctx.vertx().event_bus().consumer("numbers");
     /// }
     /// ```
-    pub fn request_consumer<Req, Resp>(
-        &self,
-        address: &RequestAddress<'_, Req, Resp>,
-    ) -> Result<ConsumerBuilder<Request<Req, Resp>>>
-    where
-        Req: Send + 'static,
-        Resp: Send + 'static,
-    {
-        ConsumerBuilder::new(
-            self,
-            address.address(),
-            address.protocol(),
-            Request::take_trace,
-        )
+    ///
+    /// ```compile_fail,E0599
+    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
+    /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
+    /// fn reply_to_message(bus: &EventBus) -> Result<()> {
+    ///     bus.consumer(&NEWS)?.respond(|n| async move { n })?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn consumer<A: Address>(&self, address: &A) -> Result<ConsumerBuilder<A::Item>> {
+        ConsumerBuilder::new(self, address.binding())
     }
 
-    /// Registers a single-reader mailbox on the current Context with capacity 256.
-    pub fn subscribe<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-    ) -> Result<Receiver<Message<T>>> {
-        self.subscribe_with_capacity(address, ConsumerOptions::default().queue_capacity())
+    /// Registers a single-reader mailbox immediately on the current managed Context.
+    /// The default capacity is 256. [`Receiver::recv`] yields a [`Message`] or a
+    /// [`Request`] according to the address. Dropping the receiver unregisters it.
+    /// See [`Self::receiver_with_capacity`] for registration errors.
+    pub fn receiver<A: Address>(&self, address: &A) -> Result<Receiver<A::Item>> {
+        self.receiver_with_capacity(address, ConsumerOptions::default().queue_capacity())
     }
 
-    /// Registers a mailbox with an explicit positive bound on queued messages.
-    pub fn subscribe_with_capacity<T: Send + 'static>(
+    /// Like [`Self::receiver`], with an explicit positive mailbox capacity.
+    /// Fails for an invalid capacity, a mismatched Context or address protocol,
+    /// or if the owning scope or bus is closing.
+    pub fn receiver_with_capacity<A: Address>(
         &self,
-        address: &MessageAddress<'_, T>,
+        address: &A,
         capacity: usize,
-    ) -> Result<Receiver<Message<T>>> {
-        self.open_receiver(
-            address.address(),
-            address.protocol(),
-            capacity,
-            Message::take_trace,
-        )
-    }
-
-    /// Receives requests for explicit, possibly deferred replies on the current Context.
-    pub fn subscribe_requests<Q: Send + 'static, R: Send + 'static>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-    ) -> Result<Receiver<Request<Q, R>>> {
-        self.subscribe_requests_with_capacity(address, ConsumerOptions::default().queue_capacity())
-    }
-
-    /// Registers a single-reader request mailbox with the specified capacity.
-    pub fn subscribe_requests_with_capacity<Q: Send + 'static, R: Send + 'static>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        capacity: usize,
-    ) -> Result<Receiver<Request<Q, R>>> {
-        self.open_receiver(
-            address.address(),
-            address.protocol(),
-            capacity,
-            Request::take_trace,
-        )
-    }
-
-    fn open_receiver<M: Send + 'static>(
-        &self,
-        address: &str,
-        protocol: TypeId,
-        capacity: usize,
-        extract: Extract<M>,
-    ) -> Result<Receiver<M>> {
+    ) -> Result<Receiver<A::Item>> {
         ConsumerOptions::new()
             .with_queue_capacity(capacity)
             .validate()?;
         let ctx = self.registration_context()?;
+        let binding = address.binding();
         self.register_consumer(
             &ctx,
             ConsumerTask::Pull,
-            address,
-            protocol,
+            binding.name,
+            binding.protocol,
             capacity,
-            extract,
+            binding.extract,
         )
     }
 
@@ -199,7 +140,7 @@ impl EventBus {
         Output: CallbackOutput<(), Mode>,
         Output::Future: Send + 'static,
     {
-        self.request_consumer(address)?.register(callback)
+        self.consumer(address)?.register(callback)
     }
 
     /// Like [`Self::on_request`], but permits non-Send state on the current EventLoop.
@@ -215,7 +156,7 @@ impl EventBus {
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
-        self.request_consumer(address)?.register_local(callback)
+        self.consumer(address)?.register_local(callback)
     }
 
     /// Registers an asynchronous handler whose output becomes the reply body.
@@ -230,7 +171,7 @@ impl EventBus {
         R: Send + 'static,
         Fut: Future<Output = R> + Send + 'static,
     {
-        self.request_consumer(address)?.respond(handler)
+        self.consumer(address)?.respond(handler)
     }
 
     /// Like [`Self::respond`], but permits non-Send state on the current EventLoop.
@@ -245,7 +186,7 @@ impl EventBus {
         R: Send + 'static,
         Fut: Future<Output = R> + 'static,
     {
-        self.request_consumer(address)?.respond_local(handler)
+        self.consumer(address)?.respond_local(handler)
     }
 }
 

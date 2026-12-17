@@ -13,7 +13,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     vertx
         .deployer()
         .start(async move |ctx| {
-            let mut inbox = event_bus.subscribe_with_capacity(&MAILBOX, 1)?;
+            let mut inbox = event_bus.receiver_with_capacity(&MAILBOX, 1)?;
             let task = ctx.spawn(async move {
                 // 先暂停读取，让应用填满邮箱。
                 resume

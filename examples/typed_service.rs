@@ -16,7 +16,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .start(async move |_| {
             // 无状态计算可以显式提高并发上限，默认是 1。
             event_bus
-                .request_consumer(&DOUBLE)?
+                .consumer(&DOUBLE)?
                 .max_concurrency(4)
                 .respond(|n| async move { n.checked_mul(2).ok_or(Overflow) })?;
             Ok(())

@@ -43,9 +43,19 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = call_on_context(&vertx, move |ctx| {
-        let consumer = ctx.vertx().event_bus().request_consumer(&LOOKUP)?;
+        let consumer = ctx.vertx().event_bus().consumer(&LOOKUP)?;
         assert_eq!(consumer.address(), address);
         let subscription = consumer.register(|request| request.reply("ok".to_owned()))?;
+        assert!(matches!(
+            ctx.vertx().event_bus().receiver(&MESSAGE),
+            Err(VertxError::TypeMismatch(_))
+        ));
+        assert!(matches!(
+            ctx.vertx()
+                .event_bus()
+                .receiver_with_capacity(&WRONG_REPLY, 1),
+            Err(VertxError::TypeMismatch(_))
+        ));
         assert!(matches!(
             ctx.vertx().event_bus().on_request(&WRONG_BODY, |_| Ok(())),
             Err(VertxError::TypeMismatch(_))
@@ -167,14 +177,14 @@ async fn request_and_reply_can_carry_send_only_bodies(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn request_consumer_owns_its_runtime_address(vertx: Vertx) {
+async fn consumer_owns_its_runtime_request_address(vertx: Vertx) {
     let event_bus = vertx.event_bus();
     call_on_context(&vertx, move |ctx| {
         let consumer = {
             let name = String::from("lookup.runtime");
             ctx.vertx()
                 .event_bus()
-                .request_consumer(&RequestAddress::<u32, String>::new(&name))
+                .consumer(&RequestAddress::<u32, String>::new(&name))
                 .unwrap()
         };
         let name = String::from("lookup.runtime");
@@ -268,7 +278,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vertx: Vertx) {
         let mut report = Some(report);
         ctx.vertx()
             .event_bus()
-            .request_consumer(&FULL)?
+            .consumer(&FULL)?
             .queue_capacity(1)
             .max_concurrency(1)
             .register(move |request| {
@@ -384,7 +394,7 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vertx:
             let handle = ctx
                 .vertx()
                 .event_bus()
-                .request_consumer(&CANCEL)?
+                .consumer(&CANCEL)?
                 .queue_capacity(1)
                 .max_concurrency(1)
                 .register(move |request| {
@@ -491,7 +501,7 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     call_on_context(&vertx, move |ctx| {
-        let consumer = ctx.vertx().event_bus().request_consumer(&ADDRESS)?;
+        let consumer = ctx.vertx().event_bus().consumer(&ADDRESS)?;
 
         let mut signals = Some((entered, gate));
         consumer.register(move |message| {
@@ -638,10 +648,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
 async fn requester_timeout_closes_the_reply_channel(vertx: Vertx) {
     const JOB: RequestAddress<(), ()> = RequestAddress::new("timeout");
     let (owner, (mut inbox, handle)) = super::support::start_local(&vertx, |ctx| async move {
-        Ok((
-            ctx.vertx().event_bus().subscribe_requests(&JOB)?,
-            ctx.handle(),
-        ))
+        Ok((ctx.vertx().event_bus().receiver(&JOB)?, ctx.handle()))
     })
     .await;
     let limit = Duration::from_millis(20);

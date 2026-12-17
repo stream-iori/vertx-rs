@@ -216,7 +216,7 @@ async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch
     let (finish, done) = oneshot::channel();
     vertx
         .deploy(local(move |ctx| async move {
-            let mut inbox = ctx.vertx().event_bus().subscribe(&INPUT)?;
+            let mut inbox = ctx.vertx().event_bus().receiver(&INPUT)?;
             ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await?.unwrap();
                 let mut work = Box::pin(trace.instrument(async {
@@ -266,7 +266,7 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(v
             let event_bus = ctx.vertx().event_bus();
             assert!(
                 escape
-                    .send(ctx.vertx().event_bus().subscribe(&INPUT)?)
+                    .send(ctx.vertx().event_bus().receiver(&INPUT)?)
                     .is_ok()
             );
             let parent =
@@ -329,7 +329,7 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
                 tx.take().unwrap().send(()).unwrap();
                 Ok(())
             })?;
-            let mut inbox = ctx.vertx().event_bus().subscribe(&PULL)?;
+            let mut inbox = ctx.vertx().event_bus().receiver(&PULL)?;
             ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
                 trace

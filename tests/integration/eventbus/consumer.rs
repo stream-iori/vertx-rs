@@ -157,11 +157,7 @@ async fn default_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
     let handler_gate = gate.clone();
     vertx
         .deploy(local(move |ctx| async move {
-            let consumer = ctx
-                .vertx()
-                .event_bus()
-                .request_consumer(&WORK)?
-                .queue_capacity(1);
+            let consumer = ctx.vertx().event_bus().consumer(&WORK)?.queue_capacity(1);
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
             consumer.register(move |request| {
@@ -240,7 +236,7 @@ async fn handlers_overlap_until_the_in_flight_limit(vertx: Vertx) {
         let mut second_gate = Some(second_gate);
         ctx.vertx()
             .event_bus()
-            .request_consumer(&WORK)?
+            .consumer(&WORK)?
             .queue_capacity(1)
             .max_concurrency(2)
             .register(move |request| {
@@ -443,13 +439,13 @@ async fn request_builder_checks_only_final_settings_before_activation(vertx: Ver
         let event_bus = ctx.vertx().event_bus();
         let invalid = ConsumerOptions::default().with_queue_capacity(0);
         let rejected = event_bus
-            .request_consumer(&ADDRESS)?
+            .consumer(&ADDRESS)?
             .queue_capacity(4)
             .options(invalid.clone())
             .respond(|value| async move { value });
         assert!(matches!(rejected, Err(VertxError::InvalidOptions(_))));
         let builder = event_bus
-            .request_consumer(&ADDRESS)?
+            .consumer(&ADDRESS)?
             .options(invalid)
             .queue_capacity(1)
             .max_concurrency(2);

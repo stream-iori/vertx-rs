@@ -11,7 +11,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     vertx
         .deployer()
         .start(async move |ctx| {
-            let inbox = ctx.vertx().event_bus().subscribe(&VALUES)?;
+            let inbox = ctx.vertx().event_bus().receiver(&VALUES)?;
             // 在订阅所属的 Context 读取，取满三条后释放订阅。
             ctx.spawn(async move {
                 let sum = inbox

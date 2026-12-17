@@ -335,7 +335,7 @@ async fn permits_release_capacity_and_never_follow_a_rebound_route(vertx: Vertx)
     let bus = vertx.event_bus();
     let mailbox = |ctx: vertx_rs::EventLoopContext| async move {
         Ok((
-            ctx.vertx().event_bus().subscribe_with_capacity(&IN, 1)?,
+            ctx.vertx().event_bus().receiver_with_capacity(&IN, 1)?,
             ctx.handle(),
         ))
     };
