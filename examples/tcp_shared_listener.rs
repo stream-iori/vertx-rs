@@ -20,6 +20,7 @@ struct BoundEcho {
 }
 
 async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
+    // 这个任务只接收一次连接，读一个字节并原样写回。
     let (mut socket, _) = incoming.accept().await?;
     let mut byte = [0];
     socket.read_exact(&mut byte).await?;
@@ -64,10 +65,14 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
     check_echo(first.addr, 41).await?;
     check_echo(first.addr, 42).await?;
-    let (a, b) = tokio::try_join!(first.exchange, second.exchange)?;
-    let (a, b) = (a?, b?);
-    assert_ne!(a, b);
-    println!("{} 在 {a:?} 和 {b:?} 上各回显一次", first.addr);
+    // 两个接收任务早已启动，分别取回它们所在的 EventLoop。
+    let first_loop = first.exchange.await??;
+    let second_loop = second.exchange.await??;
+    assert_ne!(first_loop, second_loop);
+    println!(
+        "{} 在 {first_loop:?} 和 {second_loop:?} 上各回显一次",
+        first.addr
+    );
     Ok(())
 }
 

@@ -7,10 +7,9 @@ use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 const READ: RequestAddress<(), Vec<u32>> = RequestAddress::new("read");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let event_bus = vertx.event_bus();
     vertx
         .deployer()
-        .start(async move |ctx| {
+        .start(async |ctx| {
             // 进入 EventLoop 后再创建 !Send 状态。
             let values = Rc::new(RefCell::new(Vec::new()));
             let writer = Rc::clone(&values);
@@ -22,6 +21,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
             })?;
             task.await?;
 
+            let event_bus = ctx.vertx().event_bus();
             event_bus.consumer(&READ)?.respond_local(move |_| {
                 let snapshot = values.borrow().clone();
                 async move { snapshot }

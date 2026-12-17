@@ -1,80 +1,56 @@
-//! 丢弃任务句柄会分离等待者。unregister 可以单独注销一个订阅。
+//! 丢弃任务句柄后任务仍会执行。注销一个订阅不会影响同一部署的其他订阅。
 //! cargo run --example task_lifecycle
 
-mod support;
-
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::RequestAddress};
+use tokio::sync::oneshot;
+use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress};
 
 const COUNT: RequestAddress<(), u32> = RequestAddress::new("count");
 const HEALTH: RequestAddress<(), &'static str> = RequestAddress::new("counter.health");
-const DETACH_TASK: RequestAddress<(), ()> = RequestAddress::new("counter.detach_task");
-const UNREGISTER_COUNT: RequestAddress<(), ()> = RequestAddress::new("counter.unregister_count");
-
-struct Counter;
-
-impl Verticle for Counter {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        let context_handle = ctx.handle();
-        event_bus.on_request(&DETACH_TASK, move |request| {
-            let reply_sender = request.into_reply_sender();
-            let task = context_handle.spawn(async move {
-                if let Err(error) = support::ignore_late_reply(reply_sender.send(())) {
-                    tracing::error!(%error, "分离任务回复失败");
-                }
-            })?;
-            // 子任务和这个同步 handler 在同一条 EventLoop 上，等 handler 返回后才能执行。
-            drop(task);
-            Ok(())
-        })?;
-
-        event_bus.respond(&HEALTH, |_| async { "ready" })?;
-
-        let mut count = 0;
-        let subscription = event_bus.on_request(&COUNT, move |request| {
-            count += 1;
-            support::ignore_late_reply(request.reply(count))
-        })?;
-
-        event_bus.on_request(&UNREGISTER_COUNT, move |request| {
-            let cleanup = subscription.unsubscribe();
-            async move {
-                cleanup.await?;
-                support::ignore_late_reply(request.reply(()))
-            }
-        })?;
-        Ok(())
-    }
-}
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let deployment = vertx.deploy(Counter).await?;
+    let (send, receive) = oneshot::channel();
+    let deployment = vertx
+        .deployer()
+        .start(async move |ctx| {
+            let event_bus = ctx.vertx().event_bus();
+            event_bus.respond(&HEALTH, |_| async { "ready" })?;
+
+            let mut count = 0;
+            let subscription = event_bus.on_request(&COUNT, move |request| {
+                count += 1;
+                request.reply(count)
+            })?;
+
+            // 子任务稍后才有机会运行，它会把计数订阅交给应用。
+            let task = ctx.spawn(async move {
+                let _ = send.send(subscription);
+            })?;
+            drop(task);
+            Ok(())
+        })
+        .await?;
+
+    let subscription = receive.await.expect("子任务已交回订阅");
+    println!("丢弃句柄后，子任务仍然完成了");
+
     let event_bus = vertx.event_bus();
-
-    event_bus.request(&DETACH_TASK, ()).await?;
-    println!("丢弃句柄后，任务仍然完成了回复");
-
     assert_eq!(event_bus.request(&COUNT, ()).await?, 1);
     assert_eq!(event_bus.request(&COUNT, ()).await?, 2);
 
-    event_bus.request(&UNREGISTER_COUNT, ()).await?;
+    subscription.unsubscribe().await?;
     assert!(matches!(
         event_bus.request(&COUNT, ()).await,
-        Err(VertxError::NoConsumer(address)) if address == COUNT.address()
+        Err(VertxError::NoConsumer(_))
     ));
-
     assert_eq!(event_bus.request(&HEALTH, ()).await?, "ready");
     println!("计数订阅已注销，健康检查仍返回 ready");
-
     deployment.stop().await
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&vertx, run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

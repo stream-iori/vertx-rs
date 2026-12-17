@@ -21,7 +21,6 @@ async fn main() -> Result<()> {
     support::run_and_close(&vertx, async |vertx| {
         let failures = Arc::new(AtomicUsize::new(0));
         let count = failures.clone();
-        let event_bus = vertx.event_bus();
         vertx
             .deployer()
             .start(async move |ctx| {
@@ -29,7 +28,7 @@ async fn main() -> Result<()> {
                 ctx.set_exception_handler(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                 })?;
-                event_bus.on_request(&INPUT, |request| {
+                ctx.vertx().event_bus().on_request(&INPUT, |request| {
                     let value = *request.body();
                     if value == 0 {
                         return Err(VertxError::Other("invalid reading".into()));

@@ -1,86 +1,42 @@
-//! 用 Tokio 周期任务广播三次心跳，两个订阅者收到相同的序列。
+//! 每隔 10 毫秒广播一次心跳，两个订阅者都能收到。
 //! cargo run --example timers
 
-mod support;
-
-use std::{sync::Arc, time::Duration};
-use support::batch::Batch;
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, eventbus::MessageAddress, eventbus::PublishReport,
-    eventbus::RequestAddress, task::TaskHandle,
-};
+use std::time::Duration;
+use tokio::time::{self, MissedTickBehavior};
+use vertx_rs::{Result, Vertx, eventbus::MessageAddress};
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
-const MONITOR: RequestAddress<(), Vec<u32>> = RequestAddress::new("heartbeat.monitor");
-const AUDIT: RequestAddress<(), Vec<u32>> = RequestAddress::new("heartbeat.audit");
-const SEQUENCES: [u32; 3] = [1, 2, 3];
-const PERIOD: Duration = Duration::from_millis(10);
-
-struct HeartbeatSubscribers;
-
-impl Verticle for HeartbeatSubscribers {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        subscribe(ctx, &MONITOR)?;
-        subscribe(ctx, &AUDIT)
-    }
-}
-
-fn subscribe(
-    ctx: &EventLoopContext,
-    observations: &RequestAddress<'_, (), Vec<u32>>,
-) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    let batch = Arc::new(Batch::new(SEQUENCES.len()));
-    let beats = batch.clone();
-    event_bus.on_message(&HEARTBEAT, move |message| beats.record(message.into_body()))?;
-    event_bus.on_request(observations, move |request| {
-        batch.collect(request.into_reply_sender())
-    })?;
-    Ok(())
-}
-
-fn start_broadcast(vertx: &Vertx) -> Result<TaskHandle<Result<()>>> {
-    let owner = vertx.clone();
-    let event_bus = vertx.event_bus();
-    vertx.spawn(async move {
-        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + PERIOD, PERIOD);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        for sequence in SEQUENCES {
-            if owner.run_until_stopping(ticks.tick()).await.is_none() {
-                break;
-            }
-            let report = event_bus.publish(&HEARTBEAT, sequence)?;
-            assert_eq!(
-                report,
-                PublishReport {
-                    enqueued: 2,
-                    dropped: 0
-                }
-            );
-        }
-        Ok(())
-    })
-}
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(HeartbeatSubscribers).await?;
-    let heartbeat = start_broadcast(vertx)?;
-    println!("periodic timer registered");
     let event_bus = vertx.event_bus();
-    assert_eq!(event_bus.request(&MONITOR, ()).await?, SEQUENCES);
-    assert_eq!(event_bus.request(&AUDIT, ()).await?, SEQUENCES);
+    let heartbeat = vertx.spawn(async move {
+        // 同一个地址，两个独立的邮箱。
+        let mut monitor = event_bus.receiver(&HEARTBEAT)?;
+        let mut audit = event_bus.receiver(&HEARTBEAT)?;
 
-    heartbeat.await??;
-    println!("monitor and audit received [1, 2, 3]");
-    Ok(())
+        let period = Duration::from_millis(10);
+        let mut ticks = time::interval_at(time::Instant::now() + period, period);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        for n in 1..=3 {
+            ticks.tick().await;
+            let report = event_bus.publish(&HEARTBEAT, n)?;
+            assert_eq!(report.enqueued, 2);
+
+            let first = monitor.recv().await?.expect("监控邮箱已收到心跳");
+            let second = audit.recv().await?.expect("审计邮箱已收到心跳");
+            assert_eq!((first.into_body(), second.into_body()), (n, n));
+            println!("心跳 {n} → 监控、审计各收到一条");
+        }
+        Ok(())
+    })?;
+    heartbeat.await?
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _log_guard = support::init_tracing();
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()?;
-    support::run_and_close(&vertx, run).await
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
 }

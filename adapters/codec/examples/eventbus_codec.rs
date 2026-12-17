@@ -5,10 +5,9 @@ mod support;
 
 use vertx_rs_codec::{ByteRequestAdapter, Codec};
 
-use std::collections::HashMap;
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::Request,
-    eventbus::RequestAddress,
+    Result, Vertx, VertxError,
+    eventbus::{Request, RequestAddress},
 };
 
 const QUOTE: RequestAddress<QuoteRequest, Quote> = RequestAddress::new("catalog.quote");
@@ -103,62 +102,37 @@ mod wire {
     }
 }
 
-struct Catalog;
-
-impl Verticle for Catalog {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let service = QuoteService {
-            prices: HashMap::from([(101, 1299), (202, 450)]),
-        };
-        ctx.vertx()
-            .event_bus()
-            .on_request(&QUOTE, move |request| service.handle(request))?;
-        Ok(())
-    }
-}
-
-struct QuoteService {
-    prices: HashMap<u16, u32>,
-}
-
-impl QuoteService {
-    fn handle(&self, request: Request<QuoteRequest, Quote>) -> Result<()> {
-        let reply = match self.quote(request.body()) {
-            Ok(quote) => request.reply(quote),
-            Err(VertxError::RequestRejected { code, message }) => request.fail(code, message),
-            Err(error) => Err(error),
-        };
-        support::ignore_late_reply(reply)
-    }
-
-    fn quote(&self, request: &QuoteRequest) -> Result<Quote> {
-        let mut total_units = 0;
-        let mut total_cents = 0;
-        for line in &request.lines {
-            if line.quantity == 0 {
-                return Err(VertxError::RequestRejected {
-                    code: 422,
-                    message: "quantity must be positive".into(),
-                });
-            }
-            let Some(&unit_price) = self.prices.get(&line.sku) else {
-                return Err(VertxError::RequestRejected {
-                    code: 404,
-                    message: format!("unknown SKU {}", line.sku),
-                });
-            };
-            total_units += u32::from(line.quantity);
-            total_cents += u64::from(unit_price) * u64::from(line.quantity);
+fn quote(request: Request<QuoteRequest, Quote>) -> Result<()> {
+    let mut total_units = 0;
+    let mut total_cents = 0;
+    for line in &request.body().lines {
+        if line.quantity == 0 {
+            return request.fail(422, "quantity must be positive");
         }
-        Ok(Quote {
-            total_units,
-            total_cents,
-        })
+        let price = match line.sku {
+            101 => 1299,
+            202 => 450,
+            sku => return request.fail(404, format!("unknown SKU {sku}")),
+        };
+        total_units += u32::from(line.quantity);
+        total_cents += price * u64::from(line.quantity);
     }
+    request.reply(Quote {
+        total_units,
+        total_cents,
+    })
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Catalog).await?;
+    vertx
+        .deployer()
+        .start(async |ctx| {
+            ctx.vertx()
+                .event_bus()
+                .on_request(&QUOTE, |request| support::ignore_late_reply(quote(request)))?;
+            Ok(())
+        })
+        .await?;
     let adapter = ByteRequestAdapter::with_codecs(
         &vertx.event_bus(),
         QUOTE,
@@ -166,7 +140,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         wire::ReplyCodec,
     );
 
-    // Two units of SKU 101 and three units of SKU 202.
+    // 商品 101 买两件，商品 202 买三件。
     let order = [1, 2, 0, 101, 0, 2, 0, 202, 0, 3];
     let encoded_order = wire::RequestCodec.encode(QuoteRequest {
         lines: vec![
@@ -205,7 +179,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         adapter.request(&[1, 1, 0, 101, 0, 0]).await,
         Err(VertxError::RequestRejected { code: 422, .. })
     ));
-    println!("wire errors rejected at the boundary; business errors returned by the catalog");
+    println!("协议错误在解码时拒绝，业务错误由报价服务返回");
     Ok(())
 }
 

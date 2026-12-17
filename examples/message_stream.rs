@@ -1,37 +1,30 @@
+//! 把邮箱转成 Stream，读取三条消息并求和。
 //! cargo run --example message_stream
 
 use futures::{StreamExt, TryStreamExt};
-use tokio::sync::oneshot;
 use vertx_rs::{Result, Vertx, eventbus::MessageAddress};
 
 const VALUES: MessageAddress<u32> = MessageAddress::new("values");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let (report, total) = oneshot::channel();
-    vertx
-        .deployer()
-        .start(async move |ctx| {
-            let inbox = ctx.vertx().event_bus().receiver(&VALUES)?;
-            // 在订阅所属的 Context 读取，取满三条后释放订阅。
-            ctx.spawn(async move {
-                let sum = inbox
-                    .into_stream()
-                    .take(3)
-                    .try_fold(
-                        0,
-                        |sum, message| async move { Ok(sum + message.into_body()) },
-                    )
-                    .await;
-                let _ = report.send(sum);
-            })?;
-            Ok(())
-        })
-        .await?;
-    let bus = vertx.event_bus();
-    for value in 1..=3 {
-        bus.send(&VALUES, value).await?;
-    }
-    let sum = total.await.expect("读取任务已返回")?;
+    let event_bus = vertx.event_bus();
+    let task = vertx.spawn(async move {
+        let inbox = event_bus.receiver(&VALUES)?;
+        for value in 1..=3 {
+            event_bus.send(&VALUES, value).await?;
+        }
+
+        inbox
+            .into_stream()
+            .take(3)
+            .try_fold(
+                0,
+                |sum, message| async move { Ok(sum + message.into_body()) },
+            )
+            .await
+    })?;
+
+    let sum = task.await??;
     assert_eq!(sum, 6);
     println!("sum = {sum}");
     Ok(())

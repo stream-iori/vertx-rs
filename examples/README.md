@@ -49,23 +49,32 @@ cargo run --example ping_pong     # ping -> pong
 
 ## 03 消息通信
 
+按这个顺序读，先看数据怎么走，再看等待和错误。
+
+```text
+ping_pong       一问一答    respond → request
+timers          一发多收    publish → 两个 receiver
+bounded_mailbox 满了怎么办  try_send → recv → 重试
+request_timeout 超时怎么办  request 超时 → recv → 回复失败
+```
+
 | 示例 | 适用场景 | 预期结果 |
 |---|---|---|
 | [verticle_to_verticle](verticle_to_verticle.rs) · 单文件 | 同一 EventLoop 上的服务互相调用 | `Hello, VERTX!` |
 | [counter](counter.rs) · 单文件 | 复用 `Requester`，接收任务独占计数器 | `Add(3) -> 3, Add(4) -> 7, Read -> 7` |
 | [typed_service](typed_service.rs) · 单文件 | `consumer(...)?` 配置并发，`respond` 返回业务 `Result` | 两次请求分别得到 `Ok(42)` 和 `Err(Overflow)` |
 | [message_stream](message_stream.rs) · 单文件 | 用 `take` 和 `try_fold` 汇总三条消息 | `sum = 6` |
-| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 用 `reserve` 预留容量，对比满邮箱时的 `send` 和 `publish` | 99 被跳过，2 等待空位，最终收到 `[1, 2]` |
+| [bounded_mailbox](bounded_mailbox.rs) · 单文件 | 用 `reserve` 预留容量，对比满邮箱时的 `try_send` 和 `publish` | 99 被跳过，2 退回后重试，最终收到 `[1, 2]` |
 | [request_timeout](request_timeout.rs) · 单文件 | 请求超时后再读邮箱 | 发送 21，超时后仍能取出 21，尝试回复 42 时得到 `ReplyClosed` |
 | [request_cancellation](request_cancellation.rs) · 单文件 | 调用方取消等待，服务端感知取消 | `请求已取消` |
 | [deferred_reply](deferred_reply.rs) | 异步等待后带关联标头回复 | `job-0: ALPHA` |
-| [timers](timers.rs) | 用 Tokio 定时广播心跳 | 两个订阅者都收到 `[1, 2, 3]` |
+| [timers](timers.rs) · 单文件 | 用 Tokio 定时广播心跳 | 两个订阅者都收到 `[1, 2, 3]` |
 
 ## 04 生命周期与错误
 
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
-| [task_lifecycle](task_lifecycle.rs) | 丢弃任务句柄，单独注销订阅 | 分离任务仍完成，计数停用后健康检查仍能回复 |
+| [task_lifecycle](task_lifecycle.rs) · 单文件 | 丢弃任务句柄，单独注销订阅 | 分离任务仍完成，计数停用后健康检查仍能回复 |
 | [deployment_management](deployment_management.rs) · 单文件 | 列出已启动的部署，按 ID 停止父部署 | 打印 `catalog` 和 `worker_initializer`，随后列表为空 |
 | [nested_deployment](nested_deployment.rs) · 单文件 | 父部署通过 `ctx.deploy_worker` 启动子部署 | 父部署进入 `stop` 前，子部署已析构 |
 | [error_handling](error_handling.rs) | 区分任务返回的业务错误和消息处理器异常 | 只有处理器失败触发回调，下一条请求成功 |
@@ -89,7 +98,7 @@ cargo run --example ping_pong     # ping -> pong
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
 | [pipeline](pipeline.rs) | 两个 Hasher 将计算交给 Worker，结果邮箱施加背压 | 收到五组校验和，最终 `close=closed` |
-| [external_dispatch](external_dispatch.rs) | 对比实例级 scope 和部署，再观察 Worker | 两个回调复用 Context，诊断快照里能找到阻塞工作 |
+| [external_dispatch](external_dispatch.rs) | 复用 Context，观察 Worker，再调用另一个部署 | 两个回调复用 Context，诊断快照里能找到阻塞工作 |
 | [message_traces](message_traces.rs) | 应用任务异步读取 1/1024 采样的消息记录 | 打印导出数和丢弃数 |
 | [eventbus_bytes](../adapters/codec/examples/eventbus_bytes.rs) | 在应用边界处理四字节整数 | 21 得到 42，非法长度被拒绝 |
 | [eventbus_codec](../adapters/codec/examples/eventbus_codec.rs) | 批量报价协议和业务校验 | 5 件共 3948 分，区分协议错误和业务拒绝 |

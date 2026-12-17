@@ -1,30 +1,17 @@
-//! 在 Verticle 的 EventLoop 上等定时器触发，再附带关联 header 回复。
+//! 保留回复句柄，等定时器触发后再带上原来的关联消息头回复。
 //! cargo run --example deferred_reply
 
 mod support;
 
 use std::time::Duration;
 use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Verticle, Vertx,
-    eventbus::EventBus,
-    eventbus::RequestAddress,
-    eventbus::{DeliveryOptions, Request, RequestOptions, Response},
+    ContextHandle, Result, Vertx,
+    eventbus::{DeliveryOptions, Request, RequestAddress},
 };
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
 const CORRELATION_ID: &str = "correlation-id";
 const REPLY_DELAY: Duration = Duration::from_millis(100);
-
-struct Transformer;
-
-impl Verticle for Transformer {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.vertx()
-            .event_bus()
-            .on_request(&TRANSFORM, handle_transform)?;
-        Ok(())
-    }
-}
 
 async fn handle_transform(request: Request<String, String>) -> Result<()> {
     let (body, headers, mut reply_sender) = request.into_parts();
@@ -32,42 +19,39 @@ async fn handle_transform(request: Request<String, String>) -> Result<()> {
         return support::ignore_late_reply(reply_sender.fail(400, "missing correlation-id"));
     };
 
-    let event_loop_thread = std::thread::current().id();
-    // 处理器保留 reply_sender，等待期间 EventLoop 可以运行其他任务。
+    // 在等待期间，调用方取消请求或部署停止都能提前退出。
     let context = ContextHandle::try_current()?;
     tokio::select! {
         _ = reply_sender.closed() => return Ok(()),
-        result = context.run_until_stopping(tokio::time::sleep(REPLY_DELAY)) => {
-            if result.is_none() {
-                return Ok(());
-            }
-        }
+        _ = context.wait_for_stop_signal() => return Ok(()),
+        _ = tokio::time::sleep(REPLY_DELAY) => {}
     }
-    assert_eq!(std::thread::current().id(), event_loop_thread);
 
     let response = body.to_uppercase();
     let options = DeliveryOptions::new().with_header(CORRELATION_ID, correlation);
     support::ignore_late_reply(reply_sender.send_with_options(response, options))
 }
 
-async fn request_transform(event_bus: &EventBus, word: &str) -> Result<()> {
-    let correlation = "job-0";
-    let options = RequestOptions::new().with_header(CORRELATION_ID, correlation);
-
-    let response: Response<String> = event_bus
-        .request_full_with_options(&TRANSFORM, word.to_owned(), options)
-        .await?;
-    assert_eq!(response.body(), &word.to_uppercase());
-    assert_eq!(response.headers().get(CORRELATION_ID), Some(correlation));
-    println!("{correlation}: {}", response.body());
-    Ok(())
-}
-
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Transformer).await?;
-    let event_bus = vertx.event_bus();
+    vertx
+        .deployer()
+        .start(async |ctx| {
+            ctx.vertx()
+                .event_bus()
+                .on_request(&TRANSFORM, handle_transform)?;
+            Ok(())
+        })
+        .await?;
 
-    request_transform(&event_bus, "alpha").await
+    let client = vertx
+        .event_bus()
+        .requester(&TRANSFORM)
+        .with_header(CORRELATION_ID, "job-0");
+    let response = client.request_full("alpha".to_owned()).await?;
+    assert_eq!(response.body(), "ALPHA");
+    assert_eq!(response.headers().get(CORRELATION_ID), Some("job-0"));
+    println!("job-0: {}", response.body());
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]

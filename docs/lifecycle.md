@@ -99,7 +99,7 @@ handle.await       → Result<T, JoinError>                等待
 T                  → 可为业务自己的 Result               业务
 ```
 
-例如 [timers](../examples/timers.rs) 的 `heartbeat.await??`，第一个 `?` 处理取消、panic 等等待错误，第二个 `?` 处理广播任务返回的业务错误。
+例如 [message_stream](../examples/message_stream.rs) 的 `let sum = task.await??;`，第一个 `?` 处理取消、panic 等等待错误，第二个 `?` 处理消息流返回的错误。
 
 - `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.handle()` 或受管回调内的 `ContextHandle::try_current()?` 返回可跨线程提交任务的 `ContextHandle`。`context_handle.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `TaskHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。

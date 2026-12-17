@@ -6,8 +6,8 @@ mod support;
 use vertx_rs_codec::ByteRequestAdapter;
 
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::Request,
-    eventbus::RequestAddress,
+    Result, Vertx, VertxError,
+    eventbus::{Request, RequestAddress},
 };
 
 const DOUBLE: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("bytes.double");
@@ -19,14 +19,6 @@ fn encode(value: u32) -> Vec<u8> {
 fn decode(bytes: &[u8]) -> Option<u32> {
     let bytes: [u8; 4] = bytes.try_into().ok()?;
     Some(u32::from_be_bytes(bytes))
-}
-
-struct Double;
-impl Verticle for Double {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.vertx().event_bus().on_request(&DOUBLE, double)?;
-        Ok(())
-    }
 }
 
 fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
@@ -41,7 +33,13 @@ fn double(request: Request<Vec<u8>, Vec<u8>>) -> Result<()> {
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deploy(Double).await?;
+    vertx
+        .deployer()
+        .start(async |ctx| {
+            ctx.vertx().event_bus().on_request(&DOUBLE, double)?;
+            Ok(())
+        })
+        .await?;
     let adapter = ByteRequestAdapter::new(&vertx.event_bus(), DOUBLE);
     let response = adapter.request(&encode(21)).await?;
     assert_eq!(decode(&response), Some(42));

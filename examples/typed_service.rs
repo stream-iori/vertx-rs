@@ -10,12 +10,12 @@ type Answer = std::result::Result<u32, Overflow>;
 const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let event_bus = vertx.event_bus();
     vertx
         .deployer()
-        .start(async move |_| {
+        .start(async |ctx| {
             // 无状态计算可以显式提高并发上限，默认是 1。
-            event_bus
+            ctx.vertx()
+                .event_bus()
                 .consumer(&DOUBLE)?
                 .max_concurrency(4)
                 .respond(|n| async move { n.checked_mul(2).ok_or(Overflow) })?;
@@ -23,12 +23,10 @@ async fn run(vertx: &Vertx) -> Result<()> {
         })
         .await?;
 
-    let event_bus = vertx.event_bus();
-    // ? 传播路由、超时等请求错误，两个业务结果仍交给调用方。
-    let (normal, overflow) = tokio::try_join!(
-        event_bus.request(&DOUBLE, 21),
-        event_bus.request(&DOUBLE, u32::MAX)
-    )?;
+    // ? 传播路由、超时等请求错误，业务结果仍交给调用方。
+    let double = vertx.event_bus().requester(&DOUBLE);
+    let normal = double.request(21).await?;
+    let overflow = double.request(u32::MAX).await?;
     assert_eq!(normal, Ok(42));
     assert_eq!(overflow, Err(Overflow));
     println!("21 -> {normal:?}, u32::MAX -> {overflow:?}");

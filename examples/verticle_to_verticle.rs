@@ -22,16 +22,14 @@ struct Greeter;
 impl Verticle for Greeter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let event_bus = ctx.vertx().event_bus();
-        let requester = event_bus.clone();
+        let uppercase = event_bus.requester(&UPPERCASE);
         event_bus.on_request(&GREET, move |request| {
-            let event_bus = requester.clone();
+            let uppercase = uppercase.clone();
             async move {
                 // 等待回复时让出 EventLoop，Uppercase 可以继续处理。
-                let (name, reply_sender) = request.into_body_and_reply();
-                let uppercase = event_bus
-                    .request(&UPPERCASE, name.trim().to_owned())
-                    .await?;
-                reply_sender.send(format!("Hello, {uppercase}!"))
+                let name = request.body().trim().to_owned();
+                let name = uppercase.request(name).await?;
+                request.reply(format!("Hello, {name}!"))
             }
         })?;
         Ok(())

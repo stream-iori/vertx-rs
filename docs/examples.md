@@ -73,7 +73,7 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 应用 ── request(&PING, ()) ──→ event_bus.respond ── "pong" ──→ 应用
 ```
 
-[ping_pong](../examples/ping_pong.rs) 从 `vertx.event_bus()` 取得总线，在 `deployer().start` 闭包中用 `event_bus.respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `vertx.event_bus().request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
+[ping_pong](../examples/ping_pong.rs) 从 `vertx.event_bus()` 取得总线，在 `deployer().start` 闭包中用 `ctx.vertx().event_bus().respond(&PING, ...)` 注册并启动消费任务。部署完成后应用用 `vertx.event_bus().request` 发起请求，输出 `ping -> pong`，再等待部署停止和实例关闭。
 
 ## verticle_to_verticle：两个部署之间的请求
 
@@ -86,7 +86,14 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 ## task_lifecycle：分离任务与注销订阅
 
-向 `counter.detach_task` 发请求。同步 handler 用 `spawn` 提交子任务后立即丢弃 `TaskHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `deployment.stop().await` 停止该部署。
+[task_lifecycle](../examples/task_lifecycle.rs) 只注册计数和健康检查两个处理器。启动时用子任务把计数订阅交给应用，提交后立即丢弃任务句柄。
+
+```text
+drop(task)                    → 子任务继续运行，应用收到订阅句柄
+request(&COUNT, ()) 两次       → 1、2
+subscription.unsubscribe()   → 等待计数处理器退出
+再次请求                      → COUNT 返回 NoConsumer，HEALTH 仍返回 ready
+```
 
 ## 后台任务与分组限额
 
@@ -96,13 +103,20 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 ## timers：定时广播
 
-Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `interval_at` 延迟首轮、跳过错过的节拍，每次触发各广播一条消息。应用分别向 `heartbeat.monitor` 和 `heartbeat.audit` 发请求，等两个订阅各自攒齐 `[1, 2, 3]` 并回包，确认广播任务正常结束。 [定时器](timers-and-config.md)
+[timers](../examples/timers.rs) 在一个受管任务里为同一地址注册两个邮箱。用 `interval_at` 延迟首轮，用 `Skip` 跳过错过的节拍。以下步骤重复三次，最后两个邮箱各收到 1、2、3。
+
+```text
+等待 tick → publish(&HEARTBEAT, n) ─┬→ monitor.recv() → n
+                                   └→ audit.recv()   → n
+```
+
+循环次数已知，第三次广播后任务就结束。需要长期运行并响应停止信号时，见 [periodic_task](../examples/periodic_task.rs) 和[定时器](timers-and-config.md)。
 
 ## 请求和消息流
 
 | 示例 | 执行顺序 |
 |---|---|
-| [取消请求](../examples/request_cancellation.rs) | 等处理器确认启动后丢弃请求 Future，处理器通过 `reply.closed().await` 观察取消 |
+| [取消请求](../examples/request_cancellation.rs) | 收到请求后用 `caller.abort()` 取消发起请求的任务，接收方通过 `reply.closed().await` 观察取消 |
 | [消息流](../examples/message_stream.rs) | 在订阅所属 Context 用 `take(3)` 和 `try_fold` 求和 |
 | [计数器](../examples/counter.rs) | 用同一个 `Requester` 依次提交两次累加和一次读取 |
 
@@ -123,32 +137,29 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ## pipeline：配置、多实例与背压
 
 ```text
-有限源 1..=5 ── send().await ──→ Hasher × 2 ── send().await ──→ Worker Collector
-                                  使用同一个 salt               handler 收集 5 条
-                                         │
-                                  spawn_blocking
+应用发送 1..=5 → 两个 Hasher 轮流接收 → Worker 收齐五条 → 应用核对
+                    ↓
+             spawn_blocking 计算
 ```
 
-- `deployer().deploy_many(2, move |_| Hasher { salt })` 用同一个 salt 创建两个 Hasher。全部结果到达后，用 `DeploymentGroup::stop()` 结束两者。
-- 从 Collector、Hasher 到 Source 依次部署，确保下游已注册。用 `MessageAddress` 在各阶段共用消息类型。
-- 每个消息队列容量为 1，Hasher 的在途上限也为 1。Collector 接收慢时，Hasher 的 `send().await` 等结果邮箱空位。Hasher 的邮箱也可能随之填满，Source 就在发送循环里等当前消息入队。
-- Hasher 用 `consumer(...)?` 设置邮箱容量，再用 `register` 注册异步处理器，在 EventLoop 消费消息，把同步校验和计算交给 `spawn_blocking`。Collector 在 Worker Verticle 的 `start` 里用 `register` 注册同步回调。
-- 应用请求 `results.collect`。Collector 攒齐五条结果后回包，应用按 seed 排序并复算校验。
+1. Worker 先注册容量为 1 的结果邮箱，启动一个任务逐条读取。
+2. `deployer().deploy_many(2, move |_| Hasher { salt })` 创建两个 Hasher。每个实例用 `consumer(&HASH)?` 把邮箱容量设为 1，默认逐条处理。
+3. 应用用 `sender.send(seed).await` 依次发送。结果邮箱满时，Hasher 会等待空位。它自己的邮箱也满后，应用发送下一条消息时就需要等待。
+4. Worker 收齐五条结果后通过 `oneshot` 交给应用。两个 Hasher 完成顺序不固定，应用按 seed 排序、复算校验，再用 `group.stop().await` 停止两个实例。
 
-预期看到 `deployed 2 hashers with shared salt=0x5a5a`、五组校验和和 `close=closed`。
-两个 Hasher 可以并行，结果到达顺序可能和输入顺序不同。每个消费者默认串行，blocking 工作由共享 Worker 池处理。
-要稳定观察队列满和等待发送的过程，运行 [bounded_mailbox](#bounded_mailbox确定性观察满队列)。Future 组合器见 [Worker 与 Future 组合](worker-and-futures.md)。
+预期看到两个 Hasher、五组校验和和 `close=closed`。要稳定观察邮箱满时不同发送方式的行为，运行 [bounded_mailbox](#bounded_mailbox确定性观察满队列)。
 
 ## bounded_mailbox：确定性观察满队列
 
 ```text
-消费者暂停读取，容量为 1 的邮箱里已有消息 1
- ├─ publish(99) → 跳过满邮箱，dropped=1
- └─ send(2) → 等待空位 → 恢复读取并取出 1 → 2 入队
-最终收到 [1, 2]
+reserve → permit.send(1)     唯一的空位已占用
+publish(99)                  广播跳过满邮箱，dropped = 1
+try_send(2)                  立即返回 Full(2)
+recv() → 1                   空出一个位置
+send(2).await → recv() → 2   重试成功
 ```
 
-[bounded_mailbox](../examples/bounded_mailbox.rs) 用 `event_bus.receiver_with_capacity(&MAILBOX, 1)` 注册邮箱。发送方先 `reserve` 预留空位，检查 `reserved_slots=1` 后提交消息 1。受管任务等 `oneshot` 放行后再读取。`try_join!(biased; ...)` 先推进消息 2 的发送，再检查 `waiting_senders=1`，最后放行消费者。应用等待消费任务返回，核对实际顺序。
+[bounded_mailbox](../examples/bounded_mailbox.rs) 在同一个任务里按顺序读写容量为 1 的邮箱。预留许可继承 `Sender` 上的默认消息头。示例用 `try_send` 取回未入队的值，读走第一条后再发送。
 
 ## deployment_rollback：失败实例也需要清理
 
@@ -176,7 +187,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 
 [external_dispatch](../examples/external_dispatch.rs) 保存 `vertx.new_context()?`，派发两次任务，从两个句柄取回 Context ID 和线程 ID。`service.inspect` 的回复来自另一个部署，处理器核对执行位置与启动时一致。部署停止后，请求该地址得到 `NoConsumer`。
 
-应用向 `service.blocking` 发请求。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics_snapshot().active_thread_operations` 读取任务、线程与运行时长，再放行 Worker。
+应用用同一个句柄调用 `spawn_blocking`。Worker 进入闭包后通过 `oneshot` 通知应用采样。应用从 `diagnostics_snapshot().active_thread_operations` 读取任务、线程与运行时长，再放行 Worker。
 
 ## graceful_shutdown：超时停止等待，不停止清理
 
@@ -196,7 +207,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ```
 
 回调从 `Request` 拆出正文、headers 和 `ReplySender`，用 `ContextHandle::try_current()?` 获取原 Context。等待 100 ms 期间，若 `reply_sender.closed()` 完成或部署停止，就提前退出。等待时让出线程，时间到后在同一个 EventLoop 线程恢复，把正文转成大写，再带关联 header 回复。
-调用方用 `event_bus.request_full_with_options` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
+调用方通过 `requester(&TRANSFORM).with_header(...)` 设置关联消息头，用 `request_full` 得到 `Response`，检查回复正文和关联 header。预期输出 `job-0: ALPHA`。
 
 ## eventbus_bytes 传输字节
 
@@ -204,7 +215,7 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 
 ## eventbus_codec 批量商品报价
 
-适配器通过 `ByteRequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`on_request` 注册的处理器调用 `QuoteService` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
+适配器通过 `ByteRequestAdapter::with_codecs(...)` 绑定报价协议。请求 codec 校验版本、条目数和长度，并解码为 `QuoteRequest`。`on_request` 注册的处理器调用 `quote` 按商品编号和数量计算报价并显式回复，再由适配器编码总件数和总价。示例验证 5 件商品共 3948 分，错误版本和截断请求在应用边界被拒绝，未知商品和零数量由目录返回业务错误。
 
 ## error_handling 业务结果与异常回调
 

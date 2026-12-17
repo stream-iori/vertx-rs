@@ -43,11 +43,12 @@ use vertx_rs::{Result, Vertx, eventbus::RequestAddress};
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let event_bus = vertx.event_bus();
     let deployment = vertx
         .deployer()
-        .start(async move |_| {
-            event_bus.respond(&PING, |_| async { "pong" })?;
+        .start(async |ctx| {
+            ctx.vertx()
+                .event_bus()
+                .respond(&PING, |_| async { "pong" })?;
             Ok(())
         })
         .await?;
