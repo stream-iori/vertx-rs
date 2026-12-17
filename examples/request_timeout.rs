@@ -1,78 +1,37 @@
-//! 调用方超时后，已经入队的请求仍会执行，迟到回复得到 ReplyClosed。
+//! 请求超时后，已经入队的消息还在，但调用方不再等回复。
 //! cargo run --example request_timeout
 
 use std::time::Duration;
-use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError,
-    eventbus::{Request, RequestAddress, RequestOptions},
-};
+use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress};
 
-const LOOKUP: RequestAddress<Lookup, u32> = RequestAddress::new("lookup");
-
-// 通道只控制示例的先后顺序，无需猜测服务处理一次请求要多久。
-enum Lookup {
-    Hold {
-        started: oneshot::Sender<()>,
-        resume: oneshot::Receiver<()>,
-    },
-    CheckReply(oneshot::Sender<Result<()>>),
-}
-
-async fn handle(request: Request<Lookup, u32>) -> Result<()> {
-    let (command, reply_sender) = request.into_body_and_reply();
-    match command {
-        Lookup::Hold { started, resume } => {
-            let _ = started.send(());
-            resume
-                .await
-                .map_err(|_| VertxError::Other("应用已退出".into()))?;
-            reply_sender.send(0)
-        }
-        Lookup::CheckReply(report) => {
-            assert!(reply_sender.is_closed());
-            let _ = report.send(reply_sender.send(42));
-            Ok(())
-        }
-    }
-}
+const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let event_bus = vertx.event_bus();
-    vertx
-        .deployer()
-        .start(async move |_| {
-            event_bus.on_request(&LOOKUP, handle)?;
-            Ok(())
-        })
-        .await?;
+    let task = vertx.spawn(async move {
+        // 1. 注册一个手动读取的邮箱，先不取消息。
+        let mut inbox = event_bus.subscribe_requests(&DOUBLE)?;
 
-    let event_bus = vertx.event_bus();
-    let (started, ready) = oneshot::channel();
-    let (release, resume) = oneshot::channel();
-    let (report, late_reply) = oneshot::channel();
+        // 2. 发出请求。没人回复，30 毫秒后调用方超时。
+        let client = event_bus
+            .requester(&DOUBLE)
+            .with_timeout(Duration::from_millis(30));
+        let result = client.request(21).await;
+        assert!(matches!(result, Err(VertxError::RequestTimeout(_))));
+        println!("调用方等待 30 毫秒后超时");
 
-    let first = event_bus.request(&LOOKUP, Lookup::Hold { started, resume });
-    let second = async {
-        // 处理器默认串行。第一条请求占住处理器，第二条只能排队。
-        ready.await.expect("第一条请求已进入处理器");
-        let limit = Duration::from_millis(30);
-        let options = RequestOptions::new().with_timeout(limit);
-        let result = event_bus
-            .request_with_options(&LOOKUP, Lookup::CheckReply(report), options)
-            .await;
-        assert!(matches!(result, Err(VertxError::RequestTimeout(t)) if t == limit));
-        println!("第二条请求在队列里超时");
-        release
-            .send(())
-            .map_err(|_| VertxError::Other("服务已退出".into()))
-    };
-
-    let (value, ()) = tokio::try_join!(first, second)?;
-    assert_eq!(value, 0);
-    assert!(matches!(late_reply.await, Ok(Err(VertxError::ReplyClosed))));
-    println!("处理器仍收到第二条请求，回复得到 ReplyClosed");
-    Ok(())
+        // 3. 现在才取出请求。消息还在，但回复已经发不回去了。
+        let request = inbox.recv().await?.expect("请求已入队");
+        let answer = request.body() * 2;
+        println!("收到请求 {}，尝试回复 {answer}", request.body());
+        assert!(matches!(
+            request.reply(answer),
+            Err(VertxError::ReplyClosed)
+        ));
+        println!("调用方已停止等待，回复失败 ReplyClosed");
+        Ok(())
+    })?;
+    task.await?
 }
 
 #[tokio::main(flavor = "current_thread")]

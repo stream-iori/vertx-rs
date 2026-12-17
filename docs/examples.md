@@ -108,7 +108,17 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 
 ## request_timeout：超时和迟到回复
 
-[request_timeout](../examples/request_timeout.rs) 使用默认串行的请求处理器。第一条请求进入处理器后通过 `oneshot` 通知应用，再等待放行。此时应用用 `request_with_options` 发第二条请求，等到 `RequestTimeout` 后放行第一条。第二条请求仍然会执行，处理器通过另一个 `oneshot` 传回迟到回复的结果 `ReplyClosed`。
+[request_timeout](../examples/request_timeout.rs) 用手动邮箱模拟处理方来不及回复。为了看清先后顺序，示例把发送和接收写在同一个任务里。
+
+```text
+注册邮箱，暂不读取
+    ↓
+发送 21，等待 30 毫秒后得到 RequestTimeout
+    ↓
+从邮箱取出 21，尝试回复 42，得到 ReplyClosed
+```
+
+超时结束了调用方的等待，已经入队的请求仍然可以取出。
 
 ## pipeline：配置、多实例与背压
 
