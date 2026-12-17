@@ -99,7 +99,7 @@ subscription.unsubscribe()   → 等待计数处理器退出
 
 - [counter](../examples/counter.rs) 在 `start` 里保存消费任务的 `TaskHandle`，在 `stop` 里读取任务结果。
 - [periodic_task](../examples/periodic_task.rs) 用 `ctx.run_until_stopping` 等待节拍或停止信号，应用收到三个节拍后停止部署。
-- [admission_limits](../examples/admission_limits.rs) 用两个 Tokio 信号量分别限制文件和控制作业。丢弃等待句柄后，文件组仍会拒绝新工作，控制作业可继续。部署启动回调先等子任务开始等待许可，应用再停止部署，验证停止信号能唤醒等待者。
+- [admission_limits](../examples/admission_limits.rs) 用一个消费者串行处理文件。文件邮箱只能排队一份，多出的文件用 `try_send` 立即拒绝。继续指令走独立邮箱。
 
 ## timers：定时广播
 

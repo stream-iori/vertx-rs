@@ -134,7 +134,7 @@
 | 等待回复 | 发送方先限制并发，按总截止时间把剩余预算传给请求 | 等待额度和发送不能各用一次完整超时。取消后释放调用方额度，服务端可用 `ReplySender::closed()` 提前退出。服务端并发另行限制 |
 | 异步任务或 blocking | 上游用 `try_acquire_owned` 拒绝，或在有界来源上用 `acquire_owned` 等待，同时监听停止信号 | 未提交就取消直接退出。许可随实际任务释放。排队 abort 不保证立即释放，运行中的 blocking 不可抢占。释放后允许新工作，停止后不得重新准入 |
 
-首版**不新增通用作业池、分组调度器或全局 spawn 限额**。先提供一个可运行的分组许可示例，展示限额、停止、超时和等待者取消。使用 [已有队列和 blocking 指标](../src/diagnostics/snapshot.rs) 区分积压位置。`waiting_replies` 通过析构守卫统计已成功入队且仍在等待回复的调用方，不等同于仍在执行的服务端工作。
+首版**不新增通用作业池、分组调度器或全局 spawn 限额**。现有示例演示按地址限制排队数量，停止、超时和等待者取消另见集成测试。使用 [已有队列和 blocking 指标](../src/diagnostics/snapshot.rs) 区分积压位置。`waiting_replies` 通过析构守卫统计已成功入队且仍在等待回复的调用方，不等同于仍在执行的服务端工作。
 
 只有多个使用方重复实现同一套“按组准入、等待上限、停止唤醒、取消后准确归还和按组观测”，且示例无法解决实际误用，再评估受管作业限制。若需求是严格保留线程，应另行评估执行隔离，信号量本身无法保证。
 
@@ -155,6 +155,6 @@
 | 任务结果与显式关闭 | [实例测试](../tests/integration/facade.rs)、[关闭示例](../examples/graceful_shutdown.rs) |
 | 同名部署、父子归属、清理错误 | [部署管理](../tests/integration/deployment_management.rs)、[部署树](../tests/integration/deployment_tree.rs)、[并发关闭](../tests/integration/shutdown.rs) |
 | 错误边界和日志脱敏 | [异常测试](../tests/integration/errors.rs)、[日志传播](../src/deployment/tests/tracing_propagation.rs) |
-| 限额、取消和超时 | [分组许可示例](../examples/admission_limits.rs)、[阻塞作业](../tests/integration/blocking.rs)、[请求等待](../tests/integration/typed_request.rs) |
+| 限额、取消和超时 | [文件与指令分开接收示例](../examples/admission_limits.rs)、[阻塞作业](../tests/integration/blocking.rs)、[请求等待](../tests/integration/typed_request.rs) |
 
 当前检查命令见[测试指南](../docs/testing.md)和[仓库开发约定](../AGENTS.md)。

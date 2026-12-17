@@ -111,7 +111,7 @@ async fn main() -> Result<()> {
 | 只初始化 Worker | [`vertx.deployer().start_worker(start)`](examples/worker.rs)，闭包和 Future 都满足 `Send` |
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
 | 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
-| 限制提交量 | [分组获取许可](examples/admission_limits.rs)，再提交任务。许可跟着实际工作释放 |
+| 限制排队数量 | [文件与指令分开收](examples/admission_limits.rs)，文件队列满时拒绝新文件，仍可接收继续指令 |
 | 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
 
 `ContextHandle` 从 `vertx_rs` 根目录导入。在受管回调里用 [`ContextHandle::try_current()?`](examples/deferred_reply.rs) 取得当前句柄。通过句柄提交的 Future 和输出都需要 `Send`。在 EventLoop 上使用 `Rc` 等本地状态时，直接用 `ctx.spawn(...)`。

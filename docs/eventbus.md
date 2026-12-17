@@ -247,7 +247,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 先算出 `deadline`，用 `tokio::time::timeout_at(deadline, permits.acquire_owned())` 限制准入等待。取得许可后先检查剩余时间，预算耗尽就直接退出。将 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`，持有许可直到请求结束。服务端可监听 `ReplySender::closed()`。
 
-[分组限额示例](../examples/admission_limits.rs)用不同的信号量限制文件作业和控制作业。Worker 数只限制同时执行的线程数。两组共用线程池，信号量不能预留线程，也不会限制已排队消息的字节数。
+[文件与控制指令示例](../examples/admission_limits.rs)用两个独立邮箱。消费者取出文件后，邮箱就能再排一份，即使第一份还没处理完。文件邮箱满时，控制指令仍能送达。
 
 ## API 取舍
 

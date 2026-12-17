@@ -1,79 +1,55 @@
-//! 提交前分组限额，许可随实际工作释放。
+//! 一个消费者一次处理一份文件，邮箱还能排队一份。继续指令走独立邮箱。
 //! cargo run --example admission_limits
-use std::{
-    sync::{Arc, mpsc},
-    time::Duration,
+
+use vertx_rs::{
+    Result, Vertx,
+    eventbus::{EventBus, MessageAddress, TrySendError},
 };
-use tokio::{
-    sync::{Semaphore, oneshot},
-    time::{Instant, timeout_at},
-};
-use vertx_rs::{Result, Vertx};
+
+const FILES: MessageAddress<u32> = MessageAddress::new("files");
+const RESUME: MessageAddress<()> = MessageAddress::new("resume");
+
+async fn process_files(event_bus: EventBus) -> Result<()> {
+    let mut files = event_bus.receiver_with_capacity(&FILES, 1)?;
+    let mut commands = event_bus.receiver_with_capacity(&RESUME, 1)?;
+
+    let producer = async {
+        let sender = event_bus.sender(&FILES);
+        sender.send(1).await?;
+        // 文件 1 被取走后，文件 2 才能入队。
+        sender.send(2).await?;
+        assert!(matches!(sender.try_send(3), Err(TrySendError::Full(3))));
+        println!("文件 2 排队中，拒绝文件 3");
+
+        event_bus.send(&RESUME, ()).await
+    };
+
+    let consumer = async {
+        let first = files.recv().await?.expect("文件 1");
+        println!("开始处理文件 {}，等待继续指令", first.body());
+
+        // 即使文件邮箱已满，也能从另一个邮箱收到指令。
+        commands.recv().await?.expect("继续指令");
+        println!("收到继续指令，完成文件 {}", first.body());
+
+        let second = files.recv().await?.expect("文件 2");
+        println!("处理文件 {}", second.body());
+        Ok(())
+    };
+
+    tokio::try_join!(producer, consumer)?;
+    Ok(())
+}
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let files = Arc::new(Semaphore::new(1));
-    let controls = Arc::new(Semaphore::new(1));
-    let ctx = vertx.new_context()?;
-    let (started, ready) = oneshot::channel();
-    let (release, wait) = mpsc::channel();
-
-    let permit = files.clone().try_acquire_owned().unwrap();
-    let job = ctx.spawn_blocking(move || {
-        let _permit = permit;
-        let _ = started.send(());
-        wait.recv_timeout(Duration::from_secs(5))
-            .expect("文件作业等待超时");
-    })?;
-    ready.await.unwrap();
-    drop(job);
-    assert!(files.clone().try_acquire_owned().is_err());
-
-    let deadline = Instant::now() + Duration::from_millis(10);
-    let admission = timeout_at(deadline, files.clone().acquire_owned());
-    assert!(matches!(
-        ctx.run_until_stopping(admission).await,
-        Some(Err(_))
-    ));
-
-    let control = controls.try_acquire_owned().unwrap();
-    let answer = ctx
-        .spawn_blocking(move || {
-            let _permit = control;
-            42
-        })?
-        .await?;
-    assert_eq!(answer, 42);
-    println!("文件组已满，控制作业完成");
-
-    release.send(()).unwrap();
-    let permit = files.clone().acquire_owned().await.unwrap();
-    // 在停止时唤醒等许可的任务。此处故意持有最后一个名额。
-    let (report, stopped) = oneshot::channel();
-    let deployment = vertx
-        .deployer()
-        .start(async move |ctx| {
-            let (started, waiting) = oneshot::channel();
-            let wait = ctx.run_until_stopping(files.acquire_owned());
-            ctx.spawn(async move {
-                let _ = started.send(());
-                let _ = report.send(wait.await.is_none());
-            })?;
-            // 同一 EventLoop 上等子任务开始等待许可，再让外层停止部署。
-            // 否则停止可能先于子任务的第一次 poll，收不到 report。
-            waiting.await.expect("等待许可的任务提前退出");
-            Ok(())
-        })
-        .await?;
-    deployment.stop().await?;
-    assert!(stopped.await.unwrap());
-    drop(permit);
-    println!("文件作业结束后许可归还，停止唤醒等待者");
-    Ok(())
+    // EventBus 收件箱需要在受管任务里注册。
+    let task = vertx.spawn(process_files(vertx.event_bus()))?;
+    task.await?
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let vertx = Vertx::builder().worker_threads(2).build()?;
+    let vertx = Vertx::try_new()?;
     let result = run(&vertx).await;
     let closed = vertx.close().await;
     result.and(closed)
