@@ -51,7 +51,9 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     let mut finish = Some(finish);
                     let mut next = 0;
                     bound_bus
-                        .on_message(&INPUT, move |m| {
+                        .consumer(&INPUT)
+                        .unwrap()
+                        .register(move |m| {
                             let expected = next;
                             next += 1;
                             let done = (next == n).then(|| finish.take().unwrap());
@@ -69,7 +71,9 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     let mut finish = Some(finish);
                     let mut next = 0;
                     bound_bus
-                        .on_message(&INPUT, move |m| {
+                        .consumer(&INPUT)
+                        .unwrap()
+                        .register(move |m| {
                             assert_eq!(m.into_body(), next);
                             next += 1;
                             if next == n {

@@ -40,7 +40,8 @@ impl Verticle for Runner {
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
         ctx.vertx()
             .event_bus()
-            .on_request(&address, move |request| {
+            .consumer(&address)?
+            .register(move |request| {
                 let ctx = vertx_rs::EventLoopContext::try_current()?;
                 let handles = match *request.body() {
                     Command::StartTasks(count) => (0..count)

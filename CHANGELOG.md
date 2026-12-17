@@ -12,7 +12,7 @@
 - `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
 - EventBus 新增可复用的 `Requester` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `closed`。
 - 应用通过 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 直接获得可克隆的实例。移除独立的运行时所有者和应用托管入口。应用在成功和错误路径都要显式等待 `vertx.close().await` 或 `vertx.close_with_drain(...).await`。丢弃句柄只释放引用。
-- 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。EventLoop 上通过 `consumer(&address)?` 的 `register_local` 或 `respond_local` 捕获本地状态，移除总线上的三个 `_local` 快捷方法。
+- 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。在 EventLoop 上捕获本地状态用 `consumer(&address)?.register_local(...)?`。
 - `deployer().deploy_many` 和 `deployer().deploy_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
 - Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
@@ -25,15 +25,15 @@
 - 错误分类跟随枚举改名。按日志字段 `error_kind` 筛选请求超时或拒绝时，使用 `request_timeout` 和 `request_rejected`。
 - TCP 和流传输分别从 `net`、`stream` 导入。TCP 保留原始 I/O 错误，`PipeError<E>` 保留传输和关闭错误。
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
-- **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。手动收取用 `receiver` 或 `receiver_with_capacity`，配置回调用 `consumer`。直接注册仍用 `on_message`、`on_request` 或 `respond`。
+- **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。移除 `on_message`、`on_request`、`respond` 和 `respond_local`。同步和异步回调都用 `consumer(&address)?.register(...)?`。请求通过 `request.reply(value)` 回复或 `request.fail(code, reason)` 拒绝。手动收取仍用 `receiver` 或 `receiver_with_capacity`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
 - `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send` 和 `try_send` 沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
 - 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。
-- 诊断增加在途处理数、迟到回复、自动回复投递失败和立即发送拒绝计数。
+- 诊断增加在途处理数、迟到回复和立即发送拒绝计数。移除 `automatic_reply_failures`，迟到回复统一计入 `late_replies`。
 
 ### 修复
 
-- 串行处理器同步等待自身请求时，在入队前返回 `WouldDeadlock`。调用方离开后，自动回复只记诊断，手动回复仍返回 `ReplyClosed`。
+- 串行处理器同步等待自身请求时，在入队前返回 `WouldDeadlock`。调用方离开后，回复仍返回 `ReplyClosed`。受管消息回调返回该错误时继续消费，不触发异常回调。
 - 外部保留的有序 blocking 句柄不再阻止部署停止、清理闭包执行或实例关闭。
 - EventBus 处理器返回子任务的 `TaskCancelled` 时，框架报告单条消息失败，订阅继续处理下一条消息。
 - 部署和关闭阶段的日志订阅器发生可展开的 panic 时，框架继续执行生命周期清理。

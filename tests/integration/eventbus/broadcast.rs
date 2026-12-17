@@ -233,7 +233,7 @@ async fn publish_rechecks_admission_after_reentrant_clone(vertx: Vertx) {
     }
     const A: MessageAddress<Revoke> = MessageAddress::new("revoke");
     let subscription = call_on_context(&vertx, |ctx| {
-        ctx.vertx().event_bus().on_message(&A, |_| Ok(()))
+        ctx.vertx().event_bus().consumer(&A)?.register(|_| Ok(()))
     })
     .await
     .unwrap();

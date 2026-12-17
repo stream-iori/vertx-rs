@@ -232,7 +232,8 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                 })?;
                 ctx.vertx()
                     .event_bus()
-                    .on_request(&CHECK, |message| match *message.body() {
+                    .consumer(&CHECK)?
+                    .register(|message| match *message.body() {
                         0 => Err(VertxError::Other("unhandled message".into())),
                         1 => Err(VertxError::InvalidOptions("handled message".into())),
                         _ => message.reply(42),
@@ -384,7 +385,8 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
             })?;
             $ctx.vertx()
                 .event_bus()
-                .on_request(&ASK, |message| match *message.body() {
+                .consumer(&ASK)?
+                .register(|message| match *message.body() {
                     0 => Err(VertxError::Other("handler".into())),
                     1 => panic!("panic in handler"),
                     _ => message.reply(42),
@@ -508,17 +510,20 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     vertx
         .deploy(local(|ctx| async move {
             let context_handle = ctx.handle();
-            ctx.vertx().event_bus().on_request(&CHECK, move |request| {
-                let context_handle = context_handle.clone();
-                async move {
-                    if *request.body() {
-                        let child = context_handle.spawn(std::future::pending::<()>())?;
-                        child.abort();
-                        child.await?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&CHECK)?
+                .register(move |request| {
+                    let context_handle = context_handle.clone();
+                    async move {
+                        if *request.body() {
+                            let child = context_handle.spawn(std::future::pending::<()>())?;
+                            child.abort();
+                            child.await?;
+                        }
+                        request.reply(42)
                     }
-                    request.reply(42)
-                }
-            })?;
+                })?;
             Ok(())
         }))
         .await

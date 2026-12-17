@@ -3,10 +3,10 @@ use super::support::{call_on_context, start_local};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use vertx_rs::{
-    Vertx,
-    eventbus::MessageAddress,
-    eventbus::RequestAddress,
-    eventbus::{MessageObservationMode, MessageStage, ReplyOutcome},
+    Vertx, VertxError,
+    eventbus::{
+        MessageAddress, MessageObservationMode, MessageStage, ReplyOutcome, RequestAddress,
+    },
 };
 
 const IN: MessageAddress<usize> = MessageAddress::new("in");
@@ -59,7 +59,13 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
     });
     let mut reader = vertx.take_message_observer().unwrap();
     let service = call_on_context(&vertx, |ctx| {
-        ctx.vertx().event_bus().respond(&ECHO, |i| async move { i })
+        ctx.vertx()
+            .event_bus()
+            .consumer(&ECHO)?
+            .register(|request| async move {
+                let (body, reply_sender) = request.into_body_and_reply();
+                reply_sender.send(body)
+            })
     })
     .await
     .unwrap();
@@ -101,6 +107,43 @@ async fn requests_share_one_sampling_decision_across_all_stages() {
         assert!(stages.contains(&MessageStage::Reply(ReplyOutcome::Sent)));
         assert!(stages.contains(&MessageStage::Reply(ReplyOutcome::Received)));
     }
+}
+
+#[tokio::test]
+async fn traces_distinguish_rejections_from_failed_delivery_to_a_closed_request() {
+    use futures::FutureExt;
+
+    let vertx = observed(MessageObservationMode::Full);
+    let mut reader = vertx.take_message_observer().unwrap();
+    start_local(&vertx, |ctx| async move {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus
+            .consumer(&ECHO)?
+            .register(|request| request.fail(400, "invalid"))?;
+
+        // Both requests run on this EventLoop. Only the second caller waits for the rejection.
+        assert!(event_bus.request(&ECHO, 1).now_or_never().is_none());
+        assert!(matches!(
+            event_bus.request(&ECHO, 2).await,
+            Err(VertxError::RequestRejected { code: 400, .. })
+        ));
+        Ok(())
+    })
+    .await;
+    vertx.close().await.unwrap();
+
+    let mut replies = Vec::new();
+    while let Some(batch) = reader.recv_batch().await {
+        for record in batch {
+            if let MessageStage::Reply(outcome) = record.stage {
+                replies.push(outcome);
+            }
+        }
+    }
+    assert_eq!(replies.len(), 2);
+    assert!(replies.contains(&ReplyOutcome::Closed));
+    assert!(replies.contains(&ReplyOutcome::RequestRejected));
+    assert_eq!(vertx.diagnostics_snapshot().late_replies, 1);
 }
 
 #[tokio::test]

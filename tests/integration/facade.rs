@@ -104,9 +104,11 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
             })?;
             ctx.vertx()
                 .event_bus()
-                .respond(&ECHO, move |n| async move {
+                .consumer(&ECHO)?
+                .register(move |request| async move {
                     assert_eq!(thread, std::thread::current().id());
-                    n + 1
+                    let value = request.body() + 1;
+                    request.reply(value)
                 })?;
             let job = ctx.spawn_blocking(move || {
                 tx.send(()).unwrap();
@@ -329,7 +331,10 @@ async fn retained_subscription_does_not_prevent_event_loop_shutdown() {
     let (report, exited) = oneshot::channel();
     let consumer = call_on_context(&vertx, move |ctx| {
         report_on_thread_exit(report);
-        ctx.vertx().event_bus().on_message(&RETAINED, |_| Ok(()))
+        ctx.vertx()
+            .event_bus()
+            .consumer(&RETAINED)?
+            .register(|_| Ok(()))
     })
     .await
     .unwrap();

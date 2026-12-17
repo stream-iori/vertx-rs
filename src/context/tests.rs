@@ -208,7 +208,8 @@ async fn registration_and_stop_share_one_admission_transaction() {
             crate::WorkerContext::try_current()?
                 .vertx()
                 .event_bus()
-                .on_message(&RACE, |_| Ok(()))
+                .consumer(&RACE)?
+                .register(|_| Ok(()))
         });
         let c = ctx.clone();
         let b = barrier.clone();

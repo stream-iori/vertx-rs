@@ -296,11 +296,9 @@ impl Diagnostics {
         })
     }
 
-    pub fn late_reply(&self, automatic: bool) {
+    pub fn late_reply(&self) {
         if self.options.enabled() {
-            let mut state = self.registry();
-            state.summary.late_replies += 1;
-            state.summary.automatic_reply_failures += u64::from(automatic);
+            self.registry().summary.late_replies += 1;
         }
     }
 

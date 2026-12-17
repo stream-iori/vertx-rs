@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, WorkerVerticle, deployment::DeploymentId,
-    diagnostics::ExecutionInfo, eventbus::MessageAddress, eventbus::RequestAddress,
-    eventbus::Subscription,
+    Result, Verticle, Vertx, VertxError, WorkerVerticle,
+    deployment::DeploymentId,
+    diagnostics::ExecutionInfo,
+    eventbus::{EventBus, MessageAddress, RequestAddress, Subscription},
 };
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
@@ -54,9 +55,10 @@ struct CallbackFault {
 }
 
 impl CallbackFault {
-    fn start_callback(&mut self, handler: Subscription) -> ReadyCallback {
+    fn start_callback(&mut self, event_bus: EventBus) -> ReadyCallback {
         let execution = ExecutionInfo::current().unwrap();
-        self.handler = Some(handler);
+        let consumer = event_bus.consumer(&CALLBACK_FAULT).unwrap();
+        self.handler = Some(consumer.register(|_| Ok(())).unwrap());
         assert!(
             !matches!(self.fault, Fault::StartConstruction),
             "start construction"
@@ -83,12 +85,7 @@ impl CallbackFault {
 
 impl Verticle for CallbackFault {
     fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> impl Future<Output = Result<()>> {
-        self.start_callback(
-            ctx.vertx()
-                .event_bus()
-                .on_message(&CALLBACK_FAULT, |_| Ok(()))
-                .unwrap(),
-        )
+        self.start_callback(ctx.vertx().event_bus())
     }
 
     fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> {
@@ -98,12 +95,7 @@ impl Verticle for CallbackFault {
 
 impl WorkerVerticle for CallbackFault {
     fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> impl Future<Output = Result<()>> + Send {
-        self.start_callback(
-            ctx.vertx()
-                .event_bus()
-                .on_message(&CALLBACK_FAULT, |_| Ok(()))
-                .unwrap(),
-        )
+        self.start_callback(ctx.vertx().event_bus())
     }
 
     fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> + Send {
@@ -306,7 +298,8 @@ async fn deploy_many_passes_member_indexes_and_supports_shared_config(vertx: Ver
             local(move |ctx| async move {
                 ctx.vertx()
                     .event_bus()
-                    .on_request(&CONFIGURED, move |env| {
+                    .consumer(&CONFIGURED)?
+                    .register(move |env| {
                         let body = format!("{}:{}", prefix, env.body());
                         env.reply(body)
                     })?;
@@ -340,7 +333,10 @@ async fn start_failure_and_factory_panic_clean_resources(vertx: Vertx) {
     const PANIC: MessageAddress<()> = MessageAddress::new("panic");
     let result = vertx
         .deploy(local(|ctx| async move {
-            ctx.vertx().event_bus().on_message(&FAILED, |_| Ok(()))?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&FAILED)?
+                .register(|_| Ok(()))?;
             Err(VertxError::DeploymentStartFailed("expected".into()))
         }))
         .await;
@@ -352,9 +348,9 @@ async fn start_failure_and_factory_panic_clean_resources(vertx: Vertx) {
     let result = vertx
         .deployer().deploy_with_factory::<_, Local<fn(vertx_rs::EventLoopContext) -> std::future::Ready<Result<()>>>>(
             move || {
-                let _c = vertx_rs::EventLoopContext::try_current()
-                    .unwrap().vertx().event_bus().on_message(&PANIC, |_| Ok(()))
-                    .unwrap();
+                let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
+                let event_bus = ctx.vertx().event_bus();
+                event_bus.consumer(&PANIC).unwrap().register(|_| Ok(())).unwrap();
                 panic!("factory panic")
             },
         )
@@ -441,7 +437,10 @@ async fn cancellation_of_pending_deploy_cleans_startup(vertx: Vertx) {
     let deploy = tokio::spawn(async move {
         task_vertx
             .deploy(local(move |ctx| async move {
-                ctx.vertx().event_bus().on_message(&STARTUP, |_| Ok(()))?;
+                ctx.vertx()
+                    .event_bus()
+                    .consumer(&STARTUP)?
+                    .register(|_| Ok(()))?;
                 tx.send(ctx.deployment().unwrap()).ok();
                 std::future::pending::<Result<()>>().await
             }))
@@ -472,7 +471,10 @@ async fn multi_instance_failure_rolls_back_successful_instances(vertx: Vertx) {
                 .lock()
                 .unwrap()
                 .push(ctx.deployment().unwrap().id());
-            ctx.vertx().event_bus().on_message(&GROUP, |_| Ok(()))?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&GROUP)?
+                .register(|_| Ok(()))?;
             Ok(())
         }
 
@@ -580,7 +582,8 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vertx: Vertx) {
         .deploy_worker(worker(|ctx| async move {
             ctx.vertx()
                 .event_bus()
-                .on_message(&WORKER_START, |_| Ok(()))?;
+                .consumer(&WORKER_START)?
+                .register(|_| Ok(()))?;
             Err(VertxError::DeploymentStartFailed(
                 "worker startup failed".into(),
             ))
@@ -607,7 +610,8 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vertx: Vert
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             ctx.vertx()
                 .event_bus()
-                .on_message(&CANCEL_GROUP, |_| Ok(()))?;
+                .consumer(&CANCEL_GROUP)?
+                .register(|_| Ok(()))?;
             if let Some(pending) = self.pending.take() {
                 pending.send(()).unwrap();
                 std::future::pending::<()>().await;

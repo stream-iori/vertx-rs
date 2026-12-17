@@ -76,12 +76,11 @@ impl Subscription {
 
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Activate the route on the creating Context with `register`, or use `respond`
-/// for automatic replies to requests. On an EventLoop, `register_local` and
-/// `respond_local` also accept non-Send callbacks and futures.
+/// Activate the route on the creating Context with [`Self::register`].
+/// On an EventLoop, [`Self::register_local`] also accepts non-Send callbacks and futures.
 /// Dropping an unused builder has no effect.
 /// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
-#[must_use = "call register or respond to activate this subscription"]
+#[must_use = "call register or register_local to activate this subscription"]
 pub struct ConsumerBuilder<M> {
     owner: crate::ContextId,
     event_bus: EventBus,
@@ -171,8 +170,14 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
 
     /// Registers a callback on the current managed Context.
     ///
-    /// The callback can return a result directly or through a Future. Messages
+    /// The callback returns `Result<()>` directly or through a Future. Messages
     /// start in mailbox order and can overlap up to the subscription's limit.
+    /// For requests, send the response with [`Request::reply`](super::Request::reply)
+    /// or [`Request::fail`](super::Request::fail). Returning `Ok(())` alone sends nothing.
+    ///
+    /// A callback that returns [`VertxError::ReplyClosed`] ends the current exchange
+    /// without raising an exception. Other unexpected errors and panics are reported
+    /// to the Context. The subscription continues in either case.
     ///
     /// ```
     /// use vertx_rs::{eventbus::{EventBus, MessageAddress}, Result};
@@ -196,6 +201,18 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
     /// fn register(event_bus: &EventBus) -> Result<()> {
     ///     event_bus.consumer(&NEWS)?.register(|message| message.into_body())?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
+    /// fn invalid(event_bus: &EventBus) -> Result<()> {
+    ///     let local = std::rc::Rc::new(42);
+    ///     event_bus.consumer(&MessageAddress::<()>::new("work"))?.register(move |_| {
+    ///         println!("{local}");
+    ///         Ok(())
+    ///     })?;
     ///     Ok(())
     /// }
     /// ```
@@ -223,7 +240,7 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
         self.activate(&context, ready, task)
     }
 
-    /// Registers a callback on the current EventLoop.
+    /// Like [`Self::register`] on the current EventLoop, without the `Send` bounds.
     ///
     /// The callback and its Future can hold thread-local state.
     /// Returns [`VertxError::ContextMismatch`] on a Worker.

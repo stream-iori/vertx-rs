@@ -20,7 +20,8 @@ async fn worker_verticle_processes_messages(vertx: Vertx) {
             let startup = ExecutionInfo::current().unwrap();
             ctx.vertx()
                 .event_bus()
-                .on_request(&DOUBLE, move |request| async move {
+                .consumer(&DOUBLE)?
+                .register(move |request| async move {
                     assert_eq!(ExecutionInfo::current(), Some(startup));
                     tokio::task::yield_now().await;
                     let execution = ExecutionInfo::current().unwrap();

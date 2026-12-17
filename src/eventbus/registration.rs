@@ -1,11 +1,8 @@
 //! Typed registration on the current Context of the bus owner.
 use super::queue::ConsumerTask;
-use super::{
-    Address, ConsumerBuilder, ConsumerOptions, EventBus, Message, MessageAddress, Receiver,
-    Request, RequestAddress, Subscription,
-};
+use super::{Address, ConsumerBuilder, ConsumerOptions, EventBus, Receiver};
 use crate::context::Context;
-use crate::{CallbackOutput, Result, VertxError};
+use crate::{Result, VertxError};
 use std::sync::Arc;
 
 impl EventBus {
@@ -17,78 +14,22 @@ impl EventBus {
         Ok(ctx)
     }
 
-    /// Registers a one-way handler on the current EventLoop or Worker.
-    /// Messages run serially by default. The callback may return a result or a future.
+    /// Configures a callback for a message or request address.
     ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::eventbus::{EventBus, MessageAddress};
-    /// fn invalid(event_bus: &EventBus) {
-    ///     let local = std::rc::Rc::new(42);
-    ///     let _ = event_bus.on_message(&MessageAddress::<()>::new("work"), move |_| {
-    ///         println!("{local}");
-    ///         Ok(())
-    ///     });
-    /// }
-    /// ```
-    pub fn on_message<T, Output, Mode>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        callback: impl FnMut(Message<T>) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        T: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        self.consumer(address)?.register(callback)
-    }
-
-    /// Registers a handler for explicit replies, failures or deferred replies.
-    /// Use [`Self::respond`] for automatic replies from a body-only callback.
-    pub fn on_request<Q, R, Output, Mode>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        callback: impl FnMut(Request<Q, R>) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        self.consumer(address)?.register(callback)
-    }
-
-    /// Registers an asynchronous handler whose output becomes the reply body.
-    /// If the requester has left, a late reply is counted and the service continues.
-    pub fn respond<Q, R, Fut>(
-        &self,
-        address: &RequestAddress<'_, Q, R>,
-        handler: impl FnMut(Q) -> Fut + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Q: Send + 'static,
-        R: Send + 'static,
-        Fut: Future<Output = R> + Send + 'static,
-    {
-        self.consumer(address)?.respond(handler)
-    }
-
-    /// Configures a callback consumer for a message or request address.
-    /// The default capacity is 256. Call [`ConsumerBuilder::register`] or, for a
-    /// request address, [`ConsumerBuilder::respond`] on the creating Context to
-    /// activate the route. Creating the builder requires a managed Context of
-    /// this instance and an open bus.
+    /// Call [`ConsumerBuilder::register`] or [`ConsumerBuilder::register_local`]
+    /// on the creating Context to activate the subscription. By default, each
+    /// subscription processes one message at a time and can queue 256 messages.
+    /// Creating the builder requires a managed Context of this instance and an open bus.
     ///
     /// ```
-    /// use vertx_rs::{Vertx, Result, eventbus::RequestAddress};
+    /// use vertx_rs::{Result, eventbus::{EventBus, RequestAddress}};
     /// const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
     ///
-    /// fn register(vertx: &Vertx) -> Result<()> {
-    ///     vertx.event_bus().consumer(&DOUBLE)?
-    ///         .queue_capacity(16)
-    ///         .max_concurrency(2)
-    ///         .respond(|value| async move { value * 2 })?;
+    /// fn register(event_bus: &EventBus) -> Result<()> {
+    ///     event_bus.consumer(&DOUBLE)?.register(|request| {
+    ///         let doubled = request.body() * 2;
+    ///         request.reply(doubled)
+    ///     })?;
     ///     Ok(())
     /// }
     /// ```
@@ -99,23 +40,14 @@ impl EventBus {
     ///     let _ = ctx.vertx().event_bus().consumer("numbers");
     /// }
     /// ```
-    ///
-    /// ```compile_fail,E0599
-    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
-    /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
-    /// fn reply_to_message(bus: &EventBus) -> Result<()> {
-    ///     bus.consumer(&NEWS)?.respond(|n| async move { n })?;
-    ///     Ok(())
-    /// }
-    /// ```
     pub fn consumer<A: Address>(&self, address: &A) -> Result<ConsumerBuilder<A::Item>> {
         ConsumerBuilder::new(self, address.binding())
     }
 
     /// Registers a single-reader mailbox immediately on the current managed Context.
-    /// The default capacity is 256. [`Receiver::recv`] yields a [`Message`] or a
-    /// [`Request`] according to the address. Dropping the receiver unregisters it.
-    /// See [`Self::receiver_with_capacity`] for registration errors.
+    /// The default capacity is 256. [`Receiver::recv`] yields a [`Message`](super::Message)
+    /// or a [`Request`](super::Request) according to the address. Dropping the receiver
+    /// unregisters it. See [`Self::receiver_with_capacity`] for registration errors.
     pub fn receiver<A: Address>(&self, address: &A) -> Result<Receiver<A::Item>> {
         self.receiver_with_capacity(address, ConsumerOptions::default().queue_capacity())
     }
@@ -142,38 +74,4 @@ impl EventBus {
             binding.extract,
         )
     }
-}
-
-impl<Q: Send + 'static, R: Send + 'static> ConsumerBuilder<Request<Q, R>> {
-    /// Registers a configured automatic reply handler on the creating Context.
-    pub fn respond<Fut>(
-        self,
-        mut handler: impl FnMut(Q) -> Fut + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Fut: Future<Output = R> + Send + 'static,
-    {
-        self.register(move |request| automatic(request, &mut handler))
-    }
-
-    /// Registers a possibly non-Send automatic reply handler on the creating EventLoop.
-    /// Returns [`VertxError::ContextMismatch`] on a Worker.
-    pub fn respond_local<Fut>(
-        self,
-        mut handler: impl FnMut(Q) -> Fut + 'static,
-    ) -> Result<Subscription>
-    where
-        Fut: Future<Output = R> + 'static,
-    {
-        self.register_local(move |request| automatic(request, &mut handler))
-    }
-}
-
-fn automatic<Q, R: Send + 'static, F: FnMut(Q) -> Fut, Fut: Future<Output = R>>(
-    request: Request<Q, R>,
-    handler: &mut F,
-) -> impl Future<Output = Result<()>> + use<Q, R, F, Fut> {
-    let (body, reply_sender) = request.into_body_and_reply();
-    let output = handler(body);
-    async move { reply_sender.automatic(output.await) }
 }

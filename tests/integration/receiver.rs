@@ -1,4 +1,4 @@
-//! Mailbox ownership, cancellation and automatic reply contracts.
+//! Mailbox ownership, cancellation and request handling.
 use super::support::{start_local, vertx, worker};
 use rstest::rstest;
 use std::{
@@ -194,37 +194,25 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(vertx: Vertx, #[c
     let (_, subscription) = start_local(&vertx, move |ctx| async move {
         let event_bus = ctx.vertx().event_bus();
         let state = Rc::new(42);
-        ctx.vertx()
-            .event_bus()
+        event_bus
             .consumer(&OTHER)?
-            .respond_local(move |_| {
-                let state = state.clone();
-                async move { *state }
-            })?;
-        let handler = move |outer: bool| {
+            .register_local(move |request| request.reply(*state))?;
+        let consumer = event_bus.consumer(&ASK)?.max_concurrency(limit);
+        consumer.register(move |request| {
             let event_bus = event_bus.clone();
             seen.fetch_add(1, Ordering::Relaxed);
             async move {
-                if !outer {
-                    return 1;
+                if !*request.body() {
+                    return request.reply(1);
                 }
                 let options = RequestOptions::new().with_timeout(Duration::from_secs(1));
-                match event_bus.request_with_options(&ASK, false, options).await {
-                    Err(VertxError::WouldDeadlock) => event_bus.request(&OTHER, ()).await.unwrap(),
-                    Ok(n) => n,
-                    Err(e) => panic!("unexpected request error {e}"),
-                }
+                let answer = match event_bus.request_with_options(&ASK, false, options).await {
+                    Err(VertxError::WouldDeadlock) => event_bus.request(&OTHER, ()).await?,
+                    result => result?,
+                };
+                request.reply(answer)
             }
-        };
-        if limit == 1 {
-            ctx.vertx().event_bus().respond(&ASK, handler)
-        } else {
-            ctx.vertx()
-                .event_bus()
-                .consumer(&ASK)?
-                .max_concurrency(limit)
-                .respond(handler)
-        }
+        })
     })
     .await;
     let reply = vertx.event_bus().request(&ASK, true).await.unwrap();
@@ -236,28 +224,31 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(vertx: Vertx, #[c
 }
 
 #[tokio::test]
-async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller() {
+async fn late_reply_is_observable_and_domain_errors_reach_the_caller() {
     let (vertx, mut errors) = super::support::reporting_vertx();
-    const ASK: RequestAddress<bool, Result<(), u8>> = RequestAddress::new("auto");
+    const ASK: RequestAddress<bool, Result<(), u8>> = RequestAddress::new("domain-result");
 
     let event_bus = vertx.event_bus();
     let (entered, ready) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (_, subscription) = start_local(&vertx, move |ctx| async move {
         let mut barrier = Some((entered, gate));
-        ctx.vertx().event_bus().respond(&ASK, move |pause| {
-            let barrier = barrier.take();
-            async move {
-                if pause {
-                    let (entered, gate) = barrier.unwrap();
-                    entered.send(()).unwrap();
-                    gate.await.unwrap();
-                    Ok(())
-                } else {
-                    Err(42)
+        ctx.vertx()
+            .event_bus()
+            .consumer(&ASK)?
+            .register(move |request| {
+                let barrier = barrier.take();
+                async move {
+                    if *request.body() {
+                        let (entered, gate) = barrier.unwrap();
+                        entered.send(()).unwrap();
+                        gate.await.unwrap();
+                        request.reply(Ok(()))
+                    } else {
+                        request.reply(Err(42))
+                    }
                 }
-            }
-        })
+            })
     })
     .await;
     let mut first = Box::pin(event_bus.request(&ASK, true));
@@ -271,7 +262,6 @@ async fn automatic_late_reply_is_observable_and_domain_errors_reach_the_caller()
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_message_handlers, 0);
     assert_eq!(snapshot.late_replies, 1);
-    assert_eq!(snapshot.automatic_reply_failures, 1);
     vertx.close().await.unwrap();
     assert!(errors.try_recv().is_err());
 }

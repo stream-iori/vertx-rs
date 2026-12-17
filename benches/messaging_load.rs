@@ -55,14 +55,17 @@ impl WorkerVerticle for Worker {
     async fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        ctx.vertx().event_bus().on_message(&INPUT, move |message| {
-            assert_eq!(next, message.into_body());
-            next += 1;
-            if next == N {
-                finish.take().unwrap().send(()).unwrap();
-            }
-            Ok(())
-        })?;
+        ctx.vertx()
+            .event_bus()
+            .consumer(&INPUT)?
+            .register(move |message| {
+                assert_eq!(next, message.into_body());
+                next += 1;
+                if next == N {
+                    finish.take().unwrap().send(()).unwrap();
+                }
+                Ok(())
+            })?;
         Ok(())
     }
 }
@@ -222,7 +225,9 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         }
                         Case::SerialAsync => {
                             bound_bus
-                                .on_message(address, move |m| {
+                                .consumer(address)
+                                .unwrap()
+                                .register(move |m| {
                                     let i = next;
                                     next += 1;
                                     let last = (next == N).then(|| finish.take().unwrap());
@@ -238,7 +243,9 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         }
                         Case::Payload1024 => {
                             bound_bus
-                                .on_message(&BYTES, move |m| {
+                                .consumer(&BYTES)
+                                .unwrap()
+                                .register(move |m| {
                                     assert_eq!(m.body()[1023], next as u8);
                                     next += 1;
                                     if next == N {
@@ -251,7 +258,9 @@ async fn sample(case: Case) -> (f64, f64, u64) {
                         _ => {
                             let mut expected = [0, 1, 2, 3];
                             bound_bus
-                                .on_message(address, move |m| {
+                                .consumer(address)
+                                .unwrap()
+                                .register(move |m| {
                                     let i = *m.body();
                                     if case == Case::FourProducers {
                                         assert_eq!(expected[i % 4], i);
@@ -324,12 +333,17 @@ async fn latency(limit: usize) {
                 .consumer(&ECHO)
                 .unwrap()
                 .max_concurrency(limit)
-                .respond(|i| async move { i })
+                .register(|request| async move {
+                    let value = *request.body();
+                    request.reply(value)
+                })
                 .unwrap();
             let mut finish = Some(finish);
             let mut times = Vec::with_capacity(N);
             bound_bus
-                .on_message(&TIMED, move |m| {
+                .consumer(&TIMED)
+                .unwrap()
+                .register(move |m| {
                     times.push(m.into_body().elapsed());
                     if times.len() == N {
                         finish

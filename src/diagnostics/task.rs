@@ -434,7 +434,7 @@ mod tests {
         let deployment = vertx
             .deployer()
             .start(async move |_| {
-                bus.respond(&PING, |_| async { 42 })?;
+                bus.consumer(&PING)?.register(|request| request.reply(42))?;
                 Ok(())
             })
             .await

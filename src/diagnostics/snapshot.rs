@@ -148,10 +148,8 @@ pub struct DiagnosticsSnapshot {
     pub waiting_replies: usize,
     /// Individual message observations lost to contention, overflow or reader closure.
     pub dropped_message_observations: u64,
-    /// Replies whose requester had already left, including automatic responses.
+    /// Reply attempts made after the requester stopped waiting.
     pub late_replies: u64,
-    /// Automatic replies that could not be delivered to the requester.
-    pub automatic_reply_failures: u64,
     /// Rejected immediate sends including full, closed and mismatched routes.
     pub rejected_try_sends: u64,
     /// Instance lifecycle stage, including [`CloseStage::Closed`] after the executor joins.

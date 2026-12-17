@@ -55,14 +55,17 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         .start(async move |ctx| {
             let mut done = Some(done);
             let mut processed = 0;
-            ctx.vertx().event_bus().on_message(&FAIL, move |message| {
-                if message.into_body() == N {
-                    done.take().unwrap().send(processed).unwrap();
-                    return Ok(());
-                }
-                processed += 1;
-                Err(VertxError::Other("expected".into()))
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&FAIL)?
+                .register(move |message| {
+                    if message.into_body() == N {
+                        done.take().unwrap().send(processed).unwrap();
+                        return Ok(());
+                    }
+                    processed += 1;
+                    Err(VertxError::Other("expected".into()))
+                })?;
             Ok(())
         })
         .await

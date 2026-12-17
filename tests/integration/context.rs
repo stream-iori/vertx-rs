@@ -95,10 +95,13 @@ async fn verticle_can_hold_non_send_state_directly(vertx: Vertx) {
     vertx
         .deploy(local(|ctx| async move {
             let count = Cell::new(0u64);
-            ctx.vertx().event_bus().on_request(&INC, move |request| {
-                count.set(count.get() + 1);
-                request.reply(count.get())
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&INC)?
+                .register(move |request| {
+                    count.set(count.get() + 1);
+                    request.reply(count.get())
+                })?;
             Ok(())
         }))
         .await
@@ -166,7 +169,8 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 let thread = std::thread::current().id();
                 ctx.vertx()
                     .event_bus()
-                    .on_request(address, move |request| async move {
+                    .consumer(address)?
+                    .register(move |request| async move {
                         assert_eq!(ExecutionInfo::current(), Some(startup));
                         tokio::task::yield_now().await;
                         assert_eq!(ExecutionInfo::current(), Some(startup));

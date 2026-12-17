@@ -179,10 +179,13 @@ async fn default_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
                     request.reply(value)
                 }
             })?;
-            ctx.vertx().event_bus().on_request(&CHECK, move |request| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                request.reply(())
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&CHECK)?
+                .register(move |request| {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
+                    request.reply(())
+                })?;
             Ok(())
         }))
         .await
@@ -411,7 +414,8 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
             let sender = ctx.vertx().event_bus().sender(&ADDRESS);
             ctx.vertx()
                 .event_bus()
-                .on_message(&ADDRESS, move |message| {
+                .consumer(&ADDRESS)?
+                .register(move |message| {
                     if let Some(vertx) = owner.take() {
                         context_handle.spawn(async move { vertx.begin_close().unwrap() })?;
                     }
@@ -447,7 +451,7 @@ async fn request_builder_checks_only_final_settings_before_activation(vertx: Ver
             .consumer(&ADDRESS)?
             .queue_capacity(4)
             .options(invalid.clone())
-            .respond(|value| async move { value });
+            .register(|request| request.reply(0));
         assert!(matches!(rejected, Err(VertxError::InvalidOptions(_))));
         let builder = event_bus
             .consumer(&ADDRESS)?
@@ -455,7 +459,10 @@ async fn request_builder_checks_only_final_settings_before_activation(vertx: Ver
             .queue_capacity(1)
             .max_concurrency(2);
         assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);
-        builder.respond(|value| async move { value * 2 })
+        builder.register(|request| async move {
+            let doubled = request.body() * 2;
+            request.reply(doubled)
+        })
     })
     .await
     .unwrap();

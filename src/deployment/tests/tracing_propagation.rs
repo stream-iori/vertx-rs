@@ -112,14 +112,17 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         .await;
         call_on_context(&vertx, |ctx| {
             let context_handle = ctx.handle();
-            ctx.vertx().event_bus().on_request(&TIMED, move |request| {
-                let stopping = context_handle.wait_for_stop_signal();
-                async move {
-                    stopping.await;
-                    drop(request);
-                    Ok(())
-                }
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&TIMED)?
+                .register(move |request| {
+                    let stopping = context_handle.wait_for_stop_signal();
+                    async move {
+                        stopping.await;
+                        drop(request);
+                        Ok(())
+                    }
+                })?;
             Ok(())
         })
         .await
@@ -307,7 +310,8 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(ve
             send.send(id).ok();
             ctx.vertx()
                 .event_bus()
-                .on_request(&TRACE_HOP, move |request| {
+                .consumer(&TRACE_HOP)?
+                .register(move |request| {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
                     tracing::info!("receiver execution probe");
                     request.reply(())

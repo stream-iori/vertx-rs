@@ -83,17 +83,20 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
         .deploy(local(move |ctx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             let mut send = Some(send);
-            ctx.vertx().event_bus().on_message(&DROP_TRACE, move |_| {
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                tracing::info!("message callback probe");
-                let send = send.take().unwrap();
-                async move {
-                    let _probe = DropProbe(id);
-                    send.send(()).ok();
-                    futures::future::pending::<()>().await;
-                    Ok(())
-                }
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&DROP_TRACE)?
+                .register(move |_| {
+                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                    tracing::info!("message callback probe");
+                    let send = send.take().unwrap();
+                    async move {
+                        let _probe = DropProbe(id);
+                        send.send(()).ok();
+                        futures::future::pending::<()>().await;
+                        Ok(())
+                    }
+                })?;
             Ok(())
         }))
         .with_subscriber(receiver.dispatch())
@@ -167,14 +170,17 @@ async fn handler_trace_stays_open_until_the_future_finishes() {
     vertx
         .deploy(local(move |ctx| async move {
             let mut signals = Some((entered, gate));
-            ctx.vertx().event_bus().on_message(&ADDRESS, move |_| {
-                let (entered, gate) = signals.take().unwrap();
-                async move {
-                    entered.send(()).unwrap();
-                    gate.await.unwrap();
-                    Ok(())
-                }
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&ADDRESS)?
+                .register(move |_| {
+                    let (entered, gate) = signals.take().unwrap();
+                    async move {
+                        entered.send(()).unwrap();
+                        gate.await.unwrap();
+                        Ok(())
+                    }
+                })?;
             Ok(())
         }))
         .await
@@ -324,11 +330,14 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
         .deployer()
         .start(async move |ctx| {
             let mut tx = Some(tx);
-            ctx.vertx().event_bus().on_message(&PUSH, move |_| {
-                tracing::warn!("push sender");
-                tx.take().unwrap().send(()).unwrap();
-                Ok(())
-            })?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&PUSH)?
+                .register(move |_| {
+                    tracing::warn!("push sender");
+                    tx.take().unwrap().send(()).unwrap();
+                    Ok(())
+                })?;
             let mut inbox = ctx.vertx().event_bus().receiver(&PULL)?;
             ctx.spawn(async move {
                 let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();

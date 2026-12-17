@@ -357,7 +357,10 @@ async fn stop_error_is_returned_and_resources_still_close(vertx: Vertx) {
     struct BadStop;
     impl Verticle for BadStop {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
-            ctx.vertx().event_bus().on_message(&BAD_STOP, |_| Ok(()))?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&BAD_STOP)?
+                .register(|_| Ok(()))?;
             Ok(())
         }
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
@@ -588,7 +591,10 @@ async fn disabled_close_branches_do_not_change_admission() {
     let vertx = vertx();
     const PING: RequestAddress<(), u32> = RequestAddress::new("keep-alive");
     let subscription = call_on_context(&vertx, |ctx| {
-        ctx.vertx().event_bus().respond(&PING, |_| async { 42 })
+        ctx.vertx()
+            .event_bus()
+            .consumer(&PING)?
+            .register(|request| request.reply(42))
     })
     .await
     .unwrap();

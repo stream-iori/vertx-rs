@@ -33,14 +33,19 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     event_bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
     call_on_context(&vertx, |ctx| {
-        assert!(
-            matches!(ctx.vertx().event_bus().on_message(&OTHER_TYPE, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
-        );
-        assert!(
-            matches!(ctx.vertx().event_bus().on_request(&REQUEST, |_| Ok(())), Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address())
-        );
+        let event_bus = ctx.vertx().event_bus();
+        assert!(matches!(
+            event_bus.consumer(&OTHER_TYPE)?.register(|_| Ok(())),
+            Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address()
+        ));
+        assert!(matches!(
+            event_bus.consumer(&REQUEST)?.register(|_| Ok(())),
+            Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address()
+        ));
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         event_bus.send(&OTHER_TYPE, 0).await,
         Err(VertxError::TypeMismatch(_))
@@ -198,27 +203,22 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(vertx: Vertx
         move |ctx| {
             // Both subscriptions inherit this call's Context and run in separate tasks.
             let event_bus = ctx.vertx().event_bus();
-            let consumer = ctx
-                .vertx()
-                .event_bus()
+            let consumer = event_bus
                 .consumer(&TARGET)?
                 .queue_capacity(1)
                 .max_concurrency(1);
             let target = observe(consumer, Some(gate))?;
-            let forwarder = ctx
-                .vertx()
-                .event_bus()
-                .on_message(&FORWARD, move |message| {
-                    let (event_bus, waiting, report) =
-                        (event_bus.clone(), waiting.clone(), report.clone());
-                    async move {
-                        let mut send = std::pin::pin!(event_bus.send(&TARGET, message.into_body()));
-                        assert!(futures::poll!(send.as_mut()).is_pending());
-                        waiting.notify_one();
-                        report.try_send(send.await).unwrap();
-                        Ok(())
-                    }
-                })?;
+            let forwarder = event_bus.consumer(&FORWARD)?.register(move |message| {
+                let (event_bus, waiting, report) =
+                    (event_bus.clone(), waiting.clone(), report.clone());
+                async move {
+                    let mut send = std::pin::pin!(event_bus.send(&TARGET, message.into_body()));
+                    assert!(futures::poll!(send.as_mut()).is_pending());
+                    waiting.notify_one();
+                    report.try_send(send.await).unwrap();
+                    Ok(())
+                }
+            })?;
             Ok((target, forwarder))
         }
     })

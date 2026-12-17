@@ -21,7 +21,7 @@
 | 累计计数 | `completed_tasks`、`failed_tasks`、`cancelled_tasks`、`request_timeouts`、`dropped_broadcast_messages`、`queue_full_events`；用户状态析构后才完成任务记录 |
 | `waiting_replies` | 已成功入队、调用方仍在等回复的请求数。收到结果、超时、取消或观察到关闭后减一。等待邮箱空位只计入 `waiting_senders` |
 | `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
-| `late_replies` / `automatic_reply_failures` | 回复时请求方已离开的总次数，后者只统计其中自动回复的次数 |
+| `late_replies` | 回复或拒绝时请求方已停止等待的次数，即使回调自行处理了错误也会计数 |
 | `dropped_message_observations` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为投递时已占用但尚未入队的槽位数，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
@@ -126,10 +126,11 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 |---|---|---|
 | 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
 | `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
-| `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
+| `request.reply(result)` 返回业务结果，或用 `request.fail(...)` 拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
 | 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
 | 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，独立故障在出错的阶段分别报告，父部署汇总时不重复报告 |
-| 消息处理器返回错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
+| 消息处理器返回 `Err(VertxError::ReplyClosed)` | 本条处理结束，订阅继续消费 | 否 |
+| 消息处理器返回其他非取消错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 

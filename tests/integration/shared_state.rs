@@ -78,10 +78,13 @@ async fn arc_atomic_counter_shared_across_verticles(vertx: Vertx) {
         let count = count.clone();
         vertx
             .deploy(local(move |ctx| async move {
-                ctx.vertx().event_bus().on_request(&COUNT, move |request| {
-                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                    request.reply(n)
-                })?;
+                ctx.vertx()
+                    .event_bus()
+                    .consumer(&COUNT)?
+                    .register(move |request| {
+                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                        request.reply(n)
+                    })?;
                 Ok(())
             }))
             .await
@@ -104,7 +107,8 @@ async fn arc_immutable_snapshot_shared_across_verticles(vertx: Vertx) {
             .deploy(local(move |ctx| async move {
                 ctx.vertx()
                     .event_bus()
-                    .on_request(&SNAPSHOT, move |request| {
+                    .consumer(&SNAPSHOT)?
+                    .register(move |request| {
                         let values = (*snapshot).clone();
                         request.reply(values)
                     })?;

@@ -8,46 +8,59 @@
 
 | 需求 | 发起方 | 接收方 |
 |---|---|---|
-| 交给一个订阅者 | `send(&NEWS, value).await?` 等待入队 | `on_message` 处理 `Message<T>` |
-| 广播给所有订阅者 | `publish(&NEWS, value)?` 返回入队和丢弃数 | 邮箱有空位的订阅者各收到一条，满邮箱跳过 |
-| 等一个结果 | `request(&DOUBLE, 21).await?` 等待回复 | `respond` 接收正文，返回的 Future 产出回复正文 |
-| 自己决定何时回复或拒绝 | 同样用 `request` | `on_request` 接收 `Request<Q, R>`，调用 `reply`、`fail` 或转交回复权 |
+| 交给一个订阅者 | `send(&NEWS, value).await?` 等待入队 | 一个订阅者收到 `Message<T>` |
+| 广播给所有订阅者 | `publish(&NEWS, value)?` 返回入队和丢弃数 | 每个有空位的订阅者各收到一条 `Message<T>` |
+| 等一个结果 | `request(&DOUBLE, 21).await?` 等待回复 | 一个订阅者收到 `Request<Q, R>`，可以回复、拒绝或转交回复权 |
 
-发送和接收双方共用地址声明。`MessageAddress<T>` 只能传单向消息，`RequestAddress<Q, R>` 还指定了回复类型。两者都实现 `Address`，编译器根据地址推导 `consumer` 和 `receiver` 的接收类型。普通使用无需导入该 trait。
+**两种地址共用同一个回调入口。** 在部署的 `start` 中调用 `consumer(&address)?.register(...)?`。编译器从地址推导回调参数。
 
-```text
-MessageAddress<T>     → receiver(&NEWS)   → recv().await → Message<T>
-RequestAddress<Q, R>  → receiver(&DOUBLE) → recv().await → Request<Q, R>
+```rust
+use vertx_rs::{Result, eventbus::{EventBus, MessageAddress, RequestAddress}};
+
+const NEWS: MessageAddress<String> = MessageAddress::new("news");
+const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
+
+fn register(event_bus: &EventBus) -> Result<()> {
+    event_bus.consumer(&NEWS)?.register(|message| {
+        println!("{}", message.body());
+        Ok(())
+    })?;
+
+    event_bus.consumer(&DOUBLE)?.register(|request| {
+        let doubled = request.body() * 2;
+        request.reply(doubled)
+    })?;
+    Ok(())
+}
 ```
+
+`MessageAddress<T>` 只传单向消息，`RequestAddress<Q, R>` 还指定回复类型。两者都实现 `Address`，普通使用无需导入该 trait。
 
 收发双方已经互相持有通道时，可直接用 Tokio 的 `mpsc` 传工作、`oneshot` 等一次结果、`watch` 观察最新状态。需要按地址路由、随部署注销、统一诊断或请求超时时用 EventBus。
 
 ## 再选谁来读取消息
 
-| 入口 | 得到的对象 | 何时注册 | 丢弃对象的效果 |
-|---|---|---|---|
-| `on_message`、`on_request`、`respond` | `Subscription` | 立即注册，框架驱动回调 | 订阅继续运行。提前结束用 `unsubscribe().await` |
-| `consumer` | `ConsumerBuilder` | 调用 `register` 或请求专用的 `respond` 时注册 | 未激活的 Builder 没有订阅 |
-| `receiver`、`receiver_with_capacity` | `Receiver` | 立即注册，应用自行 `recv().await` | 立即注销，丢弃未读消息 |
+| 使用场景 | 写法 | 丢弃返回值的效果 |
+|---|---|---|
+| 框架驱动回调 | `consumer(&address)?.register(callback)?` | 丢弃 `Subscription` 后继续消费。提前结束用 `unsubscribe().await` |
+| 应用控制收件顺序 | `receiver(&address)?`，随后 `recv().await?` | 丢弃 `Receiver` 时立即注销，丢弃未读消息 |
 
 同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `receiver_with_capacity(&address, n)?` [限制排队数量](../examples/admission_limits.rs)。
 
 ## 配置回调消费者
 
-需要配置容量或并发时用 Builder。创建和激活必须在同一个 Context 上。激活时校验最终配置，失败不会留下订阅。用 `.options(options)` 一次替换全部设置，后续的单项设置只覆盖对应字段。
+`consumer` 只创建 `ConsumerBuilder`。在同一个 Context 上调用 `register` 或 `register_local` 时，框架校验最终配置并注册订阅。丢弃未激活的 Builder 或注册失败都不会留下订阅。
+
+默认逐条处理。需要让多个异步请求同时等待时，在 `register` 前设置 `max_concurrency`。例如[延迟回复](../examples/deferred_reply.rs)中，一个请求等待定时器时，其他请求也能开始处理。
 
 ```rust
-let event_bus = vertx.event_bus();
-event_bus.consumer(&HEARTBEAT)?
+event_bus.consumer(&TRANSFORM)?
     .queue_capacity(8)
-    .register(|message| {
-        println!("{}", message.body());
-        Ok(())
-    })?;
-event_bus.consumer(&LOOKUP)?
     .max_concurrency(4)
-    .respond(|id| async move { id.to_string() })?;
+    .register(handle_transform)?;
 ```
+
+用 `.options(options)` 一次替换全部设置，后续的单项设置只覆盖对应字段。
 
 容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
@@ -61,7 +74,7 @@ use vertx_rs::eventbus::MessageAddress;
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ```
 
-用 `event_bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `event_bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `event_bus.on_message(&HEARTBEAT, ...)` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
+用 `event_bus.send(&HEARTBEAT, tick).await?` 向一个订阅者发送，用 `event_bus.publish(&HEARTBEAT, tick)?` 广播。订阅者通过 `event_bus.consumer(&HEARTBEAT)?.register(...)?` 注册，处理器收到 `Message<u32>`，可用 `into_parts()` 取出消息体和 headers。
 
 `send` 的 Future 在首次轮询时选定订阅者。邮箱满时，发送任务让出执行权，等待这个邮箱腾出空位。成功返回的 `Ok(())` 表示消息已入队。没有订阅者时返回 `NoConsumer`，地址协议不匹配时返回 `TypeMismatch`，选中的订阅在入队前失效时返回 `ChannelClosed`，实例关闭时返回 `VertxClosed`。
 
@@ -122,12 +135,19 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 
 例如 `event_bus.request(&LOOKUP, id).await?` 得到 `String`。需要回复头时用 `event_bus.request_full(&LOOKUP, id).await?`，再调用 `into_parts()` 取出正文和回复头。
 
-服务端用 `event_bus.on_request(&LOOKUP, ...)` 注册并启动任务，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
+服务端用 `event_bus.consumer(&LOOKUP)?.register(...)?` 注册，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
 
 用 `reply_sender.closed().await` [观察调用方停止等待](../examples/request_timeout.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
-简单服务用 `event_bus.respond(&LOOKUP, |id| async move { id.to_string() })?`。若回复类型是业务的 `Result<T, E>`，请求返回外层框架结果和内层业务结果。回调发生 panic 仍走单条异常隔离。自动回复遇到请求方离开时记入诊断，继续处理下一条。[类型化服务](../examples/typed_service.rs)
+回调返回的 `Result<()>` 表示处理是否成功。**回复内容由 `request.reply(value)` 决定。** 只返回 `Ok(())` 并丢弃请求，等待方会收到 `ReplyClosed`。如果要交给另一个任务回复，先把 `ReplySender` 转交给它。
+
+| 接收方操作 | 请求方得到的结果 |
+|---|---|
+| `request.reply(value)` | `Ok(value)` |
+| `request.reply(Err(Overflow))`，回复类型是业务 `Result` | `Ok(Err(Overflow))`，见[类型化服务](../examples/typed_service.rs) |
+| `request.fail(400, "invalid")` | `Err(VertxError::RequestRejected { .. })`，见[主动拒绝与处理器异常](../examples/error_handling.rs) |
+| 丢弃请求且没有保留回复句柄 | `Err(VertxError::ReplyClosed)` |
 
 串行处理器请求选中自身时，等待容量前返回 `WouldDeadlock`，请求不会入队。同一 Context 的其他订阅可以继续工作。并发处理器有空闲名额时可以嵌套请求，同一订阅的所有名额相互等待或跨地址循环仍可能超时。避免循环依赖。
 
@@ -175,40 +195,23 @@ let reader = ctx.spawn(async move {
 
 ## 消费循环
 
-在 `start` 里用 `on_message` 或 `on_request` 直接注册回调。框架在订阅所属的 Context 上调用回调并轮询它返回的 Future。同一个地址可以同时注册同步和异步回调。
+框架在订阅所属的 Context 上调用回调。同一个 `register` 支持同步和异步两种写法，只有需要等待时才写 `async move`。
 
 | 回调返回值 | 处理完成的时机 |
 |---|---|
 | `Result<()>` | 回调返回时完成 |
 | `Future<Output = Result<()>>` | Future 完成时。等待期间其他消息可按在途上限启动 |
 
-| 回调及其 Future | 直接注册 | Builder 激活 |
+| 注册方法 | 回调及其 Future | 注册位置 |
 |---|---|---|
-| 实现 `Send`，可在 EventLoop 或 Worker 注册 | `on_message`、`on_request`、`respond` | `register`、`respond` |
-| 允许 `!Send`，仅在 EventLoop 注册 | — | `register_local`、`respond_local` |
+| `register` | 要求 `Send` | EventLoop 或 Worker |
+| `register_local` | 允许 `!Send` | 仅 EventLoop |
 
-注册成功后返回 `Subscription`。普通回调在注册时所在的 Context 执行。在 EventLoop 上跨 await 持有 `Rc` 时用 `_local`，见[本地状态](../examples/local_state.rs)。Worker 调用 `_local` 返回 `ContextMismatch`。
+注册成功后返回 `Subscription`。在 EventLoop 上捕获 `Rc` 时用 `register_local`，见[本地状态](../examples/local_state.rs)。Worker 调用它会返回 `ContextMismatch`。
 
-```rust
-use vertx_rs::{eventbus::RequestAddress, Result, Verticle, EventLoopContext};
+回复和处理完成是两个事件。调用方取消或超时后再回复，回复方拿到 `Err(VertxError::ReplyClosed)`，诊断计入 `late_replies`。受管回调返回 `ReplyClosed` 时，订阅继续消费，不触发异常回调。这条规则看回调最终返回的错误，嵌套请求通过 `?` 传出的 `ReplyClosed` 也一样。需要区分下游未回复时，在回调里捕获该错误并用 `request.fail(...)` 告知上游。手动收件由应用自行处理错误。
 
-const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
-
-struct Service;
-impl Verticle for Service {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        ctx.vertx().event_bus().on_request(&DOUBLE, |request| {
-            match request.body().checked_mul(2) {
-                Some(value) => request.reply(value),
-                None => request.fail(400, "value is too large"),
-            }
-        })?;
-        Ok(())
-    }
-}
-```
-
-手动回复和处理完成是两个事件。请求方等待回复。处理器返回错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。处理器等待子任务时返回的 `TaskCancelled` 也按单条消息失败上报，订阅继续消费。发生异常时，若回复句柄随消息释放，请求方收到 `ReplyClosed`。每条消息的处理 span 覆盖回调、Future 的轮询和析构。 [异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#延迟回复)
+处理器返回其他非取消错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。等待子任务得到的 `TaskCancelled` 仍按单条消息失败上报。每条消息的处理 span 覆盖回调、Future 的轮询和析构。[异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#延迟回复)
 
 ### 邮箱与在途处理
 

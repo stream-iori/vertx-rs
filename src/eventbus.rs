@@ -3,17 +3,17 @@
 //! Get the shared [`EventBus`] from [`Vertx::event_bus`](crate::Vertx::event_bus).
 //! Send from any thread. Register on a managed Context of the same instance.
 //!
-//! | Address | Send | Register a callback |
+//! | Address | Send | Received item |
 //! |---|---|---|
-//! | [`MessageAddress`] | [`send`](EventBus::send) to one or [`publish`](EventBus::publish) to all | [`on_message`](EventBus::on_message) receives a [`Message`] |
-//! | [`RequestAddress`] | [`request`](EventBus::request) waits for a reply | [`respond`](EventBus::respond) returns a body or [`on_request`](EventBus::on_request) handles a [`Request`] explicitly |
+//! | [`MessageAddress`] | [`send`](EventBus::send) to one or [`publish`](EventBus::publish) to all | [`Message`] |
+//! | [`RequestAddress`] | [`request`](EventBus::request) waits for a reply | [`Request`] with [`reply`](Request::reply) and [`fail`](Request::fail) |
 //!
 //! # Receiving
 //!
-//! - Direct callbacks return a [`Subscription`]. Dropping it leaves the callback running.
-//!   Call [`Subscription::unsubscribe`] to remove the route and wait for cleanup.
-//! - [`EventBus::consumer`] returns a [`ConsumerBuilder`] for capacity, concurrency
-//!   and EventLoop-local callbacks. Register on the creating Context to activate it.
+//! - For callbacks, use [`EventBus::consumer`] followed by [`ConsumerBuilder::register`]
+//!   or [`ConsumerBuilder::register_local`] on the same Context. Dropping the returned
+//!   [`Subscription`] leaves the callback running. Call [`Subscription::unsubscribe`]
+//!   to remove the route and wait for cleanup.
 //! - [`EventBus::receiver`] and [`EventBus::receiver_with_capacity`] register a
 //!   [`Receiver`] immediately for manual reads. Dropping it removes the route.
 //!   Both address types select the received [`Address::Item`] at compile time.

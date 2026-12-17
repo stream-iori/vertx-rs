@@ -43,7 +43,7 @@ pub struct Binding<'a, M> {
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
 /// Live conflicts with an independently declared address are checked by the bus.
-/// Pass the address to methods such as `ctx.vertx().event_bus().on_message` and
+/// Pass the address to methods such as [`super::EventBus::consumer`] and
 /// [`super::EventBus::send`].
 /// Use [`super::RequestAddress`] to share a request and reply type.
 ///
@@ -53,7 +53,7 @@ pub struct Binding<'a, M> {
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
 /// fn register(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().on_message(&HEARTBEAT, |message| {
+///     ctx.vertx().event_bus().consumer(&HEARTBEAT)?.register(|message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;
@@ -119,7 +119,7 @@ impl<T: Send + 'static> Sealed<Message<T>> for MessageAddress<'_, T> {
 pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Resp)>;
 
 /// An address shared by requesters and consumers, with one request and reply
-/// type. Pass it to [`super::EventBus::request`] and `ctx.vertx().event_bus().on_request`.
+/// type. Pass it to [`super::EventBus::request`] and [`super::EventBus::consumer`].
 /// Independent declarations are checked at runtime.
 ///
 /// ```
@@ -131,7 +131,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// impl Verticle for LengthService {
 ///     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-///         ctx.vertx().event_bus().on_request(&LENGTH, |request| {
+///         ctx.vertx().event_bus().consumer(&LENGTH)?.register(|request| {
 ///             let length = request.body().len();
 ///             request.reply(length)
 ///         })?;
@@ -177,16 +177,18 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn wrong_reply(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().on_request(&LENGTH, |request| request.reply(String::from("four")))?;
+///     ctx.vertx().event_bus().consumer(&LENGTH)?
+///         .register(|request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }
 /// ```
 ///
-/// ```compile_fail,E0308
-/// use vertx_rs::{EventLoopContext, eventbus::RequestAddress};
+/// ```compile_fail,E0631
+/// use vertx_rs::{Result, eventbus::{EventBus, Message, RequestAddress}};
 ///
-/// fn wrong_consumer(ctx: &EventLoopContext, address: &RequestAddress<'_, String, usize>) {
-///     let _ = ctx.vertx().event_bus().on_message(address, |_| Ok(()));
+/// fn wrong_consumer(bus: &EventBus, address: &RequestAddress<'_, String, usize>) -> Result<()> {
+///     bus.consumer(address)?.register(|_: Message<String>| Ok(()))?;
+///     Ok(())
 /// }
 /// ```
 ///

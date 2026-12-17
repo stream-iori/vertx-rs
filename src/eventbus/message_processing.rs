@@ -1,9 +1,9 @@
 use super::MessageStage;
 use super::trace::{Incoming, Trace, empty_scope};
-use crate::Result;
 use crate::context::{Context, ErrorPhase, ErrorSource};
 use crate::error::{panic_error, retain_failure};
 use crate::task::TraceScope;
+use crate::{Result, VertxError};
 use futures::FutureExt;
 use std::future::poll_fn;
 use std::mem::DropGuard;
@@ -39,19 +39,9 @@ impl Handler<'_> {
     fn invoke(&self, callback: impl FnOnce() -> Result<()>) -> Result<()> {
         match catch_unwind(AssertUnwindSafe(callback)) {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) if self.context.is_expected_cancellation(&error) => Err(error),
-            Ok(Err(error)) => {
-                self.context
-                    .report_error(&error, ErrorSource::Message, ErrorPhase::Invoke);
-                Ok(())
-            }
+            Ok(Err(error)) => handle_callback_error(self.context, error, ErrorPhase::Invoke),
             Err(payload) => {
-                self.context.report_error(
-                    &panic_error(payload),
-                    ErrorSource::Message,
-                    ErrorPhase::Invoke,
-                );
-                Ok(())
+                handle_callback_error(self.context, panic_error(payload), ErrorPhase::Invoke)
             }
         }
     }
@@ -78,6 +68,19 @@ impl Handler<'_> {
             activity,
         })
     }
+}
+
+// ReplySender counts a late delivery at the send site. A callback can
+// propagate ReplyClosed directly without reporting it a second time.
+fn handle_callback_error(context: &Context, error: VertxError, phase: ErrorPhase) -> Result<()> {
+    if matches!(error, VertxError::ReplyClosed) {
+        return Ok(());
+    }
+    if context.is_expected_cancellation(&error) {
+        return Err(error);
+    }
+    context.report_error(&error, ErrorSource::Message, phase);
+    Ok(())
 }
 
 struct Activity<'a> {
@@ -107,16 +110,15 @@ impl<'a> Activity<'a> {
         }
     }
 
-    fn report(&self, error: &crate::VertxError, phase: ErrorPhase) {
-        self.in_scope(|| {
-            self.context
-                .report_error(error, ErrorSource::Message, phase)
-        });
-    }
-
     fn cleanup(&self, drop_future: impl FnOnce()) {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.in_scope(drop_future))) {
-            self.report(&panic_error(payload), ErrorPhase::Drop);
+            self.in_scope(|| {
+                self.context.report_error(
+                    &panic_error(payload),
+                    ErrorSource::Message,
+                    ErrorPhase::Drop,
+                )
+            });
         }
     }
 }
@@ -165,13 +167,9 @@ impl<F: Future<Output = Result<()>>> Operation<'_, F> {
             }
             retain_failure(&mut outcome, panic_error(payload));
         }
-        if let Err(error) = outcome {
-            if activity.context.is_expected_cancellation(&error) {
-                return Err(error);
-            }
-            activity.report(&error, phase);
-        }
-        Ok(())
+        outcome.or_else(|error| {
+            activity.in_scope(|| handle_callback_error(activity.context, error, phase))
+        })
     }
 }
 

@@ -391,7 +391,8 @@ mod tests {
                 crate::EventLoopContext::try_current()?
                     .vertx()
                     .event_bus()
-                    .on_message(&ADDRESS, |_| Ok(()))?;
+                    .consumer(&ADDRESS)?
+                    .register(|_| Ok(()))?;
                 Ok::<_, VertxError>(())
             })
             .unwrap()

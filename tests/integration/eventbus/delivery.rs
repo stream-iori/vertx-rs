@@ -97,11 +97,11 @@ async fn verticles_communicate_through_their_bound_buses(vertx: Vertx) {
     vertx
         .deploy(local(|ctx| async move {
             let event_bus = ctx.vertx().event_bus();
-            ctx.vertx().event_bus().on_request(&CALLER, move |env| {
+            event_bus.consumer(&CALLER)?.register(move |request| {
                 let event_bus = event_bus.clone();
                 async move {
-                    let response = event_bus.request(&UPSTREAM, env.body().clone()).await?;
-                    env.reply(response)
+                    let response = event_bus.request(&UPSTREAM, request.body().clone()).await?;
+                    request.reply(response)
                 }
             })?;
             Ok(())
@@ -193,14 +193,17 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
                 Err(VertxError::ContextMismatch)
             ));
             assert!(matches!(
-                foreign_bus.on_message(&FOREIGN, |_| Ok(())),
+                foreign_bus.consumer(&FOREIGN),
                 Err(VertxError::ContextMismatch)
             ));
             assert!(matches!(
                 candidate.register(|_| Ok(())),
                 Err(VertxError::ContextMismatch)
             ));
-            ctx.vertx().event_bus().on_message(&OWNED, |_| Ok(()))?;
+            ctx.vertx()
+                .event_bus()
+                .consumer(&OWNED)?
+                .register(|_| Ok(()))?;
             Ok(())
         }))
         .await
@@ -231,15 +234,15 @@ async fn message_passing_between_consumer_tasks(vertx: Vertx) {
     vertx
         .deploy(local(|ctx| async move {
             let event_bus = ctx.vertx().event_bus();
-            ctx.vertx().event_bus().on_request(&DOUBLE, |env| {
-                let n = *env.body() * 2;
-                env.reply(n)
+            event_bus.consumer(&DOUBLE)?.register(|request| {
+                let n = *request.body() * 2;
+                request.reply(n)
             })?;
-            ctx.vertx().event_bus().on_request(&FORWARD, move |env| {
+            event_bus.consumer(&FORWARD)?.register(move |request| {
                 let event_bus = event_bus.clone();
                 async move {
-                    let n = event_bus.request(&DOUBLE, *env.body()).await?;
-                    env.reply(n)
+                    let n = event_bus.request(&DOUBLE, *request.body()).await?;
+                    request.reply(n)
                 }
             })?;
             Ok(())
@@ -319,23 +322,21 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
         Err(VertxError::ContextMismatch)
     ));
     assert!(matches!(
-        event_bus.respond(&PING, |_| async { 0 }),
+        event_bus.consumer(&PING),
         Err(VertxError::ContextMismatch)
     ));
     let (send, receive) = tokio::sync::oneshot::channel();
     let worker = vertx
         .deploy_worker(crate::support::worker(move |_| async move {
             assert!(matches!(
-                event_bus.consumer(&LOCAL)?.respond_local(|_| async { 0 }),
-                Err(VertxError::ContextMismatch)
-            ));
-            assert!(matches!(
                 event_bus
                     .consumer(&LOCAL)?
                     .register_local(|request| request.reply(0)),
                 Err(VertxError::ContextMismatch)
             ));
-            event_bus.respond(&PING, |_| async { 42 })?;
+            event_bus
+                .consumer(&PING)?
+                .register(|request| request.reply(42))?;
             let builder = event_bus.consumer(&LOCAL)?;
             assert!(send.send((event_bus, builder)).is_ok());
             Ok(())
@@ -348,16 +349,16 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
         .deployer()
         .start(async move |_| {
             assert!(matches!(
-                worker_builder.respond(|_| async { 0 }),
+                worker_builder.register(|request| request.reply(0)),
                 Err(VertxError::ContextMismatch)
             ));
             let count = std::rc::Rc::new(std::cell::Cell::new(0));
-            event_bus.consumer(&LOCAL)?.respond_local(move |_| {
+            event_bus.consumer(&LOCAL)?.register_local(move |request| {
                 let count = count.clone();
                 async move {
                     tokio::task::yield_now().await;
                     count.set(count.get() + 1);
-                    count.get()
+                    request.reply(count.get())
                 }
             })?;
             Ok(())

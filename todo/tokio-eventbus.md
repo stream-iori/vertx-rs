@@ -37,7 +37,7 @@ P0 行为和性能基线
 ## P3　自请求和迟到回复
 
 - [x] 选择目标后、等待容量前拒绝串行处理器向自身请求，返回 WouldDeadlock 且不入队。保留自身满邮箱保护，同 Context 的其他订阅及并发嵌套可用。跨订阅循环由总超时限制。
-- [x] 请求超时覆盖准入和回复。已入队消息不撤回、不重投。显式回复保留 ReplyClosed，自动回复迟到只记诊断。
+- [x] 请求超时覆盖准入和回复。已入队消息不撤回、不重投。迟到回复返回 `ReplyClosed` 并记入 `late_replies`，受管回调返回该错误时继续消费。
 
 ## P4　受管 Receiver
 
@@ -47,12 +47,12 @@ P0 行为和性能基线
 
 ## P5　受管 Handler
 
-- [x] `on_message` 和 `on_request` 返回 `Subscription`，与 Receiver 共用邮箱和注销机制，保留单条错误与 panic 隔离、追踪、在途处理收尾。
+- [x] `consumer(&address)?.register(...)?` 返回 `Subscription`，与 Receiver 共用邮箱和注销机制，保留单条错误与 panic 隔离、追踪、在途处理收尾。
 - [x] 默认容量 256、每订阅在途 1。并发显式开启，按出队顺序启动，允许交错完成。多个订阅共享状态时可用单个 select! 循环。
 
 ## P6　发送与回复
 
-- [x] `respond` 和 `ConsumerBuilder::respond` 的处理器从 Q 返回 `Future<Output=R>`，支持领域 Result。保留 Request、ReplySender 的一次性回复、转交、延迟回复与 headers。
+- [x] 请求处理器调用 `request.reply(value)`，支持业务 Result。保留 Request、ReplySender 的一次性回复、转交、延迟回复与 headers。
 - [x] try_send 满时立即返回，`TrySendError<T>` 保留原消息并区分满、无消费者、协议冲突、关闭。继续轮询选一，不改投。
 - [x] send 等待容量，publish 对满邮箱丢本次新消息、取得许可后才 Clone，报告成功和丢弃数量。无订阅者返回两个零。
 
@@ -63,7 +63,7 @@ P0 行为和性能基线
 
 ## P8　API、诊断与文档
 
-- [x] 公开 eventbus 模块，根目录仅导出高频 API。增加在途数、迟到及自动回复失败、立即发送拒绝诊断，保留消息关联、排队及处理时间。任务复用通用诊断。
+- [x] 公开 eventbus 模块，根目录仅导出高频 API。增加在途数、迟到回复、立即发送拒绝诊断，保留消息关联、排队及处理时间。任务复用通用诊断。
 - [x] 更新 README、CHANGELOG、设计文档、示例、独立项目及适配器。说明原生通道选型、任务归属、取消安全性、虚拟时钟和跨 runtime 行为。
 - [x] 用 counter、typed_service 验证单一状态所有权和类型化服务。
 
@@ -82,7 +82,7 @@ P0 行为和性能基线
 | `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
 | `run_on_context` | 捕获 `ctx.handle()` 后通过 `ContextHandle::spawn` 回派，沿用现有任务取消和等待语义 |
 | Receiver 实现 Stream | 保留 `recv` 和 `recv_traced`。需要先明确 Context 错误后能否继续读取，以及手动追踪如何传递 |
-| Handler 回调简化 | 同步和异步回调共用 `on_message` 和 `on_request`，延后注册用 `ConsumerBuilder::register` |
+| Handler 回调简化 | 同步和异步回调共用 `ConsumerBuilder::register`，EventLoop 本地状态用 `register_local` |
 | 任务名称和调度延迟 | 保留任务 ID 与 `ready_queue_wait`，在基准统计等待分位数，暂不为每个任务保存名称 |
 | 其他路由策略 | 保留轮询和预绑定 Sender。扩大缓存、原子游标在冷地址负载有回退 |
 
@@ -98,7 +98,7 @@ P0 行为和性能基线
 |---|---|---|
 | 专用 Timer、Periodic、TimerHandle 和回调 | `spawn` 加 Tokio Time 与 `run_until_stopping` | [周期广播](../examples/timers.rs) |
 | 单向、请求均在 Handler 中处理 | 可在原 Context 上直接接收，也可交给受管 Handler | [计数器](../examples/counter.rs) |
-| 显式的 RequestMessage 和 TypedReplyHandle | `respond` 自动回复，或使用 `eventbus::Request` 和 `ReplySender` | [类型化回复](../examples/typed_service.rs)、[延迟回复](../examples/deferred_reply.rs) |
+| 显式的 RequestMessage 和 TypedReplyHandle | 用 `eventbus::Request` 回复或转交 `ReplySender` | [类型化回复](../examples/typed_service.rs)、[延迟回复](../examples/deferred_reply.rs) |
 | 按地址声明转换，核心库提供编解码 | 传递 Rust 值，应用在协议边界转换，Codec 独立 | [字节协议](../adapters/codec/examples/tcp_framed_request.rs) |
 
 ### 基线和回归

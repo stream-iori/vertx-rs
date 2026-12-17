@@ -97,6 +97,11 @@ impl<Req: Send + 'static, Resp: Send + 'static> Requester<Req, Resp> {
 
 /// An incoming typed request with a one-shot reply of type `Resp`.
 ///
+/// Consume it with [`Self::reply`] or [`Self::fail`], or transfer the reply
+/// with [`Self::into_reply_sender`]. Dropping an unanswered request closes
+/// the reply channel. If the requester has already left, sending a reply
+/// or rejection returns [`VertxError::ReplyClosed`] and counts one late reply.
+///
 /// ```compile_fail,E0308
 /// use vertx_rs::eventbus::Request;
 ///
@@ -218,18 +223,7 @@ impl<Resp: Send + 'static> ReplySender<Resp> {
         }))
     }
 
-    pub(super) fn automatic(self, response: Resp) -> Result<()> {
-        match self.deliver(Ok(response.into()), true) {
-            Err(VertxError::ReplyClosed) => Ok(()),
-            result => result,
-        }
-    }
-
     fn complete(self, reply: Result<Response<Resp>>) -> Result<()> {
-        self.deliver(reply, false)
-    }
-
-    fn deliver(self, reply: Result<Response<Resp>>, automatic: bool) -> Result<()> {
         let outcome = if reply.is_ok() {
             ReplyOutcome::Sent
         } else {
@@ -237,7 +231,7 @@ impl<Resp: Send + 'static> ReplySender<Resp> {
         };
         let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
         if result.is_err() {
-            self.diagnostics.late_reply(automatic);
+            self.diagnostics.late_reply();
         }
         if let Some(trace) = self.trace {
             trace.reply(if result.is_ok() {
