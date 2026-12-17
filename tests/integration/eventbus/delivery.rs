@@ -3,7 +3,9 @@ use crate::support::{
 };
 use rstest::rstest;
 use tokio::sync::mpsc;
-use vertx_rs::eventbus::{ConsumerBuilder, Message, MessageAddress, RequestAddress};
+use vertx_rs::eventbus::{
+    ConsumerBuilder, DeliveryOptions, Headers, Message, MessageAddress, RequestAddress,
+};
 use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
@@ -30,6 +32,85 @@ async fn message_consumer_owns_its_runtime_address(vertx: Vertx) {
     assert_eq!(observed.recv().await.unwrap().into_body(), 1);
     event_bus.send(&address, 2).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 2);
+    vertx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn sender_defaults_apply_to_send_and_try_send_without_requiring_clone(vertx: Vertx) {
+    #[derive(Debug)]
+    struct Reading(u32);
+    const INPUT: MessageAddress<Reading> = MessageAddress::new("readings");
+    let sender = {
+        let address = INPUT.address().to_owned();
+        vertx
+            .event_bus()
+            .sender(&MessageAddress::new(&address))
+            .with_header("tag", "a")
+            .with_header("tag", "b")
+    };
+    assert_eq!(sender.address(), INPUT.address());
+    assert_eq!(sender.try_send(Reading(0)).unwrap_err().into_inner().0, 0);
+
+    let (_, mut inbox) = observe_on_instance(&vertx, &INPUT, Default::default(), None).await;
+    let mut headers = Headers::new();
+    headers.append("source", "sensor");
+    let other = sender.clone().with_headers(headers.clone());
+    other.send(Reading(1)).await.unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), &headers);
+
+    sender.try_send(Reading(2)).unwrap();
+    let message = inbox.recv().await.unwrap();
+    assert_eq!(
+        message.headers().get_all("tag").collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    sender
+        .send_with_options(Reading(3), DeliveryOptions::new())
+        .await
+        .unwrap();
+    assert!(inbox.recv().await.unwrap().headers().is_empty());
+    sender.clone().send(Reading(4)).await.unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), message.headers());
+
+    let options = DeliveryOptions::new().with_header("id", "42");
+    other
+        .send_with_options(Reading(5), options.clone())
+        .await
+        .unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), options.headers());
+    other.try_send(Reading(6)).unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), &headers);
+    vertx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn permits_keep_the_reserved_defaults_unless_explicitly_replaced(vertx: Vertx) {
+    const INPUT: MessageAddress<u32> = MessageAddress::new("permit.headers");
+    let (_, mut inbox) = observe_on_instance(&vertx, &INPUT, Default::default(), None).await;
+    let sender = vertx
+        .event_bus()
+        .sender(&INPUT)
+        .with_header("tag", "original");
+    let permit = sender.reserve().await.unwrap();
+    let defaults = DeliveryOptions::new().with_header("source", "new");
+    let sender = sender.with_options(defaults.clone());
+
+    permit.send(1).unwrap();
+    assert_eq!(
+        inbox.recv().await.unwrap().headers().get("tag"),
+        Some("original")
+    );
+    let permit = sender.reserve().await.unwrap();
+    permit.send_with_options(2, DeliveryOptions::new()).unwrap();
+    assert!(inbox.recv().await.unwrap().headers().is_empty());
+    let permit = sender.reserve().await.unwrap();
+    let once = DeliveryOptions::new().with_header("once", "yes");
+    permit.send_with_options(3, once.clone()).unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), once.headers());
+    sender.reserve().await.unwrap().send(4).unwrap();
+    assert_eq!(inbox.recv().await.unwrap().headers(), defaults.headers());
     vertx.close().await.unwrap();
 }
 

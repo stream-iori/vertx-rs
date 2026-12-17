@@ -27,7 +27,7 @@
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
 - **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。手动收取用 `receiver` 或 `receiver_with_capacity`，配置回调用 `consumer`。直接注册仍用 `on_message`、`on_request` 或 `respond`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
-- EventBus 增加可克隆的 `event_bus.sender(&address)`。普通发送和预绑定发送共用容量、轮询和关闭检查。
+- `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send`、`try_send` 和预留许可沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
 - 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。
 - 诊断增加在途处理数、迟到回复、自动回复投递失败和立即发送拒绝计数。
 

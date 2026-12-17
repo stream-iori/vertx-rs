@@ -44,12 +44,15 @@ impl<T> TrySendError<T> {
     }
 }
 
-/// Reusable typed destination. Clones share the address and never pin a
-/// subscription. Sending always observes the current routing table.
+/// Reusable typed destination with per-sender delivery defaults.
+/// Clones share the address, keep independent defaults and never pin a subscription.
+/// Sending always observes the current routing table.
+#[must_use = "use send, try_send or reserve to deliver a message"]
 pub struct Sender<T> {
     event_bus: EventBus,
     address: Arc<str>,
     first: Weak<QueueSender<Message<T>>>,
+    options: DeliveryOptions,
 }
 
 impl<T> Clone for Sender<T> {
@@ -58,11 +61,35 @@ impl<T> Clone for Sender<T> {
             event_bus: self.event_bus.clone(),
             address: self.address.clone(),
             first: self.first.clone(),
+            options: self.options.clone(),
         }
     }
 }
 
 impl<T: Send + 'static> Sender<T> {
+    /// Returns the configured address.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Appends a default header, retaining earlier values for the same key.
+    pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.options = self.options.with_header(key, value);
+        self
+    }
+
+    /// Replaces all default headers.
+    pub fn with_headers(mut self, headers: impl Into<Headers>) -> Self {
+        self.options = self.options.with_headers(headers);
+        self
+    }
+
+    /// Replaces all delivery defaults for this sender.
+    pub fn with_options(mut self, options: DeliveryOptions) -> Self {
+        self.options = options;
+        self
+    }
+
     fn select(&self) -> Result<Arc<QueueSender<Message<T>>>> {
         if let Some(sender) = self.first.upgrade()
             && sender.state.sole.load(Ordering::Acquire)
@@ -77,28 +104,31 @@ impl<T: Send + 'static> Sender<T> {
     }
 
     /// Reserves one slot before constructing a message. Cancelling the wait
-    /// or dropping the permit releases capacity. The selected route is fixed.
+    /// or dropping the permit releases capacity. The permit keeps the selected
+    /// route and a snapshot of this sender's defaults.
     pub async fn reserve(&self) -> Result<SendPermit<T>> {
         let slot = self.select()?.reserve_owned().await?;
         Ok(SendPermit {
             event_bus: self.event_bus.clone(),
             slot,
+            options: self.options.clone(),
         })
     }
 
-    /// Waits for one slot at the selected subscription.
+    /// Waits for one slot at the selected subscription and sends with the defaults.
     pub async fn send(&self, body: T) -> Result<()> {
-        self.send_with_options(body, DeliveryOptions::new()).await
+        self.send_with_options(body, self.options.clone()).await
     }
 
-    /// Sends a message with headers.
+    /// Replaces the defaults for this delivery only. Empty options clear all headers.
     pub async fn send_with_options(&self, body: T, options: DeliveryOptions) -> Result<()> {
         self.event_bus.deliver(self.select()?, body, options).await
     }
 
-    /// Attempts one delivery and returns the original body on failure.
+    /// Attempts one delivery with the defaults and returns the original body on failure.
     pub fn try_send(&self, body: T) -> std::result::Result<(), TrySendError<T>> {
-        self.event_bus.try_deliver(self.select(), body)
+        self.event_bus
+            .try_deliver(self.select(), body, self.options.headers())
     }
 }
 
@@ -108,21 +138,24 @@ impl<T: Send + 'static> Sender<T> {
 pub struct SendPermit<T> {
     event_bus: EventBus,
     slot: OwnedReservation<Message<T>>,
+    options: DeliveryOptions,
 }
 
 impl<T: Send + 'static> SendPermit<T> {
-    /// Consumes this slot without waiting. A closed route is never rerouted.
+    /// Sends with the reserved defaults and the tracing context active at send time.
+    /// A closed route is never rerouted.
     pub fn send(self, body: T) -> Result<()> {
-        self.send_with_options(body, DeliveryOptions::new())
-    }
-
-    /// Delivers with headers and the tracing context active at send time.
-    pub fn send_with_options(self, body: T, options: DeliveryOptions) -> Result<()> {
         let (message, trace) =
             Trace::delivery(self.event_bus.router(), self.slot.address(), || {
-                (body, options.into_headers())
+                (body, self.options.into_headers())
             });
         self.slot.send(message, &trace)
+    }
+
+    /// Replaces all reserved defaults for this delivery, even for empty options.
+    pub fn send_with_options(mut self, body: T, options: DeliveryOptions) -> Result<()> {
+        self.options = options;
+        self.send(body)
     }
 }
 
@@ -134,6 +167,7 @@ impl EventBus {
             event_bus: self.clone(),
             address: address.address().into(),
             first: self.router().bind(address.address(), address.protocol()),
+            options: DeliveryOptions::new(),
         }
     }
 
@@ -146,6 +180,7 @@ impl EventBus {
         self.try_deliver(
             self.router().select(address.address(), address.protocol()),
             body,
+            &Headers::new(),
         )
     }
 
@@ -153,6 +188,7 @@ impl EventBus {
         &self,
         target: Result<Arc<QueueSender<Message<T>>>>,
         body: T,
+        headers: &Headers,
     ) -> std::result::Result<(), TrySendError<T>> {
         let router = self.router();
         let result = match target {
@@ -164,7 +200,7 @@ impl EventBus {
                 Ok(None) => Err(TrySendError::Full(body)),
                 Ok(Some(reservation)) => {
                     let (message, trace) =
-                        Trace::delivery(router, &sender.address, || (body, Headers::new()));
+                        Trace::delivery(router, &sender.address, || (body, headers.clone()));
                     reservation
                         .send_recover(message, &trace)
                         .map_err(|message| TrySendError::Closed(message.into_body()))

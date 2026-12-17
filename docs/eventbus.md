@@ -75,7 +75,9 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 use vertx_rs::{eventbus::EventBus, eventbus::MessageAddress, Result};
 
 async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
-    let sender = event_bus.sender(&MessageAddress::<u32>::new(configured));
+    let sender = event_bus
+        .sender(&MessageAddress::<u32>::new(configured))
+        .with_header("source", "sensor");
     for n in 0..100 {
         sender.send(n).await?;
     }
@@ -83,7 +85,16 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-- 单次发送可直接用 `event_bus.send`。循环发送时还可保存 `Sender<T>`，支持 `send`、`send_with_options`、`try_send` 和 `reserve`。它拥有地址名，创建时可以没有订阅者。发送或预留容量时才检查是否有订阅者、类型是否匹配。
+单次发送可直接用 `event_bus.send`。循环发送时可以保存 `Sender<T>`，用 `sender.address()` 读取地址。创建时可以没有订阅者，发送或预留容量时才检查订阅者和类型。克隆句柄保留各自的配置，消息体无需实现 `Clone`。
+
+| 操作 | 发送时使用的消息头 |
+|---|---|
+| `sender.with_header` | 追加一个默认值，保留同名键的已有值 |
+| `sender.with_headers` / `sender.with_options` | 分别替换全部默认消息头或全部默认投递配置 |
+| `sender.send` / `sender.try_send` | 当前默认值 |
+| `permit.send` | 调用 `sender.reserve().await?` 时保存的默认值 |
+| `sender.send_with_options` / `permit.send_with_options` | 只用本次配置，传 `DeliveryOptions::new()` 即可清空本次消息头。后续发送仍用原默认值 |
+
 - 构造消息成本较高时，先 `let permit = sender.reserve().await?;`，再 `permit.send(body)?;` 或 `permit.send_with_options(body, options)?;`。每张 `SendPermit` 占一个队列空位，发送时记录追踪信息。取消等待或丢弃许可会释放资源。订阅停止后发送返回 `ChannelClosed`，实例关闭后返回 `VertxClosed`，不会转发给同名新订阅。见[容量示例](../examples/bounded_mailbox.rs)。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 发送 Future 首次轮询时选定目标。先尝试借用空位，满时进入 Tokio 的有界等待队列。等待期间目标失效会返回错误。发送成功只确认入队。反复调用 `try_send` 不会主动让出执行权，热循环宜用 `send().await`。
