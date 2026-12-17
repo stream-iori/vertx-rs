@@ -28,9 +28,19 @@ async fn run(vertx: &Vertx) -> Result<()> {
     assert_eq!(vertx.event_bus().request(&DOUBLE, 21).await?, 42);
     deployment.stop().await
 }
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let vertx = Vertx::try_new()?;
+    let result = run(&vertx).await;
+    let closed = vertx.close().await;
+    result.and(closed)
+}
 ```
 
-在应用中用 `runtime.run(run).await`。`deployer().start` 返回时，初始化和注册已经完成。Worker 服务可用 [`deployer().start_worker`](../examples/worker.rs)。用 [`vertx.deployments()`](../examples/deployment_management.rs) 查看已启动的部署。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。需要持续消费时，让 `start` 启动一个任务后返回，避免把初始化卡在无限循环里。需要确认业务初始化和观察意外退出时，使用[常驻服务监督](lifecycle.md#常驻服务)。
+`deployer().start(...).await` 成功后，初始化和注册已经完成。Worker 服务可用 [`deployer().start_worker`](../examples/worker.rs)。用 [`vertx.deployments()`](../examples/deployment_management.rs) 查看已启动的部署。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。
+
+需要持续消费时，在 `start` 中完成必要的业务初始化，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[计数器示例](../examples/counter.rs)。
 
 ## 2. 选定工作归属
 
@@ -61,6 +71,6 @@ async fn compute(ctx: &EventLoopContext) -> Result<u32> {
 
 ## 4. 正常关闭
 
-普通应用用 `runtime.run(async |vertx| { ... }).await`。退出由应用决定，业务可以通过 `oneshot` [通知应用关闭](../examples/graceful_shutdown.rs)。需要排空指定 TCP 服务时，应用自己保留所有者并等待 `runtime.close_with_drain(&[server], grace)`。
+应用先保存业务结果，再等待 `vertx.close().await`，避免业务出错时提前返回。业务可以通过 `oneshot` [通知应用关闭](../examples/graceful_shutdown.rs)。需要排空指定 TCP 服务时，应用等待 `vertx.close_with_drain(&[server], grace).await`。
 
 [线程模型](execution-model.md) · [消息](eventbus.md) · [生命周期](lifecycle.md) · [示例](examples.md)

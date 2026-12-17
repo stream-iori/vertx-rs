@@ -6,8 +6,8 @@
 
 [示例目录](../examples/README.md)按基础、执行模型、消息通信、生命周期与错误、网络、综合实践列出全部示例，附运行命令和预期结果。下面解释几个容易看错的执行顺序。
 
-- **单文件示例**直接展示 `VertxRuntime::try_new()` 或 `builder().build()` 和 `runtime.run(...)`。`run` 等待普通关闭，业务和关闭都失败时返回 `LifecycleFailed`。
-- **使用 [support](../examples/support/mod.rs) 的核心示例**把日志写入交给后台线程。`run_and_close` 在 `runtime.run` 内给业务阶段设置 5 秒超时，成功关闭后检查部署、任务、消费者、队列和 blocking 计数归零。
+- **单文件示例**由应用创建 `Vertx`，保存业务结果，再等待 `vertx.close().await`。业务和关闭都失败时，`result.and(closed)` 优先返回业务错误。
+- **使用 [support](../examples/support/mod.rs) 的核心示例**把日志写入交给后台线程。示例自己的 `run_and_close` 给业务阶段设置 5 秒超时。超时或业务失败仍会等待关闭，同时失败时保留两项错误。成功关闭后检查部署、任务、消费者、队列和 blocking 计数归零。
 - **显式关闭**见 [graceful_shutdown](../examples/graceful_shutdown.rs)。需要对指定 TCP 服务排空时，见 [axum_http1](../adapters/axum/examples/axum_http1.rs)。
 
 ### 线程与 Context
@@ -53,7 +53,7 @@ let server = vertx
 | [tcp_echo](../examples/tcp_echo.rs) | 内置客户端验证四字节回显 | `serve_tcp`、`close` |
 | [tcp_framed_request](../adapters/codec/examples/tcp_framed_request.rs) | 在一条受管连接里按应用协议读写多帧 | `serve_tcp`、`LengthDelimitedCodec`、`TcpServer::close` |
 | [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署共享端口，各自决定何时领取一条连接 | `listen_tcp`、`accept`、`spawn` |
-| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`VertxRuntime::close_with_drain` |
+| [axum_http1](../adapters/axum/examples/axum_http1.rs) | 两个服务共用一个 HTTP/1.1 端口并显式排空 | `ConnectInfo`、`Vertx::close_with_drain` |
 
 ## 运行方式
 
@@ -88,10 +88,10 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
 
 向 `counter.detach_task` 发请求。同步 handler 用 `spawn` 提交子任务后立即丢弃 `JoinHandle`，由同一 EventLoop 上的子任务回包，确认它仍能执行。向 `COUNT` 发两次请求，得到计数 `1` 和 `2`。再请求 `counter.unregister_count`，等它注销 `COUNT` 订阅并回复。此时请求 `COUNT` 得到 `NoConsumer`，请求 `HEALTH` 仍得到 `ready`。最后用 `deployment.stop().await` 停止该部署。
 
-## 常驻服务与分组限额
+## 后台任务与分组限额
 
-- [supervisor](../examples/supervisor.rs) 在启动阶段登记关键任务，邮箱可用后确认就绪。循环按节拍处理消息，应用同时等待回复和服务退出。
-- [service_group](../examples/service_group.rs) 用 `FuturesUnordered` 一起轮询两个服务。调度器先完成部署，再收到初始化消息。另一个服务仍卡在启动时，应用就能取得调度器的退出原因，按 ID 停止它。
+- [counter](../examples/counter.rs) 在 `start` 里保存消费任务的 `JoinHandle`，在 `stop` 里读取任务结果。
+- [periodic_task](../examples/periodic_task.rs) 用 `ctx.run_until_stopping` 等待节拍或停止信号，应用收到三个节拍后停止部署。
 - [admission_limits](../examples/admission_limits.rs) 用两个 Tokio 信号量分别限制文件和控制作业。丢弃等待句柄后，文件组仍会拒绝新工作，控制作业可继续。停止时取消等待许可。
 
 ## timers：定时广播
@@ -171,13 +171,13 @@ Verticle 在 `start` 中注册 `HEARTBEAT` 的两个订阅。受管任务用 `in
 ## graceful_shutdown：超时停止等待，不停止清理
 
 ```text
-业务任务 → oneshot 通知应用 → runtime.begin_close() → 任务收到停止信号 → stop → Worker 等待放行
-外部 timeout(..., runtime.wait_closed()) → 等待超时 → 放行清理 → runtime.wait_closed().await
+业务任务 → oneshot 通知应用 → vertx.begin_close() → 任务收到停止信号 → stop → Worker 等待放行
+外部 timeout(..., vertx.wait_closed()) → 等待超时 → 放行清理 → vertx.wait_closed().await
 ```
 
-[graceful_shutdown](../examples/graceful_shutdown.rs) 的业务任务通过 `oneshot` 通知应用发起关闭，收到部署停止信号后退出。应用调用 `runtime.begin_close()?`，等待任务发出退出通知和 Worker 发出开始清理的通知。
+[graceful_shutdown](../examples/graceful_shutdown.rs) 的业务任务通过 `oneshot` 通知应用发起关闭，收到部署停止信号后退出。应用调用 `vertx.begin_close()?`，等待任务发出退出通知和 Worker 发出开始清理的通知。
 
-用 `timeout` 限制第一次 `runtime.wait_closed()` 的等待时间。超时后确认实例拒绝新业务，再放行 Worker，第二次等待 `wait_closed()` 完成。示例还检查清理结果为 42，`stop` 只执行一次。应用提前退出时丢弃发送端也会解除示例里的等待。框架无法强制中断任意同步代码。
+用 `timeout` 限制第一次 `vertx.wait_closed()` 的等待时间。超时后确认实例拒绝新业务，再放行 Worker，第二次等待 `wait_closed()` 完成。示例还检查清理结果为 42，`stop` 只执行一次。应用提前退出时丢弃发送端也会解除示例里的等待。框架无法强制中断任意同步代码。
 
 ## deferred_reply：定时延迟回复
 
@@ -221,7 +221,7 @@ TCP 字节 → 长度前缀分帧 → 解码 u32 → RequestAddress<u32, u32> �
 
 应用用 `serve_axum_with_options` 启动第一个实例级服务。Verticle 在 `start` 中调用 `serve_axum_local_with_options` 加入同一地址。内置客户端发起 HTTP/1.1 请求。
 路由读取 `ConnectInfo<SocketAddr>` 获取对端地址，检查 yield 前后的 EventLoop，并用 EventLoop ID 作为响应。
-预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `VertxRuntime::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
+预期看到同一个地址分别返回两个不同的 `EventLoopId`。示例把两个 `TcpServer` 一起交给 `Vertx::close_with_drain(...).await`，等待服务排空、实例清理和线程退出。
 
 应用和 Verticle 可通过 `TcpServerOptions` 设置连接上限。
 

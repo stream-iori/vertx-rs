@@ -149,7 +149,7 @@ let reader = ctx.spawn(async move {
 - `into_stream()` 支持流组合器，沿用原 Context 校验和退订规则，见[流传输](streams.md)。
 - `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。需要传播消息追踪时用 `recv_traced` 配合 `instrument`。
 - `close()`、丢弃 Receiver 或停止作用域会摘路由、唤醒等待者、丢弃缓冲消息。外部仍持有 Receiver 也会清理。部署停止会等待已提交的发送释放队列。已取走的消息由调用方负责。
-- 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，让一个任务在循环内收消息。[计数器](../examples/counter.rs) · [多事件循环](../examples/supervisor.rs)
+- 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，让一个任务在循环内收消息。[计数器](../examples/counter.rs)
 
 ## 消费循环
 

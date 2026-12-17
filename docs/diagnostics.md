@@ -64,11 +64,11 @@ EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocki
 
 ```rust
 use std::time::Duration;
-use vertx_rs::{diagnostics::DiagnosticsOptions, VertxRuntime};
+use vertx_rs::{diagnostics::DiagnosticsOptions, Vertx};
 
 let diagnostics = DiagnosticsOptions::default()
     .with_blocked_thread_check_interval(Some(Duration::from_millis(250)));
-let builder = VertxRuntime::builder().diagnostics(diagnostics);
+let builder = Vertx::builder().diagnostics(diagnostics);
 ```
 
 该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。
@@ -101,7 +101,7 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 | `Sampled { every }` | 每个实例从第一次采样判定起，每隔 `every` 次选一次。请求和对应回复共用一次判定 |
 | `Full` | 每次投递都尝试记录，仍可能丢失观测 |
 
-通过 `VertxRuntime::builder().message_observation(...)` 开启。应用调用一次 `runtime.take_message_observer()` 取得 `MessageObservationReceiver`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv_batch().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
+通过 `Vertx::builder().message_observation(...)` 开启。应用调用一次 `vertx.take_message_observer()` 取得 `MessageObservationReceiver`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv_batch().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
 
 - 每个分片积满 64 条提交一批，通道最多容纳 64 批。读者持续轮询时每 100 ms 尝试提交零散记录，实际时间受运行时调度影响。框架不另开导出线程。格式化、聚合及网络写入由应用负责。
 - 分片争用、通道满或读端关闭时丢弃观测，投递结果不受影响。丢弃读端会丢弃尚未读取的批次。默认诊断会记录损失，关闭诊断时快照里的计数仍为零。
@@ -127,17 +127,15 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 | 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
 | `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
 | `respond` 用 `Result` 作回复体，或显式拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
-| 关键任务提前返回或返回业务错误 | `wait_service_exit()` 的退出原因 | 否 |
-| 关键任务 panic | `ServiceExitReason::Panicked` | 是，按任务 ID 与服务退出关联 |
 | 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
 | 部署构造、启动、停止或析构失败 | 启动、停止或关闭返回原始或聚合错误 | 是，独立故障在出错的阶段分别报告，父部署汇总时不重复报告 |
 | 消息处理器返回错误或 panic | 回复句柄丢弃时请求方收到 `ReplyClosed`，订阅继续消费 | 是 |
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-通过 `VertxRuntime::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
+通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离](../examples/exception_handler.rs)和[任务业务错误与处理器失败](../examples/error_handling.rs)。
 
-- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、关键任务名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。同一次关键任务 panic 通过任务 ID 与服务退出关联，统计时避免重复计数。多个 blocking 可以同时进入同一回调。
+- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `JoinHandle`、`wait_stopped()` 或 `wait_closed()`。
 - 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原始异常和回调失败的类别，避免递归调用。Rust 的 panic hook 仍会先运行。
 - 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。框架默认日志不输出错误正文。应用日志和进程 panic hook 需要单独脱敏。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
@@ -168,7 +166,6 @@ let builder = VertxRuntime::builder().diagnostics(diagnostics);
 | 受影响的数据 | 可观察结果 |
 |---|---|
 | 部署、作用域和资源登记 | 拒绝受影响的新登记。清理仍会释放可确认归属的资源，并在停止或关闭结果中保留故障。详见[部署查询](lifecycle.md#查询和停止部署) |
-| 关键任务监督 | 保留已记录的首次退出。无法确认状态且没有退出记录时，报告 `ExecutorFailed`，任务 ID 和名称为空。清理报告 `service_supervision` 锁故障 |
 | 异常处理器 | 回退到框架日志，关闭时释放处理器并报告故障 |
 | 诊断明细、消息耗时 | 跳过不可用的样本，消息观测丢失计入 `dropped_message_observations`。任务仍能被唤醒和完成 |
 | Worker 调度器 | 停止从损坏的队列取任务。内部状态断言仍可能触发 panic，框架不保证修复已经损坏的调度状态 |

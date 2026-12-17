@@ -44,7 +44,7 @@ vertx-rs 当前的部署深度是 `根部署 → 直接子部署`。应用可用
 | 谁发起部署 | 应用或 Verticle 通过 `Vertx.deployVerticle` 发起 | 实例句柄和 Context 都可发起部署 |
 | 父部署如何选定 | 普通部署从调用时的 Context 取得父部署 ID。实例级调用创建根部署 | `vertx.deploy*` 创建根部署，`ctx.deploy*` 按该 Context 的归属创建部署，首次 poll 准入 |
 | 子部署再发起部署 | 逐级关联，可创建孙部署 | 子部署用 `ctx.deploy*` 返回 `DeploymentDepthExceeded`，显式 `vertx.deploy*` 创建独立根部署 |
-| 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子部署启动成功后再完成父启动。需要等关键任务就绪时另等 [`wait_service_ready()`](lifecycle.md#常驻服务) |
+| 父部署等待子就绪 | 在 `start()` 返回的 Future 中串联子部署的 Future | 父 `start()` 可显式 `.await` 子部署，子部署启动成功后再完成父启动。业务依赖在 `start` 中初始化 |
 | 停止单个子部署 | 可用子部署 ID 调用 `undeploy` | 可持子部署的 `Deployment` 或 `DeploymentGroup` 句柄调用 `stop().await` |
 | 停止父部署 | 向各子部署发起清理，等待成功后执行父的停止流程 | 向各直接子部署发出停止信号，等子部署清理完再执行父的 `stop`，收集子部署清理错误 |
 | 父启动失败 | 回滚已登记的子部署 | 已登记的子部署随父清理，包括尚在启动的子部署 |

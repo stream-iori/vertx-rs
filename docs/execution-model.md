@@ -15,7 +15,7 @@
 跨 Verticle 的默认通信方式是 EventBus。Rust 也允许 Arc、原子变量及锁，框架不会强制禁止共享状态。
 
 ```text
-VertxRuntime
+Vertx
  ├─ EventLoop #0: OS T0 + current-thread runtime + LocalSet
  │    ├─ Verticle A / Context A
  │    └─ Verticle B / Context B
@@ -115,7 +115,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 跨线程命令传递 Send factory，!Send Future 在目标线程创建；每个任务只创建一个本地 Tokio 任务。
 - 同线程受管任务直接排入本地调度器。跨线程提交经过命令队列，结果经 oneshot 返回。两条路径都不会内联执行新 Future。
 - EventLoop 从无界命令队列一次领取最多 8 条，有命令就处理。跨批累计处理 64 条后主动让出执行权。执行每条命令前检查停止信号，已领取但未执行的命令和队列余项都在所属 EventLoop 上析构。持续发送业务消息需要背压时，选用有界邮箱。
-- `VertxRuntime::builder().build()` 校验配置并等待线程就绪，初始化失败时回收已创建的线程。`VertxRuntime::try_new()` 使用默认配置。
+- `Vertx::builder().build()` 校验配置并等待线程就绪，初始化失败时回收已创建的线程。`Vertx::try_new()` 使用默认配置。
 - 一个 EventLoop 上各任务在 await 处交替执行。长时间的同步 I/O、CPU 计算或阻塞锁会拖住整条线程，必须移到 Worker 池或独立执行器。框架无法抢占用户同步代码。
 
 ## 共享 TCP 监听

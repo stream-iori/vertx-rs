@@ -28,31 +28,6 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
 
-## 常驻服务
-
-`start` 成功后，部署可查询、可停止。常驻服务何时能接活，由任务自己确认。
-
-```text
-部署     Starting ── start 完成 ──→ Running ── begin_stop ──→ Stopping → Stopped
-关键任务 Waiting  ── 全部确认且启动成功 ──→ Ready ── 停止 ──→ Stopping → Stopped
-          └──────────── 首个故障 ──────────┴──────────────→ Failed
-```
-
-| 操作 | 行为 |
-|---|---|
-| `ctx.spawn_critical("scan", \|ready\| async move { … })?` | 仅部署的启动任务可登记。返回 `AbortHandle`，丢弃句柄不影响监督。EventLoop 可持有 `!Send`，Worker 需要 `Send` |
-| `ready.mark_ready()?` | 业务初始化完成后消费一次凭据。仍持有凭据时保持等待，丢弃后若任务仍在运行立即报告 `ReadinessAbandoned` |
-| `deployment.service_status()` | 返回 `Option<ServiceStatus>`。`Waiting` 列出未确认的任务 ID。普通部署返回 `None`，两种等待都返回 `NotSupervised` |
-| `wait_service_ready().await` | 等待当前就绪。已失败时返回 `ServiceFailed`，正在停止或已正常停止时返回 `DeploymentUnavailable`。用 Tokio timeout 限制等待时间 |
-| `wait_service_exit().await` | 返回保存的首个故障，或所有关键任务析构后的 `Stopped`。有序停止没有单个故障任务 ID |
-| `stop().await` / `wait_stopped().await` | 前者发起停止并等待，后者只等部署完整清理。运行期故障保留在监督结果里 |
-
-两个服务等待都能重复或取消。取消等待不停止部署。部署内部及其直接子部署等待自身或父部署时返回 `WouldDeadlock`。就绪表示所有关键任务已确认且未退出，无法检测卡死。
-
-关键任务返回 `Result<()>`。提前成功映射为 `UnexpectedReturn`，业务错误为 `Failed(error)`，panic 为 `Panicked`，主动中止为 `Cancelled`，执行器未交付结果为 `ExecutorFailed`。停止优先，框架取消尚未完成的任务。故障一旦记录就不会被后续停止覆盖。需要自己处理停止信号或正常结束的有限任务用 `ctx.spawn`。
-
-启动中的故障会打断等待并回滚，清理错误随启动错误返回。运行期故障只通知观察者，管理列表仍保留部署，其他任务和路由可能继续运行。应用决定是否停止、重试或退出。参见[单服务](../examples/supervisor.rs)和[并发观察多个服务](../examples/service_group.rs)。
-
 ## 查询和停止部署
 
 | API | 返回值 |
@@ -133,8 +108,7 @@ T                  → 可为业务自己的 Result               业务
 
 | 丢弃的对象 | Drop 的效果 | 主动结束或确认清理 |
 |---|---|---|
-| `VertxRuntime` | 发起关闭，析构期间不等待线程退出 | 丢弃前用 `close().await` 或 `run(...).await` |
-| `Vertx` | 释放这份实例句柄，运行时由应用持有 | 用 `runtime.close().await` |
+| `Vertx` | 释放这一份引用。部署和任务仍可能持有实例 | 由应用等待 `vertx.close().await`，或显式排空 TCP 后关闭 |
 | `ContextHandle` | 释放这份句柄，已提交的任务继续受原作用域管理 | 等待任务的 `JoinHandle`，或停止所属部署、关闭实例 |
 | `Deployment` / `DeploymentGroup` | 部署由所属作用域继续管理 | `stop().await` |
 | `Subscription` | 路由继续接收消息，所属作用域停止时自动注销 | `unsubscribe().await` |
@@ -155,8 +129,8 @@ T                  → 可为业务自己的 Result               业务
 | 部署或组 | `begin_stop()` | `stop()` | `wait_stopped()` |
 | 订阅 | `begin_unsubscribe()` | `unsubscribe()` | `wait_closed()` |
 | TCP 服务 | `begin_close(grace)` | `close(grace)` | `wait_closed()` |
-| 运行时 | `begin_close()` | `close()` | `wait_closed()` |
-| 运行时指定排空 | `begin_close_with_drain(...)` | `close_with_drain(...)` | `wait_closed()` |
+| 实例 | `begin_close()` | `close()` | `wait_closed()` |
+| 实例指定排空 | `begin_close_with_drain(...)` | `close_with_drain(...)` | `wait_closed()` |
 
 禁用的 `select!` 分支和从未轮询的关闭 Future 都不会发起清理。等待操作先检查自等待，拒绝时返回 `WouldDeadlock`。内部任务可用同步请求后返回。已发起的清理不受等待者超时或取消影响，稍后仍可观察最终结果。
 
@@ -177,18 +151,32 @@ T                  → 可为业务自己的 Result               业务
 - 连接处理器可用 `connection.wait_for_stop_signal()` 等待服务排空信号，并继续使用该连接完成在途工作。
 - `TcpServer::wait_closed()` 观察同一份清理结果，也能读取终止接收引发的清理结果。到截止时间时若服务仍未清理，框架请求中止，等监听登记和连接都清理后返回 `TcpDrainTimeout`。终止接收错误和排空超时并存时，终止接收错误作为主因。
 - 服务所属 Context 可以调用 `begin_close(grace)` 发起排空。该 Context 中等待 `close(grace)` 或 `wait_closed()` 返回 `WouldDeadlock`。
-- `runtime.close_with_drain(&services, grace)` 在首次 poll 时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
+- `vertx.close_with_drain(&services, grace)` 在首次 poll 时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
 - [实例进入排空阶段](../src/scope/admission.rs)后，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
-- `runtime.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
-- `VertxRuntime::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
+- `vertx.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
+- `Vertx::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions::task_drain_timeout()`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
 - 在本实例的受管执行、EventLoop、Worker 或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的 Worker 上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
 - `is_work_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
 ### 应用所有权和停止信号
 
-`VertxRuntime` 由应用持有。`runtime.vertx()` 借出可克隆的实例句柄。应用需要结束时，可以等待业务提供的 `oneshot` 或外部退出信号。
+应用通过 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 创建实例，决定部署顺序和退出时机。克隆句柄或通过 `ctx.vertx()` 访问的都是同一个实例。通过任何一份句柄请求关闭，都会影响整个实例。丢弃某一份句柄不会发出关闭信号。
 
-`runtime.run(async |vertx| { ... })` 独占借用运行时。应用成功或失败都会等待普通关闭。业务和关闭都失败时，`LifecycleFailed` 保留两者。应用 panic 时先等待关闭再继续展开。取消已轮询的 `run` 会请求关闭，应用仍可等待 `runtime.wait_closed()` 确认回收。未轮询的 `run` 无副作用。
+| 应用关心的问题 | 做法 |
+|---|---|
+| 部署完成后能否接收请求 | 在 `start` 中等待必要的初始化，注册处理器后再返回。部署失败时框架回滚本次登记 |
+| 后台任务是否成功 | 保存 `ctx.spawn(...)?` 返回的 `JoinHandle`。应用处理结果并决定是否停止部署或重试。任务返回错误不会自动停止所属部署 |
+| 什么时候结束应用 | 在应用层等待业务通知、任务结果或外部退出信号。受管任务可以通过通道通知应用 |
+| 什么时候可以释放外部资源 | 等待 `vertx.close().await`，成功后实例线程已退出。已发起关闭时也可用 `vertx.wait_closed().await` |
 
-丢弃运行时只请求关闭。要排空选定服务，使用显式关闭入口。参考[关闭示例](../examples/graceful_shutdown.rs)和[独立应用](../tests/downstream/src/main.rs)。
+```rust
+let vertx = Vertx::try_new()?;
+let result = run(&vertx).await;
+let closed = vertx.close().await;
+result.and(closed)
+```
+
+这里的 `run` 是应用函数。先保存业务结果，避免 `run(&vertx).await?` 提前返回跳过关闭。两者都失败时，上例优先返回业务错误。需要保留两项错误时，可像[关闭示例](../examples/graceful_shutdown.rs)一样构造 `LifecycleFailed`。
+
+如果业务可能超时或被取消，把 `Vertx` 保留在执行超时或取消的外层，再由外层发起并等待关闭。应用自身的 panic 也由应用决定如何处理。仅丢弃业务 Future 无法保证部署已停止或线程已回收。[独立应用](../tests/downstream/src/main.rs)演示带 TCP 排空的关闭流程。

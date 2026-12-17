@@ -71,14 +71,14 @@ fn heartbeat(ctx: &EventLoopContext) -> Result<JoinHandle<()>> {
 P 取 `std::thread::available_parallelism()` 的估算值，获取失败时取 1。容器的 CPU 时间配额会影响可用并行度，允许执行的 CPU 编号由亲和性掩码决定。例如允许 CPU 1、3 且 P 为 1 时，默认只创建一条 EventLoop 并绑定到 CPU 1。
 
 ```rust
-use vertx_rs::{VertxRuntime, runtime::CpuAffinity};
+use vertx_rs::{Vertx, runtime::CpuAffinity};
 
-let runtime = VertxRuntime::builder()
+let vertx = Vertx::builder()
     .event_loop_cpu_affinity(CpuAffinity::Disabled)
     .event_loop_threads(4)
     .build()?;
 // 在这里部署服务并等待应用的停止信号。
-runtime.close().await?;
+vertx.close().await?;
 ```
 
 对比绑核前后的性能时，两组都显式指定相同的线程数。实际映射可运行 [event_loop_affinity](../examples/event_loop_affinity.rs) 查看。
@@ -93,7 +93,7 @@ runtime.close().await?;
 
 ## 关闭选项
 
-用 `VertxRuntime::builder().shutdown_options(options)` 设置关闭选项。
+用 `Vertx::builder().shutdown_options(options)` 设置关闭选项。
 
 | `ShutdownOptions` 配置方法 | 默认 | 控制范围 |
 |---|---|---|
@@ -104,7 +104,7 @@ runtime.close().await?;
 ## 工具链与依赖
 
 项目要求 Rust 1.100.0 或更高版本，使用 Edition 2024 和 Cargo resolver 3。库版本为 0.3.0。
-资源用 `VertxRuntime::builder()` 创建。配置对象用 `Options::default().with_xxx(value)` 设置，`xxx()` 读取。Builder 和 Options 都标记 `must_use`，避免丢弃配置结果。
+资源用 `Vertx::builder()` 创建。配置对象用 `Options::default().with_xxx(value)` 设置，`xxx()` 读取。Builder 和 Options 都标记 `must_use`，避免丢弃配置结果。
 直接依赖最低版本为 Tokio 1.54.0、tokio-util 0.7.20、thiserror 2.0.21、
 futures 0.3.34、dashmap 6.2.1、tracing 0.1.44。示例和测试使用 tracing-subscriber 0.3.23 的 env-filter/json，核心示例使用开发依赖 tracing-appender 0.2.5 在后台写日志。
 Linux 额外使用 rustix 1 的 thread 特性，通过安全接口读取和设置当前线程的 CPU 亲和性。

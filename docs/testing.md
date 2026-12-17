@@ -16,7 +16,7 @@
 - Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
-- [监督测试](../tests/service_supervision.rs) 分开验证部署成功、关键任务确认就绪、首个故障和清理完成。覆盖启动挂起、凭据丢弃、业务失败叠加析构 panic、晚到观察者及同名服务的异常关联。
+- [实例测试](../tests/integration/facade.rs)验证克隆共享实例，丢弃创建时的句柄后仍能提交任务，通过另一份句柄显式关闭后所有句柄拒绝提交。后台任务返回业务错误后，部署仍由应用控制。
 - 阻塞作业检查许可随实际作业释放。请求测试分别检查等待准入、等待回复、超时、取消和迟到回复。
 - 部署管理覆盖启动中、运行和停止中，检查禁用诊断时仍可按 ID 停止，名称回调 panic 时无残留。
 - 预留容量后测试取消等待、丢弃许可、停止及同名重绑。消息流在错误 Context 读取后回到原 Context，应能取出原消息。
@@ -24,12 +24,11 @@
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
 - 从外部线程复用 `ctx.handle()` 返回的 `ContextHandle`，检查 EventLoop 的 Context ID 和线程 ID，以及 Worker 的逻辑 Context ID。验证 `vertx.new_context()?` 返回的句柄在创建它的部署停止后仍可提交任务，实例关闭后拒绝提交。Worker 与裸 Tokio 任务不能取得本地执行权限。
 - 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
-- 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。验证 `run` 成功、失败、取消和 panic 的回收路径。
-
+- 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。
 - 验证 `run_until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和 Worker。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
-- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。释放 `VertxRuntime` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
+- 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。显式关闭 `Vertx` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
 - 在 Worker 直接提交和 EventLoop 延迟创建任务时注入 span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
 - 单 Worker 同一 Context 自发送 10,000 条消息，心跳任务应在前 64 条内首次运行。覆盖同步、串行异步、并发异步和途中注销。
@@ -65,8 +64,8 @@
 |---|---|
 | 参数化、方法提供测试数据 | `#[rstest]` + `#[case::场景名(...)]`，每例独立创建资源 |
 | 多维组合 | 用显式 case 覆盖影响结果的分支。维度之间的交互会改变结果时，再用 `#[values(...)]` 展开组合 |
-| 每例初始化 | `#[fixture]` 提供独立 `VertxRuntime`，有特殊线程数、诊断或关闭配置时在测试里显式 builder |
-| 每例清理 | 成功路径显式 `close().await` / 池 shutdown；Drop 只能尽力清理，不能替代异步等待 |
+| 每例初始化 | `#[fixture]` 提供独立 `Vertx`，有特殊线程数、诊断或关闭配置时在测试里显式 builder |
+| 每例清理 | 显式等待 `vertx.close().await` 或池 shutdown。丢弃实例句柄只释放引用 |
 | 职责分组 | 通过外部 `mod` 按文件拆分，保留单一 integration target 和测试名称 |
 | 动态测试工厂 | 暂无运行时扫描文件或协议数据生成用例的需求；未来需要时单独评估自定义 harness |
 

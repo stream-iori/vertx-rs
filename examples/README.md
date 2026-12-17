@@ -9,16 +9,16 @@ cargo run --example ping_pong     # ping -> pong
 ```
 
 ```text
-runtime.run
-└─ vertx                              应用持有的实例句柄
-   ├─ vertx.event_bus()               共享总线，注册时绑定当前 Context
-   ├─ vertx.spawn                     任务随实例关闭
-   ├─ vertx.new_context()             创建独立 Context，返回 ContextHandle
-   └─ vertx.deployer().start          初始化完成后返回 deployment
-      └─ ctx                          部署的 Context
-         ├─ ctx.spawn                 任务随部署停止
-         ├─ ctx.spawn_critical        在启动阶段登记常驻任务
-         └─ ctx.handle()               获取原 Context 的句柄，可跨线程提交任务
+应用
+├─ Vertx::try_new()?                 创建实例
+├─ vertx.event_bus()                 共享总线，注册时绑定当前 Context
+├─ vertx.spawn                       任务随实例关闭
+├─ vertx.new_context()               创建独立 Context，返回 ContextHandle
+├─ vertx.deployer().start            初始化完成后返回 deployment
+│  └─ ctx                            部署的 Context
+│     ├─ ctx.spawn                   任务随部署停止
+│     └─ ctx.handle()                获取原 Context 的句柄，可跨线程提交任务
+└─ vertx.close().await               应用等待实例清理和线程退出
 ```
 
 表中的文件名就是运行命令里的示例名。标有 **单文件** 的示例可以直接[复制到新项目](#复制到新项目)。线程编号、端口和时间每次可能不同，程序会断言需要保持的关系。
@@ -27,7 +27,7 @@ runtime.run
 
 | 示例 | 读代码时看哪里 | 预期结果 |
 |---|---|---|
-| [hello_world](hello_world.rs) · 单文件 | 谁持有 `VertxRuntime`，谁打印任务结果 | 打印问候，`run` 等待实例关闭 |
+| [hello_world](hello_world.rs) · 单文件 | 应用如何创建和关闭 `Vertx` | 取得任务结果，打印问候，等待实例关闭 |
 | [spawn](spawn.rs) · 单文件 | 提交时的 `?` 和等待时的 `await?` | 第一个任务返回 42，第二个得到 `Cancelled` |
 | [ping_pong](ping_pong.rs) · 单文件 | `deployer().start` 返回后可直接发请求 | `ping -> pong` |
 | [local_state](local_state.rs) · 单文件 | 用 `respond_local` 捕获 `Rc<RefCell<_>>`，在等待前结束借用 | 处理器读到 `[1, 2]` |
@@ -88,8 +88,6 @@ runtime.run
 
 | 示例 | 重点 | 预期结果 |
 |---|---|---|
-| [service_group](service_group.rs) · 单文件 | 用 `FuturesUnordered` 同时观察启动和退出 | `scheduler/scan exited` |
-| [supervisor](supervisor.rs) | 关键任务在消息与节拍之间选择，外层等待回复或服务退出 | 收到请求后在节拍到来时回复 |
 | [pipeline](pipeline.rs) | 两个 Hasher 将计算交给 Worker，结果邮箱施加背压 | 收到五组校验和，最终 `close=closed` |
 | [external_dispatch](external_dispatch.rs) | 对比实例级 scope 和部署，再观察 Worker | 两个回调复用 Context，诊断快照里能找到阻塞工作 |
 | [message_traces](message_traces.rs) | 应用任务异步读取 1/1024 采样的消息记录 | 打印导出数和丢弃数 |
@@ -115,6 +113,6 @@ vertx-rs = { path = "../vertx-rs" }
 tokio = { version = "1.54", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
 ```
 
-这组 Tokio 特性覆盖所有单文件示例。`message_stream` 和 `service_group` 还需要在依赖中加入 `futures = "0.3"`。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
+这组 Tokio 特性覆盖所有单文件示例。`message_stream` 还需要在依赖中加入 `futures = "0.3"`。`hello_world` 只需显式启用 `rt` 和 `macros`。带 `mod support;` 的核心示例还使用[辅助代码](support/mod.rs)和仓库的日志依赖，建议先在仓库内运行。
 
 [示例详解](../docs/examples.md) · [执行模型](../docs/execution-model.md) · [生命周期](../docs/lifecycle.md) · [消息通信](../docs/eventbus.md)

@@ -65,7 +65,7 @@ P0 行为和性能基线
 
 - [x] 公开 eventbus 模块，根目录仅导出高频 API。增加在途数、迟到及自动回复失败、立即发送拒绝诊断，保留消息关联、排队及处理时间。任务复用通用诊断。
 - [x] 更新 README、CHANGELOG、设计文档、示例、独立项目及适配器。说明原生通道选型、任务归属、取消安全性、虚拟时钟和跨 runtime 行为。
-- [x] 新增 counter、supervisor、typed_service，分别验证单一状态所有权、多事件组合和类型化服务。
+- [x] 用 counter、typed_service 验证单一状态所有权和类型化服务。
 
 ## P9　验收
 
@@ -97,7 +97,7 @@ P0 行为和性能基线
 | 基线 `5fd2635` | 现在 | 示例 |
 |---|---|---|
 | 专用 Timer、Periodic、TimerHandle 和回调 | `spawn` 加 Tokio Time 与 `run_until_stopping` | [周期广播](../examples/timers.rs) |
-| 单向、请求均在 Handler 中处理 | 可在原 Context 上直接接收，也可交给受管 Handler | [计数器](../examples/counter.rs)、[多事件循环](../examples/supervisor.rs) |
+| 单向、请求均在 Handler 中处理 | 可在原 Context 上直接接收，也可交给受管 Handler | [计数器](../examples/counter.rs) |
 | 显式的 RequestMessage 和 TypedReplyHandle | `respond` 自动回复，或使用 `eventbus::Request` 和 `ReplySender` | [类型化回复](../examples/typed_service.rs)、[延迟回复](../examples/deferred_reply.rs) |
 | 按地址声明转换，核心库提供编解码 | 传递 Rust 值，应用在协议边界转换，Codec 独立 | [字节协议](../adapters/codec/examples/tcp_framed_request.rs) |
 
