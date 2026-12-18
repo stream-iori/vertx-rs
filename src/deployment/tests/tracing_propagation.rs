@@ -1,8 +1,7 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
 use super::support::{
-    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance, vertx,
-    worker,
+    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance, worker,
 };
 use rstest::rstest;
 use std::sync::atomic::Ordering;
@@ -14,6 +13,16 @@ use vertx_rs::{
     eventbus::RequestAddress, eventbus::RequestOptions,
 };
 
+#[rstest::fixture]
+fn vertx() -> Vertx {
+    Vertx::builder()
+        .event_loop_threads(2)
+        .worker_threads(2)
+        .diagnostics(crate::DiagnosticsOptions::default().with_task_spans(true))
+        .build()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
     use tracing::Instrument;
@@ -23,6 +32,7 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .diagnostics(crate::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
     let (a, first) = capture(&vertx).with_subscriber(dispatch.clone()).await;

@@ -3,7 +3,6 @@ use crate::context::{ThreadIdentity, enter_thread};
 use crate::{Result, VertxError};
 use std::sync::{Arc, mpsc};
 use std::thread::{Builder, JoinHandle};
-use std::time::Instant;
 
 // Dropping the only sender also stops the checker if shutdown cannot join it.
 pub(crate) struct BlockedThreadChecker {
@@ -49,22 +48,9 @@ impl BlockedThreadChecker {
 }
 
 fn report_blocked_threads(diagnostics: &Diagnostics) {
-    let mut blocked = Vec::new();
-    let now = Instant::now();
-    for shard in &diagnostics.threads {
-        let Ok(mut threads) = shard.0.lock() else {
-            continue;
-        };
-        blocked.extend(threads.values_mut().filter_map(|operation| {
-            let elapsed = now.saturating_duration_since(operation.snapshot.started_at);
-            if operation.warned || elapsed < operation.threshold {
-                return None;
-            }
-            operation.warned = true;
-            Some((operation.snapshot.clone(), elapsed, operation.threshold))
-        }));
-    }
-    for (thread, elapsed, threshold) in blocked {
+    for thread in diagnostics.operations(true) {
+        let elapsed = thread.started_at.elapsed();
+        let threshold = diagnostics.threshold(&thread);
         tracing::warn!(
             instance_id = diagnostics.instance, context_id = %thread.context_id,
             task_id = %thread.task_id, thread_id = ?thread.thread_id,

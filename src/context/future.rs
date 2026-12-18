@@ -1,5 +1,5 @@
 use super::{Context, ErrorPhase, ErrorSource, Target};
-use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation, catch_panic};
+use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, catch_panic};
 use crate::error::retain_failure;
 use crate::scope::TaskRegistration;
 use crate::{Result, TaskId, VertxError};
@@ -12,13 +12,13 @@ impl Context {
     pub(super) fn frame(&self, id: TaskId) -> TaskFrame {
         let diagnostics = self.diagnostics();
         let record = diagnostics.task(id, self.id(), self.deployment_id(), TaskStage::Ready);
-        let span = if diagnostics.options.enabled() {
+        let span = if diagnostics.options.enabled() && diagnostics.options.task_spans() {
             tracing::info_span!(
                 "context_task", instance_id = diagnostics.instance,
                 deployment_id = self.deployment_id().as_ref().map(tracing::field::display), context_id = %self.id(), task_id = %record.id
             )
         } else {
-            Span::none()
+            Span::current()
         };
         TaskFrame {
             record,
@@ -129,15 +129,20 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
         with_execution(ctx, dispatch, span, || {
             let _task = super::current::enter_task(record.id);
             record.stage(TaskStage::Polling);
-            let _operation = operation_guard(ctx, record, ThreadOperation::FuturePoll);
+            let _operation = ctx
+                .diagnostics()
+                .operation(record, ThreadOperation::FuturePoll);
             let waker = record.waker(cx.waker());
             let future = future.as_mut().expect("poll after future drop").as_mut();
-            let result = catch_panic(|| future.poll(&mut TaskContext::from_waker(&waker)))
-                .unwrap_or_else(|error| {
-                    // Poll can also drop an awaited future that has just completed.
-                    ctx.report_error(&error, *source, ErrorPhase::Poll);
-                    Poll::Ready(TaskResult::Finished(Err(error)))
-                });
+            let result = catch_panic(|| match waker {
+                Some(waker) => future.poll(&mut TaskContext::from_waker(&waker)),
+                None => future.poll(cx),
+            })
+            .unwrap_or_else(|error| {
+                // Poll can also drop an awaited future that has just completed.
+                ctx.report_error(&error, *source, ErrorPhase::Poll);
+                Poll::Ready(TaskResult::Finished(Err(error)))
+            });
             match result {
                 Poll::Ready(outcome) => {
                     let (result, cancelled) = match outcome {
@@ -171,7 +176,9 @@ impl<F> Drop for ContextFuture<F> {
         } = self;
         let result = with_execution(ctx, dispatch, span, || {
             let _task = super::current::enter_task(record.id);
-            let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
+            let _operation = ctx
+                .diagnostics()
+                .operation(record, ThreadOperation::FutureDrop);
             let result = catch_panic(|| drop(future.take()));
             if let Err(error) = &result {
                 ctx.report_error(error, *source, ErrorPhase::Drop);
@@ -212,21 +219,6 @@ fn with_execution<T>(
     let _dispatch = tracing::dispatcher::set_default(dispatch);
     let _span = span.enter();
     run()
-}
-
-fn operation_guard<'a>(
-    ctx: &'a Context,
-    record: &TaskRecord,
-    operation: ThreadOperation,
-) -> Option<OperationGuard<'a>> {
-    let diagnostics = ctx.diagnostics();
-    let event_loop = ctx.event_loop_id();
-    let threshold = if event_loop.is_some() {
-        diagnostics.options.event_loop_poll_threshold()
-    } else {
-        diagnostics.options.worker_poll_threshold()
-    };
-    diagnostics.operation(record, event_loop, operation, threshold)
 }
 
 struct Tracked<F> {

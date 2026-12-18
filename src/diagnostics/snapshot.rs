@@ -126,8 +126,6 @@ pub struct DiagnosticsSnapshot {
     pub queue_details_truncated: bool,
     /// Managed operations whose tracked state has yet to be destroyed.
     pub active_tasks: usize,
-    /// Tasks ready for their next poll.
-    pub ready_tasks: usize,
     /// Blocking operations waiting for ordering or a Worker thread.
     pub waiting_blocking_tasks: usize,
     /// Blocking operations running on Worker threads.
@@ -158,7 +156,7 @@ pub struct DiagnosticsSnapshot {
     pub tasks: Vec<TaskSnapshot>,
     /// Whether some live tasks are omitted from the details.
     pub task_details_truncated: bool,
-    /// Synchronous operations currently executing on managed threads.
+    /// Outermost operations on managed threads. Empty when thread sampling is disabled.
     pub active_thread_operations: Vec<ThreadSnapshot>,
     /// Immutable startup records in EventLoop order. Empty when diagnostics are disabled.
     pub event_loop_affinities: Arc<[EventLoopAffinity]>,
@@ -173,15 +171,21 @@ impl Diagnostics {
         }
         let (mut out, queues) = {
             let state = self.registry();
-            let mut out = state.summary.clone();
-            out.enabled = true;
-            out.waiting_replies = self.waiting_replies.load(Ordering::Relaxed);
-            out.active_message_handlers = self.in_flight.load(Ordering::Relaxed);
-            out.queue_full_events = self.full_events.load(Ordering::Relaxed);
-            out.rejected_try_sends = self.rejected.load(Ordering::Relaxed);
-            out.instance_id = self.instance;
-            out.close_stage = state.close_stage;
-            out.active_deployments = state.deployments.len();
+            let mut out = DiagnosticsSnapshot {
+                enabled: true,
+                instance_id: self.instance,
+                active_consumers: state.active_consumers,
+                waiting_replies: self.waiting_replies.load(Ordering::Relaxed),
+                active_message_handlers: self.in_flight.load(Ordering::Relaxed),
+                queue_full_events: self.full_events.load(Ordering::Relaxed),
+                rejected_try_sends: self.rejected.load(Ordering::Relaxed),
+                late_replies: self.late_replies.load(Ordering::Relaxed),
+                request_timeouts: self.request_timeouts.load(Ordering::Relaxed),
+                dropped_broadcast_messages: self.dropped_broadcast_messages.load(Ordering::Relaxed),
+                close_stage: state.close_stage,
+                active_deployments: state.deployments.len(),
+                ..DiagnosticsSnapshot::default()
+            };
             out.deployments = state
                 .deployments
                 .iter()
@@ -210,11 +214,7 @@ impl Diagnostics {
         for counts in &self.task_counts {
             counts.sample(&mut out);
         }
-        for shard in &self.threads {
-            let Ok(active) = shard.0.lock() else { continue };
-            out.active_thread_operations
-                .extend(active.values().map(|thread| thread.snapshot.clone()));
-        }
+        out.active_thread_operations.extend(self.operations(false));
         out.task_details_truncated =
             self.options.task_details() && out.active_tasks > out.tasks.len();
         out.queues = queues

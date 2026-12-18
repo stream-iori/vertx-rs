@@ -44,6 +44,7 @@ async fn span_creation_can_reenter_deployment_admission() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
     let reentries = Arc::new(AtomicUsize::new(0));
@@ -116,7 +117,42 @@ async fn message_callback_and_destructor_keep_the_receiver_dispatch(vertx: Vertx
 
 #[rstest]
 #[tokio::test]
-async fn delivery_does_not_create_spans_with_debug_logging(vertx: Vertx) {
+async fn default_tasks_keep_the_callers_span_across_poll_and_blocking(vertx: Vertx) {
+    use tracing::{Instrument, instrument::WithSubscriber};
+
+    let output = TraceOutput::default();
+    let dispatch = output.dispatch();
+    let parent = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("caller"));
+    async {
+        let task = vertx
+            .spawn(async {
+                tokio::task::yield_now().await;
+                tracing::info!("after yielding");
+            })
+            .unwrap();
+        let job = vertx
+            .spawn_blocking(|| tracing::info!("on worker"))
+            .unwrap();
+        task.await.unwrap();
+        job.await.unwrap();
+    }
+    .instrument(parent)
+    .with_subscriber(dispatch)
+    .await;
+    vertx.close().await.unwrap();
+    let text = output.text();
+    for event in ["after yielding", "on worker"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("caller:") && line.contains(event)),
+            "{text}"
+        );
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn default_diagnostics_create_no_task_or_message_spans(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
     use vertx_rs::eventbus::RequestAddress;
@@ -129,7 +165,10 @@ async fn delivery_does_not_create_spans_with_debug_logging(vertx: Vertx) {
             _: &tracing::span::Id,
             _: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            if matches!(attrs.metadata().name(), "message" | "message_handler") {
+            if matches!(
+                attrs.metadata().name(),
+                "message" | "message_handler" | "context_task" | "blocking_task"
+            ) {
                 self.0.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -140,6 +179,7 @@ async fn delivery_does_not_create_spans_with_debug_logging(vertx: Vertx) {
     let spans = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(SpanProbe(spans.clone()));
     async {
+        vertx.spawn_blocking(|| ()).unwrap().await.unwrap();
         let (done, received) = oneshot::channel();
         let deployment = vertx
             .deploy(local(move |ctx| async move {
@@ -311,6 +351,7 @@ async fn check_span_rollback(on_worker: bool) {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
     let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 1));

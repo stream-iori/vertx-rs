@@ -209,7 +209,9 @@ impl Task {
     }
 
     pub(super) fn run(self: &Arc<Self>, scheduler: &Scheduler) {
-        assert!(thread_identity() == Some(ThreadIdentity::Worker(scheduler.instance)));
+        assert!(
+            matches!(thread_identity(), Some(ThreadIdentity::Worker(id, _)) if id == scheduler.instance)
+        );
         let (mut work, signal) = self.take_queued_work();
         let _runtime = self.driver.enter();
         if signal == TaskSignal::Abort {

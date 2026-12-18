@@ -121,28 +121,28 @@ fn option_accessors_reflect_defaults_and_overrides() {
     assert!(defaults.enabled());
     assert!(!defaults.task_details());
     assert!(!defaults.queue_details());
-    assert_eq!(defaults.blocked_thread_check_interval(), None);
+    assert!(!defaults.task_spans());
+    assert_eq!(defaults.event_loop_threshold(), Duration::from_secs(2));
+    assert_eq!(defaults.worker_threshold(), Duration::from_secs(60));
+    assert_eq!(
+        defaults.blocked_thread_check_interval(),
+        Some(Duration::from_secs(1))
+    );
     let configured = defaults
         .with_task_details(true)
         .with_max_task_details(3)
         .with_queue_details(true)
         .with_max_queue_details(7)
-        .with_event_loop_poll_threshold(Duration::from_millis(20))
-        .with_worker_poll_threshold(Duration::from_millis(30))
-        .with_blocking_threshold(Duration::from_millis(40))
+        .with_event_loop_threshold(Duration::from_millis(20))
+        .with_worker_threshold(Duration::from_millis(30))
+        .with_task_spans(true)
         .with_blocked_thread_check_interval(Some(Duration::from_millis(5)));
     assert!(configured.task_details() && configured.queue_details());
     assert_eq!(configured.max_task_details(), 3);
     assert_eq!(configured.max_queue_details(), 7);
-    assert_eq!(
-        configured.event_loop_poll_threshold(),
-        Duration::from_millis(20)
-    );
-    assert_eq!(
-        configured.worker_poll_threshold(),
-        Duration::from_millis(30)
-    );
-    assert_eq!(configured.blocking_threshold(), Duration::from_millis(40));
+    assert_eq!(configured.event_loop_threshold(), Duration::from_millis(20));
+    assert_eq!(configured.worker_threshold(), Duration::from_millis(30));
+    assert!(configured.task_spans());
     assert_eq!(
         configured.blocked_thread_check_interval(),
         Some(Duration::from_millis(5))

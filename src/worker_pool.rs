@@ -33,13 +33,13 @@ impl WorkerPool {
         })?;
         let scheduler = Arc::new(Scheduler::new(instance));
         let exited = Arc::new(Notify::new());
-        for _ in 0..threads {
+        for index in 0..threads {
             let worker = scheduler.clone();
             let exit = exited.clone();
             match std::thread::Builder::new()
                 .name(name.into())
                 .spawn(thread_entry(move || {
-                    worker.run();
+                    worker.run(index);
                     exit.notify_one();
                 })) {
                 Ok(handle) => handles.push(handle),
@@ -52,6 +52,14 @@ impl WorkerPool {
             threads,
             exited,
         })
+    }
+
+    pub(crate) fn thread_ids(&mut self) -> impl Iterator<Item = std::thread::ThreadId> + '_ {
+        self.handles
+            .get_mut()
+            .expect("new Worker pool is still exclusively owned")
+            .iter()
+            .map(|handle| handle.thread().id())
     }
 
     pub fn threads(&self) -> usize {

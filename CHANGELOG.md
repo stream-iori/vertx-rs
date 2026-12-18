@@ -4,6 +4,8 @@
 
 ### API 变更
 
+- **破坏性变更**　阻塞检测默认每秒扫描一次，EventLoop 采用 `with_event_loop_threshold`（2 秒），Worker 与 blocking 统一采用 `with_worker_threshold`（60 秒）。替换原先分开的 poll 和 blocking 阈值。仅在扫描发现持续阻塞时告警。`with_blocked_thread_check_interval(None)` 同时关闭线程采样。
+- **破坏性变更**　删除快照的 `ready_tasks`。默认直接使用执行器 Waker，就绪阶段仅在启用 `with_task_details(true)` 且有采集名额时可见。框架生成的任务 Span 需用 `with_task_spans(true)` 开启，应用 Span 和 Dispatch 继续传播。
 - 移除逐任务调度、管道收尾日志，以及请求超时和广播丢弃的逐次 WARN。保留请求错误、广播报告和累计计数。
 - **破坏性变更**　`VertxError::Panic`、`JoinError::Panic`、`VertxError::Other` 和 `VertxError::DeploymentStartFailed` 携带 `diagnostics::Failure`。用 `VertxError::other(...)` 和 `VertxError::deployment_start_failed(...)` 创建错误。`Io` 和 `TcpIo` 保留原始错误和转换现场。用 `VertxError::trace()` 查看位置和调用栈。
 - 首次构建实例会串接已有的 panic hook。默认隔离受管 panic，应用可在入口调用 `diagnostics::abort_on_panic()`，先打印堆栈再结束整个进程。详见[异常策略和 Release 配置](docs/diagnostics.md#定位异常与选择退出策略)。

@@ -154,16 +154,14 @@ where
     } else {
         options.close_on_failure()
     };
-    if close {
-        if let Err(error) = poll_fn(|cx| sink.as_mut().poll_close(cx)).await {
-            return Err(match outcome {
-                Ok(()) => PipeError::Close(error),
-                Err(cause) => PipeError::TransferAndClose {
-                    cause,
-                    close: error,
-                },
-            });
-        }
+    if close && let Err(error) = poll_fn(|cx| sink.as_mut().poll_close(cx)).await {
+        return Err(match outcome {
+            Ok(()) => PipeError::Close(error),
+            Err(cause) => PipeError::TransferAndClose {
+                cause,
+                close: error,
+            },
+        });
     }
     outcome.map_err(PipeError::Transfer)
 }

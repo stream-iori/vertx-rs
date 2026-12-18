@@ -237,7 +237,7 @@ impl VertxInner {
         if self.executors.event_loops.owns_current_thread()
             || Context::with_current(|current| current.is_some_and(|ctx| ctx.belongs_to(self)))
             || matches!(thread_identity(),
-                Some(ThreadIdentity::Worker(id) | ThreadIdentity::BlockedThreadChecker(id))
+                Some(ThreadIdentity::Worker(id, _) | ThreadIdentity::BlockedThreadChecker(id))
                     if id == instance
             )
         {

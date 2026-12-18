@@ -23,6 +23,7 @@ async fn pipe_local_futures_keep_context_and_spans_across_interleaved_awaits() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .diagnostics(crate::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
     let a = capture(&vertx).with_subscriber(dispatch.clone()).await;

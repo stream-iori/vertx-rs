@@ -79,7 +79,7 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
     };
     let (outer, inner) = (make(), make());
     let event_loop = ThreadIdentity::EventLoop(1, EventLoopId(0));
-    let worker = ThreadIdentity::Worker(2);
+    let worker = ThreadIdentity::Worker(2, 0);
     assert!(Context::current().is_none());
     assert!(thread_identity().is_none());
     {
@@ -125,7 +125,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         fn drop(&mut self) {
             assert_eq!(Context::current().unwrap().id(), self.context);
             assert_eq!(
-                matches!(thread_identity(), Some(ThreadIdentity::Worker(_))),
+                matches!(thread_identity(), Some(ThreadIdentity::Worker(..))),
                 self.worker
             );
             panic!("injected user destructor panic");

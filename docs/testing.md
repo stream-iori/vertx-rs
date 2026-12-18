@@ -31,7 +31,7 @@
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。显式关闭 `Vertx` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
-- 在 Worker 直接提交和 EventLoop 延迟创建任务时注入 span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
+- 显式开启任务 Span 后，在 Worker 直接提交和 EventLoop 延迟创建任务时注入 Span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
 - 单 Worker 同一 Context 自发送 10,000 条消息，心跳任务应在前 64 条内首次运行。覆盖同步、串行异步、并发异步和途中注销。
 - [消费预算单测](../src/eventbus/budget.rs)直接数唤醒次数和实际读取次数，覆盖连续两批、等待、取消、落选的 `select!` 分支和 EventLoop 直通路径。
 - [部署提交单测](../src/vertx/submission.rs)控制登记与提交之间的时序，覆盖命令丢弃、提交失败、panic、父部署停止和实例关闭。
@@ -39,7 +39,7 @@
 - 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
 - EventBus 验证同步与异步回调、本地状态、并发上限以及处理单条异常后继续接收。[请求测试](../tests/integration/typed_request.rs)区分 `Ok(())` 和 `reply(())`，检查迟到的回复和拒绝各计数一次，且不触发异常回调。
 - TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `wait_closed()`。
-- [日志归属测试](../tests/integration/tracing_propagation.rs)验证发送方和接收方使用不同订阅器时，回调、手动收件与取消析构沿用接收任务的 Dispatch。DEBUG 下发送和请求不创建消息 Span。
+- [日志归属测试](../tests/integration/tracing_propagation.rs)验证发送方和接收方使用不同订阅器时，回调、手动收件与取消析构沿用接收任务的 Dispatch。默认沿用应用 Span，任务、blocking、发送和请求均不创建额外 Span。
 - 验证 Context 优先、实例回退、缺省日志、原线程身份和业务错误直返。覆盖回调内替换、清除、回调 panic、析构失败以及持有作用域时关闭。
 
 - 验证诊断回调重入准入、任务提交失败、abort 句柄迟到和 TCP 同地址重绑后的旧登记。
@@ -51,6 +51,7 @@
 - Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量和广播。
 - 等空位的 `send` 重复轮询只登记一个等待者。丢弃、超时、受管任务取消、注销和实例关闭会释放等待。publish 先获得许可再 Clone。
 - pipe 验证背压、有限 EOF、异步 flush/close、主错与清理错误、!Send/!Unpin、取消析构及 Context/Span 隔离。
+- [阻塞检测测试](../src/deployment/tests/diagnostics.rs)同时阻塞 EventLoop 和 Worker，检查独立线程能在操作返回前告警，且同一次阻塞只告警一次。覆盖[线程记录切换与嵌套](../src/diagnostics/thread.rs)和[任务详情上限与 Waker 转发](../src/diagnostics/task/tests.rs)。
 - 队列快照区分 queued/reserved/waiting，详情受限；并发关闭/注销后活跃计数归零。
 - 虚拟时间下验证绝对期限和 Burst、Skip、Delay。真实 EventLoop 和 Worker 验证任务归属与协作停止。
 - Receiver 覆盖跨 Context 拒绝、取消安全和外部保留句柄。Handler 覆盖串行自请求、显式并发和迟到回复。

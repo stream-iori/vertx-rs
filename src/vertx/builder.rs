@@ -217,8 +217,9 @@ impl VertxBuilder {
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
         event_loops: EventLoopPool,
-        workers: WorkerPool,
+        mut workers: WorkerPool,
     ) -> Vertx {
+        diagnostics.register_threads(&event_loops.affinities, workers.thread_ids());
         let scope = Arc::new(WorkScope::instance());
         let event_bus = EventBus::new(&scope, diagnostics.clone());
         let inner = Arc::new(VertxInner {

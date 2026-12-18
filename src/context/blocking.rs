@@ -162,7 +162,7 @@ impl Context {
             self.deployment_id(),
             TaskStage::BlockingOrderedWait,
         );
-        let span = if diag.options.enabled() {
+        let span = if diag.options.enabled() && diag.options.task_spans() {
             tracing::info_span!(
                 "blocking_task",
                 instance_id = diag.instance,
@@ -171,7 +171,7 @@ impl Context {
                 task_id = %id,
             )
         } else {
-            tracing::Span::none()
+            tracing::Span::current()
         };
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let control = Arc::new(Control {
@@ -194,14 +194,9 @@ impl Context {
                     DropGuard::new(ACTIVE.replace(Some(control.target)), |old| ACTIVE.set(old));
                 let _ctx = ctx.enter();
                 let _task = super::current::enter_task(id);
-                record.stage(TaskStage::BlockingRunning);
+                record.start_blocking();
                 let diag = ctx.diagnostics();
-                let _operation = diag.operation(
-                    &record,
-                    None,
-                    ThreadOperation::Blocking,
-                    diag.options.blocking_threshold(),
-                );
+                let _operation = diag.operation(&record, ThreadOperation::Blocking);
                 let result = catch_panic(|| {
                     if let Err(error) = dispatch_result {
                         drop(f);

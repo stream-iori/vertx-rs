@@ -109,8 +109,8 @@ impl Scheduler {
         self.available.notify_all();
     }
 
-    pub(super) fn run(&self) {
-        let _identity = enter_thread(ThreadIdentity::Worker(self.instance));
+    pub(super) fn run(&self, index: usize) {
+        let _identity = enter_thread(ThreadIdentity::Worker(self.instance, index));
         while let Some(dispatch) = self.next_dispatch() {
             match dispatch {
                 Dispatch::Context(id) => self.run_lane(id),

@@ -12,6 +12,7 @@ mod options;
 mod queue;
 mod snapshot;
 mod task;
+mod thread;
 
 pub(crate) use blocked_thread_checker::BlockedThreadChecker;
 pub use failure::{ErrorTrace, Failure, abort_on_panic};
@@ -24,7 +25,7 @@ pub use snapshot::{
     AffinityStatus, DeploymentSnapshot, DiagnosticsSnapshot, EventLoopAffinity, QueueSnapshot,
     TaskSnapshot, ThreadSnapshot,
 };
-pub(crate) use task::{OperationGuard, TaskRecord};
+pub(crate) use task::TaskRecord;
 
 use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::{DeploymentId, TaskId};
@@ -33,7 +34,6 @@ use std::fmt;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 // Lifecycle events must never prevent stop, error delivery or thread joins.
 // Run only the log emission here, after updating state and releasing locks.
@@ -206,17 +206,11 @@ pub enum TaskStage {
 }
 #[derive(Default)]
 struct State {
-    summary: DiagnosticsSnapshot,
+    active_consumers: usize,
     tasks: BTreeMap<TaskId, task::Detail>,
     queues: HashMap<u64, Weak<QueueStats>>,
     deployments: HashMap<DeploymentId, DeploymentRecord>,
     close_stage: CloseStage,
-}
-
-struct ActiveOperation {
-    snapshot: ThreadSnapshot,
-    threshold: Duration,
-    warned: bool,
 }
 
 struct DeploymentRecord {
@@ -228,12 +222,15 @@ pub(crate) struct Diagnostics {
     pub instance: u64,
     pub options: DiagnosticsOptions,
     state: Mutex<State>,
-    task_counts: [Arc<task::Counts>; task::SHARDS],
-    threads: [task::ThreadShard; task::SHARDS],
+    task_counts: [task::Counts; task::SHARDS],
+    threads: std::sync::OnceLock<thread::Threads>,
     in_flight: AtomicUsize,
     waiting_replies: AtomicUsize,
     full_events: AtomicU64,
     rejected: AtomicU64,
+    late_replies: AtomicU64,
+    request_timeouts: AtomicU64,
+    dropped_broadcast_messages: AtomicU64,
 }
 impl Diagnostics {
     // Only advisory counters and ID-indexed metadata live here. Cleanup
@@ -252,6 +249,9 @@ impl Diagnostics {
             waiting_replies: AtomicUsize::new(0),
             full_events: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
+            late_replies: AtomicU64::new(0),
+            request_timeouts: AtomicU64::new(0),
+            dropped_broadcast_messages: AtomicU64::new(0),
             task_counts: Default::default(),
             threads: Default::default(),
             state: Mutex::new(State {
@@ -316,7 +316,7 @@ impl Diagnostics {
     pub fn consumer(&self, delta: isize) {
         if self.options.enabled() {
             let mut s = self.registry();
-            s.summary.active_consumers = s.summary.active_consumers.saturating_add_signed(delta);
+            s.active_consumers = s.active_consumers.saturating_add_signed(delta);
         }
     }
     #[inline]
@@ -337,7 +337,7 @@ impl Diagnostics {
 
     pub fn late_reply(&self) {
         if self.options.enabled() {
-            self.registry().summary.late_replies += 1;
+            self.late_replies.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -349,12 +349,13 @@ impl Diagnostics {
 
     pub fn timeout(&self) {
         if self.options.enabled() {
-            self.registry().summary.request_timeouts += 1;
+            self.request_timeouts.fetch_add(1, Ordering::Relaxed);
         }
     }
     pub fn dropped(&self, n: usize) {
         if self.options.enabled() {
-            self.registry().summary.dropped_broadcast_messages += n as u64;
+            self.dropped_broadcast_messages
+                .fetch_add(n as u64, Ordering::Relaxed);
         }
     }
 }

@@ -14,17 +14,18 @@
 |---|---|
 | `ExecutionInfo::context_id` / `TaskHandle::id()` | 进程内唯一；任务句柄与对应诊断记录使用相同 TaskId |
 | `runtime::VertxBuilder::diagnostics(DiagnosticsOptions)` | 默认启用轻量计数及线程当前操作；`enabled=false` 关闭诊断记录 |
+| `task_spans` | 默认沿用应用已有的 Span。显式开启后，为受管 Future 和 blocking 创建任务 Span |
 | `task_details` / `max_task_details` | 详情默认关闭；开启后默认最多 1024 个活跃记录，截断有标记；不保留历史 |
 | `queue_details` / `max_queue_details` | 队列详情默认关闭；开启后快照默认最多 1024 条，queue_details_truncated 标记截断 |
 | `Vertx::diagnostics_snapshot()` | 同步采样，不向目标 EventLoop 发命令，不获取 Context 执行锁；不是全局事务快照 |
-| 活跃计数 | 部署、任务、就绪任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
+| 活跃计数 | 部署、任务、路由消费者、blocking 等待/运行；任务包含生命周期驱动及 blocking |
 | 累计计数 | `completed_tasks`、`failed_tasks`、`cancelled_tasks`、`request_timeouts`、`dropped_broadcast_messages`、`queue_full_events`；用户状态析构后才完成任务记录 |
 | `waiting_replies` | 已成功入队、调用方仍在等回复的请求数。收到结果、超时、取消或观察到关闭后减一。等待邮箱空位只计入 `waiting_senders` |
 | `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
 | `late_replies` | 回复或拒绝时请求方已停止等待的次数，即使回调自行处理了错误也会计数 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为投递时已占用但尚未入队的槽位数，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
-| 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
+| 线程当前操作 | 采样最外层的同步操作，记录 OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | `event_loop_affinities` | 按 EventLoop 顺序共享启动时的绑定记录，包含空闲线程，关闭实例后仍可读取。诊断关闭时为空 |
 | 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `name` 和 `parent_id`。阶段日志使用 `deployment_name`，构造和命名完成前展示默认名称。查询可停止的部署见[部署管理](lifecycle.md#查询和停止部署)。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
 
@@ -41,30 +42,46 @@
 
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 `TaskSnapshot::elapsed_since_submission` 包括异步等待时间。任务计数按 TaskId 分片，线程当前操作按执行线程分片。快照分别读取这些分片，任务切换状态时各字段可能来自相邻时刻。等待实例成功关闭后，活动计数归零。
-开启任务详情后，任务登记时有空位才采集，按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
+默认只在任务提交、结束和 blocking 开始运行时更新任务计数，直接使用执行器提供的 Waker。开启任务详情后，只有登记时拿到详情名额的任务才分配阶段状态、包装 Waker 和记录就绪变化。快照按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
-EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。达到阈值的同步操作在返回时记录完整耗时。
-应用可用 `DiagnosticsOptions::with_blocked_thread_check_interval` 开启进行中告警。
+### 阻塞检测
+
+每个实例默认启动一条独立检查线程，每秒扫描一次。阈值取决于执行操作的物理线程。
+
+| 执行线程 | 同步操作 | 默认告警阈值 |
+|---|---|---:|
+| EventLoop | Future 的 poll、drop | 2 秒 |
+| Worker | Future 的 poll、drop 和 blocking 闭包 | 60 秒 |
+
+```text
+执行线程    写入本线程的任务 ID、操作和开始时间 → 执行用户代码 → 清空活跃标记
+检查线程    定期读取记录 → 仍在执行且达到阈值 → 每次操作最多告警一次
+```
+
+- 启动时为每条执行线程预留一个[固定位置](../src/diagnostics/thread.rs)。嵌套调用沿用最外层的计时。扫描碰到操作切换时会跳过该样本。
+- 检查线程使用 `build()` 时的 tracing Dispatch。操作在下一次扫描前返回可能没有告警，返回时不补打日志。Future 返回 `Pending` 后的异步等待不计入阻塞时间。
+- 用 `with_blocked_thread_check_interval(None)` 关闭线程采样和告警，其他计数保留。`with_enabled(false)` 关闭全部诊断采集。实例关闭时等待检查线程退出。
+
+需要更早发现卡顿时，可以缩短扫描间隔和阈值。
 
 ```rust
 use std::time::Duration;
 use vertx_rs::{diagnostics::DiagnosticsOptions, Vertx};
 
 let diagnostics = DiagnosticsOptions::default()
-    .with_blocked_thread_check_interval(Some(Duration::from_millis(250)));
+    .with_blocked_thread_check_interval(Some(Duration::from_millis(250)))
+    .with_event_loop_threshold(Duration::from_millis(500))
+    .with_worker_threshold(Duration::from_secs(10));
 let builder = Vertx::builder().diagnostics(diagnostics);
 ```
-
-该配置默认 `None`。诊断开启且间隔为正数时，实例在独立线程定期检查活跃的同步操作。每次操作达到阈值后最多发一条进行中告警，沿用 `build()` 时的 tracing Dispatch。扫描间隔决定采样频率，耗时阈值决定是否告警。Future 返回 `Pending` 后释放活跃记录，下次 poll 单独计时。关闭实例会等待检查线程退出。
 
 应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [线程采样测试](../src/deployment/tests/diagnostics.rs)
 
 结构化日志关联实例、部署、Context、任务、EventLoop 和 OS 线程。请求超时由调用方处理，广播丢弃数见返回的 `PublishReport`。两者只累计计数。错误提供稳定的 `VertxError::kind()`。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
-默认摘要采集在每次 poll 更新状态。底层 Waker 唤醒同一任务时复用包装，任务结束时释放缓存。关闭诊断后直接使用执行器 Waker，跳过任务状态登记和慢操作计时。
 队列摘要只统计当前已注册队列，注销即移除，累计满事件保留到实例结束。
 满事件在非阻塞准入返回 Full，或一次异步准入首次等待且观察到容量耗尽时计数；重复 poll 不重复计数，Tokio 的协作让出本身不算队列满。
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。
@@ -78,7 +95,7 @@ DEBUG 记录部署和关闭阶段。任务提交、出队、poll、完成和管�
    日志 A                               回调、轮询和析构使用日志 B
 ```
 
-每个受管任务在 poll 和 drop 时恢复自己的 Span 和 Dispatch。EventBus 不把发送方的日志上下文附在消息上，也不为每条消息分配追踪 ID、创建 Span 或记录各阶段耗时。手动收件用 `recv().await`，后续处理沿用读取任务的上下文。
+每个受管任务在 poll 和 drop 时恢复自己的 Span 和 Dispatch。默认沿用提交时的应用 Span，开启 `DiagnosticsOptions::with_task_spans(true)` 后额外创建 INFO 级的 `context_task` 或 `blocking_task`。EventBus 不把发送方的日志上下文附在消息上，也不为每条消息分配追踪 ID、创建 Span 或记录各阶段耗时。手动收件用 `recv().await`，后续处理沿用读取任务的上下文。
 
 - 查看积压、等待回复、超时或迟到回复时，读取 `vertx.diagnostics_snapshot()`。
 - 需要关联上下游时，由应用在请求和回复中显式传递 [`correlation-id`](../examples/deferred_reply.rs)。需要端到端耗时时，在调用方对 `request(...).await` 计时。

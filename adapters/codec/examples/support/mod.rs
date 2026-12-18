@@ -31,7 +31,6 @@ fn assert_closed(vertx: &Vertx) {
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(snapshot.active_deployments, 0);
     assert_eq!(snapshot.active_tasks, 0);
-    assert_eq!(snapshot.ready_tasks, 0);
     assert_eq!(snapshot.active_consumers, 0);
     assert_eq!(
         snapshot.queued_messages + snapshot.reserved_slots + snapshot.waiting_senders,

@@ -9,7 +9,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ThreadIdentity {
     EventLoop(u64, EventLoopId),
-    Worker(u64),
+    Worker(u64, usize),
     BlockedThreadChecker(u64),
 }
 
@@ -69,7 +69,7 @@ impl Context {
     pub(crate) fn execution_info(&self) -> Option<ExecutionInfo> {
         let thread = match thread_identity()? {
             ThreadIdentity::EventLoop(_, id) => ExecutorThread::EventLoop(id),
-            ThreadIdentity::Worker(_) => ExecutorThread::Worker,
+            ThreadIdentity::Worker(..) => ExecutorThread::Worker,
             ThreadIdentity::BlockedThreadChecker(_) => return None,
         };
         let event_loop_id = self.event_loop_id();

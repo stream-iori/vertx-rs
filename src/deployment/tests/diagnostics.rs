@@ -93,8 +93,8 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
             .worker_threads(1)
             .diagnostics(
                 DiagnosticsOptions::default()
-                    .with_event_loop_poll_threshold(Duration::ZERO)
-                    .with_blocking_threshold(Duration::ZERO)
+                    .with_event_loop_threshold(Duration::ZERO)
+                    .with_worker_threshold(Duration::ZERO)
                     .with_blocked_thread_check_interval(Some(Duration::from_millis(5))),
             )
             .build()
@@ -156,12 +156,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
         1
     );
     assert!(
-        !while_running
-            .lines()
-            .any(|line| line.contains(ended) && is_task(line))
-    );
-    assert!(
-        output
+        !output
             .text()
             .lines()
             .any(|line| line.contains(ended) && is_task(line)),
@@ -265,7 +260,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_task_details(true)
-                    .with_blocking_threshold(Duration::ZERO),
+                    .with_worker_threshold(Duration::ZERO),
             )
             .build()
             .unwrap();
@@ -312,8 +307,8 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     let text = output.text();
     assert!(!text.contains("blocking dequeued"), "{text}");
     assert!(
-        text.contains("slow synchronous operation returned")
-            && text.contains("synchronous_elapsed=")
+        !text.contains("slow synchronous operation returned"),
+        "{text}"
     );
 }
 

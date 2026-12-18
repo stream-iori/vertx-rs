@@ -2,6 +2,8 @@
 
 [返回目录](README.md) · [下一篇，日志与采样](04-message-tracing.md)
 
+**目前默认使用执行器传入的 Waker，无需包装。** 以下实验记录的是启用任务详情时仍使用的优化。只给拿到详情名额的任务分配阶段状态。
+
 **同一个任务多次被轮询时，可以复用指向同一唤醒目标的包装对象。** 单任务自唤醒 10,000 次，诊断 Waker 的分配从 **10,001 次降到 1 次**。
 
 ## 先分清 poll 和 wake
@@ -10,7 +12,7 @@
 - `Pending` 表示暂时不能完成。Future 通常会把 Waker 交给正在等待的资源。
 - `wake` 通知执行器这个任务又有机会推进。执行器稍后再来 poll。
 
-框架想知道任务从什么时候开始就绪，于是在执行器的 Waker 外包了一层 `ReadyWake`。用户代码唤醒它时，它先标记就绪，再转发给原 Waker。
+开启任务详情后，框架需要区分正在等待和已经就绪，于是在执行器的 Waker 外包了一层 `ReadyWake`。用户代码唤醒它时，它先标记就绪，再转发给原 Waker。
 
 ```text
 执行器给出 Waker → 框架包装 → 交给用户 Future
@@ -41,17 +43,17 @@ waker(Arc::new(ReadyWake {
 if let Some(cached) = &self.cached
     && cached.original.will_wake(original)
 {
-    return waker(cached.clone());
+    return Some(waker(cached.clone()));
 }
 let ready = Arc::new(ReadyWake {
     original: original.clone(),
     stage: Arc::downgrade(state),
 });
 self.cached = Some(ready.clone());
-waker(ready)
+Some(waker(ready))
 ```
 
-`will_wake` 返回 `true` 才能确认目标相同。返回 `false` 时保守地换新包装。`cached.clone()` 增加强引用计数，沿用同一块分配。关闭诊断时直接克隆执行器给的原 Waker。
+`will_wake` 返回 `true` 才能确认目标相同。返回 `false` 时保守地换新包装。`cached.clone()` 增加强引用计数，沿用同一块分配。未分配任务详情时返回 `None`，直接用传入的 Context 轮询 Future。
 
 ## 怎样验证节省的确实是这层包装
 
@@ -92,6 +94,6 @@ grep '^ALLOC ' "$out/events" | grep 'TaskRecord' | grep -c 'waker'
 
 假设定时器还留着旧包装，任务已经取消。定时器能否把活动任务数从 0 又变回 1？
 
-**答案**　不能。结束时清空 `phase` 和缓存。外部包装只通过 `Weak` 指向阶段对象。即便还能升级弱引用，已经结束的阶段也不会被标成就绪。旧包装仍向自己保存的原 Waker 转发通知。另一个细节是 poll 期间发生的 wake 必须保留，`pending()` 只把仍处于 `Polling` 的任务改为 `Waiting`。
+**答案**　不能。结束时清空阶段记录和缓存。外部包装只通过 `Weak` 指向阶段对象。即便还能升级弱引用，已经结束的阶段也不会被标成就绪。旧包装仍向自己保存的原 Waker 转发通知。另一个细节是 poll 期间发生的 wake 必须保留，`pending()` 只把仍处于 `Polling` 的任务改为 `Waiting`。
 
-[Arc 与 Weak 入门](../rust-arc-weak.md) · [包装、完成与迟到唤醒测试](../../src/diagnostics/task.rs) · [实验记录](../../todo/runtime-performance.md#p2-诊断与-waker)
+[Arc 与 Weak 入门](../rust-arc-weak.md) · [包装、完成与迟到唤醒测试](../../src/diagnostics/task/tests.rs) · [实验记录](../../todo/runtime-performance.md#p2-诊断与-waker)
