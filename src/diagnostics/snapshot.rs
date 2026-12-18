@@ -146,8 +146,6 @@ pub struct DiagnosticsSnapshot {
     pub active_message_handlers: usize,
     /// Requesters waiting for a reply after successful enqueue, excluding admission waits.
     pub waiting_replies: usize,
-    /// Individual message observations lost to contention, overflow or reader closure.
-    pub dropped_message_observations: u64,
     /// Reply attempts made after the requester stopped waiting.
     pub late_replies: u64,
     /// Rejected immediate sends including full, closed and mismatched routes.
@@ -179,8 +177,6 @@ impl Diagnostics {
             out.enabled = true;
             out.waiting_replies = self.waiting_replies.load(Ordering::Relaxed);
             out.active_message_handlers = self.in_flight.load(Ordering::Relaxed);
-            out.dropped_message_observations =
-                self.dropped_message_observations.load(Ordering::Relaxed);
             out.queue_full_events = self.full_events.load(Ordering::Relaxed);
             out.rejected_try_sends = self.rejected.load(Ordering::Relaxed);
             out.instance_id = self.instance;

@@ -18,6 +18,9 @@
 //!   [`Receiver`] immediately for manual reads. Dropping it removes the route.
 //!   Both address types select the received [`Address::Item`] at compile time.
 //!
+//! Handlers use the receiving task's tracing context. Messages do not carry
+//! the sender's span or subscriber. Use application headers for correlation.
+//!
 //! # Reusing a destination
 //!
 //! Use [`EventBus::sender`] for repeated sends and [`EventBus::requester`] for
@@ -33,25 +36,19 @@ mod consumer;
 mod delivery;
 mod envelope;
 mod message_processing;
-mod observation;
 mod options;
 mod queue;
 mod receiver;
 mod registration;
 mod request;
 mod route;
-mod trace;
 
 pub use address::{Address, MessageAddress, RequestAddress};
 pub use bus::EventBus;
 pub use consumer::{ConsumerBuilder, Subscription};
 pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
-pub use observation::{
-    MessageObservation, MessageObservationMode, MessageObservationReceiver, MessageStage,
-    ReplyOutcome,
-};
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
-pub use receiver::{MessageTraceContext, Receiver};
+pub use receiver::Receiver;
 pub use request::{ReplySender, Request, Requester};
 pub(crate) use route::SubscriptionRegistration;

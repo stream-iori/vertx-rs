@@ -137,7 +137,6 @@ impl VertxInner {
             {
                 crate::error::retain_failure(&mut outcome, cleanup);
             }
-            self.services.event_bus.finish_traces();
             self.close_result.send_replace(Some(outcome.clone()));
             return outcome;
         }
@@ -219,7 +218,6 @@ impl VertxInner {
 
         errors.extend(self.services.exceptions.finish());
         errors.extend(self.lock_failures());
-        self.services.event_bus.finish_traces();
         diagnostics.close_stage(CloseStage::EventLoopJoin);
         let checker = self
             .blocked_thread_checker

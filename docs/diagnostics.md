@@ -3,7 +3,7 @@
 [返回文档索引](index.md)
 
 ```text
-用户 Future / blocking / 消息
+受管任务（含消费者） / blocking
        ├─ tracing Span + Dispatch：每次 poll / drop 恢复，不跨 await 持有 guard
        └─ Diagnostics：计数 + 当前线程操作 + 可选的有界任务详情
                             ↑
@@ -22,7 +22,6 @@
 | `waiting_replies` | 已成功入队、调用方仍在等回复的请求数。收到结果、超时、取消或观察到关闭后减一。等待邮箱空位只计入 `waiting_senders` |
 | `active_message_handlers` | 受管 Handler 已启动、尚未结束的处理数，手动接收后由业务自行统计 |
 | `late_replies` | 回复或拒绝时请求方已停止等待的次数，即使回调自行处理了错误也会计数 |
-| `dropped_message_observations` | 因缓冲区争用、通道满或读端丢弃而损失的观测条数。一条业务消息可能对应多条观测 |
 | `rejected_try_sends` | 立即发送的所有拒绝次数，包括邮箱满、无订阅、类型冲突和关闭 |
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为投递时已占用但尚未入队的槽位数，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
@@ -43,7 +42,6 @@
 实例级任务的 `TaskSnapshot::deployment_id` 为 `None`。诊断只保存 ID、时间和小型元数据，不强持有 Context、Verticle 或用户 Future。
 `TaskSnapshot::elapsed_since_submission` 包括异步等待时间。任务计数按 TaskId 分片，线程当前操作按执行线程分片。快照分别读取这些分片，任务切换状态时各字段可能来自相邻时刻。等待实例成功关闭后，活动计数归零。
 开启任务详情后，任务登记时有空位才采集，按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
-受管 Handler 通过 `message_id` 关联处理耗时。手动接收用 `recv_traced` 和 `MessageTraceContext::instrument` 显式传播追踪。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
@@ -75,39 +73,27 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 
 应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [线程采样测试](../src/deployment/tests/diagnostics.rs)
 
-结构化日志关联实例、部署、Context、任务、EventLoop、OS 线程以及 message_id/request_id/address；
-错误提供稳定的 `VertxError::kind()`。框架在调用 EventBus 回调及其 Future 的每次 poll 和 drop 时恢复消息 Span，跨线程保留发送方 Dispatch。
-消息 Span 保留发送方的因果父链；`message_handler` 子 Span 单独标明接收方 Context/Task，不能把父链当作当前 Context。
+结构化日志关联实例、部署、Context、任务、EventLoop 和 OS 线程。请求超时告警包含地址和超时设置。错误提供稳定的 `VertxError::kind()`。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
 默认摘要采集在每次 poll 更新状态。底层 Waker 唤醒同一任务时复用包装，任务结束时释放缓存。关闭诊断后直接使用执行器 Waker，跳过任务状态登记和慢操作计时。
-消息计时采样和日志传播独立。即使仅启用 WARN，未采样的单向消息也携带发送方 Dispatch，接收方在处理时恢复它。未安装日志订阅器、未命中采样且没有标头的普通消息无需分配元数据。
 队列摘要只统计当前已注册队列，注销即移除，累计满事件保留到实例结束。
 满事件在非阻塞准入返回 Full，或一次异步准入首次等待且观察到容量耗尽时计数；重复 poll 不重复计数，Tokio 的协作让出本身不算队列满。
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。
 容量按消息数量计算，待发送 Future、单条消息大小及任务数量均没有全局上限，不能据此宣称整个进程内存有界。
 日志细节主要在 debug/trace；开启这些级别会增加开销，不承诺未经测量的性能提升。
 
-## 事件总线观测
+## EventBus 日志归属
 
 ```text
-默认诊断计数                                → vertx.diagnostics_snapshot()
-发送方 Span / Dispatch                     → Handler 或 recv_traced
-可选的投递、接收、处理和回复记录 → 8 个分片 → 有界批次 → 应用 Tokio 任务
+发送任务 A  →  消息体和可选 headers  →  接收任务 B
+   日志 A                               回调、轮询和析构使用日志 B
 ```
 
-| `eventbus::MessageObservationMode` | 行为 |
-|---|---|
-| `Off` | 默认。跳过逐条计时和观测通道 |
-| `Sampled { every }` | 每个实例从第一次采样判定起，每隔 `every` 次选一次。请求和对应回复共用一次判定 |
-| `Full` | 每次投递都尝试记录，仍可能丢失观测 |
+每个受管任务在 poll 和 drop 时恢复自己的 Span 和 Dispatch。EventBus 不把发送方的日志上下文附在消息上，也不为每条消息分配追踪 ID、创建 Span 或记录各阶段耗时。手动收件用 `recv().await`，后续处理沿用读取任务的上下文。
 
-通过 `Vertx::builder().message_observation(...)` 开启。应用调用一次 `vertx.take_message_observer()` 取得 `MessageObservationReceiver`，关闭采集或重复取用时返回 `None`。在启用时间驱动的应用 Tokio 运行时中调用 `reader.recv_batch().await`。见[完整示例](../examples/message_traces.rs)，示例每 1024 次选一次。
-
-- 每个分片积满 64 条提交一批，通道最多容纳 64 批。读者持续轮询时每 100 ms 尝试提交零散记录，实际时间受运行时调度影响。框架不另开导出线程。格式化、聚合及网络写入由应用负责。
-- 分片争用、通道满或读端关闭时丢弃观测，投递结果不受影响。丢弃读端会丢弃尚未读取的批次。默认诊断会记录损失，关闭诊断时快照里的计数仍为零。
-- 每次投递使用独立的 `message_id`，通过它关联 `MessageObservation`，`is_request` 标记是否需要回复。跨分片的记录可能乱序或缺失，记录里没有正文和 headers。手动接收只测到取出，业务自行统计后续耗时。`MessageStage::Reply` 区分发出、业务失败、请求方离开和收到回复。
-- 关闭实例时尝试提交余量，不等待应用导出。应用可以在 `close().await` 后读到 `None` 再结束导出任务。等待导出任务结束前要先发起实例关闭。
-- 采样独立于业务日志。安装 `tracing` subscriber 后，框架仍需捕获发送方 Dispatch、建立消息 span 并在处理期间恢复。subscriber 自己的同步逻辑仍会占用调用线程。
+- 查看积压、等待回复、超时或迟到回复时，读取 `vertx.diagnostics_snapshot()`。
+- 需要关联上下游时，由应用在请求和回复中显式传递 [`correlation-id`](../examples/deferred_reply.rs)。需要端到端耗时时，在调用方对 `request(...).await` 计时。
+- 处理器 panic 仍在出错线程捕获位置和堆栈，异常事件使用接收方的部署、Context 和任务身份。
 
 ## 定位异常与选择退出策略
 
@@ -140,7 +126,7 @@ fn print_failure(error: &vertx_rs::VertxError) {
 }
 ```
 
-- `{trace}` 显示摘录，`trace.backtrace` 保留完整的原生堆栈。异步任务只能看到当前线程这次执行的调用链，跨 `await` 或消息边界要结合任务 ID、部署和 span 追踪。
+- `{trace}` 显示摘录，`trace.backtrace` 保留完整的原生堆栈。跨 `await` 排查时结合任务 ID 和部署。跨消息调用时用应用传递的业务 ID 关联上下游。
 - 未设置异常回调时，框架用 `tracing` 记录 `location` 和 `backtrace`。没有 subscriber 时把可用的堆栈写入 stderr。已有 subscriber 时尊重日志过滤。采集、解析符号和写入都有成本，预期中的业务分支用自己的 `Result`。
 - 第一次构建实例时，框架串接进程原有的 [panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)。之后安装新 hook 时须继续调用前一个 hook。只有外部线程或 Tokio 任务的 panic 载荷、没有经过本框架 hook 的 `resume_unwind` 等情况，`trace()` 可能为 `None`。框架不会把等待线程的位置当成根因。
 
@@ -223,7 +209,7 @@ debug = "line-tables-only"
 |---|---|
 | 部署、作用域和资源登记 | 拒绝受影响的新登记。清理仍会释放可确认归属的资源，并在停止或关闭结果中保留故障。详见[部署查询](lifecycle.md#查询和停止部署) |
 | 异常处理器 | 回退到框架日志，关闭时释放处理器并报告故障 |
-| 诊断明细、消息耗时 | 跳过不可用的样本，消息观测丢失计入 `dropped_message_observations`。任务仍能被唤醒和完成 |
+| 诊断明细 | 跳过不可用的样本，任务仍能被唤醒和完成 |
 | Worker 调度器 | 停止从损坏的队列取任务。内部状态断言仍可能触发 panic，框架不保证修复已经损坏的调度状态 |
 
 ## 相关主题

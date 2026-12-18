@@ -1,5 +1,4 @@
 use super::route::SubscriptionOwner;
-use super::trace::MessageTrace;
 use crate::diagnostics::QueueStats;
 use crate::scope::InstanceAdmission;
 use crate::{Result, TaskId, VertxError};
@@ -256,16 +255,16 @@ impl<M> QueueSender<M> {
     }
 
     #[inline]
-    pub(super) async fn send(&self, message: M, trace: &MessageTrace) -> Result<()> {
+    pub(super) async fn send(&self, message: M) -> Result<()> {
         let permit = match self.immediate()? {
             Some(p) => p,
             None => self.wait(false).await?,
         };
-        self.commit(permit, message, trace)
+        self.commit(permit, message)
             .map_err(|_| self.closed_error())
     }
 
-    // These paths can execute user code (Clone, tracing) or construct a
+    // These paths can clone the payload for a broadcast or construct a
     // reply channel between acquiring a slot and committing the message.
     pub(super) async fn reserve_request(&self) -> Result<Reservation<'_, M>> {
         tokio::task::consume_budget().await;
@@ -292,26 +291,15 @@ impl<M> QueueSender<M> {
     }
 
     #[inline]
-    fn commit(
-        &self,
-        permit: mpsc::Permit<'_, M>,
-        message: M,
-        trace: &MessageTrace,
-    ) -> std::result::Result<(), M> {
+    fn commit(&self, permit: mpsc::Permit<'_, M>, message: M) -> std::result::Result<(), M> {
         let Some(sending) = self.state.begin_send() else {
             return Err(message);
         };
-        if let Some(trace) = trace {
-            trace.mark_enqueued();
-        }
         if let Some(stats) = &self.state.stats {
             stats.sent.fetch_add(1, Ordering::Relaxed);
         }
         permit.send(message);
         drop(sending);
-        if let Some(trace) = trace {
-            trace.enqueued();
-        }
         Ok(())
     }
 }
@@ -343,23 +331,19 @@ pub(super) struct Reservation<'a, M> {
 }
 
 impl<M> Reservation<'_, M> {
-    pub(super) fn send_recover(
-        self,
-        message: M,
-        trace: &MessageTrace,
-    ) -> std::result::Result<(), M> {
+    pub(super) fn send_recover(self, message: M) -> std::result::Result<(), M> {
         let Self {
             sender,
             count,
             permit,
         } = self;
         drop(count);
-        sender.commit(permit, message, trace)
+        sender.commit(permit, message)
     }
 
-    pub(super) fn send(self, message: M, trace: &MessageTrace) -> Result<()> {
+    pub(super) fn send(self, message: M) -> Result<()> {
         let sender = self.sender;
-        self.send_recover(message, trace)
+        self.send_recover(message)
             .map_err(|_| sender.closed_error())
     }
 }

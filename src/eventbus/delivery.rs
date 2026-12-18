@@ -1,5 +1,4 @@
 use super::queue::QueueSender;
-use super::trace::Trace;
 use super::{
     DeliveryOptions, EventBus, Headers, Message, MessageAddress, Request, RequestAddress,
     RequestOptions, Response,
@@ -111,7 +110,7 @@ impl<T: Send + 'static> Sender<T> {
 
     /// Replaces the defaults for this delivery only. Empty options clear all headers.
     pub async fn send_with_options(&self, body: T, options: DeliveryOptions) -> Result<()> {
-        self.event_bus.deliver(self.select()?, body, options).await
+        EventBus::deliver(self.select()?, body, options).await
     }
 
     /// Attempts one delivery with the defaults and returns the original body on failure.
@@ -148,7 +147,7 @@ impl EventBus {
         let sender = self
             .router()
             .select(address.address(), address.protocol())?;
-        self.deliver(sender, body, DeliveryOptions::new()).await
+        Self::deliver(sender, body, DeliveryOptions::new()).await
     }
 
     /// Waits for admission with headers using [`Self::send`] semantics.
@@ -162,21 +161,18 @@ impl EventBus {
         let protocol = address.protocol();
         let address = address.address();
         let sender = self.router().select::<Message<T>>(address, protocol)?;
-        self.deliver(sender, body, options).await
+        Self::deliver(sender, body, options).await
     }
 
     #[inline]
     async fn deliver<T: Send + 'static>(
-        &self,
         sender: Arc<QueueSender<Message<T>>>,
         body: T,
         options: DeliveryOptions,
     ) -> Result<()> {
-        let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
-            (body, options.into_headers())
-        });
+        let message = Message::new(body, options.into_headers());
         tokio::task::consume_budget().await;
-        sender.send(message, &trace).await
+        sender.send(message).await
     }
 
     /// Attempts one round-robin delivery without waiting or rerouting on failure.
@@ -207,10 +203,9 @@ impl EventBus {
                 Err(_) => Err(TrySendError::Closed(body)),
                 Ok(None) => Err(TrySendError::Full(body)),
                 Ok(Some(reservation)) => {
-                    let (message, trace) =
-                        Trace::delivery(router, &sender.address, || (body, headers.clone()));
+                    let message = Message::new(body, headers.clone());
                     reservation
-                        .send_recover(message, &trace)
+                        .send_recover(message)
                         .map_err(|message| TrySendError::Closed(message.into_body()))
                 }
             },
@@ -252,17 +247,15 @@ impl EventBus {
                 report.dropped += 1;
                 continue;
             };
-            let (message, trace) = Trace::delivery(self.router(), &sender.address, || {
-                // Clone only after admission. The last target can own the original headers.
-                let body = body.clone();
-                let headers = if index + 1 == count {
-                    std::mem::take(&mut headers)
-                } else {
-                    headers.clone()
-                };
-                (body, headers)
-            });
-            if reservation.send(message, &trace).is_ok() {
+            // Clone only after admission. The last target can own the original headers.
+            let body = body.clone();
+            let headers = if index + 1 == count {
+                std::mem::take(&mut headers)
+            } else {
+                headers.clone()
+            };
+            let message = Message::new(body, headers);
+            if reservation.send(message).is_ok() {
                 report.enqueued += 1;
             } else {
                 report.dropped += 1;
@@ -354,7 +347,6 @@ impl EventBus {
         Resp: Send + 'static,
     {
         let timeout = options.timeout();
-        let mut request_id = None;
         let request = async {
             let sender = self
                 .router()
@@ -362,29 +354,21 @@ impl EventBus {
             if sender.waits_for_self(true) {
                 return Err(VertxError::WouldDeadlock);
             }
-            let trace = Trace::request(self.router(), &sender.address);
-            request_id = trace.as_ref().map(|t| t.id);
             let reservation = sender.reserve_request().await?;
             let (reply_to, reply) = oneshot::channel();
             let message = Request::new(
-                Message::new(body, options.into_headers(), None),
+                Message::new(body, options.into_headers()),
                 reply_to,
-                trace.clone(),
                 self.router().diagnostics.clone(),
             );
-            reservation.send(message, &trace)?;
+            reservation.send(message)?;
             drop(sender);
-            let response = {
-                let _waiting = self.router().diagnostics.wait_for_reply();
-                tokio::select! { biased;
-                    _ = self.router().closed.cancelled() => return Err(VertxError::VertxClosed),
-                    result = reply => result.map_err(|_| VertxError::ReplyClosed)??,
-                }
-            };
-            if let Some(trace) = trace {
-                trace.reply(super::ReplyOutcome::Received);
+            let _waiting = self.router().diagnostics.wait_for_reply();
+            tokio::select! {
+                biased;
+                _ = self.router().closed.cancelled() => Err(VertxError::VertxClosed),
+                result = reply => result.map_err(|_| VertxError::ReplyClosed)?,
             }
-            Ok(response)
         };
         let result = tokio::time::timeout(timeout, request).await;
         let address = address.address();
@@ -395,7 +379,6 @@ impl EventBus {
                 tracing::warn!(
                     instance_id = diagnostics.instance,
                     address,
-                    request_id,
                     error_kind = "request_timeout",
                     ?timeout,
                     "request timed out"

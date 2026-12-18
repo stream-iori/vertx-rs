@@ -1,5 +1,4 @@
 use super::Receiver;
-use super::envelope::Extract;
 use super::queue::ConsumerTask;
 use super::route::{Router, SubscriptionOwner};
 use crate::Result;
@@ -24,27 +23,9 @@ pub struct EventBus {
 }
 
 impl EventBus {
-    pub(crate) fn new(
-        scope: &WorkScope,
-        diagnostics: Arc<Diagnostics>,
-        tracing: super::MessageObservationMode,
-    ) -> Self {
+    pub(crate) fn new(scope: &WorkScope, diagnostics: Arc<Diagnostics>) -> Self {
         Self {
-            router: Arc::new(Router::new(scope, diagnostics, tracing)),
-        }
-    }
-
-    pub(crate) fn take_message_observer(&self) -> Option<super::MessageObservationReceiver> {
-        self.router
-            .reader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-    }
-
-    pub(crate) fn finish_traces(&self) {
-        if let Some(sink) = &self.router.observations {
-            sink.close();
+            router: Arc::new(Router::new(scope, diagnostics)),
         }
     }
 
@@ -72,7 +53,6 @@ impl EventBus {
         address: &str,
         protocol: TypeId,
         capacity: usize,
-        extract: Extract<M>,
     ) -> Result<Receiver<M>> {
         let scope = context.scope();
         let metadata = SubscriptionOwner {
@@ -102,7 +82,6 @@ impl EventBus {
             registration,
             ResourceOwner::new(context.id(), scope),
             tracked,
-            extract,
         );
         // A global close can cancel before it acquires the router's admission lock.
         self.ensure_open()?;

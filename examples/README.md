@@ -60,7 +60,6 @@ counter.request(4).await → total += 4 → 回复 7
 | TCP 回显 | [tcp_echo](tcp_echo.rs) | 临时端口回显 `ping` |
 | 两个部署共享一个端口 | [tcp_shared_listener](tcp_shared_listener.rs) | 两个不同的 EventLoop 各接收一条连接 |
 | 多个实例分担计算 | [pipeline](pipeline.rs) | 两个 Hasher 处理五条消息，输出五个校验和和 `close=closed` |
-| 抽样观察消息处理 | [message_traces](message_traces.rs) | 每 1024 条采样一次，打印阶段记录和丢弃数 |
 
 下面三个示例需要指定 Cargo 包名。
 

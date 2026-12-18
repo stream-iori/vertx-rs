@@ -51,7 +51,6 @@ pub struct VertxBuilder {
     worker_threads: usize,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
-    message_observation: crate::eventbus::MessageObservationMode,
 }
 impl Default for VertxBuilder {
     fn default() -> Self {
@@ -62,7 +61,6 @@ impl Default for VertxBuilder {
             worker_threads: 20,
             shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
-            message_observation: Default::default(),
         }
     }
 }
@@ -96,11 +94,6 @@ impl VertxBuilder {
     /// Configures counters, bounded task and queue details, and slow operation reporting.
     pub fn diagnostics(mut self, options: crate::DiagnosticsOptions) -> Self {
         self.diagnostics = options;
-        self
-    }
-    /// Selects best-effort message observations for [`Vertx::take_message_observer`].
-    pub fn message_observation(mut self, mode: crate::eventbus::MessageObservationMode) -> Self {
-        self.message_observation = mode;
         self
     }
 
@@ -196,7 +189,6 @@ impl VertxBuilder {
         };
         Ok(Self::assemble(
             self.shutdown_options,
-            self.message_observation,
             self.exception_handler,
             diagnostics,
             checker,
@@ -221,7 +213,6 @@ impl VertxBuilder {
 
     fn assemble(
         shutdown_options: ShutdownOptions,
-        message_observation: crate::eventbus::MessageObservationMode,
         exception_handler: Option<crate::context::ExceptionHandler>,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
@@ -229,7 +220,7 @@ impl VertxBuilder {
         workers: WorkerPool,
     ) -> Vertx {
         let scope = Arc::new(WorkScope::instance());
-        let event_bus = EventBus::new(&scope, diagnostics.clone(), message_observation);
+        let event_bus = EventBus::new(&scope, diagnostics.clone());
         let inner = Arc::new(VertxInner {
             executors: Arc::new(Executors {
                 event_loops,

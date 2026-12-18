@@ -1,13 +1,10 @@
 //! Single-reader mailboxes. Handlers own their inbox until the managed task
 //! exits. Pull receivers can escape, so scope cleanup must be able to take it.
-use super::envelope::Extract;
 use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
-use super::trace::{Incoming, empty_scope};
 use crate::context::{Context, current_task_id};
 use crate::diagnostics::catch_panic;
 use crate::scope::ResourceOwner;
-use crate::task::{TraceScope, TracedFuture};
 use crate::{Result, VertxError};
 use futures::lock::Mutex;
 use std::future::{Future, poll_fn};
@@ -85,21 +82,9 @@ enum Mailbox<M> {
 #[must_use = "dropping a receiver immediately unregisters the route"]
 pub struct Receiver<M> {
     mailbox: Mailbox<M>,
-    extract: Extract<M>,
     pub(super) registration: SubscriptionRegistration,
     pub(super) owner: ResourceOwner,
     pub(super) queue: Arc<QueueState>,
-}
-
-/// Captured sender dispatch and the receiving operation's span.
-pub struct MessageTraceContext(TraceScope);
-
-impl MessageTraceContext {
-    /// Re-enters the sender's dispatch and processing span on each poll and drop.
-    /// Execution and error handling stay with the caller.
-    pub fn instrument<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
-        TracedFuture::new(future, self.0)
-    }
 }
 
 impl<M: Send + 'static> Receiver<M> {
@@ -107,7 +92,6 @@ impl<M: Send + 'static> Receiver<M> {
         registration: Registration<M>,
         owner: ResourceOwner,
         tracked: Option<TaskTrackerToken>,
-        extract: Extract<M>,
     ) -> Self {
         let mailbox = match tracked {
             None => Mailbox::Managed(registration.rx),
@@ -126,7 +110,6 @@ impl<M: Send + 'static> Receiver<M> {
         };
         Self {
             mailbox,
-            extract,
             registration: registration.subscription,
             owner,
             queue: registration.state,
@@ -146,43 +129,6 @@ impl<M> Receiver<M> {
     /// returns [`VertxError::ContextMismatch`] without touching the queue.
     #[inline]
     pub async fn recv(&mut self) -> Result<Option<M>> {
-        let Some(mut message) = self.next_message().await? else {
-            return Ok(None);
-        };
-        if let Some(trace) = (self.extract)(&mut message) {
-            trace.dequeue();
-        }
-        Ok(Some(message))
-    }
-
-    /// Converts this receiver into a stream with the same ownership and cancellation
-    /// rules as [`Self::recv`]. Each read on the wrong Context yields one
-    /// [`VertxError::ContextMismatch`]. Resume on the owner to keep receiving.
-    /// Closing ends the stream. Dropping the stream unregisters the subscription.
-    pub fn into_stream(self) -> impl futures::Stream<Item = Result<M>> {
-        use futures::StreamExt;
-        futures::stream::unfold(self, |mut receiver| async move {
-            let item = receiver.recv().await.transpose()?;
-            Some((item, receiver))
-        })
-        .fuse()
-    }
-
-    /// Like [`Self::recv`], with explicit tracing for the caller's processing future.
-    pub async fn recv_traced(&mut self) -> Result<Option<(M, MessageTraceContext)>> {
-        let Some(mut message) = self.next_message().await? else {
-            return Ok(None);
-        };
-        let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
-        let scope = (self.extract)(&mut message).map_or_else(empty_scope, |t| {
-            t.dequeue();
-            t.processing(&ctx).0.unwrap_or_else(empty_scope)
-        });
-        Ok(Some((message, MessageTraceContext(scope))))
-    }
-
-    #[inline]
-    async fn next_message(&mut self) -> Result<Option<M>> {
         let Mailbox::Pull(slot) = &self.mailbox else {
             unreachable!("managed inbox is private")
         };
@@ -227,6 +173,19 @@ impl<M> Receiver<M> {
         .await
     }
 
+    /// Converts this receiver into a stream with the same ownership and cancellation
+    /// rules as [`Self::recv`]. Each read on the wrong Context yields one
+    /// [`VertxError::ContextMismatch`]. Resume on the owner to keep receiving.
+    /// Closing ends the stream. Dropping the stream unregisters the subscription.
+    pub fn into_stream(self) -> impl futures::Stream<Item = Result<M>> {
+        use futures::StreamExt;
+        futures::stream::unfold(self, |mut receiver| async move {
+            let item = receiver.recv().await.transpose()?;
+            Some((item, receiver))
+        })
+        .fuse()
+    }
+
     pub(super) fn cancellation_result(&self) -> Result<()> {
         match self.queue.closure() {
             Some(QueueClosure::Unregistered) => Ok(()),
@@ -245,21 +204,17 @@ impl<M> Receiver<M> {
         &mut self,
         cx: &mut std::task::Context<'_>,
         cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
-    ) -> Poll<Option<(M, Option<Incoming>)>> {
+    ) -> Poll<Option<M>> {
         let Mailbox::Managed(rx) = &mut self.mailbox else {
             unreachable!("handler owns its inbox")
         };
-        let mut message = match rx.poll_recv(cx) {
+        let message = match rx.poll_recv(cx) {
             Poll::Ready(Some(message)) => message,
             Poll::Ready(None) => return Poll::Ready(None),
             Poll::Pending => return cancellation.poll(cx).map(|()| None),
         };
         self.queue.dequeued();
-        let trace = (self.extract)(&mut message);
-        if let Some(t) = &trace {
-            t.dequeue();
-        }
-        Poll::Ready(Some((message, trace)))
+        Poll::Ready(Some(message))
     }
 }
 

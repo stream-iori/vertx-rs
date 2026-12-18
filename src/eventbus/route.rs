@@ -1,4 +1,3 @@
-use super::observation::Observations;
 use super::queue::{ConsumerTask, QueueClosure, QueueSender, QueueState};
 use crate::diagnostics::Diagnostics;
 use crate::scope::{InstanceAdmission, ResourceId, WorkScope};
@@ -106,8 +105,6 @@ pub(super) struct SubscriptionOwner {
 pub(super) struct Router {
     identity: ResourceId,
     pub(super) diagnostics: Arc<Diagnostics>,
-    pub(super) observations: Option<Arc<Observations>>,
-    pub(super) reader: std::sync::Mutex<Option<super::MessageObservationReceiver>>,
     routes: DashMap<String, Route>,
     admission: RwLock<()>,
     pub(super) closed: CancellationToken,
@@ -115,17 +112,10 @@ pub(super) struct Router {
 }
 
 impl Router {
-    pub(super) fn new(
-        scope: &WorkScope,
-        diagnostics: Arc<Diagnostics>,
-        tracing: super::MessageObservationMode,
-    ) -> Self {
-        let (observations, reader) = Observations::channel(tracing, diagnostics.clone());
+    pub(super) fn new(scope: &WorkScope, diagnostics: Arc<Diagnostics>) -> Self {
         Self {
             diagnostics,
             identity: ResourceId::next(),
-            observations,
-            reader: std::sync::Mutex::new(reader),
             routes: DashMap::new(),
             admission: RwLock::new(()),
             closed: scope.cancel.clone(),

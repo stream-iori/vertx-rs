@@ -64,9 +64,7 @@ async fn span_creation_can_reenter_deployment_admission() {
 
 #[rstest]
 #[tokio::test]
-async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_receiver_dispatch(
-    vertx: Vertx,
-) {
+async fn message_callback_and_destructor_keep_the_receiver_dispatch(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     const DROP_TRACE: MessageAddress<()> = MessageAddress::new("drop-trace");
     struct DropProbe(vertx_rs::diagnostics::ContextId);
@@ -111,155 +109,67 @@ async fn message_future_destructor_uses_sender_dispatch_even_with_a_different_re
     ready.await.unwrap();
     vertx.close().await.unwrap();
     for probe in ["message callback probe", "message destructor probe"] {
-        assert!(sender.text().contains(probe));
-        assert!(!receiver.text().contains(probe));
+        assert!(receiver.text().contains(probe));
+        assert!(!sender.text().contains(probe));
     }
 }
 
+#[rstest]
 #[tokio::test]
-async fn handler_trace_stays_open_until_the_future_finishes() {
+async fn delivery_does_not_create_spans_with_debug_logging(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
+    use vertx_rs::eventbus::RequestAddress;
 
-    if !super::support::in_test_subprocess(
-        "tracing_propagation::handler_trace_stays_open_until_the_future_finishes",
-    ) {
-        return;
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum SpanEvent {
-        Created,
-        Closed,
-    }
-
-    struct SpanProbe(tokio::sync::mpsc::UnboundedSender<SpanEvent>);
-    impl<S> tracing_subscriber::Layer<S> for SpanProbe
-    where
-        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    {
+    struct SpanProbe(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SpanProbe {
         fn on_new_span(
             &self,
-            attributes: &tracing::span::Attributes<'_>,
+            attrs: &tracing::span::Attributes<'_>,
             _: &tracing::span::Id,
             _: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            if attributes.metadata().name() == "message_handler" {
-                self.0.send(SpanEvent::Created).ok();
-            }
-        }
-
-        fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
-            if ctx
-                .span(&id)
-                .is_some_and(|span| span.name() == "message_handler")
-            {
-                self.0.send(SpanEvent::Closed).ok();
+            if matches!(attrs.metadata().name(), "message" | "message_handler") {
+                self.0.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
-    const ADDRESS: MessageAddress<()> = MessageAddress::new("handler-trace");
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let (entered, started) = oneshot::channel();
-    let (release, gate) = oneshot::channel();
-    vertx
-        .deploy(local(move |ctx| async move {
-            let mut signals = Some((entered, gate));
-            ctx.vertx()
-                .event_bus()
-                .consumer(&ADDRESS)?
-                .register(move |_| {
-                    let (entered, gate) = signals.take().unwrap();
-                    async move {
-                        entered.send(()).unwrap();
-                        gate.await.unwrap();
-                        Ok(())
-                    }
+    const INPUT: MessageAddress<()> = MessageAddress::new("input");
+    const CHECK: RequestAddress<(), ()> = RequestAddress::new("check");
+    let spans = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(SpanProbe(spans.clone()));
+    async {
+        let (done, received) = oneshot::channel();
+        let deployment = vertx
+            .deploy(local(move |ctx| async move {
+                let bus = ctx.vertx().event_bus();
+                let mut done = Some(done);
+                bus.consumer(&INPUT)?.register(move |_| {
+                    done.take().unwrap().send(()).unwrap();
+                    Ok(())
                 })?;
-            Ok(())
-        }))
-        .await
-        .unwrap();
-
-    let (report, mut events) = tokio::sync::mpsc::unbounded_channel();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpanProbe(report)));
-    vertx
-        .event_bus()
-        .send(&ADDRESS, ())
-        .with_subscriber(dispatch.clone())
-        .await
-        .unwrap();
-    let timeout = Duration::from_secs(2);
-    tokio::time::timeout(timeout, started)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(events.try_recv(), Ok(SpanEvent::Created));
-    assert_eq!(
-        events.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    );
-    release.send(()).unwrap();
-    assert_eq!(
-        tokio::time::timeout(timeout, events.recv()).await.unwrap(),
-        Some(SpanEvent::Closed)
-    );
-    vertx.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
-async fn pull_receiver_can_instrument_poll_and_drop_without_leaking_the_dispatch(vertx: Vertx) {
-    use tracing::instrument::WithSubscriber;
-    const INPUT: MessageAddress<()> = MessageAddress::new("trace.pull");
-    let receiver = TraceOutput::default();
-    let sender = TraceOutput::default();
-    let (finish, done) = oneshot::channel();
-    vertx
-        .deploy(local(move |ctx| async move {
-            let mut inbox = ctx.vertx().event_bus().receiver(&INPUT)?;
-            ctx.spawn(async move {
-                let (_, trace) = inbox.recv_traced().await?.unwrap();
-                let mut work = Box::pin(trace.instrument(async {
-                    let _guard = std::mem::DropGuard::new((), |()| tracing::info!("pull drop"));
-                    tracing::info!("pull poll");
-                    std::future::pending::<()>().await;
-                }));
-                assert!(futures::poll!(&mut work).is_pending());
-                drop(work);
-                tracing::info!("outside pull");
-                finish.send(()).unwrap();
-                Ok::<_, vertx_rs::VertxError>(())
-            })?;
-            Ok(())
-        }))
-        .with_subscriber(receiver.dispatch())
-        .await
-        .unwrap();
-    vertx
-        .event_bus()
-        .send(&INPUT, ())
-        .with_subscriber(sender.dispatch())
-        .await
-        .unwrap();
-    done.await.unwrap();
-    vertx.close().await.unwrap();
-    for probe in ["pull poll", "pull drop"] {
-        assert!(sender.text().contains(probe));
-        assert!(!receiver.text().contains(probe));
+                bus.consumer(&CHECK)?
+                    .register(|request| request.reply(()))?;
+                Ok(())
+            }))
+            .await
+            .unwrap();
+        let bus = vertx.event_bus();
+        bus.send(&INPUT, ()).await.unwrap();
+        received.await.unwrap();
+        bus.request(&CHECK, ()).await.unwrap();
+        deployment.stop().await.unwrap();
     }
-    assert!(receiver.text().contains("outside pull"));
-    assert!(!sender.text().contains("outside pull"));
+    .with_subscriber(subscriber)
+    .await;
+    vertx.close().await.unwrap();
+    assert_eq!(spans.load(Ordering::Relaxed), 0);
 }
 
 #[rstest]
 #[tokio::test]
-async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(vertx: Vertx) {
+async fn rollback_discards_an_escaped_inbox_with_a_different_sender_dispatch(vertx: Vertx) {
     use tracing::{Instrument, instrument::WithSubscriber};
     const INPUT: MessageAddress<Arc<()>> = MessageAddress::new("trace.rollback");
     let sender = TraceOutput::default().dispatch();
@@ -297,10 +207,10 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(v
 }
 
 #[tokio::test]
-async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
+async fn warn_only_delivery_logs_to_the_receiving_task() {
     use tracing::instrument::WithSubscriber;
     if !super::support::in_test_subprocess(
-        "tracing_propagation::warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans",
+        "tracing_propagation::warn_only_delivery_logs_to_the_receiving_task",
     ) {
         return;
     }
@@ -331,20 +241,15 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
                 .event_bus()
                 .consumer(&PUSH)?
                 .register(move |_| {
-                    tracing::warn!("push sender");
+                    tracing::warn!("push receiver");
                     tx.take().unwrap().send(()).unwrap();
                     Ok(())
                 })?;
             let mut inbox = ctx.vertx().event_bus().receiver(&PULL)?;
             ctx.spawn(async move {
-                let (_, trace) = inbox.recv_traced().await.unwrap().unwrap();
-                trace
-                    .instrument(async {
-                        tokio::task::yield_now().await;
-                        tracing::warn!("pull sender");
-                    })
-                    .await;
-                tracing::warn!("pull restored");
+                inbox.recv().await.unwrap().unwrap();
+                tokio::task::yield_now().await;
+                tracing::warn!("pull receiver");
                 pulled.send(()).unwrap();
             })?;
             Ok(())
@@ -363,12 +268,10 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     done.await.unwrap();
     pull_done.await.unwrap();
     vertx.close().await.unwrap();
-    for message in ["push sender", "pull sender"] {
-        assert!(sender.text().contains(message));
-        assert!(!receiver.text().contains(message));
+    for message in ["push receiver", "pull receiver"] {
+        assert!(receiver.text().contains(message));
+        assert!(!sender.text().contains(message));
     }
-    assert!(receiver.text().contains("pull restored"));
-    assert!(!sender.text().contains("pull restored"));
 }
 
 #[tokio::test]

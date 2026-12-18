@@ -114,7 +114,7 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 - 等待空位时，即使同名地址重新注册了订阅，当前发送也不会改投新订阅。下一次调用才会重新选取目标。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 反复调用 `try_send` 不会主动让出执行权，循环发送宜用 `send().await`。
-- 空 headers 且未采样、发送方没有日志订阅器时，队列只存正文和一个空的元数据指针。携带 headers、命中采样或传播日志上下文时按需分配元数据。计时和导出见[事件总线观测](diagnostics.md#事件总线观测)。
+- 空 headers 的普通消息只存正文和一个空指针。只有携带 headers 时才分配消息头容器。应用可以用 [`correlation-id`](../examples/deferred_reply.rs) 关联请求与回复。
 
 ## 固定请求地址
 
@@ -180,8 +180,8 @@ async fn lookup(event_bus: &EventBus, configured_name: &str, id: u64) -> Result<
 ```rust
 let mut inbox = event_bus.receiver(&HEARTBEAT)?;
 let reader = ctx.spawn(async move {
-    while let Some((message, trace)) = inbox.recv_traced().await? {
-        trace.instrument(async move { println!("{}", message.into_body()) }).await;
+    while let Some(message) = inbox.recv().await? {
+        println!("{}", message.into_body());
     }
     Ok::<(), vertx_rs::VertxError>(())
 })?;
@@ -189,7 +189,7 @@ let reader = ctx.spawn(async move {
 
 - 在 `start` 注册，随后可移动到同一逻辑 Context 的任务。每次轮询都检查归属，裸 Tokio 任务或其他 Context 得到 `ContextMismatch`，队列保持原样。线程相同也不能替代 Context。
 - `into_stream()` 支持流组合器，沿用原 Context 校验和退订规则，见[流传输](streams.md)。
-- `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。需要传播消息追踪时用 `recv_traced` 配合 `instrument`。
+- `recv().await` 返回 `Result<Option<M>>`，可放进 `select!`，取消挂起的等待不消费消息。接收端关闭后返回 `None`。处理错误和 panic 由调用方任务处理。
 - `close()`、丢弃 Receiver 或停止作用域会摘路由、唤醒等待者、丢弃缓冲消息。外部仍持有 Receiver 也会清理。部署停止会等待已提交的发送释放队列。已取走的消息由调用方负责。
 - 框架用最近一次轮询接收的任务判断自等待。转交到另一任务后，由新任务首次轮询更新记录。尚未轮询时无法识别自等待。需要共享一份可变状态时，可以让一个任务在循环内收消息，也可以像[计数器](../examples/counter.rs)一样让处理器闭包保存状态。
 
@@ -211,7 +211,7 @@ let reader = ctx.spawn(async move {
 
 回复和处理完成是两个事件。调用方取消或超时后再回复，回复方拿到 `Err(VertxError::ReplyClosed)`，诊断计入 `late_replies`。受管回调返回 `ReplyClosed` 时，订阅继续消费，不触发异常回调。这条规则看回调最终返回的错误，嵌套请求通过 `?` 传出的 `ReplyClosed` 也一样。需要区分下游未回复时，在回调里捕获该错误并用 `request.fail(...)` 告知上游。手动收件由应用自行处理错误。
 
-处理器返回其他非取消错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。等待子任务得到的 `TaskCancelled` 仍按单条消息失败上报。每条消息的处理 span 覆盖回调、Future 的轮询和析构。[异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#延迟回复)
+处理器返回其他非取消错误或发生可展开的 panic 时，框架在接收方 Context 中同步报告异常，随后继续消费。等待子任务得到的 `TaskCancelled` 仍按单条消息失败上报。回调、Future 的轮询和析构都沿用[接收任务的日志上下文](diagnostics.md#eventbus-日志归属)。[异常路由](diagnostics.md#异常路由) · [延迟回复示例](examples.md#延迟回复)
 
 ### 邮箱与在途处理
 

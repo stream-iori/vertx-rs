@@ -230,7 +230,6 @@ pub(crate) struct Diagnostics {
     state: Mutex<State>,
     task_counts: [Arc<task::Counts>; task::SHARDS],
     threads: [task::ThreadShard; task::SHARDS],
-    pub dropped_message_observations: AtomicU64,
     in_flight: AtomicUsize,
     waiting_replies: AtomicUsize,
     full_events: AtomicU64,
@@ -249,7 +248,6 @@ impl Diagnostics {
         Arc::new(Self {
             instance,
             options,
-            dropped_message_observations: AtomicU64::new(0),
             in_flight: AtomicUsize::new(0),
             waiting_replies: AtomicUsize::new(0),
             full_events: AtomicU64::new(0),

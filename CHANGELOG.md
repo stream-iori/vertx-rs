@@ -31,7 +31,7 @@
 - **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。移除 `on_message`、`on_request`、`respond` 和 `respond_local`。同步和异步回调都用 `consumer(&address)?.register(...)?`。请求通过 `request.reply(value)` 回复或 `request.fail(code, reason)` 拒绝。手动收取仍用 `receiver` 或 `receiver_with_capacity`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
 - `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send` 和 `try_send` 沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
-- 逐条消息计时改为可选的有界批次。用 `message_observation` 选择采样或全量，应用用 `take_message_observer` 获取唯一读端。默认关闭计时，发送方的日志上下文仍会传播。
+- **破坏性变更**　EventBus 移除逐消息追踪、阶段计时、批量导出和 `dropped_message_observations`。删除 `message_observation`、`take_message_observer`、`recv_traced` 及相关类型。消费者使用接收任务的日志上下文，跨服务关联可用[业务消息头](examples/deferred_reply.rs)。任务级追踪、异常堆栈和队列统计保留。
 - 诊断增加在途处理数、迟到回复和立即发送拒绝计数。移除 `automatic_reply_failures`，迟到回复统一计入 `late_replies`。
 
 ### 修复
@@ -41,7 +41,6 @@
 - EventBus 处理器返回子任务的 `TaskCancelled` 时，框架报告单条消息失败，订阅继续处理下一条消息。
 - 部署和关闭阶段的日志订阅器发生可展开的 panic 时，框架继续执行生命周期清理。
 - 手动邮箱在最后一次已提交的发送退出并释放队列后才完成部署清理。保留 Receiver 不延长部署寿命。
-- 消息处理和丢弃路径在创建 span 的追踪器中释放父子引用，避免跨追踪器取消时 panic。
 
 ### 验证
 

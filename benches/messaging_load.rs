@@ -1,15 +1,11 @@
 //! Supplemental scenarios. No percentage gate here: see the messaging bench.
 mod support;
 use futures::{StreamExt, stream};
-use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, WorkerVerticle,
-    eventbus::EventBus,
-    eventbus::MessageAddress,
-    eventbus::RequestAddress,
-    eventbus::{DeliveryOptions, MessageObservationMode},
+    EventLoopContext, Result, Verticle, Vertx, WorkerVerticle, eventbus::DeliveryOptions,
+    eventbus::EventBus, eventbus::MessageAddress, eventbus::RequestAddress,
 };
 
 const N: usize = 150_000;
@@ -32,21 +28,6 @@ enum Case {
     AlternatingBound,
     Cold,
     Payload1024,
-    Sampled,
-    Full,
-    SlowReader,
-}
-
-impl Case {
-    fn mode(self) -> MessageObservationMode {
-        match self {
-            Self::Sampled => MessageObservationMode::Sampled {
-                every: NonZeroU32::new(1024).unwrap(),
-            },
-            Self::Full | Self::SlowReader => MessageObservationMode::Full,
-            _ => MessageObservationMode::Off,
-        }
-    }
 }
 
 struct Worker(Option<oneshot::Sender<()>>);
@@ -154,24 +135,13 @@ async fn produce(event_bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
     }
 }
 
-async fn sample(case: Case) -> (f64, f64, u64) {
+async fn sample(case: Case) -> (f64, f64) {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
-        .message_observation(case.mode())
         .build()
         .unwrap();
     let event_bus = vertx.event_bus();
-    let reader = vertx.take_message_observer();
-    let drain = reader.map(|mut reader| {
-        tokio::spawn(async move {
-            if case == Case::SlowReader {
-                return Some(reader);
-            }
-            while reader.recv_batch().await.is_some() {}
-            None
-        })
-    });
     let (tx, rx) = mpsc::channel(256);
     let mut confirmations = Vec::new();
     let count = if case == Case::Cold {
@@ -302,11 +272,7 @@ async fn sample(case: Case) -> (f64, f64, u64) {
     let now = Instant::now();
     vertx.close().await.unwrap();
     let shutdown = now.elapsed().as_secs_f64() * 1e3;
-    let lost = vertx.diagnostics_snapshot().dropped_message_observations;
-    if let Some(drain) = drain {
-        drop(drain.await.unwrap());
-    }
-    (rate, shutdown, lost)
+    (rate, shutdown)
 }
 
 fn report(name: &str, mut times: Vec<Duration>) {
@@ -420,7 +386,7 @@ async fn main() {
         }
         return;
     }
-    println!("case,per_s,shutdown_ms,observations_lost");
+    println!("case,per_s,shutdown_ms");
     let logging = std::env::args().any(|s| s == "logging");
     for case in [
         Case::Mpsc,
@@ -436,16 +402,8 @@ async fn main() {
         Case::Headers,
         Case::MultiHeaders,
         Case::Payload1024,
-        Case::Sampled,
-        Case::Full,
-        Case::SlowReader,
     ] {
-        if logging
-            && !matches!(
-                case,
-                Case::Mpsc | Case::Stable | Case::Sampled | Case::Full | Case::SlowReader
-            )
-        {
+        if logging && !matches!(case, Case::Mpsc | Case::Stable) {
             continue;
         }
         let mut values = Vec::new();
@@ -461,10 +419,10 @@ async fn main() {
             println!("{case:?} {values:?}");
         }
         values.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (rate, _, lost) = values[2];
+        let (rate, _) = values[2];
         values.sort_by(|a, b| a.1.total_cmp(&b.1));
         let shutdown = values[2].1;
-        println!("{case:?},{rate:.0},{shutdown:.3},{lost}");
+        println!("{case:?},{rate:.0},{shutdown:.3}");
     }
     if logging {
         return;

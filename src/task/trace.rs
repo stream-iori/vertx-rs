@@ -3,7 +3,7 @@ use std::task::{Context, Poll};
 
 /// The subscriber may use the current default dispatch to release a parent
 /// when its last child closes. The span itself must drop under its own dispatch,
-/// even if the future never ran or the message was discarded from a queue.
+/// even if a queued EventLoop command is discarded before its first poll.
 #[derive(Clone)]
 pub(crate) struct TraceScope {
     pub dispatch: tracing::Dispatch,

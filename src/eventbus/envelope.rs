@@ -1,14 +1,4 @@
 use super::Headers;
-use super::trace::Incoming;
-
-struct Metadata {
-    headers: Headers,
-    trace: Option<Incoming>,
-}
-
-// Both public mail types carry their own optional metadata inside the queue.
-// A consumer extracts the trace once, before handing the value to the user.
-pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 
 /// A received one-way message with headers.
 ///
@@ -23,16 +13,12 @@ pub(super) type Extract<M> = fn(&mut M) -> Option<Incoming>;
 /// ```
 pub struct Message<T> {
     body: T,
-    metadata: Option<Box<Metadata>>,
+    headers: Option<Box<Headers>>,
 }
 impl<T> Message<T> {
-    pub(super) fn new(body: T, headers: Headers, trace: Option<Incoming>) -> Self {
-        let metadata =
-            (!headers.is_empty() || trace.is_some()).then(|| Box::new(Metadata { headers, trace }));
-        Self { body, metadata }
-    }
-    pub(super) fn take_trace(&mut self) -> Option<Incoming> {
-        self.metadata.as_mut()?.trace.take()
+    pub(super) fn new(body: T, headers: Headers) -> Self {
+        let headers = (!headers.is_empty()).then(|| Box::new(headers));
+        Self { body, headers }
     }
 
     /// Borrows the typed message body.
@@ -46,13 +32,13 @@ impl<T> Message<T> {
     /// Returns the headers attached by the sender.
     pub fn headers(&self) -> &Headers {
         static EMPTY: Headers = Headers::new();
-        self.metadata.as_ref().map_or(&EMPTY, |m| &m.headers)
+        self.headers.as_deref().unwrap_or(&EMPTY)
     }
     /// Takes both the body and headers.
     pub fn into_parts(self) -> (T, Headers) {
         (
             self.body,
-            self.metadata.map(|m| m.headers).unwrap_or_default(),
+            self.headers.map(|headers| *headers).unwrap_or_default(),
         )
     }
     /// Takes the body.
@@ -113,9 +99,5 @@ impl<T> Response<T> {
 #[test]
 fn plain_mail_is_two_words() {
     assert_eq!(size_of::<Message<usize>>(), 16);
-    assert!(
-        Message::new(1usize, Headers::new(), None)
-            .metadata
-            .is_none()
-    );
+    assert!(Message::new(1usize, Headers::new()).headers.is_none());
 }

@@ -41,7 +41,7 @@ impl EventBus {
     /// }
     /// ```
     pub fn consumer<A: Address>(&self, address: &A) -> Result<ConsumerBuilder<A::Item>> {
-        ConsumerBuilder::new(self, address.binding())
+        ConsumerBuilder::new(self, address)
     }
 
     /// Registers a single-reader mailbox immediately on the current managed Context.
@@ -71,7 +71,6 @@ impl EventBus {
             binding.name,
             binding.protocol,
             capacity,
-            binding.extract,
         )
     }
 }

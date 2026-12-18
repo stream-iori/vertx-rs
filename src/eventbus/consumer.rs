@@ -1,12 +1,8 @@
-use super::Receiver;
-use super::address::Binding;
 use super::budget::{EventLoopBudget, ReceiveBudget, WorkerBudget};
-use super::envelope::Extract;
-use super::message_processing::Handler;
+use super::message_processing::HandlerActivity;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
-use super::trace::Incoming;
-use super::{ConsumerOptions, EventBus};
+use super::{Address, ConsumerOptions, EventBus, Receiver};
 use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
@@ -14,8 +10,8 @@ use crate::{CallbackOutput, ManagedTask, Result, TaskId, VertxError};
 use futures::{FutureExt, StreamExt, future::Shared, stream::FuturesUnordered};
 use std::any::TypeId;
 use std::future::{Future, poll_fn};
+use std::marker::PhantomData;
 use std::task::Poll;
-
 use tokio::sync::oneshot;
 
 /// A running EventBus subscription with shared cleanup results.
@@ -87,11 +83,12 @@ pub struct ConsumerBuilder<M> {
     address: String,
     protocol: TypeId,
     options: ConsumerOptions,
-    extract: Extract<M>,
+    message: PhantomData<fn(M) -> M>,
 }
 
 impl<M: Send + 'static> ConsumerBuilder<M> {
-    pub(super) fn new(event_bus: &EventBus, binding: Binding<'_, M>) -> Result<Self> {
+    pub(super) fn new(event_bus: &EventBus, address: &impl Address<Item = M>) -> Result<Self> {
+        let binding = address.binding();
         let ctx = event_bus.registration_context()?;
         event_bus.ensure_open()?;
         Ok(Self {
@@ -100,7 +97,7 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
             address: binding.name.into(),
             protocol: binding.protocol,
             options: ConsumerOptions::default(),
-            extract: binding.extract,
+            message: PhantomData,
         })
     }
 
@@ -154,7 +151,6 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
             &self.address,
             self.protocol,
             self.options.queue_capacity(),
-            self.extract,
         )?;
         let subscription = Subscription {
             registration: inbox.registration.clone(),
@@ -283,7 +279,7 @@ fn receive<M>(
     inbox: &mut Receiver<M>,
     budget: &mut impl ReceiveBudget,
     mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
-) -> impl Future<Output = Option<(M, Option<Incoming>)>> {
+) -> impl Future<Output = Option<M>> {
     poll_fn(move |cx| {
         if !inbox.queue.can_start() {
             return Poll::Ready(None);
@@ -306,20 +302,15 @@ where
         return Ok(());
     };
     let ctx = Context::current().ok_or(VertxError::ContextMismatch)?;
-    let handler = Handler {
-        context: &ctx,
-        has_dispatch: super::trace::has_dispatch(),
-    };
     let queue = inbox.queue.clone();
     let mut cancel = std::pin::pin!(queue.cancelled());
     if immediate || max_concurrency == 1 {
         let result = loop {
-            let Some((message, trace)) = receive(&mut inbox, &mut budget, cancel.as_mut()).await
-            else {
+            let Some(message) = receive(&mut inbox, &mut budget, cancel.as_mut()).await else {
                 break inbox.cancellation_result();
             };
             let result = if immediate {
-                handler.immediate(trace, || {
+                HandlerActivity::new(&ctx).immediate(|| {
                     if !queue.can_start() {
                         return Ok(());
                     }
@@ -328,8 +319,8 @@ where
                         .expect("synchronous callback")
                 })
             } else {
-                let Some(operation) =
-                    handler.start(trace, || queue.can_start().then(|| callback(message)))
+                let Some(operation) = HandlerActivity::new(&ctx)
+                    .start(|| queue.can_start().then(|| callback(message)))
                 else {
                     continue;
                 };
@@ -371,11 +362,11 @@ where
             }
             envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_concurrency => envelope,
         };
-        let Some((message, trace)) = envelope else {
+        let Some(message) = envelope else {
             break inbox.cancellation_result();
         };
         if let Some(operation) =
-            handler.start(trace, || queue.can_start().then(|| callback(message)))
+            HandlerActivity::new(&ctx).start(|| queue.can_start().then(|| callback(message)))
         {
             in_flight.push(operation.run());
         }

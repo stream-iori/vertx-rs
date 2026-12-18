@@ -12,7 +12,6 @@ fn event_bus() -> EventBus {
     EventBus::new(
         &WorkScope::instance(),
         Diagnostics::new(0, Default::default()),
-        Default::default(),
     )
 }
 

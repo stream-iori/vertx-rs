@@ -1,5 +1,4 @@
 //! Address protocols accepted by consumers and manual receivers.
-use super::envelope::Extract;
 use super::{Message, Request};
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -25,20 +24,19 @@ use std::marker::PhantomData;
 ///     type Item = ();
 /// }
 /// ```
-pub trait Address: Sealed<Self::Item> {
+pub trait Address: Sealed {
     /// [`Message<T>`](Message) for one-way messages or [`Request<Q, R>`](Request) for requests.
     type Item: Send + 'static;
 }
 
 // Neither the sealing trait nor the routing details are re-exported.
-pub trait Sealed<M> {
-    fn binding(&self) -> Binding<'_, M>;
+pub trait Sealed {
+    fn binding(&self) -> Binding<'_>;
 }
 
-pub struct Binding<'a, M> {
+pub struct Binding<'a> {
     pub(super) name: &'a str,
     pub(super) protocol: TypeId,
-    pub(super) extract: Extract<M>,
 }
 
 /// An EventBus address shared by senders, publishers and consumers of `T`.
@@ -106,12 +104,11 @@ impl<T: Send + 'static> Address for MessageAddress<'_, T> {
     type Item = Message<T>;
 }
 
-impl<T: Send + 'static> Sealed<Message<T>> for MessageAddress<'_, T> {
-    fn binding(&self) -> Binding<'_, Message<T>> {
+impl<T: Send + 'static> Sealed for MessageAddress<'_, T> {
+    fn binding(&self) -> Binding<'_> {
         Binding {
             name: self.address(),
             protocol: self.protocol(),
-            extract: Message::take_trace,
         }
     }
 }
@@ -228,12 +225,11 @@ impl<Q: Send + 'static, R: Send + 'static> Address for RequestAddress<'_, Q, R> 
     type Item = Request<Q, R>;
 }
 
-impl<Q: Send + 'static, R: Send + 'static> Sealed<Request<Q, R>> for RequestAddress<'_, Q, R> {
-    fn binding(&self) -> Binding<'_, Request<Q, R>> {
+impl<Q: Send + 'static, R: Send + 'static> Sealed for RequestAddress<'_, Q, R> {
+    fn binding(&self) -> Binding<'_> {
         Binding {
             name: self.address(),
             protocol: self.protocol(),
-            extract: Request::take_trace,
         }
     }
 }

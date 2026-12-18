@@ -1,8 +1,6 @@
 use super::address::RequestTypes;
-use super::trace::{Incoming, MessageTrace};
 use super::{
-    DeliveryOptions, EventBus, Headers, Message, ReplyOutcome, RequestAddress, RequestOptions,
-    Response,
+    DeliveryOptions, EventBus, Headers, Message, RequestAddress, RequestOptions, Response,
 };
 use crate::diagnostics::Diagnostics;
 use crate::{Result, VertxError};
@@ -118,21 +116,12 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
     pub(super) fn new(
         message: Message<Req>,
         tx: oneshot::Sender<Result<Response<Resp>>>,
-        trace: MessageTrace,
         diagnostics: Arc<Diagnostics>,
     ) -> Self {
         Self {
             message,
-            reply_sender: ReplySender {
-                tx,
-                trace,
-                diagnostics,
-            },
+            reply_sender: ReplySender { tx, diagnostics },
         }
-    }
-
-    pub(super) fn take_trace(&mut self) -> Option<Incoming> {
-        self.reply_sender.trace.clone().map(Incoming::Shared)
     }
 
     /// Borrows the request body.
@@ -190,7 +179,6 @@ impl<Req, Resp: Send + 'static> Request<Req, Resp> {
 /// ```
 pub struct ReplySender<Resp> {
     diagnostics: Arc<Diagnostics>,
-    trace: MessageTrace,
     tx: oneshot::Sender<Result<Response<Resp>>>,
 }
 
@@ -224,21 +212,9 @@ impl<Resp: Send + 'static> ReplySender<Resp> {
     }
 
     fn complete(self, reply: Result<Response<Resp>>) -> Result<()> {
-        let outcome = if reply.is_ok() {
-            ReplyOutcome::Sent
-        } else {
-            ReplyOutcome::RequestRejected
-        };
         let result = self.tx.send(reply).map_err(|_| VertxError::ReplyClosed);
         if result.is_err() {
             self.diagnostics.late_reply();
-        }
-        if let Some(trace) = self.trace {
-            trace.reply(if result.is_ok() {
-                outcome
-            } else {
-                ReplyOutcome::Closed
-            });
         }
         result
     }

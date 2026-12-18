@@ -86,21 +86,18 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
 }
 
 #[tokio::test]
-async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
+async fn diagnostics_keep_queue_counts_timeout_address_and_task_failure() {
     use tracing::instrument::WithSubscriber;
     const STAGES: MessageAddress<()> = MessageAddress::new("stages");
     const TIMED: RequestAddress<(), ()> = RequestAddress::new("stages.request");
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
-        use crate::eventbus::{MessageObservationMode, MessageStage};
         let vertx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
-            .message_observation(MessageObservationMode::Full)
             .build()
             .unwrap();
-        let mut records = vertx.take_message_observer().unwrap();
         let event_bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
@@ -157,33 +154,13 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
                 .is_err()
         );
         vertx.close().await.unwrap();
-        let mut stages = Vec::new();
-        while let Some(batch) = records.recv_batch().await {
-            stages.extend(
-                batch
-                    .into_iter()
-                    .filter(|e| &*e.address == STAGES.address())
-                    .map(|e| e.stage),
-            );
-        }
-        assert!(
-            stages
-                .iter()
-                .any(|stage| matches!(stage, MessageStage::Enqueued(_)))
-        );
-        assert!(
-            stages
-                .iter()
-                .any(|stage| matches!(stage, MessageStage::Dequeued(_)))
-        );
     }
     .with_subscriber(dispatch)
     .await;
     let text = output.text();
-    assert!(
-        text.lines()
-            .any(|line| line.contains("request timed out") && line.contains("request_id="))
-    );
+    assert!(text.lines().any(|line| line.contains("request timed out")
+        && line.contains("stages.request")
+        && !line.contains("request_id=")));
     assert_eq!(
         text.lines()
             .filter(|line| line.contains("framework operation failed")
@@ -298,7 +275,7 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vertx: Ver
 
 #[rstest]
 #[tokio::test]
-async fn message_span_names_receiving_context_separately_from_sender_ancestry(vertx: Vertx) {
+async fn request_handler_logs_use_the_receiving_task_context(vertx: Vertx) {
     use tracing::instrument::WithSubscriber;
     const TRACE_HOP: RequestAddress<(), ()> = RequestAddress::new("trace-hop");
     let output = TraceOutput::default();
@@ -341,16 +318,13 @@ async fn message_span_names_receiving_context_separately_from_sender_ancestry(ve
         .lines()
         .find(|line| line.contains("receiver execution probe"))
         .unwrap();
-    let handler_fields = line
-        .split("message_handler{")
-        .nth(1)
-        .unwrap()
-        .split('}')
-        .next()
-        .unwrap();
     assert!(
-        handler_fields.contains(&format!("context_id={receiver_id}")),
+        line.contains(&format!("context_id={receiver_id}")),
         "{line}"
     );
-    assert!(handler_fields.contains("task_id=task#"), "{line}");
+    assert!(line.contains("task_id=task#"), "{line}");
+    assert!(
+        !line.contains("message_handler{") && !line.contains("message_id="),
+        "{line}"
+    );
 }

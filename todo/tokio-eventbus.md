@@ -43,7 +43,7 @@ P0 行为和性能基线
 
 - [x] receiver / receiver_with_capacity注册单消费者，分别接收 `Message<T>` 与 `Request<Q,R>`。recv 返回 `Result<Option<M>>`。在 start 注册后可交给同 Context 任务，逐次 poll 检查归属，错误环境返回 ContextMismatch，关闭返回 None。
 - [x] recv 支持 select! 取消安全。close / Drop / 作用域停止摘路由、关闭准入、唤醒双方、释放排队消息和回复句柄。外部保留 Receiver 不拖住清理。
-- [x] 共用有界 mpsc、许可、诊断及路由。实际消费任务明确后才检查自等待。直接消费由调用方负责错误边界，可显式包装 Future 传播消息追踪。
+- [x] 共用有界 mpsc、许可、诊断及路由。实际消费任务明确后才检查自等待。直接消费由调用方负责错误边界，日志沿用接收任务的上下文。
 
 ## P5　受管 Handler
 
@@ -81,7 +81,7 @@ P0 行为和性能基线
 |---|---|
 | `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
 | `run_on_context` | 捕获 `ctx.handle()` 后通过 `ContextHandle::spawn` 回派，沿用现有任务取消和等待语义 |
-| Receiver 实现 Stream | 保留 `recv` 和 `recv_traced`。需要先明确 Context 错误后能否继续读取，以及手动追踪如何传递 |
+| Receiver 实现 Stream | 使用 `recv` 或 `into_stream`，在错误 Context 读取失败后可回到原 Context 继续读取 |
 | Handler 回调简化 | 同步和异步回调共用 `ConsumerBuilder::register`，EventLoop 本地状态用 `register_local` |
 | 任务名称和调度延迟 | 保留任务 ID 与 `ready_queue_wait`，在基准统计等待分位数，暂不为每个任务保存名称 |
 | 其他路由策略 | 保留轮询和预绑定 Sender。扩大缓存、原子游标在冷地址负载有回退 |

@@ -73,12 +73,6 @@ impl Vertx {
         VertxBuilder::default()
     }
 
-    /// Takes the only application reader of message observation batches.
-    /// Returns None if disabled or already taken.
-    pub fn take_message_observer(&self) -> Option<crate::eventbus::MessageObservationReceiver> {
-        self.inner.services.event_bus.take_message_observer()
-    }
-
     /// Starts ordinary shutdown immediately. Repeated calls leave the first request in effect.
     /// Await [`Self::wait_closed`] to observe cleanup errors and thread joins.
     pub fn begin_close(&self) -> Result<()> {

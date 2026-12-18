@@ -39,13 +39,9 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
         }
         let task = ctx.spawn(async move {
             let mut inbox: Receiver<Message<u32>> = rx.await.unwrap();
-            let (message, trace) = inbox.recv_traced().await?.unwrap();
-            let n = trace
-                .instrument(async {
-                    tokio::task::yield_now().await;
-                    message.into_body()
-                })
-                .await;
+            let message = inbox.recv().await?.unwrap();
+            tokio::task::yield_now().await;
+            let n = message.into_body();
             inbox.close();
             inbox.close();
             assert!(inbox.recv().await?.is_none());
@@ -59,7 +55,7 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
         inbox.recv().await,
         Err(VertxError::ContextMismatch)
     ));
-    let mut inbox = vertx
+    let inbox = vertx
         .spawn(async move {
             assert!(matches!(
                 inbox.recv().await,
@@ -70,10 +66,6 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
         .unwrap()
         .await
         .unwrap();
-    assert!(matches!(
-        inbox.recv_traced().await,
-        Err(VertxError::ContextMismatch)
-    ));
     assert!(give.send(inbox).is_ok());
     assert_eq!(task.await.unwrap().unwrap(), 7);
     assert!(matches!(
@@ -368,7 +360,6 @@ async fn cached_and_prebound_routes_share_round_robin_and_observe_rebinding(vert
     use super::support::observe_on_instance;
     use vertx_rs::eventbus::DeliveryOptions;
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("binding");
-    assert!(vertx.take_message_observer().is_none());
     let event_bus = vertx.event_bus();
     let early = {
         let name = String::from(ADDRESS.address());

@@ -22,8 +22,6 @@ mod eventbus;
 mod facade;
 #[path = "integration/lifecycle.rs"]
 mod lifecycle;
-#[path = "integration/message_traces.rs"]
-mod message_traces;
 #[path = "integration/receiver.rs"]
 mod receiver;
 #[path = "integration/shared_state.rs"]
