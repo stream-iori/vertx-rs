@@ -151,7 +151,7 @@ async fn diagnostic_logs_separate_admission_queue_timeout_and_task_failure() {
         assert!(
             ctx.context()
                 .unwrap()
-                .spawn(async { Err::<(), _>(VertxError::Other("diagnostic-task-error".into())) })
+                .spawn(async { Err::<(), _>(VertxError::other("diagnostic-task-error")) })
                 .unwrap()
                 .await
                 .is_err()

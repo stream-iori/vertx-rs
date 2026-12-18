@@ -1,12 +1,11 @@
 use super::submission::{ReadySender, Submission};
 use crate::context::{Context, ErrorPhase, ErrorSource, TaskResult};
 use crate::deployment::DeploymentScope;
-use crate::diagnostics::DeploymentStage;
-use crate::error::{panic_error, retain_failure};
+use crate::diagnostics::{DeploymentStage, catch_panic};
+use crate::error::retain_failure;
 use crate::{Result, Verticle, VertxError, WorkerVerticle};
 use futures::future::join_all;
 use std::future::{Future, poll_fn};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
 use tokio_util::sync::CancellationToken;
@@ -93,17 +92,17 @@ async fn invoke<F: Future<Output = Result<()>>>(
 ) -> CallbackOutcome {
     let constructed = {
         let _context = ctx.enter();
-        catch_unwind(AssertUnwindSafe(callback))
+        catch_panic(callback)
     };
     let mut future = match constructed {
         Ok(future) => Box::pin(future),
-        Err(payload) => return CallbackOutcome::Panicked(panic_error(payload)),
+        Err(error) => return CallbackOutcome::Panicked(error),
     };
     let poll = poll_fn(|cx| {
         let _context = ctx.enter();
-        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+        match catch_panic(|| future.as_mut().poll(cx)) {
             Ok(poll) => poll.map(CallbackOutcome::Returned),
-            Err(payload) => Poll::Ready(CallbackOutcome::Panicked(panic_error(payload))),
+            Err(error) => Poll::Ready(CallbackOutcome::Panicked(error)),
         }
     });
     let outcome = if let Some(cancel) = cancel {
@@ -116,16 +115,16 @@ async fn invoke<F: Future<Output = Result<()>>>(
     };
     let dropped = {
         let _context = ctx.enter();
-        catch_unwind(AssertUnwindSafe(|| drop(future)))
+        catch_panic(|| drop(future))
     };
-    if let Err(payload) = dropped {
-        let mut error = match outcome {
+    if let Err(error) = dropped {
+        let mut failure = match outcome {
             CallbackOutcome::Returned(result) => result,
             CallbackOutcome::Panicked(error) => Err(error),
             CallbackOutcome::Cancelled => Ok(()),
         };
-        retain_failure(&mut error, panic_error(payload));
-        CallbackOutcome::Panicked(error.expect_err("future destructor failed"))
+        retain_failure(&mut failure, error);
+        CallbackOutcome::Panicked(failure.expect_err("future destructor failed"))
     } else {
         outcome
     }
@@ -179,10 +178,10 @@ impl<'a> Lifecycle<'a> {
     }
 
     fn create<V>(&mut self, factory: impl FnOnce() -> V) -> Option<V> {
-        match catch_unwind(AssertUnwindSafe(factory)) {
+        match catch_panic(factory) {
             Ok(verticle) => Some(verticle),
             Err(error) => {
-                self.failure(ErrorPhase::Construct, panic_error(error));
+                self.failure(ErrorPhase::Construct, error);
                 None
             }
         }
@@ -277,8 +276,8 @@ impl<'a> Lifecycle<'a> {
     }
 
     fn destroy<V>(&mut self, verticle: V) {
-        if let Err(error) = catch_unwind(AssertUnwindSafe(|| drop(verticle))) {
-            self.failure(ErrorPhase::Drop, panic_error(error));
+        if let Err(error) = catch_panic(|| drop(verticle)) {
+            self.failure(ErrorPhase::Drop, error);
         }
     }
 
@@ -322,9 +321,7 @@ impl<'a> Lifecycle<'a> {
                     result
                 }
                 (None, Err(error)) => Err(error),
-                (None, Ok(())) => Err(VertxError::DeploymentStartFailed(
-                    "startup cancelled".into(),
-                )),
+                (None, Ok(())) => Err(VertxError::deployment_start_failed("startup cancelled")),
             };
             let _ = ready.send(readiness);
         }

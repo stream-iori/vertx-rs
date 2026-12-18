@@ -12,7 +12,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .start(async move |ctx| {
             // EventLoopContext 留在本线程，把可跨线程的句柄交给应用。
             send.send((ctx.handle(), thread::current().id()))
-                .map_err(|_| VertxError::Other("应用已退出".into()))
+                .map_err(|_| VertxError::other("应用已退出"))
         })
         .await?;
 

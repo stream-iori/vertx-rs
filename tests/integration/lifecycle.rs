@@ -147,7 +147,7 @@ async fn lifecycle_contains_panics_outside_future_poll(
         Err(error) if !batch => Err(error),
         Err(error) => panic!("expected batch startup failure, got {error:?}"),
     };
-    assert!(matches!(result, Err(VertxError::Panic(actual)) if actual == message));
+    assert!(matches!(result, Err(VertxError::Panic(actual)) if actual.message == message));
     assert_eq!(stops.load(Ordering::SeqCst), expected_stops);
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     assert!(matches!(
@@ -337,7 +337,7 @@ async fn start_failure_and_factory_panic_clean_resources(vertx: Vertx) {
                 .event_bus()
                 .consumer(&FAILED)?
                 .register(|_| Ok(()))?;
-            Err(VertxError::DeploymentStartFailed("expected".into()))
+            Err(VertxError::deployment_start_failed("expected"))
         }))
         .await;
     assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
@@ -415,7 +415,9 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
     } else {
         vertx.deploy(verticle).await
     };
-    assert!(matches!(result, Err(VertxError::Panic(message)) if message == "start panicked"));
+    assert!(
+        matches!(result, Err(VertxError::Panic(failure)) if failure.message == "start panicked")
+    );
     assert!(!stopped.load(Ordering::SeqCst));
     assert!(dropped.load(Ordering::SeqCst));
 
@@ -465,7 +467,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vertx: Vertx) {
     impl Verticle for Instance {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             if self.index == 2 {
-                return Err(VertxError::DeploymentStartFailed("third instance".into()));
+                return Err(VertxError::deployment_start_failed("third instance"));
             }
             self.started
                 .lock()
@@ -483,7 +485,7 @@ async fn multi_instance_failure_rolls_back_successful_instances(vertx: Vertx) {
                 0 => self.second_stopping.notified().await,
                 1 => {
                     self.second_stopping.notify_one();
-                    return Err(VertxError::Other("second instance cleanup".into()));
+                    return Err(VertxError::other("second instance cleanup"));
                 }
                 _ => {}
             }
@@ -511,14 +513,14 @@ async fn multi_instance_failure_rolls_back_successful_instances(vertx: Vertx) {
         panic!("expected startup and rollback errors, got {result:?}");
     };
     assert!(
-        matches!(*cause, VertxError::DeploymentStartFailed(message) if message == "third instance")
+        matches!(*cause, VertxError::DeploymentStartFailed(failure) if failure.message == "third instance")
     );
     let failed_cleanup = started.lock().unwrap()[1];
     assert!(matches!(
         rollback.as_slice(),
         [VertxError::DeploymentCleanupFailed { deployment_id, cause }]
             if *deployment_id == failed_cleanup
-                && matches!(cause.as_ref(), VertxError::Other(message) if message == "second instance cleanup")
+                && matches!(cause.as_ref(), VertxError::Other(failure) if failure.message == "second instance cleanup")
     ));
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert!(matches!(
@@ -584,9 +586,7 @@ async fn worker_failed_start_waits_for_its_resource_cleanup(vertx: Vertx) {
                 .event_bus()
                 .consumer(&WORKER_START)?
                 .register(|_| Ok(()))?;
-            Err(VertxError::DeploymentStartFailed(
-                "worker startup failed".into(),
-            ))
+            Err(VertxError::deployment_start_failed("worker startup failed"))
         }))
         .await;
     assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
@@ -669,7 +669,7 @@ async fn batch_start_failure_preserves_the_cause_for_any_size(
 ) {
     let start = move |index| {
         if index + 1 == count {
-            Err(VertxError::Other("startup rejected".into()))
+            Err(VertxError::other("startup rejected"))
         } else {
             Ok(())
         }
@@ -692,7 +692,9 @@ async fn batch_start_failure_preserves_the_cause_for_any_size(
     let Err(VertxError::BatchDeploymentFailed { cause, rollback }) = result else {
         panic!("unexpected batch result: {result:?}");
     };
-    assert!(matches!(*cause, VertxError::Other(ref message) if message == "startup rejected"));
+    assert!(
+        matches!(*cause, VertxError::Other(ref failure) if failure.message == "startup rejected")
+    );
     assert!(rollback.is_empty());
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     vertx.close().await.unwrap();

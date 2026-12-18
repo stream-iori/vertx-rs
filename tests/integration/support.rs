@@ -330,10 +330,10 @@ impl futures::Sink<u32> for ProbeSink {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<()>> {
         if self.fail == Some("ready") {
-            return std::task::Poll::Ready(Err(VertxError::Other("ready".into())));
+            return std::task::Poll::Ready(Err(VertxError::other("ready")));
         }
         if self.closed {
-            return std::task::Poll::Ready(Err(VertxError::Other("closed".into())));
+            return std::task::Poll::Ready(Err(VertxError::other("closed")));
         }
         if self.probe.ready.load(Ordering::SeqCst) {
             std::task::Poll::Ready(Ok(()))
@@ -344,7 +344,7 @@ impl futures::Sink<u32> for ProbeSink {
     }
     fn start_send(self: std::pin::Pin<&mut Self>, value: u32) -> Result<()> {
         if self.fail == Some("write") {
-            return Err(VertxError::Other("write".into()));
+            return Err(VertxError::other("write"));
         }
         self.probe.values.lock().unwrap().push(value);
         Ok(())
@@ -361,7 +361,7 @@ impl futures::Sink<u32> for ProbeSink {
         }
         self.probe.calls.lock().unwrap().push("flush");
         std::task::Poll::Ready(if self.fail == Some("flush") {
-            Err(VertxError::Other("flush".into()))
+            Err(VertxError::other("flush"))
         } else {
             Ok(())
         })
@@ -379,7 +379,7 @@ impl futures::Sink<u32> for ProbeSink {
         self.closed = true;
         self.probe.calls.lock().unwrap().push("close");
         std::task::Poll::Ready(if self.fail_close {
-            Err(VertxError::Other("close".into()))
+            Err(VertxError::other("close"))
         } else {
             Ok(())
         })

@@ -1,10 +1,9 @@
 use super::scheduler::Scheduler;
 use crate::context::{ThreadIdentity, thread_identity};
-use crate::error::panic_error;
+use crate::diagnostics::catch_panic;
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use futures::task::{ArcWake, waker_ref};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -64,9 +63,9 @@ where
         }
     }
     fn finish(mut self: Box<Self>, error: Option<VertxError>) -> Completion {
-        let dropped = catch_unwind(AssertUnwindSafe(|| drop(self.future.take())));
+        let dropped = catch_panic(|| drop(self.future.take()));
         let output = match dropped {
-            Err(error) => Err(panic_error(error)),
+            Err(error) => Err(error),
             Ok(()) => error.map_or_else(
                 || self.output.take().expect("Ready work has an output"),
                 Err,
@@ -218,10 +217,7 @@ impl Task {
             return;
         }
         let waker = waker_ref(self);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            work.poll(&mut Context::from_waker(&waker))
-        }))
-        .map_err(panic_error);
+        let result = catch_panic(|| work.poll(&mut Context::from_waker(&waker)));
         match self.after_poll(work, result) {
             PollOutcome::Complete(work, error) => self.finish(scheduler, work, error),
             PollOutcome::Requeue => scheduler.enqueue(self.clone()),
@@ -275,11 +271,8 @@ impl Task {
         let complete = work.finish(error);
         self.finished.store(true, Ordering::Release);
         scheduler.task_finished(self.id);
-        if let Err(error) = catch_unwind(AssertUnwindSafe(complete)) {
-            tracing::error!(
-                error_kind = panic_error(error).kind(),
-                "task result destructor panicked"
-            );
+        if let Err(error) = catch_panic(complete) {
+            crate::diagnostics::log_drop_failure(error, "task result destructor panicked");
         }
     }
 }

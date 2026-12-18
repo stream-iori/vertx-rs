@@ -90,6 +90,6 @@ fn connection_handler(
             }
             result = http.as_mut() => result,
         };
-        result.map_err(|error| VertxError::Other(format!("HTTP/1.1 connection: {error}")))
+        result.map_err(|error| VertxError::other(format!("HTTP/1.1 connection: {error}")))
     }
 }

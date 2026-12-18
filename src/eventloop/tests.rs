@@ -323,8 +323,8 @@ mod shutdown {
                     Builder::new_current_thread().enable_all().build()
                 }
             });
-        assert!(matches!(result, Err(VertxError::Other(message))
-            if message.contains("event loops") && message.contains("injected startup failure")));
+        assert!(matches!(result, Err(VertxError::Other(failure))
+            if failure.message.contains("event loops") && failure.message.contains("injected startup failure")));
         assert_eq!(exited.load(Ordering::SeqCst), fail_at + 1);
     }
 
@@ -337,15 +337,15 @@ mod shutdown {
             instance: 2010,
             rr: AtomicUsize::new(0),
         };
-        let error = pool.rollback_initialization(VertxError::Other("startup failure".into()));
+        let error = pool.rollback_initialization(VertxError::other("startup failure"));
         let VertxError::LifecycleFailed { cause, cleanup } = &error else {
             panic!("expected startup cause and rollback failure: {error}");
         };
         assert!(
-            matches!(cause.as_ref(), VertxError::Other(message) if message == "startup failure")
+            matches!(cause.as_ref(), VertxError::Other(failure) if failure.message == "startup failure")
         );
         assert!(
-            matches!(cleanup.as_slice(), [VertxError::Panic(message)] if message.contains("injected join failure"))
+            matches!(cleanup.as_slice(), [VertxError::Panic(failure)] if failure.message.contains("injected join failure"))
         );
         assert!(std::error::Error::source(&error).is_some());
         assert!(pool.handles.lock().unwrap().is_empty());

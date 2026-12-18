@@ -208,9 +208,7 @@ impl DeploymentScope {
 }
 
 fn wait_for_stop(done: watch::Receiver<Option<Result<()>>>) -> impl Future<Output = Result<()>> {
-    wait_for_completion(done, || {
-        VertxError::Other("deployment completion closed".into())
-    })
+    wait_for_completion(done, || VertxError::other("deployment completion closed"))
 }
 
 #[cfg(test)]

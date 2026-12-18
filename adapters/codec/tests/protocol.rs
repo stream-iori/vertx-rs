@@ -27,7 +27,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     let adapter = ByteRequestAdapter::new(&vertx.event_bus(), ADDRESS);
     assert!(matches!(
         adapter.request(&[0xff]).await,
-        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
+        Err(VertxError::Other(failure)) if failure.message.starts_with("invalid UTF-8")
     ));
     let reply = adapter
         .request_with_options(
@@ -54,7 +54,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         ByteRequestAdapter::with_codecs(&vertx.event_bus(), ADDRESS, Utf8Codec, ReverseBytes);
     assert!(matches!(
         adapter.request(&[0xff]).await,
-        Err(VertxError::Other(message)) if message.starts_with("invalid UTF-8")
+        Err(VertxError::Other(failure)) if failure.message.starts_with("invalid UTF-8")
     ));
     let reply = adapter
         .request_with_options(

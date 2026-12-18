@@ -124,6 +124,7 @@ async fn main() -> Result<()> {
 - `vertx.spawn` 的任务独立于调用它的部署。部署级工作用 `ctx.spawn`。EventLoop 上的异步任务仍需及时让出线程。
 - 应用负责关闭。业务可通过通道通知应用退出。需要排空指定 TCP 服务时用 `vertx.close_with_drain(&services, grace).await`。在本实例的受管任务中等待实例关闭会返回 `WouldDeadlock`。
 - 普通任务返回的业务错误交给等待者处理，分离的后台任务自行处理业务错误。[异常回调](docs/diagnostics.md#异常路由) 通过 `ExceptionEvent` 提供错误、来源、阶段和执行身份。
+- 默认隔离受管 panic。用 `event.error.trace()` 读取出错位置和堆栈。需要终止进程的应用可在启动时调用 `vertx_rs::diagnostics::abort_on_panic()`。见[异常策略与 Release 行号](docs/diagnostics.md#定位异常与选择退出策略)。
 - 框架捕获异常时优先调用 `ctx.set_exception_handler(...)?` 注册的回调，缺省时调用 `Vertx::builder().exception_handler(...)` 配置的实例回调。两者都没设置时用 `tracing` 记日志。[同步回调](docs/diagnostics.md#异常路由)在出错的线程上执行，必须快速返回。
 - EventBus 仅限进程内。请求超时后，已入队的消息仍可能被处理。重试写操作前考虑幂等性。
 - 可选的 `vertx-rs-axum` 适配器提供 HTTP/1.1 接入。独立应用可参考 [tests/downstream](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream)。

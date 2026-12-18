@@ -74,12 +74,15 @@ impl VertxBuilder {
     /// handler failures reach this handler unless the context has its own.
     /// Ordinary task outputs (including business errors) go only to the caller.
     /// The handler may run concurrently on multiple threads. Do not block it.
-    /// Without a handler the framework emits a structured `tracing` error.
+    /// Without a handler, failures go to tracing. Without a subscriber,
+    /// available stack traces are printed to stderr.
     ///
     /// ```
     /// use vertx_rs::Vertx;
     /// let builder = Vertx::builder().exception_handler(|event| {
-    ///     tracing::error!(kind = event.error.kind(), "unhandled failure");
+    ///     if let Some(trace) = event.error.trace() {
+    ///         tracing::error!(kind = event.error.kind(), location = %trace.location, %trace);
+    ///     }
     /// });
     /// ```
     pub fn exception_handler(
@@ -137,6 +140,10 @@ impl VertxBuilder {
     }
     /// Creates an instance, joining startup threads before returning a failure.
     ///
+    /// The first build chains a process-wide panic hook to capture managed
+    /// stacks before unwinding. A later custom hook must call the previous hook
+    /// to preserve capture. See [`crate::diagnostics::abort_on_panic`].
+    ///
     /// Zero thread counts, a zero blocked thread check interval,
     /// and thread counts whose pool storage cannot be reserved return [`VertxError::InvalidOptions`].
     /// Runtime/thread creation errors return [`VertxError::Other`] with the failed
@@ -162,6 +169,7 @@ impl VertxBuilder {
         W: FnOnce(usize, u64) -> Result<WorkerPool>,
     {
         self.validate()?;
+        crate::diagnostics::install_panic_hook();
         let instance = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
         let affinity = AffinityPlan::discover(self.event_loop_cpu_affinity, instance);
         let loop_count = self.event_loop_threads.unwrap_or_else(|| {
@@ -307,10 +315,10 @@ mod tests {
     #[test]
     fn worker_initialization_failure_joins_event_loops_before_returning() {
         let error = build_with_worker_failure(1, |_, _| {
-            Err(VertxError::Other("injected worker pool failure".into()))
+            Err(VertxError::other("injected worker pool failure"))
         });
         assert!(
-            matches!(error, VertxError::Other(message) if message == "injected worker pool failure")
+            matches!(error, VertxError::Other(failure) if failure.message == "injected worker pool failure")
         );
     }
 

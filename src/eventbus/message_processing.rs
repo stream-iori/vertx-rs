@@ -1,13 +1,12 @@
 use super::MessageStage;
 use super::trace::{Incoming, Trace, empty_scope};
 use crate::context::{Context, ErrorPhase, ErrorSource};
-use crate::error::{panic_error, retain_failure};
+use crate::diagnostics::catch_panic;
+use crate::error::retain_failure;
 use crate::task::TraceScope;
 use crate::{Result, VertxError};
-use futures::FutureExt;
 use std::future::poll_fn;
 use std::mem::DropGuard;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -37,13 +36,9 @@ impl Handler<'_> {
 
     #[inline]
     fn invoke(&self, callback: impl FnOnce() -> Result<()>) -> Result<()> {
-        match catch_unwind(AssertUnwindSafe(callback)) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => handle_callback_error(self.context, error, ErrorPhase::Invoke),
-            Err(payload) => {
-                handle_callback_error(self.context, panic_error(payload), ErrorPhase::Invoke)
-            }
-        }
+        catch_panic(callback)
+            .flatten()
+            .or_else(|error| handle_callback_error(self.context, error, ErrorPhase::Invoke))
     }
 
     pub(super) fn start<F>(
@@ -52,14 +47,11 @@ impl Handler<'_> {
         callback: impl FnOnce() -> Option<F>,
     ) -> Option<Operation<'_, F>> {
         let activity = Activity::new(self, trace);
-        let future = activity.in_scope(|| match catch_unwind(AssertUnwindSafe(callback)) {
+        let future = activity.in_scope(|| match catch_panic(callback) {
             Ok(future) => future,
-            Err(payload) => {
-                self.context.report_error(
-                    &panic_error(payload),
-                    ErrorSource::Message,
-                    ErrorPhase::Construct,
-                );
+            Err(error) => {
+                self.context
+                    .report_error(&error, ErrorSource::Message, ErrorPhase::Construct);
                 None
             }
         })?;
@@ -111,13 +103,10 @@ impl<'a> Activity<'a> {
     }
 
     fn cleanup(&self, drop_future: impl FnOnce()) {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.in_scope(drop_future))) {
+        if let Err(error) = catch_panic(|| self.in_scope(drop_future)) {
             self.in_scope(|| {
-                self.context.report_error(
-                    &panic_error(payload),
-                    ErrorSource::Message,
-                    ErrorPhase::Drop,
-                )
+                self.context
+                    .report_error(&error, ErrorSource::Message, ErrorPhase::Drop)
             });
         }
     }
@@ -153,19 +142,14 @@ impl<F: Future<Output = Result<()>>> Operation<'_, F> {
                     .poll(cx)
             })
         });
-        let mut outcome = AssertUnwindSafe(future)
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|payload| Err(panic_error(payload)));
+        let mut outcome = crate::diagnostics::catch_future(future).await;
         let mut slot = DropGuard::dismiss(guard);
         let mut phase = ErrorPhase::Poll;
-        if let Err(payload) =
-            catch_unwind(AssertUnwindSafe(|| activity.in_scope(|| slot.set(None))))
-        {
+        if let Err(error) = catch_panic(|| activity.in_scope(|| slot.set(None))) {
             if outcome.is_ok() {
                 phase = ErrorPhase::Drop;
             }
-            retain_failure(&mut outcome, panic_error(payload));
+            retain_failure(&mut outcome, error);
         }
         outcome.or_else(|error| {
             activity.in_scope(|| handle_callback_error(activity.context, error, phase))

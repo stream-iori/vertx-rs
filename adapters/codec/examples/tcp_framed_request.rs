@@ -53,7 +53,7 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
         let frame = client
             .try_next()
             .await?
-            .ok_or_else(|| VertxError::Other("服务器提前关闭了连接".into()))?;
+            .ok_or_else(|| VertxError::other("服务器提前关闭了连接"))?;
         let answer = U32BeCodec.decode(&frame)?;
         assert_eq!(answer, value * 2);
         println!("{value} -> {answer}");

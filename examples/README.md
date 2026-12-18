@@ -49,7 +49,7 @@ counter.request(4).await → total += 4 → 回复 7
 | 想看什么 | 示例 | 运行结果 |
 |---|---|---|
 | 父部署启动 Worker 子部署 | [deployment_management](deployment_management.rs) | 按 ID 停止 catalog，lookup 随之停止 |
-| 主动拒绝和处理器出错 | [error_handling](error_handling.rs) | 依次得到 400、`ReplyClosed` 和 42 |
+| 主动拒绝和处理器出错 | [error_handling](error_handling.rs) | 依次得到 400、`ReplyClosed` 和 42，查看传感器故障的行号和调用栈 |
 | 部署失败后回滚 | [deployment_rollback](deployment_rollback.rs) | 打印预期的启动和清理错误，正常退出 |
 | 关闭时等待超时 | [graceful_shutdown](graceful_shutdown.rs) | 清理继续，应用等到线程退出 |
 

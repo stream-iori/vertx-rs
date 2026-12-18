@@ -1,14 +1,12 @@
 //! Blocking jobs share Worker threads. Only the head of each ordered lane
 //! reaches the pool. Neither admission nor ordering needs a helper task.
 use super::{Context, ContextHandle, ErrorPhase, ErrorSource};
-use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, lifecycle_log};
-use crate::error::panic_error;
+use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, catch_panic, lifecycle_log};
 use crate::task::{TaskControl, TaskHandle};
 use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem::DropGuard;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -217,7 +215,7 @@ impl Context {
                     ThreadOperation::Blocking,
                     diag.options.blocking_threshold(),
                 );
-                let result = catch_unwind(AssertUnwindSafe(|| {
+                let result = catch_panic(|| {
                     if let Err(error) = dispatch_result {
                         drop(f);
                         return Err(error);
@@ -233,8 +231,8 @@ impl Context {
                     } else {
                         Ok(f())
                     }
-                }))
-                .unwrap_or_else(|e| Err(panic_error(e)));
+                })
+                .flatten();
                 if let Err(e @ VertxError::Panic(_)) = &result {
                     ctx.report_error(e, ErrorSource::Blocking, ErrorPhase::Invoke)
                 }

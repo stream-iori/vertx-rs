@@ -127,7 +127,7 @@ pub enum JoinError {
     Cancelled,
     /// User code panicked during polling or destruction.
     #[error("task panicked: {0}")]
-    Panic(String),
+    Panic(crate::diagnostics::Failure),
     /// The waiting thread or FIFO slot is needed by this task.
     #[error("waiting for this task would deadlock")]
     WouldDeadlock,
@@ -153,7 +153,7 @@ impl JoinError {
             | VertxError::VertxClosed
             | VertxError::DeploymentUnavailable(_) => Self::Cancelled,
             VertxError::WouldDeadlock => Self::WouldDeadlock,
-            VertxError::Panic(message) => Self::Panic(message),
+            VertxError::Panic(failure) => Self::Panic(failure),
             VertxError::JoinFailed(message) => Self::Executor(message),
             other => Self::Executor(other.to_string()),
         }
@@ -164,7 +164,7 @@ impl From<JoinError> for VertxError {
     fn from(error: JoinError) -> Self {
         match error {
             JoinError::Cancelled => Self::TaskCancelled,
-            JoinError::Panic(message) => Self::Panic(message),
+            JoinError::Panic(failure) => Self::Panic(failure),
             JoinError::WouldDeadlock => Self::WouldDeadlock,
             JoinError::Executor(message) => Self::JoinFailed(message),
         }

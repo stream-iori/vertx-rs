@@ -45,6 +45,7 @@
 - 禁用的 select 分支无副作用。同步请求立即开始清理，异步方法首次 poll 发起。取消等待后仍可读最终结果。自等待在发出请求前被拒绝。
 - 路由注册、清扫和最后订阅注销竞争后不残留路由。`send` 等待选中的满邮箱，`request` 的超时覆盖入队和回复。
 - `send` 投给当前订阅时，满邮箱返回 `WouldDeadlock` 并保持等待数为零。有空位时验证 `send_with_options` 正常投递并保留 headers。同一 Context 的不同订阅依然可以等待空位。
+- [异常策略测试](../tests/integration/errors.rs)覆盖关闭诊断时的堆栈、任务与异常回调共享现场，以及子进程内默认隔离和主动 abort 的区别。用 `cargo test --test integration errors::` 单独运行。
 - 业务失败、重复 headers、完整响应、迟到回复和广播报告有回归覆盖。验证诊断关闭时仍能读取本次广播报告，同步和异步回调都能在迟到回复后继续消费，`late_replies` 按投递失败次数计数，返回 `ReplyClosed` 不触发异常回调。
 - Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量和广播。
 - 等空位的 `send` 重复轮询只登记一个等待者。丢弃、超时、受管任务取消、注销和实例关闭会释放等待。publish 先获得许可再 Clone。
@@ -169,7 +170,7 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 
 `stop_close_ms` 单独统计任务回收以后，停止各部署并关闭实例所用的时间。
 
-`cargo bench --bench execution` 比较 1/1、2/2 和 4/4 的 EventLoop 与 Worker 配置。每组预热一轮，取七轮中位数。任务与 blocking 批量提交 2000 项后等待，部署逐次启动与停止 100 次，消息错误用 2000 条同步 Handler 失败，最后投递一条确认消息并核对完成数量。使用默认日志路径，不安装异常回调或日志订阅器。输出为每项摊销微秒。
+`cargo bench --bench execution` 比较 1/1、2/2 和 4/4 的 EventLoop 与 Worker 配置。每组预热一轮，取七轮中位数。任务与 blocking 批量提交 2000 项后等待，部署逐次启动与停止 100 次，消息错误用 2000 条同步 Handler 失败，最后投递一条确认消息并核对完成数量。该组用空异常回调接收错误，包含现场捕获开销，排除终端输出耗时。输出为每项摊销微秒。
 
 ### EventBus
 

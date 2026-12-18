@@ -264,7 +264,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
             self.entering.send(()).unwrap();
             self.exit.acquire().await.unwrap().forget();
-            Err(VertxError::Other("member cleanup failed".into()))
+            Err(VertxError::other("member cleanup failed"))
         }
     }
 
@@ -312,7 +312,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
             error,
             VertxError::DeploymentCleanupFailed { deployment_id, cause }
                 if deployment_id == member_id
-                    && matches!(cause.as_ref(), VertxError::Other(message) if message == "member cleanup failed")
+                    && matches!(cause.as_ref(), VertxError::Other(failure) if failure.message == "member cleanup failed")
         ));
     }
     vertx.close().await.unwrap();

@@ -53,6 +53,8 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     vertx
         .deployer()
         .start(async move |ctx| {
+            // Measure capture and delivery without timing terminal output.
+            ctx.set_exception_handler(|_| {})?;
             let mut done = Some(done);
             let mut processed = 0;
             ctx.vertx()
@@ -64,7 +66,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
                         return Ok(());
                     }
                     processed += 1;
-                    Err(VertxError::Other("expected".into()))
+                    Err(VertxError::other("expected"))
                 })?;
             Ok(())
         })

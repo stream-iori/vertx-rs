@@ -142,9 +142,7 @@ async fn parent_start_rollback_stops_children(vertx: Vertx, #[case] cancel: bool
         if cancel {
             std::future::pending::<()>().await;
         }
-        Err(VertxError::DeploymentStartFailed(
-            "parent start failed".into(),
-        ))
+        Err(VertxError::deployment_start_failed("parent start failed"))
     }));
     let parent = tokio::spawn(deployment);
     let child = child.await.unwrap();
@@ -153,7 +151,7 @@ async fn parent_start_rollback_stops_children(vertx: Vertx, #[case] cancel: bool
         assert!(parent.await.unwrap_err().is_cancelled());
     } else {
         assert!(
-            matches!(parent.await.unwrap(), Err(VertxError::DeploymentStartFailed(reason)) if reason == "parent start failed")
+            matches!(parent.await.unwrap(), Err(VertxError::DeploymentStartFailed(reason)) if reason.message == "parent start failed")
         );
     }
     tokio::time::timeout(Duration::from_secs(2), child.wait_stopped())
@@ -175,7 +173,7 @@ async fn instance_close_collects_child_cleanup_once() {
             Ok(())
         }
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
-            Err(VertxError::Other("child cleanup failed".into()))
+            Err(VertxError::other("child cleanup failed"))
         }
     }
 
@@ -194,7 +192,7 @@ async fn instance_close_collects_child_cleanup_once() {
     let child_error = |error: &VertxError| {
         matches!(error,
         VertxError::DeploymentCleanupFailed {deployment_id, cause} if *deployment_id == child.id()
-            && matches!(cause.as_ref(), VertxError::Other(reason) if reason == "child cleanup failed"))
+            && matches!(cause.as_ref(), VertxError::Other(reason) if reason.message == "child cleanup failed"))
     };
     assert!(
         matches!(vertx.close().await, Err(VertxError::CleanupFailed(errors))
@@ -204,7 +202,7 @@ async fn instance_close_collects_child_cleanup_once() {
     assert!(child_error(&root.wait_stopped().await.unwrap_err()));
     let (info, error) = reports.try_recv().unwrap();
     assert_ne!(info.deployment_id, Some(root.id()));
-    assert!(matches!(error, VertxError::Other(reason) if reason == "child cleanup failed"));
+    assert!(matches!(error, VertxError::Other(reason) if reason.message == "child cleanup failed"));
     assert!(matches!(
         reports.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)

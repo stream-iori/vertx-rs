@@ -2,11 +2,9 @@
 //! Both the submitting thread and a deferred EventLoop command can fail first.
 use super::{Vertx, VertxInner};
 use crate::deployment::{DeploymentName, DeploymentScope};
-use crate::diagnostics::DeploymentStage;
-use crate::error::panic_error;
+use crate::diagnostics::{DeploymentStage, catch_panic};
 use crate::{Deployment, DeploymentId, Result, VertxError};
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 
@@ -93,8 +91,8 @@ impl Submission {
         self: Arc<Self>,
         submit: impl FnOnce(Arc<Self>) -> Result<T>,
     ) -> Result<T> {
-        catch_unwind(AssertUnwindSafe(|| submit(self.clone())))
-            .unwrap_or_else(|payload| Err(panic_error(payload)))
+        catch_panic(|| submit(self.clone()))
+            .flatten()
             .inspect_err(|error| self.fail(error))
     }
 
@@ -107,8 +105,8 @@ impl Submission {
                 component: "submission",
             })
             .inspect_err(|error| self.fail(error))?;
-        let ready = ready
-            .ok_or_else(|| VertxError::DeploymentStartFailed("driver already completed".into()))?;
+        let ready =
+            ready.ok_or_else(|| VertxError::deployment_start_failed("driver already completed"))?;
         Ok((
             Vertx {
                 inner: self.instance.clone(),
@@ -153,8 +151,8 @@ impl Drop for Submission {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()
         {
-            self.fail(&VertxError::DeploymentStartFailed(
-                "lifecycle driver never started".into(),
+            self.fail(&VertxError::deployment_start_failed(
+                "lifecycle driver never started",
             ));
         }
     }
@@ -167,9 +165,9 @@ pub(super) struct PendingDeployment {
 
 impl PendingDeployment {
     pub(super) async fn wait_ready(mut self) -> Result<Deployment> {
-        (&mut self.ready).await.map_err(|_| {
-            VertxError::DeploymentStartFailed("lifecycle driver terminated".into())
-        })??;
+        (&mut self.ready)
+            .await
+            .map_err(|_| VertxError::deployment_start_failed("lifecycle driver terminated"))??;
         Ok(self
             .deployment
             .take()
@@ -267,7 +265,7 @@ mod tests {
                     if panics {
                         panic!("executor rejected submission");
                     }
-                    Err(VertxError::Other("executor rejected submission".into()))
+                    Err(VertxError::other("executor rejected submission"))
                 })
         });
         ready.await.unwrap();
@@ -283,7 +281,7 @@ mod tests {
         ));
         assert!(
             matches!(closed.await, Err(VertxError::CleanupFailed(errors))
-                if matches!(errors.as_slice(), [VertxError::DeploymentCleanupFailed {cause, ..}] if matches!(cause.as_ref(), VertxError::Other(error) | VertxError::Panic(error) if error == "executor rejected submission"))
+                if matches!(errors.as_slice(), [VertxError::DeploymentCleanupFailed {cause, ..}] if matches!(cause.as_ref(), VertxError::Other(error) | VertxError::Panic(error) if error.message == "executor rejected submission"))
             )
         );
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
@@ -321,7 +319,7 @@ mod tests {
                     if panics {
                         panic!("child submission failed");
                     }
-                    Err(VertxError::Other("child submission failed".into()))
+                    Err(VertxError::other("child submission failed"))
                 },
             )
         });
@@ -336,7 +334,7 @@ mod tests {
             (VertxError::Panic(_), true) | (VertxError::Other(_), false)
         ));
         assert!(
-            matches!(stopped.await, Err(VertxError::DeploymentCleanupFailed {cause, ..}) if matches!(cause.as_ref(), VertxError::Other(reason) | VertxError::Panic(reason) if reason == "child submission failed"))
+            matches!(stopped.await, Err(VertxError::DeploymentCleanupFailed {cause, ..}) if matches!(cause.as_ref(), VertxError::Other(reason) | VertxError::Panic(reason) if reason.message == "child submission failed"))
         );
         assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
         vertx.close().await.unwrap();

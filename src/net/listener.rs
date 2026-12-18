@@ -523,12 +523,14 @@ fn stopped(ctx: &Context) -> VertxError {
     }
 }
 
+#[track_caller]
 fn io_error(operation: &'static str, addr: SocketAddr, error: io::Error) -> VertxError {
     VertxError::TcpIo {
         operation,
         addr,
         kind: error.kind(),
         source: error.into(),
+        trace: crate::diagnostics::ErrorTrace::capture(),
     }
 }
 

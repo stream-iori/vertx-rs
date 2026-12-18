@@ -12,7 +12,7 @@ const READ: RequestAddress<i32, i32> = RequestAddress::new("read");
 fn read(request: Request<i32, i32>) -> Result<()> {
     match *request.body() {
         n if n < 0 => request.fail(400, "编号不能为负数"),
-        0 => Err(VertxError::Other("传感器故障".into())),
+        0 => Err(VertxError::other("传感器故障")),
         value => request.reply(value),
     }
 }
@@ -24,7 +24,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
         .deployer()
         .start(async move |ctx| {
             ctx.set_exception_handler(move |event| {
-                let _ = report.try_send(event.error.kind());
+                let _ = report.try_send(event.error.clone());
             })?;
             let event_bus = ctx.vertx().event_bus();
             event_bus.consumer(&READ)?.register(read)?;
@@ -43,8 +43,11 @@ async fn run(vertx: &Vertx) -> Result<()> {
 
     let failed = reader.request(0).await;
     assert!(matches!(failed, Err(VertxError::ReplyClosed)));
-    let kind = errors.recv().await.expect("Context 已上报异常");
-    println!("处理器出错，Context 收到 {kind}，调用方收到 ReplyClosed");
+    let error = errors.recv().await.expect("Context 已上报异常");
+    println!("处理器出错，Context 收到 {error}，调用方收到 ReplyClosed");
+    if let Some(trace) = error.trace() {
+        println!("{trace}");
+    }
 
     let value = reader.request(42).await?;
     assert_eq!(value, 42);

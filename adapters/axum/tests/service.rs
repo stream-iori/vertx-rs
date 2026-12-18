@@ -304,7 +304,7 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(event,VertxError::Panic(message) if message=="route failed"));
+    assert!(matches!(event,VertxError::Panic(failure) if failure.message=="route failed"));
     assert_eq!(support::request(addr).await.unwrap(), "healthy");
     server.close(Duration::from_secs(2)).await.unwrap();
     vertx.close().await.unwrap();

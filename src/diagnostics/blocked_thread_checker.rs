@@ -1,6 +1,5 @@
-use super::Diagnostics;
+use super::{Diagnostics, panic_error, thread_entry};
 use crate::context::{ThreadIdentity, enter_thread};
-use crate::error::panic_error;
 use crate::{Result, VertxError};
 use std::sync::{Arc, mpsc};
 use std::thread::{Builder, JoinHandle};
@@ -26,7 +25,7 @@ impl BlockedThreadChecker {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = Builder::new()
             .name("vertx-rs-blocked-thread-checker".into())
-            .spawn(move || {
+            .spawn(thread_entry(move || {
                 let _identity =
                     enter_thread(ThreadIdentity::BlockedThreadChecker(diagnostics.instance));
                 tracing::dispatcher::with_default(&dispatch, || {
@@ -36,9 +35,9 @@ impl BlockedThreadChecker {
                     }
                 });
                 drop(dispatch);
-            })
+            }))
             .map_err(|error| {
-                VertxError::Other(format!("failed to start blocked thread checker: {error}"))
+                VertxError::other(format!("failed to start blocked thread checker: {error}"))
             })?;
         Ok(Some(Self { stop, thread }))
     }

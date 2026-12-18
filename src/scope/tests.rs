@@ -145,7 +145,7 @@ async fn poisoned_scope_retains_stop_failure_and_notifies_waiters() {
             Ok(())
         }
         async fn stop(&mut self, _: &crate::StopContext) -> crate::Result<()> {
-            Err(VertxError::Other("stop failed".into()))
+            Err(VertxError::other("stop failed"))
         }
     }
     let vertx = Vertx::try_new().unwrap();

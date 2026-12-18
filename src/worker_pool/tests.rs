@@ -249,7 +249,9 @@ mod shutdown {
             .unwrap()
             .push(std::thread::spawn(|| panic!("worker join failure")));
         let errors = pool.shutdown().await;
-        assert!(matches!(&errors[..], [VertxError::Panic(s)] if s == "worker join failure"));
+        assert!(
+            matches!(&errors[..], [VertxError::Panic(s)] if s.message == "worker join failure")
+        );
     }
 
     #[rstest::rstest]

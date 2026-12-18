@@ -5,8 +5,8 @@ mod thread;
 use self::affinity::AffinityPlan;
 use self::thread::EventLoop;
 use crate::context::{Context, ThreadIdentity, thread_identity};
-use crate::diagnostics::{BlockedThreadChecker, EventLoopAffinity};
-use crate::error::{panic_error, retain_failure};
+use crate::diagnostics::{BlockedThreadChecker, EventLoopAffinity, panic_error};
+use crate::error::retain_failure;
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
 
@@ -84,7 +84,7 @@ impl EventLoopPool {
                 }
                 Err(error) => {
                     let cause =
-                        VertxError::Other(format!("failed to initialize event loops: {error}"));
+                        VertxError::other(format!("failed to initialize event loops: {error}"));
                     return Err(pool.rollback_initialization(cause));
                 }
             }
@@ -232,7 +232,7 @@ impl EventLoopPool {
                 }));
             })
         {
-            failed_errors.push(VertxError::Other(format!(
+            failed_errors.push(VertxError::other(format!(
                 "failed to start EventLoop reaper: {error}"
             )));
             failed_result.send_replace(Some(Err(VertxError::CleanupFailed(failed_errors))));

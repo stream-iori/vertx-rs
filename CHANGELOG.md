@@ -4,7 +4,9 @@
 
 ### API 变更
 
-- **破坏性变更**　任务句柄由 `JoinHandle<T>` 改名为 `vertx_rs::task::TaskHandle<T>`，不保留旧别名。显式导入和类型标注需更新，`JoinError`、`AbortHandle` 以及等待和取消行为保持不变。
+- **破坏性变更**　`VertxError::Panic`、`JoinError::Panic`、`VertxError::Other` 和 `VertxError::DeploymentStartFailed` 携带 `diagnostics::Failure`。用 `VertxError::other(...)` 和 `VertxError::deployment_start_failed(...)` 创建错误。`Io` 和 `TcpIo` 保留原始错误和转换现场。用 `VertxError::trace()` 查看位置和调用栈。
+- 首次构建实例会串接已有的 panic hook。默认隔离受管 panic，应用可在入口调用 `diagnostics::abort_on_panic()`，先打印堆栈再结束整个进程。详见[异常策略和 Release 配置](docs/diagnostics.md#定位异常与选择退出策略)。
+- **破坏性变更**　任务句柄由 `JoinHandle<T>` 改名为 `vertx_rs::task::TaskHandle<T>`，不保留旧别名。显式导入和类型标注需更新，等待和取消行为保持不变。
 - 新增 `VertxError::LockPoisoned { component }`，可通过 `kind() == "lock_poisoned"` 识别。部署注册表中毒后拒绝新部署，查询仍返回能验证为运行中的部署，实例关闭结果包含该故障。
 - 新增 `ContextHandle::try_current()`。统一使用 `deployer()` 配置部署。初始化闭包使用 `start` 和 `start_worker`，对象可直接用 `deploy` 和 `deploy_worker`。显式 `name(...)` 跳过对象命名回调。
 - 业务就绪、任务退出和重试策略由应用管理。任务结果通过 `TaskHandle` 返回，异常回调保留任务 ID 和部署名，移除仅用于监督的任务名。

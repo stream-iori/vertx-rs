@@ -1,9 +1,7 @@
 use super::{Context, ContextData, ContextId, current_task_id};
-use crate::diagnostics::lifecycle_log;
-use crate::error::panic_error;
+use crate::diagnostics::{catch_panic, lifecycle_log, log_drop_failure, log_trace};
 use crate::{Result, VertxError};
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -58,7 +56,8 @@ pub struct ExceptionEvent<'a> {
     pub phase: ErrorPhase,
     /// Physical executor and logical context, if on a managed thread.
     pub execution_info: Option<crate::ExecutionInfo>,
-    /// Original failure. Its details may contain sensitive application data.
+    /// Original failure. Use [`VertxError::trace`] for the source position and stack.
+    /// Its details may contain sensitive application data.
     pub error: &'a VertxError,
 }
 
@@ -134,16 +133,7 @@ impl ExceptionHandlers {
 }
 
 fn release(handler: ExceptionHandler) -> Result<()> {
-    catch_unwind(AssertUnwindSafe(|| drop(handler))).map_err(panic_error)
-}
-
-fn log_drop_failure(error: VertxError) {
-    lifecycle_log(|| {
-        tracing::error!(
-            error_kind = error.kind(),
-            "exception handler destructor panicked"
-        )
-    });
+    catch_panic(|| drop(handler))
 }
 
 impl Drop for ContextData {
@@ -153,7 +143,7 @@ impl Drop for ContextData {
             && let Some(handler) = self.services.exceptions.remove(self.id)
             && let Err(error) = release(handler)
         {
-            log_drop_failure(error);
+            log_drop_failure(error, "exception handler destructor panicked");
         }
     }
 }
@@ -199,30 +189,40 @@ impl Context {
         // Snapshot under the lock. Both the callback and its destructor can reenter.
         let handler = self.data.services.exceptions.get(self.id());
         if let Some(handler) = handler {
-            let outcome = catch_unwind(AssertUnwindSafe(|| handler(&event)));
+            let outcome = catch_panic(|| handler(&event));
             if let Err(failure) = release(handler) {
-                log_drop_failure(failure);
+                log_drop_failure(failure, "exception handler destructor panicked");
             }
             match outcome {
                 Ok(()) => return,
-                Err(payload) => {
-                    let failure = panic_error(payload);
+                Err(failure) => {
                     lifecycle_log(|| {
+                        let trace = log_trace(&failure);
                         tracing::error!(
-                            context_id = %self.id(), error_kind = failure.kind(), "exception handler panicked"
+                            context_id = %self.id(),
+                            error_kind = failure.kind(),
+                            location = trace.map(|t| t.location.as_str()),
+                            backtrace = trace.map(tracing::field::display),
+                            "exception handler panicked"
                         )
                     });
                 }
             }
         }
         lifecycle_log(|| {
+            let trace = log_trace(error);
             tracing::error!(
                 instance_id = event.instance_id,
                 context_id = %self.id(),
                 deployment_name = event.deployment_name,
                 deployment_id = event.deployment_id.as_ref().map(tracing::field::display),
                 task_id = event.task_id.as_ref().map(tracing::field::display),
-                ?source, ?phase, error_kind = error.kind(), "framework operation failed"
+                ?source,
+                ?phase,
+                error_kind = error.kind(),
+                location = trace.map(|t| t.location.as_str()),
+                backtrace = trace.map(tracing::field::display),
+                "framework operation failed"
             )
         });
     }

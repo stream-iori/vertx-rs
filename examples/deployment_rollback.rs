@@ -18,16 +18,14 @@ impl Verticle for Member {
         let event_bus = ctx.vertx().event_bus();
         event_bus.consumer(&BATCH)?.register(|_| Ok(()))?;
         if self.index == 1 {
-            return Err(VertxError::DeploymentStartFailed(
-                "第二个实例启动失败".into(),
-            ));
+            return Err(VertxError::deployment_start_failed("第二个实例启动失败"));
         }
         Ok(())
     }
 
     async fn stop(&mut self, _ctx: &StopContext) -> Result<()> {
         if self.index == 0 {
-            return Err(VertxError::Other("第一个实例清理失败".into()));
+            return Err(VertxError::other("第一个实例清理失败"));
         }
         Ok(())
     }

@@ -364,7 +364,7 @@ async fn stop_error_is_returned_and_resources_still_close(vertx: Vertx) {
             Ok(())
         }
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
-            Err(VertxError::Other("stop failed".into()))
+            Err(VertxError::other("stop failed"))
         }
     }
     vertx.deploy(BadStop).await.unwrap();
@@ -689,7 +689,7 @@ async fn identical_root_cleanup_failures_retain_each_deployment_id(vertx: Vertx)
             Ok(())
         }
         async fn stop(&mut self, _: &vertx_rs::StopContext) -> Result<()> {
-            Err(VertxError::Other("cleanup".into()))
+            Err(VertxError::other("cleanup"))
         }
     }
     let batch = vertx
@@ -711,7 +711,7 @@ async fn identical_root_cleanup_failures_retain_each_deployment_id(vertx: Vertx)
             panic!("expected a deployment ID")
         };
         assert!(ids.remove(&deployment_id));
-        assert!(matches!(*cause, VertxError::Other(message) if message == "cleanup"));
+        assert!(matches!(*cause, VertxError::Other(failure) if failure.message == "cleanup"));
     }
     assert!(ids.is_empty());
 }

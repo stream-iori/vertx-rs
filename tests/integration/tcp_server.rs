@@ -355,7 +355,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
                 entered.send(1).unwrap();
                 connection.wait_for_stop_signal().await;
                 release.acquire().await.unwrap().forget();
-                Err(VertxError::Other("first connection failed".into()))
+                Err(VertxError::other("first connection failed"))
             }
         }
     })
@@ -393,7 +393,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
             async move |mut connection: TcpConnection<'_>| {
                 entered.send(2).unwrap();
                 connection.write_u8(42).await.unwrap();
-                Err(VertxError::Other("second connection failed".into()))
+                Err(VertxError::other("second connection failed"))
             }
         }
     })
@@ -404,7 +404,7 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
         async move |mut connection: TcpConnection<'_>| {
             entered.send(3).unwrap();
             connection.write_u8(42).await.unwrap();
-            Err(VertxError::Other("third connection failed".into()))
+            Err(VertxError::other("third connection failed"))
         }
     })
     .await
@@ -434,9 +434,9 @@ async fn one_capacity_budget_covers_all_registrations_and_replacement() {
     let mut reports = reports.map(|(info, error)| {
         assert!(info.deployment_id.is_some());
         match error {
-            VertxError::Other(s) if s == "first connection failed" => 1,
-            VertxError::Other(s) if s == "second connection failed" => 2,
-            VertxError::Other(s) if s == "third connection failed" => 3,
+            VertxError::Other(s) if s.message == "first connection failed" => 1,
+            VertxError::Other(s) if s.message == "second connection failed" => 2,
+            VertxError::Other(s) if s.message == "third connection failed" => 3,
             other => panic!("{other:?}"),
         }
     });

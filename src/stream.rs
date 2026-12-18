@@ -91,7 +91,7 @@ impl PipeOptions {
 /// # futures::executor::block_on(async {
 /// let source = futures::stream::iter([Ok(1u32), Ok(2)]);
 /// let (sender, mut receiver) = mpsc::channel(2);
-/// let destination = sender.sink_map_err(|error| VertxError::Other(error.to_string()));
+/// let destination = sender.sink_map_err(|error| VertxError::other(error.to_string()));
 /// pipe_to(source, destination).await?;
 /// assert_eq!(receiver.next().await, Some(1));
 /// assert_eq!(receiver.next().await, Some(2));

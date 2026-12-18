@@ -352,10 +352,10 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let error = VertxError::Other("injected cleanup pool start failure".into());
+        let error = VertxError::other("injected cleanup pool start failure");
         let errors = shutdown_workers(executors, Err(error)).await;
         assert!(
-            matches!(&errors[..], [VertxError::Other(message)] if message == "injected cleanup pool start failure")
+            matches!(&errors[..], [VertxError::Other(failure)] if failure.message == "injected cleanup pool start failure")
         );
         assert!(matches!(
             ended.try_recv(),
@@ -430,7 +430,7 @@ mod tests {
                 assert!(
                     matches!(result, Err(VertxError::LifecycleFailed { cause, cleanup })
                         if matches!(*cause, VertxError::VertxClosed) &&
-                        matches!(&cleanup[..], [VertxError::Panic(message)] if message == "handler cleanup failed")
+                        matches!(&cleanup[..], [VertxError::Panic(failure)] if failure.message == "handler cleanup failed")
                     )
                 );
             } else {

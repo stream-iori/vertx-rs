@@ -1,9 +1,8 @@
 use super::task::Task;
 use crate::context::{ThreadIdentity, enter_thread};
-use crate::error::panic_error;
+use crate::diagnostics::catch_panic;
 use crate::{Result, TaskId, VertxError};
 use std::collections::{HashMap, VecDeque};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Default)]
@@ -116,10 +115,10 @@ impl Scheduler {
             match dispatch {
                 Dispatch::Context(id) => self.run_lane(id),
                 Dispatch::Blocking(job) => {
-                    if let Err(error) = catch_unwind(AssertUnwindSafe(job)) {
-                        tracing::error!(
-                            error_kind = panic_error(error).kind(),
-                            "blocking result destructor panicked"
+                    if let Err(error) = catch_panic(job) {
+                        crate::diagnostics::log_drop_failure(
+                            error,
+                            "blocking result destructor panicked",
                         );
                     }
                 }

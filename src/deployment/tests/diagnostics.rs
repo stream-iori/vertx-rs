@@ -29,7 +29,7 @@ async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     let err = ctx
         .context()
         .unwrap()
-        .spawn(async { Err::<(), _>(VertxError::Other("task failed".into())) })
+        .spawn(async { Err::<(), _>(VertxError::other("task failed")) })
         .unwrap();
     assert!(err.await.is_err());
     let panic = ctx

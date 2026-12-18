@@ -1,7 +1,6 @@
-use crate::error::panic_error;
+use crate::diagnostics::catch_panic;
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -77,12 +76,12 @@ impl<T> Completion<T> {
         drop(abort);
         if let Some(sender) = self.sender.take() {
             // An abandoned result may itself have a panicking destructor.
-            if let Err(error) = catch_unwind(AssertUnwindSafe(|| {
+            if let Err(error) = catch_panic(|| {
                 let _ = sender.send(output);
-            })) {
-                tracing::error!(
-                    error_kind = panic_error(error).kind(),
-                    "local task result destructor panicked"
+            }) {
+                crate::diagnostics::log_drop_failure(
+                    error,
+                    "local task result destructor panicked",
                 );
             }
         }
@@ -103,10 +102,10 @@ struct LocalTask<F: Future<Output = Result<T>>, T> {
 }
 impl<F: Future<Output = Result<T>>, T> LocalTask<F, T> {
     fn finish(&mut self, output: Result<T>) {
-        let dropped = catch_unwind(AssertUnwindSafe(|| drop(self.future.take())));
+        let dropped = catch_panic(|| drop(self.future.take()));
         self.completion.finish(match dropped {
             Ok(()) => output,
-            Err(error) => Err(panic_error(error)),
+            Err(error) => Err(error),
         });
     }
 }
@@ -118,10 +117,10 @@ impl<F: Future<Output = Result<T>> + Unpin, T> Future for LocalTask<F, T> {
             .future
             .as_mut()
             .expect("local task polled after completion");
-        let output = match catch_unwind(AssertUnwindSafe(|| Pin::new(future).poll(cx))) {
+        let output = match catch_panic(|| Pin::new(future).poll(cx)) {
             Ok(Poll::Pending) => return Poll::Pending,
             Ok(Poll::Ready(output)) => output,
-            Err(error) => Err(panic_error(error)),
+            Err(error) => Err(error),
         };
         this.finish(output);
         Poll::Ready(())
@@ -183,10 +182,10 @@ where
             .pending
             .take()
             .expect("run consumes the command exactly once");
-        let future = match catch_unwind(AssertUnwindSafe(factory)) {
+        let future = match catch_panic(factory) {
             Ok(future) => future,
             Err(error) => {
-                completion.finish(Err(panic_error(error)));
+                completion.finish(Err(error));
                 return;
             }
         };
@@ -214,10 +213,10 @@ impl<F, T> Drop for SpawnCommand<F, T> {
         {
             // The receiver drains commands on its owning EventLoop, including
             // commands which were accepted but never dispatched.
-            let dropped = catch_unwind(AssertUnwindSafe(|| drop(factory)));
+            let dropped = catch_panic(|| drop(factory));
             completion.finish(Err(match dropped {
                 Ok(()) => VertxError::TaskCancelled,
-                Err(error) => panic_error(error),
+                Err(error) => error,
             }));
         }
     }

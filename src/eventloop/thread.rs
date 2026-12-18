@@ -41,7 +41,9 @@ impl EventLoop {
         let stopped = stop.clone();
         let handle = thread::Builder::new()
             .name("vertx-rs-eventloop".into())
-            .spawn(move || run(instance, id, cpu, runtime_factory, ready, receiver, stopped))?;
+            .spawn(crate::diagnostics::thread_entry(move || {
+                run(instance, id, cpu, runtime_factory, ready, receiver, stopped)
+            }))?;
         // Keep the handle before the handshake so rollback can join a failed startup.
         handles.push(handle);
         let Ready {

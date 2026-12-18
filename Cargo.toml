@@ -45,3 +45,6 @@ harness = false
 [[bench]]
 name = "execution"
 harness = false
+
+[profile.release]
+debug = "line-tables-only"

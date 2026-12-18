@@ -5,13 +5,13 @@ use super::queue::{QueueClosure, QueueState};
 use super::route::{Registration, SubscriptionRegistration};
 use super::trace::{Incoming, empty_scope};
 use crate::context::{Context, current_task_id};
+use crate::diagnostics::catch_panic;
 use crate::scope::ResourceOwner;
 use crate::task::{TraceScope, TracedFuture};
 use crate::{Result, VertxError};
 use futures::lock::Mutex;
 use std::future::{Future, poll_fn};
 use std::mem::DropGuard;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
@@ -31,14 +31,8 @@ impl<M> TrackedInbox<M> {
     fn retire(self) {
         // A payload destructor must not unwind through the shutdown coordinator
         // or an unrelated producer that happened to commit the final send.
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(self.rx))) {
-            let error = crate::error::panic_error(payload);
-            crate::diagnostics::lifecycle_log(|| {
-                tracing::error!(
-                    error_kind = error.kind(),
-                    "buffered message destructor panicked"
-                );
-            });
+        if let Err(error) = catch_panic(|| drop(self.rx)) {
+            crate::diagnostics::log_drop_failure(error, "buffered message destructor panicked");
         }
     }
 }

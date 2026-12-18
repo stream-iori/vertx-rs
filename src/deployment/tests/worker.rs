@@ -223,13 +223,13 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
             assert_eq!(future::try_join_all(futures).await?, vec![0, 1, 2]);
             let outcomes = future::join_all(vec![
                 future::ready(Ok::<_, VertxError>(1)),
-                future::ready(Err(VertxError::Other("expected".into()))),
+                future::ready(Err(VertxError::other("expected"))),
             ])
             .await;
             assert!(outcomes[0].is_ok());
             assert!(outcomes[1].is_err());
             let (value, remaining) = future::select_ok(vec![
-                future::ready(Err::<u8, _>(VertxError::Other("first failed".into()))).boxed(),
+                future::ready(Err::<u8, _>(VertxError::other("first failed"))).boxed(),
                 async move {
                     tokio::task::yield_now().await;
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
@@ -241,8 +241,8 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
             assert_eq!(value, 42);
             drop(remaining);
             assert!(
-                future::select_ok(vec![future::ready(Err::<u8, _>(VertxError::Other(
-                    "all failed".into()
+                future::select_ok(vec![future::ready(Err::<u8, _>(VertxError::other(
+                    "all failed"
                 )))])
                 .await
                 .is_err()
@@ -260,7 +260,7 @@ async fn future_combinations_preserve_worker_context_and_keep_spawned_tasks_inde
             })?;
             started.await.unwrap();
             let result = future::try_join(
-                future::ready(Err::<(), _>(VertxError::Other("fail fast".into()))),
+                future::ready(Err::<(), _>(VertxError::other("fail fast"))),
                 child,
             )
             .await;

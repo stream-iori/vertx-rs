@@ -40,12 +40,10 @@ async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
             let addr = incoming.local_addr();
             let exchange = ctx.spawn(echo_once(incoming))?;
             send.send(BoundEcho { addr, exchange })
-                .map_err(|_| VertxError::Other("应用已退出".into()))
+                .map_err(|_| VertxError::other("应用已退出"))
         })
         .await?;
-    receive
-        .await
-        .map_err(|_| VertxError::Other("监听器已退出".into()))
+    receive.await.map_err(|_| VertxError::other("监听器已退出"))
 }
 
 async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {

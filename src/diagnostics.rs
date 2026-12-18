@@ -1,5 +1,4 @@
-//! Read-only sampling diagnostics. No executor locks, user futures or Contexts
-//! are retained here; snapshots are not globally transactional.
+//! Failure reporting and read-only sampling. Snapshots are not globally transactional.
 
 pub use crate::{
     context::{ContextId, ErrorPhase, ErrorSource, ExceptionEvent},
@@ -8,12 +7,17 @@ pub use crate::{
     threading_model::ThreadingModel,
 };
 mod blocked_thread_checker;
+mod failure;
 mod options;
 mod queue;
 mod snapshot;
 mod task;
 
 pub(crate) use blocked_thread_checker::BlockedThreadChecker;
+pub use failure::{ErrorTrace, Failure, abort_on_panic};
+pub(crate) use failure::{
+    catch_future, catch_panic, install_panic_hook, panic_error, resume_panic, thread_entry,
+};
 pub use options::DiagnosticsOptions;
 pub(crate) use queue::QueueStats;
 pub use snapshot::{
@@ -26,7 +30,7 @@ use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::{DeploymentId, TaskId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -34,7 +38,44 @@ use std::time::Duration;
 // Lifecycle events must never prevent stop, error delivery or thread joins.
 // Run only the log emission here, after updating state and releasing locks.
 pub(crate) fn lifecycle_log(emit: impl FnOnce()) {
-    let _ = catch_unwind(AssertUnwindSafe(emit));
+    if let Err(error) = catch_panic(emit)
+        && let Some(trace) = error.trace()
+    {
+        // A failing subscriber cannot report its own failure.
+        let _ = writeln!(
+            std::io::stderr(),
+            "logging panic at {}\n{trace}",
+            trace.location
+        );
+    }
+}
+
+// A process without a subscriber still needs the original stack. Do not
+// include the application message in framework logs.
+pub(crate) fn log_trace(error: &crate::VertxError) -> Option<&ErrorTrace> {
+    let trace = error.trace()?;
+    if tracing::dispatcher::get_default(|d| d.is::<tracing::subscriber::NoSubscriber>()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{} at {}\nstack backtrace:\n{}",
+            error.kind(),
+            trace.location,
+            trace
+        );
+    }
+    Some(trace)
+}
+
+pub(crate) fn log_drop_failure(error: crate::VertxError, reason: &'static str) {
+    lifecycle_log(|| {
+        let trace = log_trace(&error);
+        tracing::error!(
+            error_kind = error.kind(),
+            location = trace.map(|t| t.location.as_str()),
+            backtrace = trace.map(tracing::field::display),
+            "{reason}"
+        )
+    });
 }
 
 /// Lifecycle phase of a deployment.

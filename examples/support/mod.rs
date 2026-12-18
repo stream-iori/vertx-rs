@@ -27,7 +27,7 @@ pub async fn run_and_close(
     let result = tokio::time::timeout(limit, scenario(vertx))
         .await
         .unwrap_or_else(|_| {
-            Err(VertxError::Other(format!(
+            Err(VertxError::other(format!(
                 "example timed out after {limit:?}"
             )))
         });

@@ -122,7 +122,7 @@ async fn name_panic_rolls_back_before_start(vertx: Vertx) {
         }
     }
     assert!(
-        matches!(vertx.deploy(Invalid).await, Err(VertxError::Panic(reason)) if reason == "bad name")
+        matches!(vertx.deploy(Invalid).await, Err(VertxError::Panic(reason)) if reason.message == "bad name")
     );
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
@@ -148,7 +148,7 @@ async fn worker_initializer_cancellation_and_panic_remove_registration(vertx: Ve
         .deployer()
         .start_worker(|_| async { panic!("worker start") })
         .await;
-    assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason == "worker start"));
+    assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason.message == "worker start"));
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
     vertx.close().await.unwrap();

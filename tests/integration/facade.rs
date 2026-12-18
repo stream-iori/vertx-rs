@@ -506,8 +506,10 @@ async fn worker_initializer_inherits_parent_and_propagates_errors(vertx: Vertx) 
 
     let failed = vertx
         .deployer()
-        .start_worker(|_| async { Err(VertxError::Other("failed initializer".into())) })
+        .start_worker(|_| async { Err(VertxError::other("failed initializer")) })
         .await;
-    assert!(matches!(failed, Err(VertxError::Other(message)) if message == "failed initializer"));
+    assert!(
+        matches!(failed, Err(VertxError::Other(failure)) if failure.message == "failed initializer")
+    );
     vertx.close().await.unwrap();
 }

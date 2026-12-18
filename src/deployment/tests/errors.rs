@@ -33,12 +33,12 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
         .unwrap();
     let id = task.id();
     assert!(
-        matches!(task.await,Err(crate::task::JoinError::Panic(message)) if message=="task failed")
+        matches!(task.await,Err(crate::task::JoinError::Panic(failure)) if failure.message=="task failed")
     );
     let (ctx, task, error) = events.try_recv().unwrap();
     assert_eq!(ctx, Some(execution));
     assert_eq!(task, Some(id));
-    assert!(matches!(error, VertxError::Panic(message) if message == "task failed"));
+    assert!(matches!(error, VertxError::Panic(failure) if failure.message == "task failed"));
     assert!(events.try_recv().is_err());
     vertx.close().await.unwrap();
 }

@@ -109,6 +109,62 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 - 关闭实例时尝试提交余量，不等待应用导出。应用可以在 `close().await` 后读到 `None` 再结束导出任务。等待导出任务结束前要先发起实例关闭。
 - 采样独立于业务日志。安装 `tracing` subscriber 后，框架仍需捕获发送方 Dispatch、建立消息 span 并在处理期间恢复。subscriber 自己的同步逻辑仍会占用调用线程。
 
+## 定位异常与选择退出策略
+
+默认使用 Rust 的 `unwind`。框架在受管代码 panic 的那一刻捕获堆栈，等栈展开到隔离边界后再报告。无需设置 `RUST_BACKTRACE`，也不依赖诊断采样。
+
+```text
+业务代码 panic
+  ├─ 默认       → 保存位置和堆栈 → 隔离本次失败 → 异常回调或日志
+  │                                         └→ 任务等待者拿到同一份堆栈
+  └─ 应用选 abort → 同步写入 stderr → 终止整个进程
+```
+
+| 场景 | 怎么处理 |
+|---|---|
+| 参数校验、业务拒绝 | 返回普通 `Result` 或调用 `request.fail`。不触发 panic 策略。超时、拒绝和取消不采集堆栈 |
+| 意外的应用错误 | 在失败处调用 `VertxError::other("传感器故障")` 或 `VertxError::deployment_start_failed(...)`，记录构造位置和堆栈 |
+| I/O 错误 | `?` 转成 `VertxError` 时记录转换位置。`Error::source` 仍可取得原始 I/O 错误 |
+| 受管 panic | `VertxError::Panic(failure)` 和 `JoinError::Panic(failure)` 保留 `failure.message` 和共享的 `failure.trace` |
+| 聚合错误 | `error.trace()` 沿主因取堆栈。其他清理失败各自保留，按需逐个读取 |
+
+运行 `cargo run --release --example error_handling`。示例中 [read](../examples/error_handling.rs) 返回传感器故障，先看到 `examples/error_handling.rs:行:列`，再看到附近的调用栈。下一条请求仍然成功。
+
+自定义回调可用 `event.error.clone()` 把错误通过 `try_send` 交给日志任务，避免在执行线程上解析符号。日志任务中可以这样读取。
+
+```rust
+fn print_failure(error: &vertx_rs::VertxError) {
+    if let Some(trace) = error.trace() {
+        eprintln!("{} at {}\n{trace}", error.kind(), trace.location);
+    }
+}
+```
+
+- `{trace}` 显示摘录，`trace.backtrace` 保留完整的原生堆栈。异步任务只能看到当前线程这次执行的调用链，跨 `await` 或消息边界要结合任务 ID、部署和 span 追踪。
+- 未设置异常回调时，框架用 `tracing` 记录 `location` 和 `backtrace`。没有 subscriber 时把可用的堆栈写入 stderr。已有 subscriber 时尊重日志过滤。采集、解析符号和写入都有成本，预期中的业务分支用自己的 `Result`。
+- 第一次构建实例时，框架串接进程原有的 [panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)。之后安装新 hook 时须继续调用前一个 hook。只有外部线程或 Tokio 任务的 panic 载荷、没有经过本框架 hook 的 `resume_unwind` 等情况，`trace()` 可能为 `None`。框架不会把等待线程的位置当成根因。
+
+### 由应用选择终止进程
+
+如果业务在 panic 后无法安全地继续运行，在应用 `main` 开头、创建线程前调用一次。
+
+```rust
+vertx_rs::diagnostics::abort_on_panic();
+```
+
+这会影响整个进程，包括框架外的线程和原本可被 `catch_unwind` 捕获的 panic。先向 stderr 写入线程、panic 原文、位置和完整堆栈，再调用 [process::abort](https://doc.rust-lang.org/std/process/fn.abort.html)。跳过旧 hook、异常回调、析构和优雅关闭。不要依赖异步日志刷新。终止进程也不会回滚已提交的业务写入。普通 `Err` 不触发退出。
+
+### 保留 Release 行号
+
+仓库已在 [Cargo.toml](../Cargo.toml) 中设置。独立应用需要在自己的工作区根目录设置 [Cargo profile](https://doc.rust-lang.org/cargo/reference/profiles.html)。
+
+```toml
+[profile.release]
+debug = "line-tables-only"
+```
+
+保留与二进制匹配的调试信息和符号文件。优化、内联和符号剥离会影响栈帧的可读性。若应用自行编译为 `panic = "abort"`，框架无法隔离 panic。
+
 ## 异常路由
 
 业务结果由调用方处理。框架捕获的异常在出错的线程上同步报告。回调只借用本次事件，不能改变任务结果、替请求方回复或决定重试。
@@ -144,7 +200,6 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 
 ### Panic 与清理错误
 
-- `panic=unwind` 下框架隔离用户回调、poll 和析构 panic。`panic=abort` 会终止进程。
 - 消息处理器等待已取消的子任务并返回 `TaskCancelled` 时，仍按这条消息失败处理。
 - `VertxError::TcpIo` 保留操作、地址、`ErrorKind` 和原始 `std::io::Error`。可通过 `Error::source` 查看系统错误。
 

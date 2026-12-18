@@ -65,7 +65,7 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 | 示例 | 接收方 | 调用方 |
 |---|---|---|
 | [typed_service](../examples/typed_service.rs) | 用 `reply` 发送业务结果 | `.await?` 之后仍得到 `Ok(42)` 或 `Err(Overflow)` |
-| [error_handling](../examples/error_handling.rs) | 主动 `fail(400, ...)`，或回调自身出错 | 前者得到 `RequestRejected`，后者没有回复，得到 `ReplyClosed` |
+| [error_handling](../examples/error_handling.rs) | 主动 `fail(400, ...)`，或回调自身出错 | 前者得到 `RequestRejected`，后者打印故障位置和调用栈，请求方得到 `ReplyClosed` |
 | [request_timeout](../examples/request_timeout.rs) | 超时后仍可取出消息，`closed().await` 已就绪，回复失败 | 等待 30 毫秒后得到 `RequestTimeout` |
 
 ### 延迟回复

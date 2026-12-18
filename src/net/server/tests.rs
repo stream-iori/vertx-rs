@@ -63,6 +63,7 @@ fn drain_timeout_is_published_once_alongside_the_original_accept_error() {
         addr,
         kind: std::io::ErrorKind::Other,
         source: std::io::Error::other("accept failed").into(),
+        trace: crate::diagnostics::ErrorTrace::capture(),
     }));
     assert!(matches!(control.done.borrow().as_ref(),
         Some(Err(VertxError::LifecycleFailed { cause, cleanup }))

@@ -1,3 +1,4 @@
+use crate::diagnostics::{ErrorTrace, Failure, panic_error};
 use std::{error::Error, fmt, io, sync::Arc};
 
 /// Runtime, lifecycle and local messaging errors with stable categories.
@@ -10,7 +11,12 @@ pub enum VertxError {
         component: &'static str,
     },
     /// Unmodified I/O failure from user or application code.
-    Io(Arc<io::Error>),
+    Io {
+        /// Underlying I/O failure.
+        source: Arc<io::Error>,
+        /// Where the I/O failure entered the framework error type.
+        trace: Arc<ErrorTrace>,
+    },
 
     /// No consumer was registered when the address was resolved.
     NoConsumer(String),
@@ -60,13 +66,15 @@ pub enum VertxError {
         addr: std::net::SocketAddr,
         /// OS I/O error category for programmatic handling.
         kind: io::ErrorKind,
+        /// Where the socket operation failed.
+        trace: Arc<ErrorTrace>,
         /// Original operating system error.
         source: Arc<io::Error>,
     },
     /// Startup ended without a readiness result from the lifecycle driver.
-    DeploymentStartFailed(String),
+    DeploymentStartFailed(Failure),
     /// A user callback or task unwound at a framework boundary.
-    Panic(String),
+    Panic(Failure),
     /// A managed task was aborted before producing a result.
     TaskCancelled,
     /// An executor result could not be joined or received.
@@ -95,14 +103,14 @@ pub enum VertxError {
     /// Collected failures from instance shutdown and executor cleanup.
     CleanupFailed(Vec<VertxError>),
     /// An application or runtime failure with a textual explanation.
-    Other(String),
+    Other(Failure),
 }
 
 // Keep shared I/O errors cloneable without exposing Arc or Box as the cause.
 impl Error for VertxError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Io(source) | Self::TcpIo { source, .. } => Some(source.as_ref()),
+            Self::Io { source, .. } | Self::TcpIo { source, .. } => Some(source.as_ref()),
             Self::BatchDeploymentFailed { cause, .. }
             | Self::DeploymentCleanupFailed { cause, .. }
             | Self::LifecycleFailed { cause, .. } => Some(cause.as_ref()),
@@ -114,7 +122,7 @@ impl Error for VertxError {
 impl fmt::Display for VertxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "I/O error: {error}"),
+            Self::Io { source, .. } => write!(f, "I/O error: {source}"),
             Self::NoConsumer(address) => write!(f, "no consumer registered for address: {address}"),
             Self::TypeMismatch(address) => write!(f, "message type mismatch on address: {address}"),
             Self::RequestTimeout(duration) => write!(f, "request timed out after {duration:?}"),
@@ -149,8 +157,8 @@ impl fmt::Display for VertxError {
                 source,
                 ..
             } => write!(f, "TCP {operation} on {addr} failed: {source}"),
-            Self::DeploymentStartFailed(message) => write!(f, "verticle start failed: {message}"),
-            Self::Panic(message) => write!(f, "task panicked: {message}"),
+            Self::DeploymentStartFailed(failure) => write!(f, "verticle start failed: {failure}"),
+            Self::Panic(failure) => write!(f, "task panicked: {failure}"),
             Self::TaskCancelled => f.write_str("task was cancelled"),
             Self::JoinFailed(message) => write!(f, "join error: {message}"),
             Self::BatchDeploymentFailed { cause, rollback } => write!(
@@ -167,7 +175,7 @@ impl fmt::Display for VertxError {
             ),
             Self::CleanupFailed(errors) => write!(f, "cleanup failures: {errors:?}"),
             Self::LockPoisoned { component } => write!(f, "poisoned lock in {component}"),
-            Self::Other(message) => write!(f, "other: {message}"),
+            Self::Other(failure) => write!(f, "other: {failure}"),
         }
     }
 }
@@ -183,17 +191,7 @@ impl From<tokio::task::JoinError> for VertxError {
         }
     }
 }
-pub(crate) fn panic_error(p: Box<dyn std::any::Any + Send>) -> VertxError {
-    panic_error_ref(p.as_ref())
-}
-pub(crate) fn panic_error_ref(p: &(dyn std::any::Any + Send)) -> VertxError {
-    let message = p
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_else(|| "non-string panic".into());
-    VertxError::Panic(message)
-}
+
 /// Result returned by vertx-rs operations.
 pub type Result<T> = std::result::Result<T, VertxError>;
 
@@ -224,6 +222,34 @@ pub(crate) fn retain_failure(outcome: &mut Result<()>, error: VertxError) {
 }
 
 impl VertxError {
+    /// Records an unexpected application failure at the calling line.
+    #[track_caller]
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::Other(Failure::new(message))
+    }
+
+    /// Records a startup failure at the calling line.
+    #[track_caller]
+    pub fn deployment_start_failed(message: impl Into<String>) -> Self {
+        Self::DeploymentStartFailed(Failure::new(message))
+    }
+
+    /// Original stack of an unexpected failure, following the primary cause.
+    /// Expected outcomes such as rejection, timeout and cancellation have no trace.
+    pub fn trace(&self) -> Option<&ErrorTrace> {
+        match self {
+            Self::Panic(failure) | Self::Other(failure) | Self::DeploymentStartFailed(failure) => {
+                failure.trace.as_deref()
+            }
+            Self::Io { trace, .. } | Self::TcpIo { trace, .. } => Some(trace),
+            Self::BatchDeploymentFailed { cause, .. }
+            | Self::DeploymentCleanupFailed { cause, .. }
+            | Self::LifecycleFailed { cause, .. } => cause.trace(),
+            Self::CleanupFailed(errors) => errors.first()?.trace(),
+            _ => None,
+        }
+    }
+
     /// Stable machine-readable classification; does not include user payloads.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -241,7 +267,7 @@ impl VertxError {
             Self::WouldDeadlock => "would_deadlock",
             Self::TcpDrainTimeout { .. } => "tcp_drain_timeout",
             Self::InvalidOptions(_) => "invalid_options",
-            Self::Io(_) => "io",
+            Self::Io { .. } => "io",
             Self::TcpIo { .. } => "tcp_io",
             Self::DeploymentStartFailed(_) => "deployment_start_failed",
             Self::Panic(_) => "panic",
@@ -258,8 +284,12 @@ impl VertxError {
 }
 
 impl From<io::Error> for VertxError {
+    #[track_caller]
     fn from(error: io::Error) -> Self {
-        Self::Io(error.into())
+        Self::Io {
+            source: error.into(),
+            trace: ErrorTrace::capture(),
+        }
     }
 }
 

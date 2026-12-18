@@ -57,7 +57,7 @@ async fn pipe_preserves_primary_and_cleanup_failures(
     sink.fail = failure.filter(|stage| *stage != "read");
     sink.fail_close = close_failure;
     let item = if failure == Some("read") {
-        Err(VertxError::Other("read".into()))
+        Err(VertxError::other("read"))
     } else {
         Ok(1)
     };
@@ -65,11 +65,11 @@ async fn pipe_preserves_primary_and_cleanup_failures(
         .await
         .map_err(VertxError::from);
     match (failure, close_failure, result) {
-        (None, true, Err(VertxError::Other(error))) => assert_eq!(error, "close"),
-        (Some(stage), false, Err(VertxError::Other(error))) => assert_eq!(error, stage),
+        (None, true, Err(VertxError::Other(error))) => assert_eq!(error.message, "close"),
+        (Some(stage), false, Err(VertxError::Other(error))) => assert_eq!(error.message, stage),
         (Some(stage), true, Err(VertxError::LifecycleFailed { cause, cleanup })) => {
-            assert!(matches!(*cause, VertxError::Other(error) if error == stage));
-            assert!(matches!(&cleanup[..], [VertxError::Other(error)] if error == "close"));
+            assert!(matches!(*cause, VertxError::Other(error) if error.message == stage));
+            assert!(matches!(&cleanup[..], [VertxError::Other(error)] if error.message == "close"));
         }
         (_, _, unexpected) => panic!("unexpected pipe outcome: {unexpected:?}"),
     }
@@ -90,7 +90,7 @@ async fn pipe_ending_policy(
     let probe = Arc::new(PipeProbe::default());
     probe.ready.store(true, Ordering::SeqCst);
     let item = if read_error {
-        Err(VertxError::Other("read".into()))
+        Err(VertxError::other("read"))
     } else {
         Ok(1)
     };
@@ -128,7 +128,7 @@ async fn pipe_can_reuse_sink_when_automatic_ending_is_disabled() {
     assert_eq!(*probe.calls.lock().unwrap(), vec!["flush"]);
     sink.send(2).await.unwrap();
     let result = vertx_rs::stream::pipe_to_with_options(
-        futures::stream::iter([Err(VertxError::Other("read".into()))]),
+        futures::stream::iter([Err(VertxError::other("read"))]),
         &mut sink,
         options,
     )

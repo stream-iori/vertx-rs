@@ -20,6 +20,131 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
     }
 }
 
+#[inline(never)]
+fn panic_in_business_code() -> u32 {
+    panic!("sensor offline")
+}
+
+#[tokio::test]
+async fn panic_trace_is_shared_by_handler_and_join_after_await() {
+    let (vertx, mut reports) = super::support::reporting_vertx();
+    let job = vertx
+        .spawn(async {
+            tokio::task::yield_now().await;
+            panic_in_business_code()
+        })
+        .unwrap();
+    let joined: VertxError = job.await.unwrap_err().into();
+    let (_, reported) = reports.try_recv().unwrap();
+    vertx.close().await.unwrap();
+
+    let trace = joined.trace().unwrap();
+    assert!(std::ptr::eq(trace, reported.trace().unwrap()));
+    assert!(trace.location.contains("errors.rs:"));
+    assert_eq!(
+        trace.backtrace.status(),
+        std::backtrace::BacktraceStatus::Captured
+    );
+    assert!(
+        trace
+            .backtrace
+            .to_string()
+            .contains("panic_in_business_code")
+    );
+}
+
+#[test]
+fn returned_failures_capture_the_conversion_site_and_keep_it_through_cleanup() {
+    let line = line!() + 1;
+    let cause = VertxError::other("storage");
+    let failure = VertxError::LifecycleFailed {
+        cause: Box::new(cause.clone()),
+        cleanup: vec![VertxError::TaskCancelled],
+    };
+    let trace = failure.trace().unwrap();
+    assert!(std::ptr::eq(trace, cause.trace().unwrap()));
+    assert!(
+        trace.location.starts_with(&format!("{}:{line}:", file!())),
+        "{}",
+        trace.location
+    );
+    assert!(VertxError::RequestTimeout(Duration::ZERO).trace().is_none());
+    assert!(
+        VertxError::RequestRejected {
+            code: 400,
+            message: "input".into()
+        }
+        .trace()
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn panic_policy_preserves_the_hook_or_aborts_after_printing() {
+    const CHILD: &str = "VERTX_RS_PANIC_CHILD";
+    if let Ok(mode) = std::env::var(CHILD) {
+        std::panic::set_hook(Box::new(|_| eprintln!("previous hook ran")));
+        if mode == "abort" {
+            vertx_rs::diagnostics::abort_on_panic();
+        }
+        let vertx = vertx();
+        let rejection = vertx.spawn(async { Err::<(), _>("bad input") }).unwrap();
+        assert_eq!(rejection.await.unwrap(), Err("bad input"));
+        eprintln!("business error returned");
+        let job = vertx.spawn_blocking(panic_in_business_code).unwrap();
+        assert!(job.await.unwrap_err().is_panic());
+        eprintln!("continued after panic");
+        vertx.close().await.unwrap();
+        return;
+    }
+
+    for mode in ["isolate", "abort"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "errors::panic_policy_preserves_the_hook_or_aborts_after_printing",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for expected in [
+            "business error returned",
+            "errors.rs:",
+            "stack backtrace:",
+            "panic_in_business_code",
+        ] {
+            assert!(
+                stderr.contains(expected),
+                "{mode} missing {expected}: {stderr}"
+            );
+        }
+        let isolated = mode == "isolate";
+        assert_eq!(output.status.success(), isolated, "{stderr}");
+        assert_eq!(
+            stderr.contains("continued after panic"),
+            isolated,
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr.matches("previous hook ran").count(),
+            usize::from(isolated),
+            "{stderr}"
+        );
+        if !isolated {
+            assert!(stderr.contains("sensor offline"), "{stderr}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(output.status.signal(), Some(6), "{stderr}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler() {
     let (vertx, mut reports) = super::support::reporting_vertx();
@@ -50,7 +175,7 @@ async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler(
     );
     let (info, error) = reports.try_recv().unwrap();
     assert!(matches!(info.executor_thread, ExecutorThread::EventLoop(_)));
-    assert!(matches!(error, VertxError::Panic(s) if s == "task"));
+    assert!(matches!(error, VertxError::Panic(s) if s.message == "task"));
     assert!(
         vertx
             .spawn_blocking(|| panic!("worker"))
@@ -61,7 +186,7 @@ async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler(
     );
     let (info, error) = reports.try_recv().unwrap();
     assert_eq!(info.executor_thread, ExecutorThread::Worker);
-    assert!(matches!(error, VertxError::Panic(s) if s == "worker"));
+    assert!(matches!(error, VertxError::Panic(s) if s.message == "worker"));
     vertx.close().await.unwrap();
     assert!(reports.try_recv().is_err());
 }
@@ -180,9 +305,11 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
     }
     let vertx = builder.build().unwrap();
     let id = async {
-        let task = vertx.spawn(async { panic!("original") }).unwrap();
+        let task = vertx.spawn(async { panic!("sensitive panic payload") }).unwrap();
         let id = task.id();
-        assert!(matches!(task.await, Err(JoinError::Panic(message)) if message == "original"));
+        assert!(
+            matches!(task.await, Err(JoinError::Panic(failure)) if failure.message == "sensitive panic payload")
+        );
         assert_eq!(vertx.spawn(async { 42 }).unwrap().await.unwrap(), 42);
         id
     }
@@ -196,12 +323,14 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
         .collect();
     assert_eq!(failures.len(), 1, "{text}");
     assert!(
-        !text.contains("original") && !text.contains("handler failure"),
+        !text.contains("sensitive panic payload") && !text.contains("handler failure"),
         "{text}"
     );
     let line = failures[0];
     for expected in [
         "source=Task",
+        "errors.rs:",
+        "backtrace=",
         "error_kind=\"panic\"",
         "context_id=context#",
         "instance_id=",
@@ -234,7 +363,7 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                     .event_bus()
                     .consumer(&CHECK)?
                     .register(|message| match *message.body() {
-                        0 => Err(VertxError::Other("unhandled message".into())),
+                        0 => Err(VertxError::other("unhandled message")),
                         1 => Err(VertxError::InvalidOptions("handled message".into())),
                         _ => message.reply(42),
                     })?;
@@ -354,17 +483,17 @@ async fn destructor_panics_do_not_mask_lifecycle_errors_or_prevent_shutdown() {
             ctx.set_exception_handler(move |_| {
                 let _ = &guard;
             })?;
-            Err(VertxError::DeploymentStartFailed("broken".into()))
+            Err(VertxError::deployment_start_failed("broken"))
         })
         .await;
     assert!(
         matches!(result, Err(VertxError::LifecycleFailed { cause, cleanup })
         if matches!(*cause, VertxError::DeploymentStartFailed(_)) &&
-        matches!(&cleanup[..], [VertxError::Panic(message)] if message == "context drop"))
+        matches!(&cleanup[..], [VertxError::Panic(failure)] if failure.message == "context drop"))
     );
     assert!(
         matches!(vertx.close().await, Err(VertxError::CleanupFailed(failures))
-        if matches!(&failures[..], [VertxError::Panic(message)] if message == "instance drop"))
+        if matches!(&failures[..], [VertxError::Panic(failure)] if failure.message == "instance drop"))
     );
 }
 
@@ -387,7 +516,7 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                 .event_bus()
                 .consumer(&ASK)?
                 .register(|message| match *message.body() {
-                    0 => Err(VertxError::Other("handler".into())),
+                    0 => Err(VertxError::other("handler")),
                     1 => panic!("panic in handler"),
                     _ => message.reply(42),
                 })?;
@@ -415,6 +544,7 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
             .unwrap()
             .unwrap();
         assert_eq!(info.deployment_id, Some(d.id()));
+        assert!(error.trace().unwrap().location.contains("errors.rs:"));
         assert_eq!(error.kind(), if n == 0 { "other" } else { "panic" });
     }
     assert_eq!(vertx.event_bus().request(&ASK, 2).await.unwrap(), 42);
@@ -456,7 +586,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
         Err(VertxError::TaskCancelled)
     ));
     assert!(
-        matches!(received.try_recv(), Ok((_, VertxError::Panic(message))) if message == "message destructor failed")
+        matches!(received.try_recv(), Ok((_, VertxError::Panic(failure))) if failure.message == "message destructor failed")
     );
     assert!(matches!(
         received.try_recv(),
@@ -479,10 +609,10 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(vertx: Vertx) {
     }
     impl Verticle for Broken {
         async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
-            Err(VertxError::DeploymentStartFailed("start failure".into()))
+            Err(VertxError::deployment_start_failed("start failure"))
         }
         async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
-            Err(VertxError::Other("stop failure".into()))
+            Err(VertxError::other("stop failure"))
         }
     }
     let error = vertx.deploy(Broken).await.unwrap_err();
@@ -497,7 +627,7 @@ async fn lifecycle_keeps_start_stop_and_drop_errors_and_source(vertx: Vertx) {
     };
     assert!(matches!(*cause, VertxError::DeploymentStartFailed(_)));
     assert!(
-        matches!(&cleanup[..], [VertxError::Other(s), VertxError::Panic(p)] if s == "stop failure" && p == "drop failure")
+        matches!(&cleanup[..], [VertxError::Other(s), VertxError::Panic(p)] if s.message == "stop failure" && p.message == "drop failure")
     );
     vertx.close().await.unwrap();
 }
@@ -549,7 +679,15 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
 #[test]
 fn io_errors_keep_their_cause_after_cloning() {
     let original = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+    let line = line!() + 1;
     let cloned = VertxError::from(original).clone();
+    assert!(
+        cloned
+            .trace()
+            .unwrap()
+            .location
+            .starts_with(&format!("{}:{line}:", file!()))
+    );
     let cause = std::error::Error::source(&cloned).unwrap();
     assert_eq!(
         cause.downcast_ref::<std::io::Error>().unwrap().kind(),
@@ -563,10 +701,10 @@ async fn startup_and_cleanup_report_each_phase_once_for_same_named_services() ->
     struct Broken;
     impl Verticle for Broken {
         async fn start(&mut self, _: &EventLoopContext) -> Result<()> {
-            Err(VertxError::Other("start".into()))
+            Err(VertxError::other("start"))
         }
         async fn stop(&mut self, _: &StopContext) -> Result<()> {
-            Err(VertxError::Other("stop".into()))
+            Err(VertxError::other("stop"))
         }
     }
     let (send, mut events) = tokio::sync::mpsc::unbounded_channel();

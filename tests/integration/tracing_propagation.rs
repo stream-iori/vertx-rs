@@ -282,9 +282,7 @@ async fn rollback_discards_an_escaped_inbox_under_the_original_sender_dispatch(v
                 .instrument(parent)
                 .with_subscriber(sender)
                 .await?;
-            Err(vertx_rs::VertxError::DeploymentStartFailed(
-                "rollback".into(),
-            ))
+            Err(vertx_rs::VertxError::deployment_start_failed("rollback"))
         }))
         .with_subscriber(receiver)
         .await;
@@ -431,7 +429,7 @@ async fn check_span_rollback(on_worker: bool) {
     .await;
     assert!(
         matches!(&result, Err(VertxError::BatchDeploymentFailed { cause, rollback })
-            if matches!(cause.as_ref(), VertxError::Panic(message) if message == "deployment span failed")
+            if matches!(cause.as_ref(), VertxError::Panic(failure) if failure.message == "deployment span failed")
             && rollback.is_empty()),
         "{result:?}"
     );
@@ -455,8 +453,8 @@ async fn check_span_rollback(on_worker: bool) {
     .unwrap_err();
     assert!(
         matches!(failure, VertxError::LifecycleFailed { cause, cleanup }
-            if matches!(cause.as_ref(), VertxError::Panic(message) if message == "deployment span failed")
-            && matches!(&cleanup[..], [VertxError::Panic(message)] if message == "unstarted cleanup failed"))
+            if matches!(cause.as_ref(), VertxError::Panic(failure) if failure.message == "deployment span failed")
+            && matches!(&cleanup[..], [VertxError::Panic(failure)] if failure.message == "unstarted cleanup failed"))
     );
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);
     vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();

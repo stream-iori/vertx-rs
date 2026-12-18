@@ -27,7 +27,7 @@ mod wire {
         fn decode(&self, bytes: &[u8]) -> Result<Quantity> {
             let pair = bytes
                 .try_into()
-                .map_err(|_| VertxError::Other("数量需要两个字节".into()))?;
+                .map_err(|_| VertxError::other("数量需要两个字节"))?;
             Ok(Quantity(u16::from_be_bytes(pair)))
         }
     }

@@ -174,7 +174,7 @@ enum Submission {
 #[tokio::test]
 async fn cancel_during_poll_preserves_ready_result(
     #[case] submission: Submission,
-    #[values(Some(Ok(42)), Some(Err(VertxError::Other("task error".into()))), None)] output: Option<
+    #[values(Some(Ok(42)), Some(Err(VertxError::other("task error"))), None)] output: Option<
         Result<u32>,
     >,
     vertx: Vertx,

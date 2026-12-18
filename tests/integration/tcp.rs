@@ -424,7 +424,9 @@ async fn start_panic_releases_listener_even_if_its_handle_is_retained() {
             panic!("start after binding");
         }))
         .await;
-    assert!(matches!(result, Err(VertxError::Panic(message)) if message == "start after binding"));
+    assert!(
+        matches!(result, Err(VertxError::Panic(failure)) if failure.message == "start after binding")
+    );
     let addr = bound.await.unwrap();
     let rebound = std::net::TcpListener::bind(addr).unwrap();
     drop(rebound);
@@ -441,8 +443,8 @@ async fn failed_start_rolls_back_listener_before_returning() {
             let addr = incoming.local_addr();
             retain(incoming);
             ready.send(addr).unwrap();
-            Err(VertxError::DeploymentStartFailed(
-                "injected TCP startup failure".into(),
+            Err(VertxError::deployment_start_failed(
+                "injected TCP startup failure",
             ))
         }))
         .await;

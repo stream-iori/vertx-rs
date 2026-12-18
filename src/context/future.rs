@@ -1,11 +1,9 @@
 use super::{Context, ErrorPhase, ErrorSource, Target};
-use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation};
-use crate::error::{panic_error, panic_error_ref, retain_failure};
+use crate::diagnostics::{OperationGuard, TaskRecord, TaskStage, ThreadOperation, catch_panic};
+use crate::error::retain_failure;
 use crate::scope::TaskRegistration;
 use crate::{Result, TaskId, VertxError};
-use futures::FutureExt;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 use tracing::{Dispatch, Span};
@@ -37,13 +35,13 @@ impl Context {
     }
 
     pub(crate) fn wrap<F: Future>(&self, id: TaskId, future: F) -> Result<ContextFuture<F>> {
-        match catch_unwind(AssertUnwindSafe(|| self.frame(id))) {
+        match catch_panic(|| self.frame(id)) {
             Ok(frame) => Ok(ContextFuture::new(self.clone(), frame, future)),
-            Err(payload) => {
+            Err(error) => {
                 // Drop the unstarted driver outside the subscriber's unwind.
-                let mut outcome = Err(panic_error(payload));
-                if let Err(cleanup) = catch_unwind(AssertUnwindSafe(|| drop(future))) {
-                    retain_failure(&mut outcome, panic_error(cleanup));
+                let mut outcome = Err(error);
+                if let Err(cleanup) = catch_panic(|| drop(future)) {
+                    retain_failure(&mut outcome, cleanup);
                 }
                 Err(outcome.expect_err("frame creation failed"))
             }
@@ -80,10 +78,7 @@ async fn run_managed<T>(
     if ctx.scope().cancel.is_cancelled() {
         return TaskResult::Cancelled(ctx.scope().terminated());
     }
-    let result = AssertUnwindSafe(future)
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|error| Err(panic_error(error)));
+    let result = crate::diagnostics::catch_future(future).await;
     if let Err(error) = result {
         if ctx.is_expected_cancellation(&error) {
             let error = if matches!(error, VertxError::VertxClosed) {
@@ -151,15 +146,12 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
             let _operation = operation_guard(ctx, record, ThreadOperation::FuturePoll);
             let waker = record.waker(cx.waker());
             let future = future.as_mut().expect("poll after future drop").as_mut();
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                future.poll(&mut TaskContext::from_waker(&waker))
-            }))
-            .unwrap_or_else(|payload| {
-                // Poll can also drop an awaited future that has just completed.
-                let error = panic_error(payload);
-                ctx.report_error(&error, *source, ErrorPhase::Poll);
-                Poll::Ready(TaskResult::Finished(Err(error)))
-            });
+            let result = catch_panic(|| future.poll(&mut TaskContext::from_waker(&waker)))
+                .unwrap_or_else(|error| {
+                    // Poll can also drop an awaited future that has just completed.
+                    ctx.report_error(&error, *source, ErrorPhase::Poll);
+                    Poll::Ready(TaskResult::Finished(Err(error)))
+                });
             match result {
                 Poll::Ready(outcome) => {
                     let (result, cancelled) = match outcome {
@@ -194,10 +186,9 @@ impl<F> Drop for ContextFuture<F> {
         let result = with_execution(ctx, dispatch, span, || {
             let _task = super::current::enter_task(record.id);
             let _operation = operation_guard(ctx, record, ThreadOperation::FutureDrop);
-            let result = catch_unwind(AssertUnwindSafe(|| drop(future.take())));
-            if let Err(payload) = &result {
-                let error = panic_error_ref(payload.as_ref());
-                ctx.report_error(&error, *source, ErrorPhase::Drop);
+            let result = catch_panic(|| drop(future.take()));
+            if let Err(error) = &result {
+                ctx.report_error(error, *source, ErrorPhase::Drop);
                 record.failed();
             }
 
@@ -205,8 +196,8 @@ impl<F> Drop for ContextFuture<F> {
             result
         });
         // Restore the guards normally before resuming a user destructor panic.
-        if let Err(payload) = result {
-            resume_unwind(payload);
+        if let Err(error) = result {
+            crate::diagnostics::resume_panic(error);
         }
     }
 }

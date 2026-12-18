@@ -48,7 +48,7 @@ impl Codec<String> for Utf8Codec {
     fn decode(&self, bytes: &[u8]) -> Result<String> {
         std::str::from_utf8(bytes)
             .map(str::to_owned)
-            .map_err(|error| VertxError::Other(format!("invalid UTF-8: {error}")))
+            .map_err(|error| VertxError::other(format!("invalid UTF-8: {error}")))
     }
 }
 
@@ -68,7 +68,7 @@ impl Codec<u32> for U32BeCodec {
     fn decode(&self, bytes: &[u8]) -> Result<u32> {
         let bytes = bytes
             .try_into()
-            .map_err(|_| VertxError::Other("expected four bytes for u32".into()))?;
+            .map_err(|_| VertxError::other("expected four bytes for u32"))?;
         Ok(u32::from_be_bytes(bytes))
     }
 }

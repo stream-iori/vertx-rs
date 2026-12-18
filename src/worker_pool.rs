@@ -1,11 +1,11 @@
 mod scheduler;
 mod task;
 
-use crate::error::{panic_error, retain_failure};
+use crate::diagnostics::{catch_panic, panic_error, thread_entry};
+use crate::error::retain_failure;
 use crate::{ManagedTask, Result, TaskId, VertxError};
 use scheduler::Scheduler;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -38,10 +38,10 @@ impl WorkerPool {
             let exit = exited.clone();
             match std::thread::Builder::new()
                 .name(name.into())
-                .spawn(move || {
+                .spawn(thread_entry(move || {
                     worker.run();
                     exit.notify_one();
-                }) {
+                })) {
                 Ok(handle) => handles.push(handle),
                 Err(error) => return Err(rollback_startup(&scheduler, handles, name, error)),
             }
@@ -85,8 +85,7 @@ impl WorkerPool {
     {
         let (sender, receiver) = oneshot::channel();
         self.scheduler.submit_blocking(move || {
-            let output =
-                catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|error| Err(panic_error(error)));
+            let output = catch_panic(f).flatten();
             let _ = sender.send(output);
         })?;
         Ok(receiver)
@@ -168,7 +167,7 @@ fn rollback_startup(
     error: std::io::Error,
 ) -> VertxError {
     scheduler.close();
-    let mut outcome = Err(VertxError::Other(format!(
+    let mut outcome = Err(VertxError::other(format!(
         "failed to start {name} thread: {error}"
     )));
     for handle in handles {
