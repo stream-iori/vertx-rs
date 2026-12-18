@@ -182,7 +182,20 @@ debug = "line-tables-only"
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `TaskHandle`、`wait_stopped()` 或 `wait_closed()`。
 - 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原始异常和回调失败的类别，避免递归调用。Rust 的 panic hook 仍会先运行。
 - 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。框架默认日志不输出错误正文。应用日志和进程 panic hook 需要单独脱敏。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
-- [综合示例的日志配置](../examples/support/mod.rs)用 `tracing_appender::non_blocking` 将写入交给后台线程，持有 `WorkerGuard` 直到实例关闭。默认队列满时可丢日志。过滤和格式化仍在调用线程上执行。
+
+### 异步写日志
+
+[综合示例](../examples/support/mod.rs)默认只记录 WARN 和 ERROR。应用用 `tracing_appender::non_blocking` 把写入交给后台线程，保留 `WorkerGuard` 直到 `vertx.close().await` 完成。
+
+```text
+EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业务
+                                      ↓
+日志线程                           写入 stderr
+```
+
+- 默认队列满时丢弃新日志。把 writer 交给 subscriber 前，用 `let drops = writer.error_counter();` 取得计数器，定期采集 `drops.dropped_lines()`。它只统计入队失败，无法发现后台写入失败。
+- 过滤、格式化和入队仍占用调用线程。避免在每次 poll 或收发消息时打印日志。
+- 正常退出时 `WorkerGuard` 尝试刷完队列。进程 abort 会跳过析构，`abort_on_panic()` 直接向 stderr 打印位置和堆栈。
 
 ### Panic 与清理错误
 
