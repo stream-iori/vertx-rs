@@ -81,12 +81,19 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
             );
         }
     }
-    assert!(text.contains("task finished after user drop"));
+    for message in [
+        "task submitted",
+        "task poll",
+        "task dequeued for poll",
+        "task finished after user drop",
+    ] {
+        assert!(!text.contains(message), "{text}");
+    }
     assert!(ExecutionInfo::current().is_none());
 }
 
 #[tokio::test]
-async fn diagnostics_keep_queue_counts_timeout_address_and_task_failure() {
+async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
     use tracing::instrument::WithSubscriber;
     const STAGES: MessageAddress<()> = MessageAddress::new("stages");
     const TIMED: RequestAddress<(), ()> = RequestAddress::new("stages.request");
@@ -158,9 +165,8 @@ async fn diagnostics_keep_queue_counts_timeout_address_and_task_failure() {
     .with_subscriber(dispatch)
     .await;
     let text = output.text();
-    assert!(text.lines().any(|line| line.contains("request timed out")
-        && line.contains("stages.request")
-        && !line.contains("request_id=")));
+    assert!(!text.contains("request timed out"), "{text}");
+    assert!(!text.contains("broadcast delivery dropped"), "{text}");
     assert_eq!(
         text.lines()
             .filter(|line| line.contains("framework operation failed")

@@ -1,7 +1,7 @@
 //! Blocking jobs share Worker threads. Only the head of each ordered lane
 //! reaches the pool. Neither admission nor ordering needs a helper task.
 use super::{Context, ContextHandle, ErrorPhase, ErrorSource};
-use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, catch_panic, lifecycle_log};
+use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, catch_panic};
 use crate::task::{TaskControl, TaskHandle};
 use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
@@ -11,7 +11,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
-use std::time::Instant;
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
@@ -69,7 +68,7 @@ impl TaskControl for Control {
 
 struct Job {
     record: TaskRecord,
-    run: Box<dyn FnOnce(TaskRecord, Result<Instant>) + Send>,
+    run: Box<dyn FnOnce(TaskRecord, Result<()>) + Send>,
 }
 #[derive(Default)]
 pub(super) struct Lane {
@@ -100,14 +99,13 @@ impl Context {
         loop {
             let owner = self.clone();
             job.record.stage(TaskStage::BlockingQueued);
-            let queued = Instant::now();
             let result = self.data.executors.workers.submit_job(move || {
                 let _next = DropGuard::new(owner, move |ctx| {
                     if ordered && let Some(next) = ctx.next_job() {
                         let _ = ctx.dispatch_next(next, true);
                     }
                 });
-                (job.run)(job.record, Ok(queued));
+                (job.run)(job.record, Ok(()));
             });
             if result.is_ok() || !ordered {
                 return result;
@@ -188,21 +186,10 @@ impl Context {
         let handle = ManagedTask::from_channel(id, rx, control.clone());
         let mut ctx = self.clone();
         ctx.cleanup = false;
-        let admitted = Instant::now();
-        let run = move |mut record: TaskRecord, dispatch_result: Result<Instant>| {
+        let run = move |mut record: TaskRecord, dispatch_result: Result<()>| {
             let result = {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _span = span.enter();
-                if let Ok(queued) = &dispatch_result {
-                    lifecycle_log(|| {
-                        tracing::debug!(
-                            task_id = %record.id,
-                            ordered_wait = ?queued.duration_since(admitted),
-                            worker_queue_wait = ?queued.elapsed(),
-                            "blocking dequeued",
-                        )
-                    });
-                }
                 let _active =
                     DropGuard::new(ACTIVE.replace(Some(control.target)), |old| ACTIVE.set(old));
                 let _ctx = ctx.enter();

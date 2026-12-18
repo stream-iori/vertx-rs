@@ -13,16 +13,10 @@ impl Context {
         let diagnostics = self.diagnostics();
         let record = diagnostics.task(id, self.id(), self.deployment_id(), TaskStage::Ready);
         let span = if diagnostics.options.enabled() {
-            let span = tracing::info_span!(
+            tracing::info_span!(
                 "context_task", instance_id = diagnostics.instance,
                 deployment_id = self.deployment_id().as_ref().map(tracing::field::display), context_id = %self.id(), task_id = %record.id
-            );
-            span.in_scope(|| {
-                crate::diagnostics::lifecycle_log(
-                    || tracing::debug!(task_id = %record.id, "task submitted"),
-                )
-            });
-            span
+            )
         } else {
             Span::none()
         };
@@ -135,14 +129,6 @@ impl<F: Future<Output = TaskResult<T>>, T> Future for ContextFuture<F> {
         with_execution(ctx, dispatch, span, || {
             let _task = super::current::enter_task(record.id);
             record.stage(TaskStage::Polling);
-            if ctx.diagnostics().options.enabled() {
-                crate::diagnostics::lifecycle_log(|| {
-                    tracing::trace!(
-                        thread_id = ?std::thread::current().id(), event_loop_id = ?ctx.event_loop_id(),
-                        "task poll"
-                    )
-                });
-            }
             let _operation = operation_guard(ctx, record, ThreadOperation::FuturePoll);
             let waker = record.waker(cx.waker());
             let future = future.as_mut().expect("poll after future drop").as_mut();

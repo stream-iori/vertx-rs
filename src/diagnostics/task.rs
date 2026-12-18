@@ -2,7 +2,7 @@ use super::{
     ActiveOperation, Diagnostics, DiagnosticsSnapshot, TaskSnapshot, TaskStage, ThreadOperation,
     ThreadSnapshot,
 };
-use crate::{ContextId, DeploymentId, EventLoopId, TaskId, VertxError};
+use crate::{ContextId, DeploymentId, EventLoopId, TaskId};
 use futures::task::{ArcWake, waker};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -84,7 +84,6 @@ impl Detail {
 struct StageState {
     started: Instant,
     phase: Option<TaskStage>,
-    ready_since: Option<Instant>,
     counts: Arc<Counts>,
 }
 impl StageState {
@@ -108,12 +107,10 @@ impl Diagnostics {
             diagnostics: self.clone(),
             id,
             context_id,
-            deployment_id,
             stage: None,
             cached: None,
             tracked: false,
             outcome: None,
-            error_kind: None,
         };
         if !self.options.enabled() {
             return record;
@@ -125,7 +122,6 @@ impl Diagnostics {
         let state = Arc::new(Mutex::new(StageState {
             started,
             phase: Some(stage),
-            ready_since: (stage == TaskStage::Ready).then_some(started),
             counts,
         }));
         if self.options.task_details()
@@ -190,26 +186,14 @@ enum TaskOutcome {
     Cancelled,
 }
 
-impl TaskOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-}
-
 pub(crate) struct TaskRecord {
     diagnostics: Arc<Diagnostics>,
     pub id: TaskId,
     context_id: ContextId,
-    deployment_id: Option<DeploymentId>,
     stage: Option<Arc<Mutex<StageState>>>,
     cached: Option<Arc<ReadyWake>>,
     tracked: bool,
     outcome: Option<TaskOutcome>,
-    error_kind: Option<&'static str>,
 }
 impl TaskRecord {
     pub fn pending(&mut self) {
@@ -227,19 +211,9 @@ impl TaskRecord {
         let Ok(mut current) = state.lock() else {
             return;
         };
-        let since = current.ready_since.take();
         current.set(stage);
-        drop(current);
-        if let Some(since) = since
-            && stage == TaskStage::Polling
-        {
-            crate::diagnostics::lifecycle_log(
-                || tracing::trace!(task_id = %self.id, ready_queue_wait = ?since.elapsed(), "task dequeued for poll"),
-            );
-        }
     }
     pub fn result<T>(&mut self, result: &crate::Result<T>, cancelled: bool) {
-        self.error_kind = result.as_ref().err().map(VertxError::kind);
         self.outcome = Some(match result {
             Ok(_) => TaskOutcome::Completed,
             Err(_) if cancelled => TaskOutcome::Cancelled,
@@ -248,7 +222,6 @@ impl TaskRecord {
     }
     pub fn failed(&mut self) {
         self.outcome = Some(TaskOutcome::Failed);
-        self.error_kind = Some("panic");
     }
     pub fn waker(&mut self, original: &Waker) -> Waker {
         let Some(state) = &self.stage else {
@@ -274,7 +247,6 @@ impl TaskRecord {
         let mut current = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let started = current.started;
         if let Some(stage) = current.phase.take() {
             current.counts.adjust(stage, -1);
         }
@@ -300,14 +272,6 @@ impl TaskRecord {
         // Break the task's link back to its executor waker on every exit.
         // Externally held wrappers only have a weak link to the stage.
         self.cached = None;
-        crate::diagnostics::lifecycle_log(|| {
-            tracing::debug!(
-                instance_id = self.diagnostics.instance, deployment_id = self.deployment_id.as_ref().map(tracing::field::display),
-                context_id = %self.context_id, task_id = %self.id, outcome = outcome.as_str(),
-                error_kind = self.error_kind, total_elapsed = ?started.elapsed(),
-                "task finished after user drop"
-            )
-        });
     }
 }
 impl Drop for TaskRecord {
@@ -336,7 +300,6 @@ impl ReadyWake {
         };
         if matches!(current.phase, Some(TaskStage::Waiting | TaskStage::Polling)) {
             current.set(TaskStage::Ready);
-            current.ready_since = Some(Instant::now());
         }
     }
 }

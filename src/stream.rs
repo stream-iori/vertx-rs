@@ -146,7 +146,6 @@ where
                 .await;
             }
         }
-        tracing::trace!(stage = "flush", "pipe stage");
         poll_fn(|cx| sink.as_mut().poll_flush(cx)).await
     }
     .await;
@@ -156,7 +155,6 @@ where
         options.close_on_failure()
     };
     if close {
-        tracing::trace!(stage = "close", "pipe stage");
         if let Err(error) = poll_fn(|cx| sink.as_mut().poll_close(cx)).await {
             return Err(match outcome {
                 Ok(()) => PipeError::Close(error),

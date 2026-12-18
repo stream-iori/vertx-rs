@@ -310,10 +310,7 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     .with_subscriber(dispatch)
     .await;
     let text = output.text();
-    assert!(
-        text.contains("ordered_wait=") && text.contains("worker_queue_wait="),
-        "{text}"
-    );
+    assert!(!text.contains("blocking dequeued"), "{text}");
     assert!(
         text.contains("slow synchronous operation returned")
             && text.contains("synchronous_elapsed=")

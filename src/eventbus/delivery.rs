@@ -261,14 +261,8 @@ impl EventBus {
                 report.dropped += 1;
             }
         }
-        if report.dropped > 0 && diagnostics.options.enabled() {
+        if report.dropped > 0 {
             diagnostics.dropped(report.dropped);
-            tracing::warn!(
-                instance_id = diagnostics.instance,
-                address,
-                dropped = report.dropped,
-                "broadcast delivery dropped"
-            );
         }
         Ok(report)
     }
@@ -370,20 +364,8 @@ impl EventBus {
                 result = reply => result.map_err(|_| VertxError::ReplyClosed)?,
             }
         };
-        let result = tokio::time::timeout(timeout, request).await;
-        let address = address.address();
-        result.map_err(|_| {
-            let diagnostics = &self.router().diagnostics;
-            diagnostics.timeout();
-            if diagnostics.options.enabled() {
-                tracing::warn!(
-                    instance_id = diagnostics.instance,
-                    address,
-                    error_kind = "request_timeout",
-                    ?timeout,
-                    "request timed out"
-                );
-            }
+        tokio::time::timeout(timeout, request).await.map_err(|_| {
+            self.router().diagnostics.timeout();
             VertxError::RequestTimeout(timeout)
         })?
     }

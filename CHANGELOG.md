@@ -4,6 +4,7 @@
 
 ### API 变更
 
+- 移除逐任务调度、管道收尾日志，以及请求超时和广播丢弃的逐次 WARN。保留请求错误、广播报告和累计计数。
 - **破坏性变更**　`VertxError::Panic`、`JoinError::Panic`、`VertxError::Other` 和 `VertxError::DeploymentStartFailed` 携带 `diagnostics::Failure`。用 `VertxError::other(...)` 和 `VertxError::deployment_start_failed(...)` 创建错误。`Io` 和 `TcpIo` 保留原始错误和转换现场。用 `VertxError::trace()` 查看位置和调用栈。
 - 首次构建实例会串接已有的 panic hook。默认隔离受管 panic，应用可在入口调用 `diagnostics::abort_on_panic()`，先打印堆栈再结束整个进程。详见[异常策略和 Release 配置](docs/diagnostics.md#定位异常与选择退出策略)。
 - **破坏性变更**　任务句柄由 `JoinHandle<T>` 改名为 `vertx_rs::task::TaskHandle<T>`，不保留旧别名。显式导入和类型标注需更新，等待和取消行为保持不变。

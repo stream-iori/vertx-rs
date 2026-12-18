@@ -46,17 +46,6 @@
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
-| 耗时字段 | 起止 |
-|---|---|
-| `MessageStage::Enqueued` | 从开始计时到准备提交。单发和请求包含等待邮箱空位的时间 |
-| `MessageStage::Dequeued` | 从标记入队到取出 |
-| `MessageStage::Processed` | 受管 Handler 的回调、异步等待和清理用时 |
-| `ready_queue_wait` | 任务提交/从等待变为就绪，到进入下一次 poll；不包含 Future Pending 等待 |
-| `ordered_wait` | blocking 在所属 Context 的有序队列中等待 |
-| `worker_queue_wait` | blocking 提交到固定 Worker 池，到 Worker 取出 |
-| `synchronous_elapsed` | 单次同步 poll/drop 或 blocking 执行 |
-| `total_elapsed` | 任务提交到用户状态析构，包含异步等待；不能当成线程阻塞时间 |
-
 EventLoop poll/drop 的慢操作阈值默认 100ms，Worker poll/drop 与 blocking 默认 1s。达到阈值的同步操作在返回时记录完整耗时。
 应用可用 `DiagnosticsOptions::with_blocked_thread_check_interval` 开启进行中告警。
 
@@ -73,14 +62,14 @@ let builder = Vertx::builder().diagnostics(diagnostics);
 
 应用也可直接读 `diagnostics_snapshot().active_thread_operations`，根据任务 ID、Context、实际线程和 `started_at` 查看当前执行情况。 [线程采样测试](../src/deployment/tests/diagnostics.rs)
 
-结构化日志关联实例、部署、Context、任务、EventLoop 和 OS 线程。请求超时告警包含地址和超时设置。错误提供稳定的 `VertxError::kind()`。
+结构化日志关联实例、部署、Context、任务、EventLoop 和 OS 线程。请求超时由调用方处理，广播丢弃数见返回的 `PublishReport`。两者只累计计数。错误提供稳定的 `VertxError::kind()`。
 不输出消息体或全部 headers，库不安装 subscriber。示例支持 `RUST_LOG` 和 `LOG_FORMAT=json`。
 默认摘要采集在每次 poll 更新状态。底层 Waker 唤醒同一任务时复用包装，任务结束时释放缓存。关闭诊断后直接使用执行器 Waker，跳过任务状态登记和慢操作计时。
 队列摘要只统计当前已注册队列，注销即移除，累计满事件保留到实例结束。
 满事件在非阻塞准入返回 Full，或一次异步准入首次等待且观察到容量耗尽时计数；重复 poll 不重复计数，Tokio 的协作让出本身不算队列满。
 诊断注册表每个活跃队列保存一条弱引用及计数元数据，不强持有消息、sender、receiver 或 Context；详情上限限制快照输出。
 容量按消息数量计算，待发送 Future、单条消息大小及任务数量均没有全局上限，不能据此宣称整个进程内存有界。
-日志细节主要在 debug/trace；开启这些级别会增加开销，不承诺未经测量的性能提升。
+DEBUG 记录部署和关闭阶段。任务提交、出队、poll、完成和管道收尾都不逐次打日志。
 
 ## EventBus 日志归属
 
