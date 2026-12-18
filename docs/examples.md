@@ -79,16 +79,19 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 
 `max_concurrency(4)` 允许最多四个回调同时在等待，`queue_capacity(8)` 允许另有八条请求排队。调用方用 `request_full` 同时读取正文和回复头。
 
-## 多实例与背压
+## 两个 Worker 分担计算
 
-[pipeline](../examples/pipeline.rs) 启动两个 Hasher，每条输入只交给其中一个。计算交给 Worker，结果发回同一个邮箱。
+[pipeline](../examples/pipeline.rs) 先看 `run`。它启动两个 `Calculator` 实例，向同一个地址 `square` 发两个请求。
 
 ```text
-发送 1..=5 ─┬→ Hasher 1 → Worker ─┬→ 结果邮箱 → 收齐后按输入排序
-            └→ Hasher 2 → Worker ─┘
+request(3) → 一个实例计算 3 × 3 → 回复  9 ─┐
+                                         ├→ 9 + 16 = 25
+request(4) → 另一个实例计算 4 × 4 → 回复 16 ─┘
 ```
 
-各邮箱只有一个空位。结果邮箱满时，Hasher 等待发送，自己的输入邮箱也可能满。应用用 `try_join!` 边发边收，避免等到全部发完才读结果。程序输出五个校验和，最后打印 `close=closed`。
+- `Calculator::start` 注册回调。每次收到一个数，算出平方并用 `request.reply` 返回。
+- `try_join!` 同时推进两个请求。先收到哪份回复都可以，返回值按请求顺序排列，所以 `a` 是 9，`b` 是 16。
+- `group.stop().await` 停止两个实例，最后由 `main` 关闭 Vertx。
 
 ## 父子部署与关闭
 
@@ -98,10 +101,10 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第一个实例启动成功 → 第二个启动失败 → 第一个回滚又出错 → 应用读到两种错误，两个订阅均已注销 |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 业务通知应用 → 应用 `begin_close()` → 等待超时 → 放行清理 → `close().await` 等到所有线程退出 |
 
-单文件示例先保存业务结果，再等待 `vertx.close().await`。`result.and(closed)` 在两者都失败时优先返回业务错误。[综合示例的辅助函数](../examples/support/mod.rs) 还会保留清理错误，为业务设置 5 秒超时。用下面的命令可以查看日志。
+单文件示例先保存业务结果，再等待 `vertx.close().await`。`result.and(closed)` 在两者都失败时优先返回业务错误。[部署回滚示例的辅助函数](../examples/support/mod.rs) 还会保留清理错误，为业务设置 5 秒超时。下面的命令会打印预期的启动和回滚错误。
 
 ```sh
-RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example pipeline
+RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example deployment_rollback
 ```
 
 ## TCP 与 HTTP 示例

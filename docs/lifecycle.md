@@ -86,7 +86,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
 - 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
-[成功批量部署](examples.md#多实例与背压) · [批量启动失败](../examples/deployment_rollback.rs)
+[成功批量部署](examples.md#两个-worker-分担计算) · [批量启动失败](../examples/deployment_rollback.rs)
 
 ## 受管任务
 

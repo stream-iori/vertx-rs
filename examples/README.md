@@ -41,6 +41,7 @@ counter.request(4).await → total += 4 → 回复 7
 | 共享本地状态 | [local_state](local_state.rs) | `register_local` 回调读到任务写入的 `[1, 2]` |
 | 同一线程上的不同 Context | [event_loop_affinity](event_loop_affinity.rs) | Context 按 A → B → A 切换，线程相同 |
 | 从应用线程回到原部署 | [context_handle](context_handle.rs) | 回调落在原 Context，停止后拒绝提交 |
+| 两个 Worker 分担计算 | [pipeline](pipeline.rs) | 一个算 3 的平方，另一个算 4 的平方，调用方输出 `3² + 4² = 9 + 16 = 25` |
 | 同步工作交给 Worker | [spawn_blocking](spawn_blocking.rs) | 同一 Context，执行位置为 EventLoop → Worker → EventLoop |
 | 按提交顺序执行 | [ordered_blocking](ordered_blocking.rs) | 普通工作能并行，保序工作依次记录 `[1, 2, 3]` |
 
@@ -59,7 +60,6 @@ counter.request(4).await → total += 4 → 回复 7
 |---|---|---|
 | TCP 回显 | [tcp_echo](tcp_echo.rs) | 临时端口回显 `ping` |
 | 两个部署共享一个端口 | [tcp_shared_listener](tcp_shared_listener.rs) | 两个不同的 EventLoop 各接收一条连接 |
-| 多个实例分担计算 | [pipeline](pipeline.rs) | 两个 Hasher 处理五条消息，输出五个校验和和 `close=closed` |
 
 下面三个示例需要指定 Cargo 包名。
 
