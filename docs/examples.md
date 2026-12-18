@@ -2,7 +2,7 @@
 
 [示例目录和运行命令](../examples/README.md) · [第一个服务](getting-started.md)
 
-读服务示例时先找 `run`，它写的是调用顺序。再看传给 `start` 的函数，里面注册了收到消息时要执行的代码。`main` 负责创建实例，最后等待关闭。
+读服务示例时先找 `run`，它写的是调用顺序。再看服务的 `start` 方法，里面注册了收到消息时要执行的代码。`main` 负责创建实例，最后等待关闭。
 
 ## 一次请求和多次请求
 
@@ -10,7 +10,7 @@
 
 ```text
 调用方                                   计数服务
-deployer().start(start_counter).await ──→ 创建 total = 0，注册回调
+vertx.deploy(Counter).await           ──→ 创建 total = 0，注册回调
                                       ←── 启动完成
 counter.request(3).await              ──→ total += 3
                                       ←── request.reply(3)

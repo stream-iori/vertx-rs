@@ -72,44 +72,6 @@ impl Vertx {
     }
 }
 
-const EVENT_LOOP_INITIALIZER: &str = "event_loop_initializer";
-const WORKER_INITIALIZER: &str = "worker_initializer";
-
-struct Initializer<F>(Option<F>);
-impl<F> Verticle for Initializer<F>
-where
-    F: AsyncFnOnce(&crate::EventLoopContext) -> Result<()> + 'static,
-{
-    fn name(&self) -> &str {
-        EVENT_LOOP_INITIALIZER
-    }
-
-    async fn start(&mut self, ctx: &crate::EventLoopContext) -> Result<()> {
-        self.0.take().expect("initialized once")(ctx).await
-    }
-}
-
-struct WorkerInitializer<F>(Option<F>);
-
-impl<F, Fut> WorkerVerticle for WorkerInitializer<F>
-where
-    F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    fn name(&self) -> &str {
-        WORKER_INITIALIZER
-    }
-
-    async fn start(&mut self, ctx: &crate::WorkerContext) -> Result<()> {
-        let start = self.0.take().expect("initialized once");
-        start(crate::WorkerContext::new(
-            ctx.ctx.clone(),
-            ctx.vertx().clone(),
-        ))
-        .await
-    }
-}
-
 /// Configuration for one deployment or batch, bound to its original parent.
 #[must_use = "choose a deployment operation to submit work"]
 pub struct DeploymentBuilder {
@@ -146,50 +108,34 @@ impl DeploymentBuilder {
     /// Constructs and starts a Verticle on its target EventLoop.
     /// The closure is Send, and the Verticle and its lifecycle futures may be local.
     /// Parent ownership and submission follow [`Self::deploy`].
-    pub fn deploy_with_factory<F, V>(
-        self,
-        factory: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, V>
+    pub async fn deploy_with_factory<F, V>(self, factory: F) -> Result<Deployment>
     where
         F: FnOnce() -> V + Send + 'static,
         V: Verticle,
     {
-        self.submit_local(factory, type_name::<V>())
+        self.instance()?
+            .submit_local(
+                self.parent,
+                DeploymentName::new(type_name::<V>(), self.name),
+                factory,
+            )?
+            .wait_ready()
+            .await
     }
 
     /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
-    pub fn deploy_worker<V>(
-        self,
-        verticle: V,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V>
+    pub async fn deploy_worker<V>(self, verticle: V) -> Result<Deployment>
     where
         V: WorkerVerticle,
     {
-        self.submit_worker(verticle, type_name::<V>())
-    }
-
-    /// Initializes a Worker deployment with an owned context and a Send future.
-    /// Parent ownership and submission follow [`Self::deploy`].
-    ///
-    /// ```compile_fail,E0277
-    /// fn invalid(vertx: &vertx_rs::Vertx) {
-    ///     let _deployment = vertx.deployer().start_worker(|_| async {
-    ///         let value = std::rc::Rc::new(1);
-    ///         tokio::task::yield_now().await;
-    ///         drop(value);
-    ///         Ok(())
-    ///     });
-    /// }
-    /// ```
-    pub fn start_worker<F, Fut>(
-        self,
-        start: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F, Fut>
-    where
-        F: FnOnce(crate::WorkerContext) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        self.submit_worker(WorkerInitializer(Some(start)), WORKER_INITIALIZER)
+        self.instance()?
+            .submit_worker(
+                self.parent,
+                DeploymentName::new(type_name::<V>(), self.name),
+                move || verticle,
+            )?
+            .wait_ready()
+            .await
     }
 
     /// Constructs and starts Verticles in order on their target EventLoops.
@@ -236,17 +182,6 @@ impl DeploymentBuilder {
         deploy_group(submissions).await
     }
 
-    /// Initializes an EventLoop deployment with an async closure.
-    pub fn start<F>(
-        self,
-        start: F,
-    ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<F>
-    where
-        F: AsyncFnOnce(&crate::EventLoopContext) -> Result<()> + Send + 'static,
-    {
-        self.submit_local(move || Initializer(Some(start)), EVENT_LOOP_INITIALIZER)
-    }
-
     fn instance(&self) -> Result<Arc<VertxInner>> {
         if self
             .name
@@ -258,35 +193,6 @@ impl DeploymentBuilder {
             ));
         }
         self.instance.upgrade().ok_or(VertxError::VertxClosed)
-    }
-
-    async fn submit_local<F, V>(self, factory: F, default_name: &'static str) -> Result<Deployment>
-    where
-        F: FnOnce() -> V + Send + 'static,
-        V: Verticle,
-    {
-        self.instance()?
-            .submit_local(
-                self.parent,
-                DeploymentName::new(default_name, self.name),
-                factory,
-            )?
-            .wait_ready()
-            .await
-    }
-
-    async fn submit_worker<V>(self, verticle: V, default_name: &'static str) -> Result<Deployment>
-    where
-        V: WorkerVerticle,
-    {
-        self.instance()?
-            .submit_worker(
-                self.parent,
-                DeploymentName::new(default_name, self.name),
-                move || verticle,
-            )?
-            .wait_ready()
-            .await
     }
 }
 

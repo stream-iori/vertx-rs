@@ -2,7 +2,7 @@
 //! cargo run -p vertx-rs-codec --example eventbus_codec
 
 use vertx_rs::{
-    EventLoopContext, Result, Vertx, VertxError,
+    EventLoopContext, Result, Verticle, Vertx, VertxError,
     eventbus::{Request, RequestAddress},
 };
 use vertx_rs_codec::{ByteRequestAdapter, Codec, U32BeCodec};
@@ -41,14 +41,18 @@ fn quote(request: Request<Quantity, u32>) -> Result<()> {
     request.reply(u32::from(units) * UNIT_CENTS)
 }
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    event_bus.consumer(&QUOTE)?.register(quote)?;
-    Ok(())
+struct Quote;
+
+impl Verticle for Quote {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&QUOTE)?.register(quote)?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deployer().start(start_service).await?;
+    vertx.deploy(Quote).await?;
     let event_bus = vertx.event_bus();
     let adapter =
         ByteRequestAdapter::with_codecs(&event_bus, QUOTE, wire::QuantityCodec, U32BeCodec);

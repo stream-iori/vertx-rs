@@ -24,6 +24,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 
 - `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployer().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
 - 部署成功时，异步 `start` 已完成。在 `start` 里通过 `consumer(&address)?.register(...)?` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
+- `Verticle` 和 `WorkerVerticle` 都要实现 `start`。默认的 `stop` 直接返回成功。框架会先注销受管资源、清理任务并等待子部署停止。业务资源需要异步收尾时，把它保存在结构体字段里，在 [`stop`](../examples/graceful_shutdown.rs) 中等待清理完成。
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包、name 或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
@@ -36,7 +37,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `vertx.deployment(id)` | 同一范围内返回 `Option<Deployment>`，可以直接调用 `stop().await` |
 | `deployment.name()` | 启动前保存的名称，停止后仍可读 |
 
-`vertx.deployer().name("scheduler").start(init)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployer()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。普通和 Worker Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。两个启动闭包默认分别叫 `event_loop_initializer` 和 `worker_initializer`。
+`vertx.deployer().name("scheduler").deploy(Scheduler)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployer()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。普通和 Worker Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。
 
 查询不依赖诊断开关，也不会阻止并发停止。观察启动、清理进度用[诊断快照](diagnostics.md)。[部署管理示例](../examples/deployment_management.rs)展示按 ID 停止父部署和等待子部署清理。
 
@@ -76,13 +77,11 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | --- | --- | --- |
 | `deploy(verticle)` | 一个已构造的 `Send` 对象 | EventLoop |
 | `deployer().deploy_with_factory(factory)` | 构造一个对象的闭包 | EventLoop |
-| `deployer().start(start)` | 仅初始化，异步闭包借用 `EventLoopContext`，Future 允许 `!Send` | EventLoop |
-| `deployer().start_worker(start)` | 仅初始化，闭包取得 `WorkerContext`，闭包与 Future 均需 `Send` | Worker |
 | `deploy_worker(verticle)` | 一个已构造的 Worker 对象 | Worker |
 | `deployer().deploy_many(count, factory)` / `deployer().deploy_workers(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
 
 批量部署从序号 0 开始，等前一个成员启动成功后再构造下一个。共享配置可由闭包捕获。成员数为 0 时返回 `InvalidOptions`。
-单次部署返回 `Deployment`。`deployer().start(async |ctx| { ... })` 支持只需初始化的普通服务。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
+单次部署返回 `Deployment`。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
 
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
 - 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。

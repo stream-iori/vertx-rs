@@ -5,10 +5,33 @@ mod support;
 #[path = "execution/worker.rs"]
 mod worker;
 use std::time::Instant;
-use vertx_rs::{Vertx, VertxError, eventbus::MessageAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::MessageAddress};
 
 const N: usize = 2000;
 const FAIL: MessageAddress<usize> = MessageAddress::new("execution.fail");
+
+struct FailedCallbacks(Option<tokio::sync::oneshot::Sender<usize>>);
+
+impl Verticle for FailedCallbacks {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        // Measure capture and delivery without timing terminal output.
+        ctx.set_exception_handler(|_| {})?;
+        let mut done = self.0.take();
+        let mut processed = 0;
+        ctx.vertx()
+            .event_bus()
+            .consumer(&FAIL)?
+            .register(move |message| {
+                if message.into_body() == N {
+                    done.take().unwrap().send(processed).unwrap();
+                    return Ok(());
+                }
+                processed += 1;
+                Err(VertxError::other("expected"))
+            })?;
+        Ok(())
+    }
+}
 
 async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     let vertx = Vertx::builder()
@@ -39,8 +62,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     let now = Instant::now();
     for _ in 0..100 {
         vertx
-            .deployer()
-            .start(async |_| Ok(()))
+            .deploy(deployment::Empty)
             .await
             .unwrap()
             .stop()
@@ -50,28 +72,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     result[4] = now.elapsed().as_secs_f64() * 1e6 / 100.;
     // Serial delivery makes the sentinel a barrier after all N failed callbacks.
     let (done, finished) = tokio::sync::oneshot::channel();
-    vertx
-        .deployer()
-        .start(async move |ctx| {
-            // Measure capture and delivery without timing terminal output.
-            ctx.set_exception_handler(|_| {})?;
-            let mut done = Some(done);
-            let mut processed = 0;
-            ctx.vertx()
-                .event_bus()
-                .consumer(&FAIL)?
-                .register(move |message| {
-                    if message.into_body() == N {
-                        done.take().unwrap().send(processed).unwrap();
-                        return Ok(());
-                    }
-                    processed += 1;
-                    Err(VertxError::other("expected"))
-                })?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    vertx.deploy(FailedCallbacks(Some(done))).await.unwrap();
     let event_bus = vertx.event_bus();
     let now = Instant::now();
     for i in 0..N {

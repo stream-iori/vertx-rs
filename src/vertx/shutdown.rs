@@ -306,12 +306,18 @@ mod tests {
     #[tokio::test]
     async fn poisoned_registry_allows_queries_and_finishes_shutdown_once() {
         let vertx = crate::Vertx::try_new().unwrap();
-        let active = vertx.deployer().start(async |_| Ok(())).await.unwrap();
+        struct Active;
+        impl crate::Verticle for Active {
+            async fn start(&mut self, _: &crate::EventLoopContext) -> crate::Result<()> {
+                Ok(())
+            }
+        }
+        let active = vertx.deploy(Active).await.unwrap();
         crate::error::poison(&vertx.inner.deployments);
         assert_eq!(vertx.deployments().len(), 1);
         assert_eq!(vertx.deployment(active.id()).unwrap().id(), active.id());
         assert!(matches!(
-            vertx.deployer().start(async |_| Ok(())).await,
+            vertx.deploy(Active).await,
             Err(VertxError::LockPoisoned {
                 component: "deployments"
             })

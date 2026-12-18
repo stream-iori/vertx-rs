@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::{
-    Result, Verticle, Vertx, VertxError,
+    EventLoopContext, Result, Verticle, Vertx, VertxError,
     diagnostics::CloseStage,
     diagnostics::ExecutionInfo,
     diagnostics::ExecutorThread,
@@ -25,7 +25,7 @@ const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 
 struct Echo;
 impl Verticle for Echo {
-    async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         ctx.vertx()
             .event_bus()
             .consumer(&WORK)?
@@ -39,6 +39,28 @@ struct RequestState {
     finish: Semaphore,
 }
 
+struct LocalServer {
+    addr: SocketAddr,
+    router: Router,
+    options: TcpServerOptions,
+    ready: Option<oneshot::Sender<(TcpServer, ExecutionInfo)>>,
+}
+
+impl Verticle for LocalServer {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let server = vertx_rs_axum::serve_axum_local_with_options(
+            ctx,
+            self.addr,
+            std::mem::take(&mut self.router),
+            self.options.clone(),
+        )
+        .await?;
+        let execution = ExecutionInfo::current().unwrap();
+        assert!(self.ready.take().unwrap().send((server, execution)).is_ok());
+        Ok(())
+    }
+}
+
 async fn deploy_local(
     vertx: &Vertx,
     addr: SocketAddr,
@@ -47,13 +69,11 @@ async fn deploy_local(
 ) -> (TcpServer, ExecutionInfo) {
     let (ready, started) = oneshot::channel();
     vertx
-        .deployer()
-        .start(async move |ctx| {
-            let server =
-                vertx_rs_axum::serve_axum_local_with_options(ctx, addr, router, options).await?;
-            let execution = ExecutionInfo::current().unwrap();
-            assert!(ready.send((server, execution)).is_ok());
-            Ok(())
+        .deploy(LocalServer {
+            addr,
+            router,
+            options,
+            ready: Some(ready),
         })
         .await
         .unwrap();
@@ -322,9 +342,10 @@ async fn local_server_uses_its_deployment_and_releases_the_port_on_stop() {
         .build()
         .unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
-    let deployment = vertx
-        .deployer()
-        .start(async move |ctx| {
+    struct LocalRoute(Option<oneshot::Sender<TcpServer>>);
+
+    impl Verticle for LocalRoute {
+        async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
             let owner = ctx.id();
             let router = Router::new().route(
                 "/",
@@ -334,10 +355,15 @@ async fn local_server_uses_its_deployment_and_releases_the_port_on_stop() {
                 }),
             );
             let server = vertx_rs_axum::serve_axum_local(ctx, support::loopback(), router).await?;
-            ready.send(server).map_err(|_| VertxError::ReplyClosed)
-        })
-        .await
-        .unwrap();
+            self.0
+                .take()
+                .unwrap()
+                .send(server)
+                .map_err(|_| VertxError::ReplyClosed)
+        }
+    }
+
+    let deployment = vertx.deploy(LocalRoute(Some(ready))).await.unwrap();
     let server = started.await.unwrap();
     let addr = server.local_addr();
     assert_eq!(support::request(addr).await.unwrap(), "local");

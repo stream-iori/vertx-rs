@@ -3,7 +3,7 @@
 
 use tokio::sync::mpsc;
 use vertx_rs::{
-    Result, Vertx, VertxError,
+    EventLoopContext, Result, Verticle, Vertx, VertxError,
     eventbus::{Request, RequestAddress},
 };
 
@@ -17,20 +17,26 @@ fn read(request: Request<i32, i32>) -> Result<()> {
     }
 }
 
+struct Sensor {
+    report: mpsc::Sender<VertxError>,
+}
+
+impl Verticle for Sensor {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let report = self.report.clone();
+        ctx.set_exception_handler(move |event| {
+            let _ = report.try_send(event.error.clone());
+        })?;
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&READ)?.register(read)?;
+        Ok(())
+    }
+}
+
 async fn run(vertx: &Vertx) -> Result<()> {
     // 回调只负责通知，应用负责读取和打印异常。
     let (report, mut errors) = mpsc::channel(1);
-    vertx
-        .deployer()
-        .start(async move |ctx| {
-            ctx.set_exception_handler(move |event| {
-                let _ = report.try_send(event.error.clone());
-            })?;
-            let event_bus = ctx.vertx().event_bus();
-            event_bus.consumer(&READ)?.register(read)?;
-            Ok(())
-        })
-        .await?;
+    vertx.deploy(Sensor { report }).await?;
 
     let reader = vertx.event_bus().requester(&READ);
     let rejected = reader.request(-1).await;

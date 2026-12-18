@@ -1,9 +1,26 @@
 //! Time empty deployments from outside the instance, with one deployment in flight.
 use std::time::{Duration, Instant};
-use vertx_rs::{Vertx, diagnostics::ThreadingModel};
+use vertx_rs::{
+    EventLoopContext, Result, Verticle, Vertx, WorkerContext, WorkerVerticle,
+    diagnostics::ThreadingModel,
+};
 
 const DEPLOYMENTS: u32 = 100;
 const ROUNDS: usize = 7;
+
+pub(super) struct Empty;
+
+impl Verticle for Empty {
+    async fn start(&mut self, _: &EventLoopContext) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl WorkerVerticle for Empty {
+    async fn start(&mut self, _: &WorkerContext) -> Result<()> {
+        Ok(())
+    }
+}
 
 async fn sample(vertx: &Vertx, model: ThreadingModel) -> [f64; 3] {
     let mut start = Duration::ZERO;
@@ -11,8 +28,8 @@ async fn sample(vertx: &Vertx, model: ThreadingModel) -> [f64; 3] {
     for _ in 0..DEPLOYMENTS {
         let submitted = Instant::now();
         let deployment = match model {
-            ThreadingModel::EventLoop => vertx.deployer().start(async |_| Ok(())).await,
-            ThreadingModel::Worker => vertx.deployer().start_worker(|_| async { Ok(()) }).await,
+            ThreadingModel::EventLoop => vertx.deploy(Empty).await,
+            ThreadingModel::Worker => vertx.deploy_worker(Empty).await,
         }
         .unwrap();
         let ready = Instant::now();

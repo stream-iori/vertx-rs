@@ -38,21 +38,25 @@ tokio = { version = "1.54", features = ["rt", "macros", "time"] }
 把以下代码保存为 `src/main.rs`，执行 `cargo run`，预期输出 `ping -> pong`。
 
 ```rust
-use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    event_bus
-        .consumer(&PING)?
-        .register(|request| request.reply("pong"))?;
-    Ok(())
+struct Ping;
+
+impl Verticle for Ping {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus
+            .consumer(&PING)?
+            .register(|request| request.reply("pong"))?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    // start 返回时，服务已经可以接收请求。
-    let service = vertx.deployer().start(start_service).await?;
+    // deploy 等到 start 完成，服务已经可以接收请求。
+    let service = vertx.deploy(Ping).await?;
     let reply = vertx.event_bus().request(&PING, ()).await?;
     assert_eq!(reply, "pong");
     println!("ping -> {reply}");
@@ -70,7 +74,7 @@ async fn main() -> Result<()> {
 
 应用先保存 `run(&vertx).await` 的结果，保证业务返回错误时也会执行关闭。这里的 `run` 是示例自己的业务函数。`result.and(closed)` 优先返回业务错误。需要同时保留两种错误时，见[综合示例的关闭处理](examples/support/mod.rs)。
 
-部署成功表示 `start` 已完成，示例中的处理器已注册。需要自行保存状态或做退出清理时，实现 `Verticle` 的 `start` 和 `stop`。应用通过 [`vertx_rs::task::TaskHandle`](docs/lifecycle.md#受管任务) 等待后台任务的结果。
+部署成功表示 `start` 已完成，示例中的处理器已注册。框架会在停止部署时注销消费者。需要等待业务资源释放时，给 `Verticle` 实现 [`stop`](examples/graceful_shutdown.rs)。应用通过 [`vertx_rs::task::TaskHandle`](docs/lifecycle.md#受管任务) 等待后台任务的结果。
 
 ## 如何选 API
 
@@ -106,10 +110,10 @@ async fn main() -> Result<()> {
 | 需求 | 写法 |
 |---|---|
 | 受管异步任务 | `let job = ctx.spawn(async { 42 })?;` 提交任务，`job.await?` 得到 42。任务返回业务 Result 时再处理内层错误 |
-| 具名闭包部署 | `vertx.deployer().name("scheduler").start(init).await?` |
+| 具名部署 | `vertx.deployer().name("scheduler").deploy(Scheduler).await?` |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
-| 启动 Worker 子部署 | [`ctx.deployer().start_worker(start)`](examples/deployment_management.rs)，闭包和 Future 都满足 `Send` |
+| 启动 Worker 子部署 | [`ctx.deployer().name("lookup").deploy_worker(Lookup)`](examples/deployment_management.rs)，`WorkerVerticle` 和生命周期 Future 都满足 `Send` |
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
 | 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
 | 限制排队数量 | [文件与指令分开收](examples/admission_limits.rs)，文件队列满时拒绝新文件，仍可接收继续指令 |

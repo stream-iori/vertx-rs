@@ -170,13 +170,17 @@ async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
         let _guard = router.admission.write().unwrap();
         panic!("injected route failure");
     }));
-    let result = vertx
-        .deployer()
-        .start(async move |_| {
-            let _inbox = bus.receiver(&MessageAddress::<u32>::new("poison"))?;
+    struct Subscribe;
+    impl crate::Verticle for Subscribe {
+        async fn start(&mut self, ctx: &crate::EventLoopContext) -> crate::Result<()> {
+            let _inbox = ctx
+                .vertx()
+                .event_bus()
+                .receiver(&MessageAddress::<u32>::new("poison"))?;
             Ok(())
-        })
-        .await;
+        }
+    }
+    let result = vertx.deploy(Subscribe).await;
     assert!(matches!(
         result,
         Err(VertxError::LockPoisoned {

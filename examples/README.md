@@ -8,11 +8,11 @@ cargo run --example ping_pong   # 发请求，收到 pong
 cargo run --example counter     # 加 3 得 3，再加 4 得 7
 ```
 
-打开 [counter.rs](counter.rs) 时先读 `run`，再看 `start_counter`。
+打开 [counter.rs](counter.rs) 时先读 `run`，再看 `Counter::start`。
 
 ```text
-run                        start_counter
-启动服务 ────────────────→ 初始化 total = 0，注册一次回调
+run                        Counter::start
+vertx.deploy(Counter) ───→ 初始化 total = 0，注册一次回调
 counter.request(3).await → total += 3 → 回复 3
 counter.request(4).await → total += 4 → 回复 7
 ```

@@ -60,9 +60,9 @@
 - [x] 分别验证主动退订、作用域停止、持有旧 Receiver 或等待入队 时的资源释放。等待中的发送不可转投同名新订阅，清理后相关任务、路由和作业计数回到基线。
 - [x] 阻塞作业区分排队取消与已运行，取消等待者后许可不提前归还。用析构标记验证终态通知顺序，不能只看快照计数。
 
-## P1-4 · 具名闭包与部署入口
+## P1-4 · 具名部署与生命周期
 
-**问题**　[部署入口](../src/vertx/deploy.rs)把七个方法同时提供给 Vertx 和两类 Context。对象可重写 `name()`，两个闭包却固定叫 `event_loop_initializer` 和 `worker_initializer`。下游 `src/runtime/lifecycle.rs:69–111` 为三个服务共用一个类型，除了命名，还要保存 Host、传递句柄和选择循环。
+**问题**　单独的启动闭包和服务对象都能初始化部署，只有后者能定义异步清理。统一使用 `Verticle` 或 `WorkerVerticle`，只需初始化时省略 `stop`。
 
 **方案**　把原来内部的部署目标并入 `DeploymentBuilder`。实例和两种 Context 都通过 `deployer()` 创建一次性配置。只公开实际需要的 `name(...)` 配置，其他部署参数保持强类型。下表是当前入口。
 
@@ -70,17 +70,14 @@
 |---|---|---|
 | 直接部署对象 | `vertx.deploy(v)`、`ctx.deploy_worker(v)` | 保留两个常用快捷入口，内部走相同提交路径 |
 | 具名对象、工厂 | `deployer().name("catalog").deploy(v)` 或 `.deploy_worker(v)`、`.deploy_with_factory(factory)` | 工厂仍在目标线程构造，可产出本地对象 |
-| 只初始化 | `deployer().name("scheduler").start(async move \|ctx\| { … })`、`deployer().start_worker(init)` | EventLoop 借用 Context，Worker 取得拥有所有权的 Context |
 | 批量 | `deployer().deploy_many(n, factory)`、`deployer().deploy_workers(n, factory)` | 保持成员序号、独立 ID、顺序启动和失败回滚 |
 
-- 将原来的两个启动闭包、工厂和两个批量入口移到 Builder，避免在三个宿主类型上继续增加 `_named`、`_with_options` 组合。保留两种执行器的静态约束，不使用 `worker: bool`、通用 JSON 配置或动态装箱来抹平差异。
-- 显式名称优先，配置时拥有字符串，拒绝纯空白名。显式命名时不再调用对象的 `name()`。未指定时沿用对象的业务名或类型名，闭包保留原默认名。批量共享展示名，定位使用 DeploymentId。提交前已知的名字从 Queued 起可见。
+- 将工厂和两个批量入口放在 Builder，避免在三个宿主类型上继续增加 `_named`、`_with_options` 组合。保留两种执行器的静态约束，不使用 `worker: bool`、通用 JSON 配置或动态装箱来抹平差异。
+- 显式名称优先，配置时拥有字符串，拒绝纯空白名。显式命名时不再调用对象的 `name()`。未指定时沿用对象的业务名或类型名。批量共享展示名，定位使用 DeploymentId。提交前已知的名字从 Queued 起可见。
 - Builder 在创建时捕获原部署目标与父 ID，只持弱实例引用。首次 poll 才准入，父部署已停止时拒绝，不能降级成根部署。直接部署和 Builder 复用 [submission](../src/vertx/submission.rs)。
 - 保留 `ctx` 与 `vertx` 的归属差异、`_local` 的线程约束，以及 [手动接收和回调注册](../src/eventbus/registration.rs) 的不同所有权。它们没有真实的重复语义。
 
-**收益**　下游可在同一处写出服务名和注册邮箱。需要自定义异步 stop 的服务继续实现 Verticle。
-
-**风险**　无配置闭包会多写一层。实施时并排检查最短示例、具名服务和批量部署的调用点，避免把复杂度转嫁给常用路径。显式名称绕过 `name()` 必须写进契约。
+**收益**　服务在同一个 trait 实现里定义启动和停止。下游通过 `ServiceVerticle` 把任务句柄交给宿主，宿主继续负责就绪和退出监控。
 
 **验收**
 

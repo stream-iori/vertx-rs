@@ -5,10 +5,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::oneshot,
+    sync::mpsc,
 };
 use vertx_rs::{
-    Result, Vertx, VertxError,
+    EventLoopContext, Result, Verticle, Vertx, VertxError,
     diagnostics::{EventLoopId, ExecutionInfo},
     net::TcpListener,
     task::TaskHandle,
@@ -31,19 +31,29 @@ async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
     Ok(id)
 }
 
+struct Echo {
+    addr: SocketAddr,
+    ready: mpsc::Sender<BoundEcho>,
+}
+
+impl Verticle for Echo {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let incoming = ctx.listen_tcp(self.addr).await?;
+        let addr = incoming.local_addr();
+        let exchange = ctx.spawn(echo_once(incoming))?;
+        self.ready
+            .try_send(BoundEcho { addr, exchange })
+            .map_err(|_| VertxError::other("应用已退出"))
+    }
+}
+
 async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
-    let (send, receive) = oneshot::channel();
-    vertx
-        .deployer()
-        .start(async move |ctx| {
-            let incoming = ctx.listen_tcp(addr).await?;
-            let addr = incoming.local_addr();
-            let exchange = ctx.spawn(echo_once(incoming))?;
-            send.send(BoundEcho { addr, exchange })
-                .map_err(|_| VertxError::other("应用已退出"))
-        })
-        .await?;
-    receive.await.map_err(|_| VertxError::other("监听器已退出"))
+    let (send, mut receive) = mpsc::channel(1);
+    vertx.deploy(Echo { addr, ready: send }).await?;
+    receive
+        .recv()
+        .await
+        .ok_or_else(|| VertxError::other("监听器已退出"))
 }
 
 async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {

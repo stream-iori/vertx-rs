@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use vertx_rs::{
-    EventLoopContext, Result, Vertx, VertxError,
+    EventLoopContext, Result, Verticle, Vertx, VertxError,
     eventbus::{EventBus, Request, RequestAddress},
     net::TcpConnection,
 };
@@ -61,14 +61,18 @@ async fn check_client(addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    event_bus.consumer(&DOUBLE)?.register(double)?;
-    Ok(())
+struct Double;
+
+impl Verticle for Double {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&DOUBLE)?.register(double)?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deployer().start(start_service).await?;
+    vertx.deploy(Double).await?;
 
     let event_bus = vertx.event_bus();
     let addr = (Ipv4Addr::LOCALHOST, 0).into();

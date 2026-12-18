@@ -346,8 +346,7 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
     let (event_bus, worker_builder) = receive.await.unwrap();
     let retained = event_bus.clone();
     let service = vertx
-        .deployer()
-        .start(async move |_| {
+        .deploy(local(move |_| async move {
             assert!(matches!(
                 worker_builder.register(|request| request.reply(0)),
                 Err(VertxError::ContextMismatch)
@@ -362,7 +361,7 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
                 }
             })?;
             Ok(())
-        })
+        }))
         .await
         .unwrap();
     assert_eq!(retained.request(&PING, ()).await.unwrap(), 42);

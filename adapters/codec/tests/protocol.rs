@@ -1,4 +1,7 @@
-use vertx_rs::{Result, Vertx, VertxError, eventbus::RequestAddress, eventbus::RequestOptions};
+use vertx_rs::{
+    EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::RequestAddress,
+    eventbus::RequestOptions,
+};
 use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
 
 #[tokio::test]
@@ -10,9 +13,9 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
         .unwrap();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
-    vertx
-        .deployer()
-        .start(async |ctx| {
+    struct Uppercase;
+    impl Verticle for Uppercase {
+        async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
             let event_bus = ctx.vertx().event_bus();
             event_bus.consumer(&ADDRESS)?.register(|request| {
                 assert_eq!(request.headers().get("source"), Some("adapter"));
@@ -20,9 +23,9 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
                 request.reply(reply)
             })?;
             Ok(())
-        })
-        .await
-        .unwrap();
+        }
+    }
+    vertx.deploy(Uppercase).await.unwrap();
 
     let adapter = ByteRequestAdapter::new(&vertx.event_bus(), ADDRESS);
     assert!(matches!(
@@ -75,9 +78,9 @@ async fn byte_adapter_preserves_raw_payloads_and_service_rejections() {
         .worker_threads(1)
         .build()
         .unwrap();
-    vertx
-        .deployer()
-        .start(async |ctx| {
+    struct RawEcho;
+    impl Verticle for RawEcho {
+        async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
             let event_bus = ctx.vertx().event_bus();
             event_bus.consumer(&RAW)?.register(|request| {
                 let (bytes, reply) = request.into_body_and_reply();
@@ -87,9 +90,9 @@ async fn byte_adapter_preserves_raw_payloads_and_service_rejections() {
                 reply.send(bytes)
             })?;
             Ok(())
-        })
-        .await
-        .unwrap();
+        }
+    }
+    vertx.deploy(RawEcho).await.unwrap();
 
     let adapter = ByteRequestAdapter::new(&vertx.event_bus(), RAW);
     let payload = [0xff, 0, 0x80, 42];

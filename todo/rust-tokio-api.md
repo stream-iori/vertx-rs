@@ -2,7 +2,7 @@
 
 基线 `2c6b578`，Rust 1.100.0。以下为实施顺序与验收结果。只改本 workspace，无历史兼容层，保留 Tokio Time 和现有消息路由，不提高 MSRV，不新增依赖或 unsafe。
 
-> 本文保留 `caa0070` 的历史验收数据。当前闭包部署使用 [`deployer().start`](../docs/lifecycle.md)，异常回调接收 [`ExceptionEvent`](../docs/diagnostics.md#异常路由)。P7 的错误流已移除，后续改为 [Context 和实例同步异常回调](../docs/diagnostics.md#异常路由)。P8 后续改为[由 EventBus 注册消费者](../docs/eventbus.md)，注册时绑定当前 Context。下方失败消息的历史耗时包含当时的队列读取，当前[基准](../docs/testing.md)改用串行确认消息。
+> 本文保留 `caa0070` 的历史验收数据。当前部署使用 [`deploy` 和 `deploy_worker`](../docs/lifecycle.md)，异常回调接收 [`ExceptionEvent`](../docs/diagnostics.md#异常路由)。P7 的错误流已移除，后续改为 [Context 和实例同步异常回调](../docs/diagnostics.md#异常路由)。P8 后续改为[由 EventBus 注册消费者](../docs/eventbus.md)，注册时绑定当前 Context。下方失败消息的历史耗时包含当时的队列读取，当前[基准](../docs/testing.md)改用串行确认消息。
 
 ## 执行契约
 

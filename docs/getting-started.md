@@ -14,21 +14,25 @@ cargo run --example counter
 ## 1. 等服务就绪
 
 ```rust
-use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    event_bus.consumer(&DOUBLE)?.register(|request| {
-        let doubled = request.body() * 2;
-        request.reply(doubled)
-    })?;
-    Ok(())
+struct Double;
+
+impl Verticle for Double {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&DOUBLE)?.register(|request| {
+            let doubled = request.body() * 2;
+            request.reply(doubled)
+        })?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let service = vertx.deployer().start(start_service).await?;
+    let service = vertx.deploy(Double).await?;
     let answer = vertx.event_bus().request(&DOUBLE, 21).await?;
     assert_eq!(answer, 42);
     println!("21 -> {answer}");
@@ -44,7 +48,9 @@ async fn main() -> Result<()> {
 }
 ```
 
-`deployer().start(...).await` 成功后，初始化和注册已经完成。[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployer().start_worker(...)` 启动子部署，再用 `vertx.deployments()` 查看已启动的部署。需要自定义清理时实现 `Verticle`，在 `start` 注册，在 `stop` 释放自己的资源。
+`vertx.deploy(Double).await?` 会等 `Double::start` 完成。此时消费者已注册，可以发请求。`service.stop().await` 会等框架注销消费者。只用到受管资源时，可以省略 `stop`。如果还要等待业务数据写完，在 [`Verticle::stop`](../examples/graceful_shutdown.rs) 里处理。
+
+[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployer().name("lookup").deploy_worker(Lookup)` 启动 Worker 子部署，再用 `vertx.deployments()` 查看已启动的部署。
 
 ```text
 服务启动   consumer(&DOUBLE)? → register(...) 注册一次

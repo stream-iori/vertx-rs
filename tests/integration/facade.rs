@@ -1,4 +1,6 @@
-use super::support::{call_on_context, capture, local, observe, report_on_thread_exit, vertx};
+use super::support::{
+    call_on_context, capture, local, observe, report_on_thread_exit, vertx, worker,
+};
 use rstest::rstest;
 use std::future::pending;
 use std::net::Ipv4Addr;
@@ -141,7 +143,7 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
 #[rstest]
 #[tokio::test]
 async fn clones_share_the_instance_until_explicit_close(vertx: Vertx) {
-    let deployment = vertx.deployer().start(async |_| Ok(())).await.unwrap();
+    let deployment = vertx.deploy(local(|_| async { Ok(()) })).await.unwrap();
     let handle = vertx.clone();
     drop(vertx);
 
@@ -395,13 +397,12 @@ async fn worker_context_handle_preserves_identity_without_extending_the_deployme
 async fn a_service_can_explicitly_start_an_independent_root(vertx: Vertx) {
     let (send, receive) = oneshot::channel();
     let parent = vertx
-        .deployer()
-        .start(async move |ctx| {
-            let child = ctx.deployer().start(async |_| Ok(())).await?;
-            let root = ctx.vertx().deployer().start(async |_| Ok(())).await?;
+        .deploy(local(move |ctx| async move {
+            let child = ctx.deploy(local(|_| async { Ok(()) })).await?;
+            let root = ctx.vertx().deploy(local(|_| async { Ok(()) })).await?;
             send.send((child, root)).unwrap();
             Ok(())
-        })
+        }))
         .await
         .unwrap();
     let (child, root) = receive.await.unwrap();
@@ -490,26 +491,26 @@ async fn current_handle_requires_an_active_context(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn worker_initializer_inherits_parent_and_propagates_errors(vertx: Vertx) {
+async fn worker_inherits_parent_and_propagates_errors(vertx: Vertx) {
     let (parent, child) = super::support::start_local(&vertx, |ctx| async move {
-        ctx.deployer()
-            .start_worker(|worker| async move {
-                tokio::task::yield_now().await;
-                assert_eq!(worker.id(), vertx_rs::WorkerContext::try_current()?.id());
-                Ok(())
-            })
-            .await
+        ctx.deploy_worker(worker(|ctx| async move {
+            tokio::task::yield_now().await;
+            assert_eq!(ctx.id(), vertx_rs::WorkerContext::try_current()?.id());
+            Ok(())
+        }))
+        .await
     })
     .await;
     parent.stop().await.unwrap();
     child.wait_stopped().await.unwrap();
 
     let failed = vertx
-        .deployer()
-        .start_worker(|_| async { Err(VertxError::other("failed initializer")) })
+        .deploy_worker(worker(|_| async {
+            Err(VertxError::other("worker startup failed"))
+        }))
         .await;
     assert!(
-        matches!(failed, Err(VertxError::Other(failure)) if failure.message == "failed initializer")
+        matches!(failed, Err(VertxError::Other(failure)) if failure.message == "worker startup failed")
     );
     vertx.close().await.unwrap();
 }

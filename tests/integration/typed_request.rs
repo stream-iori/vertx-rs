@@ -674,8 +674,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let owner = vertx
-        .deployer()
-        .start(async |ctx| {
+        .deploy(local(move |ctx| async move {
             ctx.vertx()
                 .event_bus()
                 .consumer(&GET)?
@@ -689,7 +688,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
                     reply.send_with_options(value, DeliveryOptions::new().with_header("ok", "yes"))
                 })?;
             Ok(())
-        })
+        }))
         .await
         .unwrap();
     let other = client.clone();
@@ -701,8 +700,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
     assert_eq!(response.into_body().0, 7);
     owner.stop().await.unwrap();
     vertx
-        .deployer()
-        .start(async |ctx| {
+        .deploy(local(move |ctx| async move {
             ctx.vertx()
                 .event_bus()
                 .consumer(&GET)?
@@ -711,7 +709,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
                     request.reply(updated)
                 })?;
             Ok(())
-        })
+        }))
         .await
         .unwrap();
     assert_eq!(client.request(Value(7)).await.unwrap().0, 8);

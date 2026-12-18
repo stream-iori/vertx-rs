@@ -325,8 +325,7 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
     let (tx, done) = oneshot::channel();
     let (pulled, pull_done) = oneshot::channel();
     vertx
-        .deployer()
-        .start(async move |ctx| {
+        .deploy(local(move |ctx| async move {
             let mut tx = Some(tx);
             ctx.vertx()
                 .event_bus()
@@ -349,7 +348,7 @@ async fn warn_only_delivery_keeps_the_sender_dispatch_without_debug_spans() {
                 pulled.send(()).unwrap();
             })?;
             Ok(())
-        })
+        }))
         .with_subscriber(warn(&receiver))
         .await
         .unwrap();

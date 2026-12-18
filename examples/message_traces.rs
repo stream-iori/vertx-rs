@@ -6,28 +6,37 @@ mod support;
 use std::num::NonZeroU32;
 use tokio::sync::oneshot;
 use vertx_rs::{
-    Result, Vertx,
+    EventLoopContext, Result, Verticle, Vertx,
     eventbus::{MessageAddress, MessageObservationMode, MessageObservationReceiver},
 };
 
 const INPUT: MessageAddress<usize> = MessageAddress::new("readings");
 const COUNT: usize = 4096;
 
+struct Readings {
+    finish: Option<oneshot::Sender<()>>,
+}
+
+impl Verticle for Readings {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let mut finish = self.finish.take();
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&INPUT)?.register(move |message| {
+            // 收到最后一个读数才通知应用，避免提前停止部署。
+            if message.into_body() == COUNT {
+                let _ = finish.take().expect("只通知一次").send(());
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+}
+
 async fn run(vertx: &Vertx) -> Result<()> {
     let (finish, done) = oneshot::channel();
     let deployment = vertx
-        .deployer()
-        .start(async move |ctx| {
-            let mut finish = Some(finish);
-            let event_bus = ctx.vertx().event_bus();
-            event_bus.consumer(&INPUT)?.register(move |message| {
-                // 收到最后一个读数才通知应用，避免提前停止部署。
-                if message.into_body() == COUNT {
-                    let _ = finish.take().expect("只通知一次").send(());
-                }
-                Ok(())
-            })?;
-            Ok(())
+        .deploy(Readings {
+            finish: Some(finish),
         })
         .await?;
 

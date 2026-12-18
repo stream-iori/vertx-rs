@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Vertx,
+    ContextHandle, EventLoopContext, Result, Verticle, Vertx,
     eventbus::{DeliveryOptions, Request, RequestAddress},
 };
 
@@ -30,19 +30,23 @@ async fn handle_transform(request: Request<String, String>) -> Result<()> {
     reply_sender.send_with_options(response, options)
 }
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    // 一个请求等待定时器时，其他请求也能开始处理。
-    event_bus
-        .consumer(&TRANSFORM)?
-        .queue_capacity(8)
-        .max_concurrency(4)
-        .register(handle_transform)?;
-    Ok(())
+struct Transform;
+
+impl Verticle for Transform {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        // 一个请求等待定时器时，其他请求也能开始处理。
+        event_bus
+            .consumer(&TRANSFORM)?
+            .queue_capacity(8)
+            .max_concurrency(4)
+            .register(handle_transform)?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deployer().start(start_service).await?;
+    vertx.deploy(Transform).await?;
 
     let client = vertx
         .event_bus()

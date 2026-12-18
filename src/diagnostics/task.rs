@@ -430,15 +430,17 @@ mod tests {
             .build()
             .unwrap();
         crate::error::poison(&vertx.inner.services.diagnostics.state);
-        let bus = vertx.event_bus();
-        let deployment = vertx
-            .deployer()
-            .start(async move |_| {
-                bus.consumer(&PING)?.register(|request| request.reply(42))?;
+        struct Ping;
+        impl crate::Verticle for Ping {
+            async fn start(&mut self, ctx: &crate::EventLoopContext) -> crate::Result<()> {
+                ctx.vertx()
+                    .event_bus()
+                    .consumer(&PING)?
+                    .register(|request| request.reply(42))?;
                 Ok(())
-            })
-            .await
-            .unwrap();
+            }
+        }
+        let deployment = vertx.deploy(Ping).await.unwrap();
         assert_eq!(vertx.event_bus().request(&PING, ()).await.unwrap(), 42);
         deployment.stop().await.unwrap();
         vertx.close().await.unwrap();

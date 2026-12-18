@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::{
-    Result, Vertx, WorkerVerticle,
+    EventLoopContext, Result, Verticle, Vertx, WorkerVerticle,
     eventbus::EventBus,
     eventbus::MessageAddress,
     eventbus::RequestAddress,
@@ -474,11 +474,56 @@ async fn main() {
     }
 }
 
+const TIMED: MessageAddress<(usize, Instant)> = MessageAddress::new("async");
+
+struct TimedConsumer {
+    pending: usize,
+    limit: usize,
+    times: Option<oneshot::Sender<Vec<Duration>>>,
+}
+
+impl Verticle for TimedConsumer {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        use std::{cell::RefCell, rc::Rc, task::Poll};
+        let pending = self.pending;
+        let state = Rc::new(RefCell::new((Vec::with_capacity(N), self.times.take())));
+        let mut next = 0;
+        ctx.vertx()
+            .event_bus()
+            .consumer(&TIMED)?
+            .max_concurrency(self.limit)
+            .register_local(move |message| {
+                let (i, start) = message.into_body();
+                assert_eq!(i, next);
+                next += 1;
+                let state = state.clone();
+                async move {
+                    let mut remaining = pending;
+                    std::future::poll_fn(|cx| {
+                        if remaining == 0 {
+                            return Poll::Ready(());
+                        }
+                        remaining -= 1;
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    })
+                    .await;
+                    let mut state = state.borrow_mut();
+                    state.0.push(start.elapsed());
+                    if state.0.len() == N {
+                        let tx = state.1.take().unwrap();
+                        tx.send(std::mem::take(&mut state.0)).unwrap();
+                    }
+                    Ok(())
+                }
+            })?;
+        Ok(())
+    }
+}
+
 // Poll a real pending future with the consumer's waker. A self-wake lets us
 // isolate the cost of suspension without measuring a timer or another thread.
 async fn async_latency(pending: usize, limit: usize, round: usize) {
-    use std::{cell::RefCell, rc::Rc, task::Poll};
-    const TIMED: MessageAddress<(usize, Instant)> = MessageAddress::new("async");
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -486,40 +531,10 @@ async fn async_latency(pending: usize, limit: usize, round: usize) {
         .unwrap();
     let (tx, rx) = oneshot::channel();
     vertx
-        .deployer()
-        .start(async move |ctx| {
-            let state = Rc::new(RefCell::new((Vec::with_capacity(N), Some(tx))));
-            let mut next = 0;
-            ctx.vertx()
-                .event_bus()
-                .consumer(&TIMED)?
-                .max_concurrency(limit)
-                .register_local(move |message| {
-                    let (i, start) = message.into_body();
-                    assert_eq!(i, next);
-                    next += 1;
-                    let state = state.clone();
-                    async move {
-                        let mut remaining = pending;
-                        std::future::poll_fn(|cx| {
-                            if remaining == 0 {
-                                return Poll::Ready(());
-                            }
-                            remaining -= 1;
-                            cx.waker().wake_by_ref();
-                            Poll::Pending
-                        })
-                        .await;
-                        let mut state = state.borrow_mut();
-                        state.0.push(start.elapsed());
-                        if state.0.len() == N {
-                            let tx = state.1.take().unwrap();
-                            tx.send(std::mem::take(&mut state.0)).unwrap();
-                        }
-                        Ok(())
-                    }
-                })?;
-            Ok(())
+        .deploy(TimedConsumer {
+            pending,
+            limit,
+            times: Some(tx),
         })
         .await
         .unwrap();

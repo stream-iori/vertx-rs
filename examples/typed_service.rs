@@ -1,7 +1,7 @@
 //! 请求成功送达后，业务仍可能返回溢出错误。
 //! cargo run --example typed_service
 
-use vertx_rs::{EventLoopContext, Result, Vertx, eventbus::RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
 
 #[derive(Debug, PartialEq)]
 struct Overflow;
@@ -9,17 +9,21 @@ struct Overflow;
 type Answer = std::result::Result<u32, Overflow>;
 const DOUBLE: RequestAddress<u32, Answer> = RequestAddress::new("double");
 
-async fn start_service(ctx: &EventLoopContext) -> Result<()> {
-    let event_bus = ctx.vertx().event_bus();
-    event_bus.consumer(&DOUBLE)?.register(|request| {
-        let answer = request.body().checked_mul(2).ok_or(Overflow);
-        request.reply(answer)
-    })?;
-    Ok(())
+struct Double;
+
+impl Verticle for Double {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        let event_bus = ctx.vertx().event_bus();
+        event_bus.consumer(&DOUBLE)?.register(|request| {
+            let answer = request.body().checked_mul(2).ok_or(Overflow);
+            request.reply(answer)
+        })?;
+        Ok(())
+    }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    vertx.deployer().start(start_service).await?;
+    vertx.deploy(Double).await?;
 
     // ? 处理路由、超时等请求错误。剩下的 Answer 由业务判断。
     let double = vertx.event_bus().requester(&DOUBLE);
