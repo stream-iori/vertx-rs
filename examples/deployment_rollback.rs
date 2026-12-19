@@ -32,7 +32,7 @@ impl Verticle for Member {
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let result = vertx
-        .deployer()
+        .deployment_builder()
         .deploy_many(2, |index| Member { index })
         .await;
     let error = result.expect_err("第二个实例会启动失败");

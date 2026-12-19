@@ -45,7 +45,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
             // Pull consumer
-            let mut inbox = bound_bus.receiver(&PULL).unwrap();
+            let mut inbox = bound_bus.register_receiver(&PULL).unwrap();
             let complete = finish.clone();
             ctx.spawn(async move {
                 for i in 0..N {

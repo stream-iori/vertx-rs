@@ -47,15 +47,15 @@ impl EventBus {
     /// Registers a single-reader mailbox immediately on the current managed Context.
     /// The default capacity is 256. [`Receiver::recv`] yields a [`Message`](super::Message)
     /// or a [`Request`](super::Request) according to the address. Dropping the receiver
-    /// unregisters it. See [`Self::receiver_with_capacity`] for registration errors.
-    pub fn receiver<A: Address>(&self, address: &A) -> Result<Receiver<A::Item>> {
-        self.receiver_with_capacity(address, ConsumerOptions::default().queue_capacity())
+    /// unregisters it. See [`Self::register_receiver_with_capacity`] for registration errors.
+    pub fn register_receiver<A: Address>(&self, address: &A) -> Result<Receiver<A::Item>> {
+        self.register_receiver_with_capacity(address, ConsumerOptions::default().queue_capacity())
     }
 
-    /// Like [`Self::receiver`], with an explicit positive mailbox capacity.
+    /// Like [`Self::register_receiver`], with an explicit positive mailbox capacity.
     /// Fails for an invalid capacity, a mismatched Context or address protocol,
     /// or if the owning scope or bus is closing.
-    pub fn receiver_with_capacity<A: Address>(
+    pub fn register_receiver_with_capacity<A: Address>(
         &self,
         address: &A,
         capacity: usize,

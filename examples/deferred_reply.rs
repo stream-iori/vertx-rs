@@ -18,7 +18,7 @@ async fn handle_transform(request: Request<String, String>) -> Result<()> {
     // 在等待期间，调用方取消请求或部署停止都能提前退出。
     let context = ContextHandle::try_current()?;
     tokio::select! {
-        _ = reply_sender.closed() => return Ok(()),
+        _ = reply_sender.wait_closed() => return Ok(()),
         _ = context.wait_for_stop_signal() => return Ok(()),
         _ = tokio::time::sleep(REPLY_DELAY) => {}
     }

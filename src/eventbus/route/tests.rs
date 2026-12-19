@@ -176,7 +176,7 @@ async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
             let _inbox = ctx
                 .vertx()
                 .event_bus()
-                .receiver(&MessageAddress::<u32>::new("poison"))?;
+                .register_receiver(&MessageAddress::<u32>::new("poison"))?;
             Ok(())
         }
     }

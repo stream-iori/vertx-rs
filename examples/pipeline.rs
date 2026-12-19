@@ -9,8 +9,8 @@ const SQUARE: RequestAddress<u32, u32> = RequestAddress::new("square");
 async fn run(vertx: &Vertx) -> Result<()> {
     // 两个实例监听同一个地址，EventBus 轮流把请求交给它们。
     let group = vertx
-        .deployer()
-        .deploy_workers(2, |index| Calculator { id: index + 1 })
+        .deployment_builder()
+        .deploy_many_workers(2, |index| Calculator { id: index + 1 })
         .await?;
 
     // 一起发出两个请求，等两份回复都到了再相加。

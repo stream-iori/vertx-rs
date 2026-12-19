@@ -5,7 +5,8 @@ use vertx_rs::runtime::BlockingPoolOptions;
 use vertx_rs::{Result, Vertx};
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let writer = vertx.blocking_pool("writer")?;
+    let ctx = vertx.new_context()?;
+    let writer = ctx.blocking_executor("writer")?;
 
     // 先提交三个任务。同一个 Context 的任务由 writer 池按提交顺序执行。
     let first = writer.spawn(|| println!("写入 1"))?;

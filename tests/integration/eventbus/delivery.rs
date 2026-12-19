@@ -189,7 +189,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
     let id = vertx
         .deploy(local(move |ctx| async move {
             assert!(matches!(
-                foreign_bus.receiver(&FOREIGN),
+                foreign_bus.register_receiver(&FOREIGN),
                 Err(VertxError::ContextMismatch)
             ));
             assert!(matches!(
@@ -318,7 +318,7 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
     const LOCAL: RequestAddress<(), u32> = RequestAddress::new("shared.local");
     let event_bus = vertx.event_bus();
     assert!(matches!(
-        event_bus.receiver(&PING),
+        event_bus.register_receiver(&PING),
         Err(VertxError::ContextMismatch)
     ));
     assert!(matches!(

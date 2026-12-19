@@ -1,6 +1,6 @@
 use super::Vertx;
 use crate::blocking_pool::PoolId;
-use crate::context::{BlockingExecutor, Context};
+use crate::context::Context;
 use crate::diagnostics::CloseStage;
 use crate::task::TaskHandle;
 use crate::{
@@ -44,13 +44,6 @@ impl Vertx {
         F::Output: Send + 'static,
     {
         self.create_event_loop_context().submit(future)
-    }
-
-    /// Creates an independent instance-level Context bound to a blocking pool.
-    /// Reuse the binding for per-Context ordering. Unknown names return
-    /// [`crate::VertxError::BlockingPoolNotFound`].
-    pub fn blocking_pool(&self, name: &str) -> Result<BlockingExecutor> {
-        self.create_event_loop_context().blocking_pool(name)
     }
 
     /// Submits independent work to the default blocking pool. Each call creates

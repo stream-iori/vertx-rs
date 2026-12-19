@@ -39,7 +39,7 @@ async fn throughput(path: Path, n: usize) -> f64 {
                     .unwrap();
                 }
                 Path::Receiver => {
-                    let mut inbox = bound_bus.receiver(&INPUT).unwrap();
+                    let mut inbox = bound_bus.register_receiver(&INPUT).unwrap();
                     ctx.spawn(async move {
                         for i in 0..n {
                             assert_eq!(inbox.recv().await.unwrap().unwrap().into_body(), i);

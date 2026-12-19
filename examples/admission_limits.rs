@@ -8,8 +8,8 @@ const FILES: MessageAddress<u32> = MessageAddress::new("files");
 const RESUME: MessageAddress<()> = MessageAddress::new("resume");
 
 async fn process_files(event_bus: EventBus) -> Result<()> {
-    let mut files = event_bus.receiver_with_capacity(&FILES, 1)?;
-    let mut commands = event_bus.receiver_with_capacity(&RESUME, 1)?;
+    let mut files = event_bus.register_receiver_with_capacity(&FILES, 1)?;
+    let mut commands = event_bus.register_receiver_with_capacity(&RESUME, 1)?;
 
     let producer = async {
         let sender = event_bus.sender(&FILES);

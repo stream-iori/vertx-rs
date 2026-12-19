@@ -48,11 +48,11 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
         assert_eq!(consumer.address(), address);
         let subscription = consumer.register(|request| request.reply("ok".to_owned()))?;
         assert!(matches!(
-            event_bus.receiver(&MESSAGE),
+            event_bus.register_receiver(&MESSAGE),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
-            event_bus.receiver_with_capacity(&WRONG_REPLY, 1),
+            event_bus.register_receiver_with_capacity(&WRONG_REPLY, 1),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
@@ -245,19 +245,17 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vertx: Vertx)
     .unwrap();
 
     let caller = async {
-        let response = event_bus
-            .request_full_with_options(
-                &FIND,
-                42,
-                RequestOptions::new()
-                    .with_header("query", "first")
-                    .with_header("query", "second"),
-            )
+        let client = event_bus.requester(&FIND);
+        let response = client
+            .clone()
+            .with_header("query", "first")
+            .with_header("query", "second")
+            .request_full(42)
             .await
             .unwrap();
         assert_eq!(response.body(), "found");
         assert_eq!(response.headers().get("matched"), Some("yes"));
-        let response = event_bus.request_full(&FIND, 43).await.unwrap();
+        let response = client.request_full(43).await.unwrap();
         let (body, headers) = response.into_parts();
         assert_eq!(body, "second");
         assert_eq!(headers.get("source"), Some("direct"));
@@ -468,6 +466,35 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vertx:
 
 #[rstest]
 #[tokio::test]
+async fn per_request_options_move_headers_without_copying(vertx: Vertx) {
+    const ADDRESS: RequestAddress<(), ()> = RequestAddress::new("header");
+    let value = String::from("request-42");
+    let allocation = value.as_ptr() as usize;
+    call_on_context(&vertx, move |ctx| {
+        ctx.vertx()
+            .event_bus()
+            .consumer(&ADDRESS)?
+            .register(move |request| {
+                let id = request.headers().get("id").unwrap();
+                assert_eq!(id.as_ptr() as usize, allocation);
+                assert_eq!(id, "request-42");
+                request.reply(())
+            })?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let options = RequestOptions::new().with_header("id", value);
+    vertx
+        .event_bus()
+        .request_with_options(&ADDRESS, (), options)
+        .await
+        .unwrap();
+    vertx.close().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
 async fn owned_messages_preserve_allocations_and_headers(vertx: Vertx) {
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("owned");
     call_on_context(&vertx, |ctx| {
@@ -490,11 +517,9 @@ async fn owned_messages_preserve_allocations_and_headers(vertx: Vertx) {
     let name = String::from("vertx");
     let allocation = name.as_ptr();
     let reply = event_bus
-        .request_full_with_options(
-            &ADDRESS,
-            name,
-            RequestOptions::new().with_header("correlation", "example"),
-        )
+        .requester(&ADDRESS)
+        .with_header("correlation", "example")
+        .request_full(name)
         .await
         .unwrap();
     assert_eq!(reply.body().as_ptr(), allocation);
@@ -636,7 +661,7 @@ async fn ending_request_wakes_reply_sender(vertx: Vertx, #[case] close: bool) {
         result = ready => result.unwrap(),
     };
     assert!(!reply.is_closed());
-    let mut closed = Box::pin(reply.closed());
+    let mut closed = Box::pin(reply.wait_closed());
     assert!(futures::poll!(&mut closed).is_pending());
     assert_eq!(vertx.diagnostics_snapshot().waiting_replies, 1);
     if close {
@@ -721,7 +746,10 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
 async fn requester_timeout_closes_the_reply_channel(vertx: Vertx) {
     const JOB: RequestAddress<(), ()> = RequestAddress::new("timeout");
     let (owner, (mut inbox, handle)) = super::support::start_local(&vertx, |ctx| async move {
-        Ok((ctx.vertx().event_bus().receiver(&JOB)?, ctx.handle()))
+        Ok((
+            ctx.vertx().event_bus().register_receiver(&JOB)?,
+            ctx.handle(),
+        ))
     })
     .await;
     let limit = Duration::from_millis(20);
@@ -731,7 +759,7 @@ async fn requester_timeout_closes_the_reply_channel(vertx: Vertx) {
         .spawn(async move {
             let mut reply = inbox.recv().await.unwrap().unwrap().into_reply_sender();
             assert!(reply.is_closed());
-            reply.closed().await;
+            reply.wait_closed().await;
         })
         .unwrap()
         .await

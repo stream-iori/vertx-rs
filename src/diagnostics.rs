@@ -17,7 +17,7 @@ mod task;
 mod thread;
 
 pub(crate) use blocked_thread_checker::BlockedThreadChecker;
-pub use failure::{ErrorTrace, Failure, abort_on_panic};
+pub use failure::{ErrorTrace, Failure, enable_process_abort_on_panic};
 pub(crate) use failure::{
     catch_future, catch_panic, install_panic_hook, panic_error, resume_panic, thread_entry,
 };

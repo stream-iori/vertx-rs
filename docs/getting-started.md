@@ -50,7 +50,7 @@ async fn main() -> Result<()> {
 
 `vertx.deploy(Double).await?` 会等 `Double::start` 完成。此时消费者已注册，可以发请求。`service.stop().await` 会等框架注销消费者。只用到受管资源时，可以省略 `stop`。如果还要等待业务数据写完，在 [`Verticle::stop`](../examples/graceful_shutdown.rs) 里处理。
 
-[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployer().name("lookup").deploy_worker(Lookup)` 启动 Worker 子部署，再用 `vertx.deployments()` 查看已启动的部署。
+[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployment_builder().name("lookup").deploy_worker(Lookup)` 启动 Worker 子部署，再用 `vertx.deployments()` 查看已启动的部署。
 
 ```text
 服务启动   consumer(&DOUBLE)? → register(...) 注册一次
@@ -65,7 +65,7 @@ async fn main() -> Result<()> {
 
 同步计算可以像[计数器](../examples/counter.rs)一样直接返回 `request.reply(total)`。需要等待其他服务时，同一个 `register` 也接受[异步回调](../examples/verticle_to_verticle.rs)。
 
-自己控制收件顺序时用 `receiver`。在 `start` 中注册邮箱，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[消息通信](eventbus.md)。
+自己控制收件顺序时用 `register_receiver`。在 `start` 中注册邮箱，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[消息通信](eventbus.md)。
 
 ## 2. 选定工作归属
 

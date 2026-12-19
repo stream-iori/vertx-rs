@@ -14,7 +14,7 @@
 //!   or [`ConsumerBuilder::register_local`] on the same Context. Dropping the returned
 //!   [`Subscription`] leaves the callback running. Call [`Subscription::unsubscribe`]
 //!   to remove the route and wait for cleanup.
-//! - [`EventBus::receiver`] and [`EventBus::receiver_with_capacity`] register a
+//! - [`EventBus::register_receiver`] and [`EventBus::register_receiver_with_capacity`] register a
 //!   [`Receiver`] immediately for manual reads. Dropping it removes the route.
 //!   Both address types select the received [`Address::Item`] at compile time.
 //!

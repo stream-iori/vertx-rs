@@ -98,10 +98,10 @@ async fn produce(event_bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
             jobs.join_all().await;
         }
         Case::MultiHeaders => {
+            let sender = event_bus.sender(&INPUT);
             for i in 0..N {
-                event_bus
+                sender
                     .send_with_options(
-                        &INPUT,
                         i,
                         DeliveryOptions::new()
                             .with_header("x", "1")
@@ -113,9 +113,10 @@ async fn produce(event_bus: &EventBus, case: Case, tx: mpsc::Sender<usize>) {
             }
         }
         Case::Headers => {
+            let sender = event_bus.sender(&INPUT);
             for i in 0..N {
-                event_bus
-                    .send_with_options(&INPUT, i, DeliveryOptions::new().with_header("x", "1"))
+                sender
+                    .send_with_options(i, DeliveryOptions::new().with_header("x", "1"))
                     .await
                     .unwrap();
             }
@@ -531,7 +532,7 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
                     .map(|_| {
                         ctx.vertx()
                             .event_bus()
-                            .receiver_with_capacity(&INPUT, n)
+                            .register_receiver_with_capacity(&INPUT, n)
                             .unwrap()
                     })
                     .collect::<Vec<_>>()

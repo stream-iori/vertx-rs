@@ -38,7 +38,7 @@ impl Context {
         Ok(())
     }
 
-    pub(crate) fn blocking_pool(&self, name: &str) -> Result<BlockingExecutor> {
+    pub(crate) fn blocking_executor(&self, name: &str) -> Result<BlockingExecutor> {
         if self.cleanup {
             self.check_cleanup()?;
         } else {
@@ -83,11 +83,13 @@ macro_rules! blocking_methods {
                 ($get)(self)?.submit_blocking(f, PoolId::DEFAULT)
             }
 
-            /// Binds a named pool to this Context. Unknown names return
+            /// Binds an existing pool to this Context. Repeated bindings share
+            /// the same submission order when the pool is ordered.
+            /// Unknown names return
             /// [`crate::VertxError::BlockingPoolNotFound`]. A stop callback may only
             /// use its binding during that callback.
-            pub fn blocking_pool(&self, name: &str) -> Result<BlockingExecutor> {
-                ($get)(self)?.blocking_pool(name)
+            pub fn blocking_executor(&self, name: &str) -> Result<BlockingExecutor> {
+                ($get)(self)?.blocking_executor(name)
             }
         }
     };

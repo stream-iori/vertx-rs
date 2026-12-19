@@ -226,7 +226,7 @@ async fn rollback_discards_an_escaped_inbox_with_a_different_sender_dispatch(ver
             let event_bus = ctx.vertx().event_bus();
             assert!(
                 escape
-                    .send(ctx.vertx().event_bus().receiver(&INPUT)?)
+                    .send(ctx.vertx().event_bus().register_receiver(&INPUT)?)
                     .is_ok()
             );
             let parent =
@@ -289,7 +289,7 @@ async fn warn_only_delivery_logs_to_the_receiving_task() {
                     tx.take().unwrap().send(()).unwrap();
                     Ok(())
                 })?;
-            let mut inbox = ctx.vertx().event_bus().receiver(&PULL)?;
+            let mut inbox = ctx.vertx().event_bus().register_receiver(&PULL)?;
             ctx.spawn(async move {
                 inbox.recv().await.unwrap().unwrap();
                 tokio::task::yield_now().await;
@@ -362,12 +362,12 @@ async fn check_span_rollback(on_worker: bool) {
     let result = async {
         if on_worker {
             vertx
-                .deployer()
-                .deploy_workers(2, |_| worker(|_| async { Ok(()) }))
+                .deployment_builder()
+                .deploy_many_workers(2, |_| worker(|_| async { Ok(()) }))
                 .await
         } else {
             vertx
-                .deployer()
+                .deployment_builder()
                 .deploy_many(2, |_| local(|_| async { Ok(()) }))
                 .await
         }

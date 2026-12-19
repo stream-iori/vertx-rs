@@ -12,8 +12,8 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let event_bus = vertx.event_bus();
     let heartbeat = vertx.spawn(async move {
         // 同一个地址，两个独立的邮箱。
-        let mut monitor = event_bus.receiver(&HEARTBEAT)?;
-        let mut audit = event_bus.receiver(&HEARTBEAT)?;
+        let mut monitor = event_bus.register_receiver(&HEARTBEAT)?;
+        let mut audit = event_bus.register_receiver(&HEARTBEAT)?;
 
         let period = Duration::from_millis(10);
         let mut ticks = time::interval_at(time::Instant::now() + period, period);

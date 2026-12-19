@@ -47,7 +47,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
         .build()
         .unwrap();
     let context_handle = vertx.new_context().unwrap();
-    let writer = context_handle.blocking_pool("writer").unwrap();
+    let writer = context_handle.blocking_executor("writer").unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
         let now = Instant::now();
@@ -143,7 +143,7 @@ async fn profile(kind: &str) {
         .build()
         .unwrap();
     let context_handle = vertx.new_context().unwrap();
-    let writer = context_handle.blocking_pool("writer").unwrap();
+    let writer = context_handle.blocking_executor("writer").unwrap();
     let jobs: Vec<_> = if kind == "local" {
         vertx
             .spawn(async {

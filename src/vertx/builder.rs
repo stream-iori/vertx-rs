@@ -165,7 +165,7 @@ impl VertxBuilder {
     ///
     /// The first build chains a process-wide panic hook to capture managed
     /// stacks before unwinding. A later custom hook must call the previous hook
-    /// to preserve capture. See [`crate::diagnostics::abort_on_panic`].
+    /// to preserve capture. See [`crate::diagnostics::enable_process_abort_on_panic`].
     ///
     /// Zero thread counts, a zero blocked thread check interval,
     /// and thread counts whose pool storage cannot be reserved return [`VertxError::InvalidOptions`].

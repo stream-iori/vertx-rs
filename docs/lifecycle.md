@@ -22,7 +22,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
     └─ 失败或取消 ────────────────────────────┘
 ```
 
-- `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployer().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
+- `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployment_builder().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
 - 部署成功时，异步 `start` 已完成。在 `start` 里通过 `consumer(&address)?.register(...)?` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
 - `Verticle` 和 `WorkerVerticle` 都要实现 `start`。默认的 `stop` 直接返回成功。框架会先注销受管资源、清理任务并等待子部署停止。业务资源需要异步收尾时，把它保存在结构体字段里，在 [`stop`](../examples/graceful_shutdown.rs) 中等待清理完成。
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包、name 或 start 时 panic，框架会跳过用户 stop 并继续清理。
@@ -37,7 +37,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `vertx.deployment(id)` | 同一范围内返回 `Option<Deployment>`，可以直接调用 `stop().await` |
 | `deployment.name()` | 启动前保存的名称，停止后仍可读 |
 
-`vertx.deployer().name("scheduler").deploy(Scheduler)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployer()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。普通和 Worker Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。
+`vertx.deployment_builder().name("scheduler").deploy(Scheduler)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployment_builder()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。普通和 Worker Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。
 
 查询不依赖诊断开关，也不会阻止并发停止。观察启动、清理进度用[诊断快照](diagnostics.md)。[部署管理示例](../examples/deployment_management.rs)展示按 ID 停止父部署和等待子部署清理。
 
@@ -76,9 +76,9 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 入口 | 参数 | 执行位置 |
 | --- | --- | --- |
 | `deploy(verticle)` | 一个已构造的 `Send` 对象 | EventLoop |
-| `deployer().deploy_with_factory(factory)` | 构造一个对象的闭包 | EventLoop |
+| `deployment_builder().deploy_with_factory(factory)` | 构造一个对象的闭包 | EventLoop |
 | `deploy_worker(verticle)` | 一个已构造的 Worker 对象 | Worker |
-| `deployer().deploy_many(count, factory)` / `deployer().deploy_workers(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
+| `deployment_builder().deploy_many(count, factory)` / `deployment_builder().deploy_many_workers(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
 
 批量部署从序号 0 开始，等前一个成员启动成功后再构造下一个。共享配置可由闭包捕获。成员数为 0 时返回 `InvalidOptions`。
 单次部署返回 `Deployment`。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
@@ -103,7 +103,7 @@ T                  → 可为业务自己的 Result               业务
 - `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.handle()` 或受管回调内的 `ContextHandle::try_current()?` 返回可跨线程提交任务的 `ContextHandle`。`context_handle.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `TaskHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
-- `spawn_blocking` 立即提交，默认允许并行。用 `ctx.blocking_pool(name)?` 选择具名池。配置有序后同池同 Context 按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
+- `spawn_blocking` 立即提交，默认允许并行。用 `ctx.blocking_executor(name)?` 选择具名池。配置有序后同池同 Context 按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
 
 阻塞池队列中毒后，已运行的作业继续执行。框架在原 Context 释放排队作业的闭包并通知等待者，句柄返回 `JoinError::Executor`。同一队列的新提交返回 `LockPoisoned`，实例关闭时也会报告该故障。
 

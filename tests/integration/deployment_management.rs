@@ -98,7 +98,10 @@ async fn management_includes_children_in_id_order_without_diagnostics() {
     impl Verticle for Parent {
         async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
             ctx.deploy_worker(Worker).await?;
-            ctx.deployer().name("backup").deploy_worker(Worker).await?;
+            ctx.deployment_builder()
+                .name("backup")
+                .deploy_worker(Worker)
+                .await?;
             Ok(())
         }
     }
@@ -180,15 +183,18 @@ async fn explicit_names_override_hooks_and_keep_the_parent(vertx: Vertx) -> Resu
         }
     }
     assert!(matches!(
-        vertx.deployer().name("  ").deploy(Named).await,
+        vertx.deployment_builder().name("  ").deploy(Named).await,
         Err(VertxError::InvalidOptions(_))
     ));
     let (send, builders) = oneshot::channel();
     let parent = vertx
-        .deployer()
+        .deployment_builder()
         .name("parent")
         .deploy_worker(worker(move |ctx| async move {
-            assert!(send.send((ctx.deployer(), ctx.deployer())).is_ok());
+            assert!(
+                send.send((ctx.deployment_builder(), ctx.deployment_builder()))
+                    .is_ok()
+            );
             Ok(())
         }))
         .await?;

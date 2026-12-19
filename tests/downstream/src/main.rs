@@ -28,7 +28,7 @@ impl Verticle for Calculator {
             .consumer(&HEALTH)?
             .register(|request| request.reply(true))?;
         let mut gate = self.gate.take();
-        let calculator = ctx.blocking_pool("calculator")?;
+        let calculator = ctx.blocking_executor("calculator")?;
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);

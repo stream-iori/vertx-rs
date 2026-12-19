@@ -55,7 +55,7 @@ EventLoop 3 → OS 线程 D → CPU 3
 | `ctx.handle().spawn` | 从任意线程向原 Context 提交任务，Future 和输出都要求 `Send` | 原 Context |
 | `ctx.spawn_blocking` | 默认阻塞池，保留来源 ID | 当前 Context |
 | `vertx.spawn_blocking` | 默认阻塞池，独立的来源 ID | 实例 |
-| `ctx.blocking_pool(name)?.spawn` | 指定阻塞池，保留来源 ID | 当前 Context |
+| `ctx.blocking_executor(name)?.spawn` | 指定阻塞池，保留来源 ID | 当前 Context |
 
 通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
 

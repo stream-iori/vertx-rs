@@ -118,11 +118,11 @@ static ABORT: AtomicBool = AtomicBool::new(false);
 /// when compiled with unwinding. Replacing the hook later overrides this policy.
 ///
 /// ```no_run
-/// vertx_rs::diagnostics::abort_on_panic();
+/// vertx_rs::diagnostics::enable_process_abort_on_panic();
 /// let vertx = vertx_rs::Vertx::try_new()?;
 /// # Ok::<_, vertx_rs::VertxError>(())
 /// ```
-pub fn abort_on_panic() {
+pub fn enable_process_abort_on_panic() {
     install_panic_hook();
     ABORT.store(true, Ordering::Release);
 }

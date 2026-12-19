@@ -189,7 +189,7 @@ impl<Resp: Send + 'static> ReplySender<Resp> {
     }
 
     /// Waits for the requester to time out or drop its future. This wait is cancellation safe.
-    pub async fn closed(&mut self) {
+    pub async fn wait_closed(&mut self) {
         self.tx.closed().await
     }
 

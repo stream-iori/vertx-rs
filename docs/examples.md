@@ -66,7 +66,7 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 |---|---|---|
 | [typed_service](../examples/typed_service.rs) | 用 `reply` 发送业务结果 | `.await?` 之后仍得到 `Ok(42)` 或 `Err(Overflow)` |
 | [error_handling](../examples/error_handling.rs) | 主动 `fail(400, ...)`，或回调自身出错 | 前者得到 `RequestRejected`，后者打印故障位置和调用栈，请求方得到 `ReplyClosed` |
-| [request_timeout](../examples/request_timeout.rs) | 超时后仍可取出消息，`closed().await` 已就绪，回复失败 | 等待 30 毫秒后得到 `RequestTimeout` |
+| [request_timeout](../examples/request_timeout.rs) | 超时后仍可取出消息，`reply.wait_closed().await` 已就绪，回复失败 | 等待 30 毫秒后得到 `RequestTimeout` |
 
 ### 延迟回复
 
@@ -77,7 +77,7 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 请求头 job-0 ─────────────────→ 回复头 job-0
 ```
 
-`max_concurrency(4)` 允许最多四个回调同时在等待，`queue_capacity(8)` 允许另有八条请求排队。调用方用 `request_full` 同时读取正文和回复头。
+`max_concurrency(4)` 允许最多四个回调同时在等待，`queue_capacity(8)` 允许另有八条请求排队。调用方用 `Requester::request_full` 同时读取正文和回复头。
 
 ## 两个 Worker 分担计算
 
@@ -97,7 +97,7 @@ request(4) → 另一个实例计算 4 × 4 → 回复 16 ─┘
 
 | 示例 | 运行顺序 |
 |---|---|
-| [deployment_management](../examples/deployment_management.rs) | 应用启动 catalog → catalog 用 `ctx.deployer()` 启动 Worker 子部署 lookup → 应用按 ID 停止 catalog → 两个部署都被清理 |
+| [deployment_management](../examples/deployment_management.rs) | 应用启动 catalog → catalog 用 `ctx.deployment_builder()` 启动 Worker 子部署 lookup → 应用按 ID 停止 catalog → 两个部署都被清理 |
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第一个实例启动成功 → 第二个启动失败 → 第一个回滚又出错 → 应用读到两种错误，两个订阅均已注销 |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 业务通知应用 → 应用 `begin_close()` → 等待超时 → 放行清理 → `close().await` 等到所有线程退出 |
 

@@ -43,9 +43,9 @@ fn register(event_bus: &EventBus) -> Result<()> {
 | 使用场景 | 写法 | 丢弃返回值的效果 |
 |---|---|---|
 | 框架驱动回调 | `consumer(&address)?.register(callback)?` | 丢弃 `Subscription` 后继续消费。提前结束用 `unsubscribe().await` |
-| 应用控制收件顺序 | `receiver(&address)?`，随后 `recv().await?` | 丢弃 `Receiver` 时立即注销，丢弃未读消息 |
+| 应用控制收件顺序 | `register_receiver(&address)?`，随后 `recv().await?` | 丢弃 `Receiver` 时立即注销，丢弃未读消息 |
 
-同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `receiver_with_capacity(&address, n)?` [限制排队数量](../examples/admission_limits.rs)。
+同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `register_receiver_with_capacity(&address, n)?` [限制排队数量](../examples/admission_limits.rs)。
 
 ## 配置回调消费者
 
@@ -78,7 +78,7 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 `send` 的 Future 在首次轮询时选定订阅者。邮箱满时，发送任务让出执行权，等待这个邮箱腾出空位。成功返回的 `Ok(())` 表示消息已入队。没有订阅者时返回 `NoConsumer`，地址协议不匹配时返回 `TypeMismatch`，选中的订阅在入队前失效时返回 `ChannelClosed`，实例关闭时返回 `VertxClosed`。
 
-如果 `send` 或 `send_with_options` 选中的是正在调用它的订阅，能立即拿到空位就入队，拿不到就返回 `WouldDeadlock`。该订阅要等当前处理结束才能取下一条。即使同一地址还有其他订阅，本次发送也只针对已选中的邮箱。
+如果 `send` 或 `sender.send_with_options` 选中的是正在调用它的订阅，能立即拿到空位就入队，拿不到就返回 `WouldDeadlock`。该订阅要等当前处理结束才能取下一条。即使同一地址还有其他订阅，本次发送也只针对已选中的邮箱。
 
 调用方可用 `tokio::time::timeout(duration, event_bus.send(&HEARTBEAT, tick))` 限制等待时间。丢弃仍在等待的 Future 会释放排队位置。已入队的消息由订阅接管。
 
@@ -124,21 +124,22 @@ use vertx_rs::eventbus::RequestAddress;
 const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 ```
 
-多次请求同一地址时，用 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。每次独立选路、计时，默认 30 秒。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。见[计数器示例](../examples/counter.rs)。
+请求在首次轮询时选路并开始计时，默认超时为 30 秒。每次调用独立选路，超时覆盖排队和等待回复。
 
-单次调用按是否需要自定义配置和回复头选择方法。调用方法只创建 Future，首次被轮询时才选路并开始计时。
-
-| 期望结果 | 默认配置 | 传入 `RequestOptions` |
+| 需求 | 调用方式 | 返回值 |
 |---|---|---|
-| 正文 `R` | `request` | `request_with_options` |
-| 正文和回复头 `Response<R>` | `request_full` | `request_full_with_options` |
+| 只取正文 | `event_bus.request(&LOOKUP, id).await?` | `String` |
+| 本次指定超时或请求头 | `event_bus.request_with_options(&LOOKUP, id, options).await?` | `String` |
+| 同时取正文和回复头 | `event_bus.requester(&LOOKUP).request_full(id).await?` | `Response<String>`，可用 `into_parts()` 拆开 |
 
-例如 `event_bus.request(&LOOKUP, id).await?` 得到 `String`。需要回复头时用 `event_bus.request_full(&LOOKUP, id).await?`，再调用 `into_parts()` 取出正文和回复头。
+`request_with_options` 直接移交本次请求头。反复请求同一地址时，可在循环外创建 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。见[计数器示例](../examples/counter.rs)。
+
+`Requester` 每次请求会复制默认配置。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。
 
 服务端用 `event_bus.consumer(&LOOKUP)?.register(...)?` 注册，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
 
-用 `reply_sender.closed().await` [观察调用方停止等待](../examples/request_timeout.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
+用 `reply_sender.wait_closed().await` [观察调用方停止等待](../examples/request_timeout.rs)，也可以配合 `tokio::select!` [提前结束等待](../examples/deferred_reply.rs)。`is_closed()` 只反映检查时的状态，发送时仍需处理取消。请求取消或超时后，已入队的请求仍可被消费，迟到的回复返回 `ReplyClosed`。
 
 回调返回的 `Result<()>` 表示处理是否成功。**回复内容由 `request.reply(value)` 决定。** 只返回 `Ok(())` 并丢弃请求，等待方会收到 `ReplyClosed`。如果要交给另一个任务回复，先把 `ReplySender` 转交给它。
 
@@ -178,7 +179,7 @@ async fn lookup(event_bus: &EventBus, configured_name: &str, id: u64) -> Result<
 ## 手动接收
 
 ```rust
-let mut inbox = event_bus.receiver(&HEARTBEAT)?;
+let mut inbox = event_bus.register_receiver(&HEARTBEAT)?;
 let reader = ctx.spawn(async move {
     while let Some(message) = inbox.recv().await? {
         println!("{}", message.into_body());
@@ -263,7 +264,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 | 候选方案 | 评估结论 |
 |---|---|
 | `request(...).with_timeout(...).full().await` | 保留普通 Rust Future。链式配置已有 `requester(&addr).with_timeout(...)`，适合复用。只实现 `IntoFuture` 的配置对象会改变直接轮询的用法 |
-| 请求一律返回 `Response<R>` | 保留默认返回正文。多数调用只读正文，需要回复头时显式用 `request_full`，见[延迟回复](../examples/deferred_reply.rs) |
+| 请求一律返回 `Response<R>` | 保留默认返回正文。多数调用只读正文，需要回复头时用 `Requester::request_full`，见[延迟回复](../examples/deferred_reply.rs) |
 | 增加 `Publisher` | 继续用 `publish` 和 `publish_with_options`。[定时广播](../examples/timers.rs) 已能直接复用同一地址，每轮仍需查询全部当前订阅者 |
 
 在 Rust 1.100.1 和 Tokio 1.54.0 下做了最小编译验证。只实现 `IntoFuture` 的对象可直接用于 `.await`、`tokio::select!` 和 `tokio::try_join!`。但用 `pin!` 固定后直接调用 `poll` 会报 E0599，需要先调用 `into_future()`。[请求测试](../tests/integration/typed_request.rs) 用直接轮询区分等待入队和等待回复，现有调用需要继续可用。

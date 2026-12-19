@@ -354,7 +354,9 @@ mod tests {
         for name in ["default", "file"] {
             let (exit, ended) = oneshot::channel();
             vertx
-                .blocking_pool(name)
+                .new_context()
+                .unwrap()
+                .blocking_executor(name)
                 .unwrap()
                 .spawn(move || {
                     EXIT.with(|slot| *slot.borrow_mut() = Some(exit));

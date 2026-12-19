@@ -64,13 +64,13 @@
 
 **问题**　单独的启动闭包和服务对象都能初始化部署，只有后者能定义异步清理。统一使用 `Verticle` 或 `WorkerVerticle`，只需初始化时省略 `stop`。
 
-**方案**　把原来内部的部署目标并入 `DeploymentBuilder`。实例和两种 Context 都通过 `deployer()` 创建一次性配置。只公开实际需要的 `name(...)` 配置，其他部署参数保持强类型。下表是当前入口。
+**方案**　把原来内部的部署目标并入 `DeploymentBuilder`。实例和两种 Context 都通过 `deployment_builder()` 创建一次性配置。只公开实际需要的 `name(...)` 配置，其他部署参数保持强类型。下表是当前入口。
 
 | 用法 | 目标写法 | 约束 |
 |---|---|---|
 | 直接部署对象 | `vertx.deploy(v)`、`ctx.deploy_worker(v)` | 保留两个常用快捷入口，内部走相同提交路径 |
-| 具名对象、工厂 | `deployer().name("catalog").deploy(v)` 或 `.deploy_worker(v)`、`.deploy_with_factory(factory)` | 工厂仍在目标线程构造，可产出本地对象 |
-| 批量 | `deployer().deploy_many(n, factory)`、`deployer().deploy_workers(n, factory)` | 保持成员序号、独立 ID、顺序启动和失败回滚 |
+| 具名对象、工厂 | `deployment_builder().name("catalog").deploy(v)` 或 `.deploy_worker(v)`、`.deploy_with_factory(factory)` | 工厂仍在目标线程构造，可产出本地对象 |
+| 批量 | `deployment_builder().deploy_many(n, factory)`、`deployment_builder().deploy_many_workers(n, factory)` | 保持成员序号、独立 ID、顺序启动和失败回滚 |
 
 - 将工厂和两个批量入口放在 Builder，避免在三个宿主类型上继续增加 `_named`、`_with_options` 组合。保留两种执行器的静态约束，不使用 `worker: bool`、通用 JSON 配置或动态装箱来抹平差异。
 - 显式名称优先，配置时拥有字符串，拒绝纯空白名。显式命名时不再调用对象的 `name()`。未指定时沿用对象的业务名或类型名。批量共享展示名，定位使用 DeploymentId。提交前已知的名字从 Queued 起可见。
@@ -140,7 +140,7 @@
 |---|---|---|
 | 可合并通知 | `try_send` 立即返回消息和错误类型 | Full 可合并并等下次唤醒。NoConsumer 看服务状态，TypeMismatch 报配置错，Closed 停止向原目标重试。广播检查丢弃数 |
 | 必须等待的单播 | `send` 只选一次订阅。会等待自身的满队列返回 `WouldDeadlock` | 用 Tokio 截止时间限制等待。原路由关闭后等待失败。需要保留正文供重试时使用 `try_send` |
-| 等待回复 | 发送方先限制并发，按总截止时间把剩余预算传给请求 | 等待额度和发送不能各用一次完整超时。取消后释放调用方额度，服务端可用 `ReplySender::closed()` 提前退出。服务端并发另行限制 |
+| 等待回复 | 发送方先限制并发，按总截止时间把剩余预算传给请求 | 等待额度和发送不能各用一次完整超时。取消后释放调用方额度，服务端可用 `ReplySender::wait_closed()` 提前退出。服务端并发另行限制 |
 | 异步任务或 blocking | 上游用 `try_acquire_owned` 拒绝，或在有界来源上用 `acquire_owned` 等待，同时监听停止信号 | 未提交就取消直接退出。许可随实际任务释放。排队 abort 不保证立即释放，运行中的 blocking 不可抢占。释放后允许新工作，停止后不得重新准入 |
 
 首版**不新增通用作业池、分组调度器或全局 spawn 限额**。现有示例演示按地址限制排队数量，停止、超时和等待者取消另见集成测试。使用 [已有队列和 blocking 指标](../src/diagnostics/snapshot.rs) 区分积压位置。`waiting_replies` 通过析构守卫统计已成功入队且仍在等待回复的调用方，不等同于仍在执行的服务端工作。

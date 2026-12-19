@@ -137,7 +137,9 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     running_worker.await.unwrap();
     let (release_file, file_gate) = std::sync::mpsc::channel();
     let file = vertx
-        .blocking_pool("file")
+        .new_context()
+        .unwrap()
+        .blocking_executor("file")
         .unwrap()
         .spawn(move || {
             file_gate.recv().unwrap();

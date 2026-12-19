@@ -138,6 +138,7 @@ impl EventBus {
     /// A full mailbox in that case returns [`VertxError::WouldDeadlock`].
     /// Dropping a pending send releases its place among waiting senders.
     /// Use `tokio::time::timeout` to limit how long to wait for admission.
+    /// To include headers, use [`Self::sender`] and [`Sender::send_with_options`].
     #[inline]
     pub async fn send<T: Send + 'static>(
         &self,
@@ -148,20 +149,6 @@ impl EventBus {
             .router()
             .select(address.address(), address.protocol())?;
         Self::deliver(sender, body, DeliveryOptions::new()).await
-    }
-
-    /// Waits for admission with headers using [`Self::send`] semantics.
-    #[inline]
-    pub async fn send_with_options<T: Send + 'static>(
-        &self,
-        address: &MessageAddress<'_, T>,
-        body: T,
-        options: DeliveryOptions,
-    ) -> Result<()> {
-        let protocol = address.protocol();
-        let address = address.address();
-        let sender = self.router().select::<Message<T>>(address, protocol)?;
-        Self::deliver(sender, body, options).await
     }
 
     #[inline]
@@ -295,7 +282,8 @@ impl EventBus {
     }
 
     /// Requests a typed body with headers and a timeout covering queueing plus reply.
-    /// Reply headers are discarded; use [`Self::request_full_with_options`] to retain them.
+    /// Moves the supplied headers into the request. To read reply headers, use
+    /// [`Self::requester`] and [`Requester::request_full`](super::Requester::request_full).
     pub async fn request_with_options<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
@@ -312,25 +300,10 @@ impl EventBus {
             .into_body())
     }
 
-    /// Requests a response with headers using the default 30-second timeout.
-    /// The deadline includes queue admission; queued messages are not retracted.
-    pub async fn request_full<Req, Resp>(
-        &self,
-        address: &RequestAddress<'_, Req, Resp>,
-        body: Req,
-    ) -> Result<Response<Resp>>
-    where
-        Req: Send + 'static,
-        Resp: Send + 'static,
-    {
-        self.request_full_with_options(address, body, RequestOptions::new())
-            .await
-    }
-
     /// Requests a full response with explicit headers and timeout.
     /// The timeout covers admission and reply; lifecycle, routing, reply, type and
     /// recipient failures retain their distinct error variants.
-    pub async fn request_full_with_options<Req, Resp>(
+    pub(super) async fn request_full_with_options<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,

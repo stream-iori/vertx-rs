@@ -25,13 +25,21 @@ struct Catalog;
 impl Verticle for Catalog {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         // 从 ctx 部署，停止 catalog 时会一起停止 lookup。
-        ctx.deployer().name("lookup").deploy_worker(Lookup).await?;
+        ctx.deployment_builder()
+            .name("lookup")
+            .deploy_worker(Lookup)
+            .await?;
         Ok(())
     }
 }
 
 async fn run(vertx: &Vertx) -> Result<()> {
-    let catalog_id = vertx.deployer().name("catalog").deploy(Catalog).await?.id();
+    let catalog_id = vertx
+        .deployment_builder()
+        .name("catalog")
+        .deploy(Catalog)
+        .await?
+        .id();
     for deployment in vertx.deployments() {
         println!("{} {}", deployment.id(), deployment.name());
     }

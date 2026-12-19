@@ -16,7 +16,7 @@ macro_rules! deployment_methods {
     ($ty:ty, $owner:ident => $instance:expr, $parent:expr) => {
         impl $ty {
             /// Captures the instance and parent now. Submission occurs on first poll.
-            pub fn deployer(&self) -> DeploymentBuilder {
+            pub fn deployment_builder(&self) -> DeploymentBuilder {
                 let $owner = self;
                 DeploymentBuilder {
                     instance: Arc::downgrade(&$instance.inner),
@@ -31,7 +31,7 @@ macro_rules! deployment_methods {
                 &self,
                 verticle: V,
             ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V> {
-                self.deployer().deploy(verticle)
+                self.deployment_builder().deploy(verticle)
             }
 
             /// Starts a Worker Verticle. See [`DeploymentBuilder::deploy_worker`].
@@ -39,7 +39,7 @@ macro_rules! deployment_methods {
                 &self,
                 verticle: V,
             ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V> {
-                self.deployer().deploy_worker(verticle)
+                self.deployment_builder().deploy_worker(verticle)
             }
         }
     };
@@ -164,7 +164,11 @@ impl DeploymentBuilder {
     }
 
     /// Worker version of [`Self::deploy_many`]. Each member has its own execution.
-    pub async fn deploy_workers<F, V>(self, count: usize, factory: F) -> Result<DeploymentGroup>
+    pub async fn deploy_many_workers<F, V>(
+        self,
+        count: usize,
+        factory: F,
+    ) -> Result<DeploymentGroup>
     where
         F: Fn(usize) -> V + Send + Sync + 'static,
         V: WorkerVerticle,

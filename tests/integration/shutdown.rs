@@ -140,7 +140,7 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vertx: Vertx) {
     let (destroyed, destruction) = oneshot::channel();
     let (thread, thread_info) = oneshot::channel();
     let id = vertx
-        .deployer()
+        .deployment_builder()
         .deploy_with_factory(move || {
             let _ = thread.send(tokio::runtime::Handle::current());
             Cleanup {
@@ -601,7 +601,7 @@ async fn disabled_close_branches_do_not_change_admission() {
     .await
     .unwrap();
     let group = vertx
-        .deployer()
+        .deployment_builder()
         .deploy_many(2, |_| local(|_| async { Ok(()) }))
         .await
         .unwrap();
@@ -695,7 +695,7 @@ async fn identical_root_cleanup_failures_retain_each_deployment_id(vertx: Vertx)
         }
     }
     let batch = vertx
-        .deployer()
+        .deployment_builder()
         .name("same")
         .deploy_many(2, |_| Broken)
         .await

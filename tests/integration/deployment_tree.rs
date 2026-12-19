@@ -76,7 +76,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
             ctx.deploy_worker(WorkerChild { root, events }).await?;
             let events = self.0.clone();
             let thread = std::thread::current().id();
-            ctx.deployer()
+            ctx.deployment_builder()
                 .deploy_with_factory(move || Child {
                     state: Rc::new(Cell::new(0)),
                     thread,

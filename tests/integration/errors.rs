@@ -82,7 +82,7 @@ async fn panic_policy_preserves_the_hook_or_aborts_after_printing() {
     if let Ok(mode) = std::env::var(CHILD) {
         std::panic::set_hook(Box::new(|_| eprintln!("previous hook ran")));
         if mode == "abort" {
-            vertx_rs::diagnostics::abort_on_panic();
+            vertx_rs::diagnostics::enable_process_abort_on_panic();
         }
         let vertx = vertx();
         let rejection = vertx.spawn(async { Err::<(), _>("bad input") }).unwrap();
@@ -713,7 +713,11 @@ async fn startup_and_cleanup_report_each_phase_once_for_same_named_services() ->
         .build()?;
     let mut ids = std::collections::HashSet::new();
     for _ in 0..2 {
-        let result = vertx.deployer().name("index").deploy(Broken).await;
+        let result = vertx
+            .deployment_builder()
+            .name("index")
+            .deploy(Broken)
+            .await;
         assert!(matches!(result, Err(VertxError::LifecycleFailed { .. })));
         let (id, phase, message) = events.try_recv().unwrap();
         assert!(ids.insert(id));

@@ -141,7 +141,7 @@ fn print_failure(error: &vertx_rs::VertxError) {
 如果业务在 panic 后无法安全地继续运行，在应用 `main` 开头、创建线程前调用一次。
 
 ```rust
-vertx_rs::diagnostics::abort_on_panic();
+vertx_rs::diagnostics::enable_process_abort_on_panic();
 ```
 
 这会影响整个进程，包括框架外的线程和原本可被 `catch_unwind` 捕获的 panic。先向 stderr 写入线程、panic 原文、位置和完整堆栈，再调用 [process::abort](https://doc.rust-lang.org/std/process/fn.abort.html)。跳过旧 hook、异常回调、析构和优雅关闭。不要依赖异步日志刷新。终止进程也不会回滚已提交的业务写入。普通 `Err` 不触发退出。
@@ -202,7 +202,7 @@ EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业�
 
 - 默认队列满时丢弃新日志。把 writer 交给 subscriber 前，用 `let drops = writer.error_counter();` 取得计数器，定期采集 `drops.dropped_lines()`。它只统计入队失败，无法发现后台写入失败。
 - 过滤、格式化和入队仍占用调用线程。避免在每次 poll 或收发消息时打印日志。
-- 正常退出时 `WorkerGuard` 尝试刷完队列。进程 abort 会跳过析构，`abort_on_panic()` 直接向 stderr 打印位置和堆栈。
+- 正常退出时 `WorkerGuard` 尝试刷完队列。进程 abort 会跳过析构，`enable_process_abort_on_panic()` 直接向 stderr 打印位置和堆栈。
 
 ### Panic 与清理错误
 

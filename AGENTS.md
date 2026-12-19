@@ -65,6 +65,8 @@ Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x
 | 时间 | 区分时间点、截止时间和时长。整数写明单位，`Duration` 直接写用途 | `started_at`、`drain_deadline`、`timeout_ms`、`drain_timeout` |
 | 结果与错误 | 写清所属操作。用 `?` 取出成功值后，按实际对象命名 | `close_result`、`cleanup_error`、`let deployment = vertx.deploy(verticle).await?;` |
 | 函数与方法 | 动作用动词，访问器写明返回的对象。结合调用方阅读，省去重复信息 | `ctx.handle()`、`ctx.vertx()`、`deployment.stop()` |
+| 创建与绑定 | `new_*` 明确创建独立身份。获取句柄或绑定已有资源用对象名，保留原归属 | `vertx.new_context()`、`ctx.blocking_executor(name)` |
+| 配置与注册 | `*_builder()` 返回待提交的配置，`register_*` 立即注册资源。只创建 Builder 时不注册 | `ctx.deployment_builder()`、`event_bus.register_receiver(&address)` |
 | 生命周期 | `begin_*` 立即发起，异步操作首次 poll 时发起并等待，`wait_*` 只等待结果。停止和注销沿用这套命名，`request` 用于消息请求 | `begin_close()`、`close().await`、`wait_closed().await` |
 
 **提交前自查**　只看调用处，能否看出对象的用途、区分相邻变量、判断操作何时生效？在保持术语一致的前提下，删掉多余的词。

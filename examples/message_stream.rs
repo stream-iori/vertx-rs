@@ -10,7 +10,7 @@ const VALUES: MessageAddress<u32> = MessageAddress::new("values");
 async fn run(vertx: &Vertx) -> Result<()> {
     let event_bus = vertx.event_bus();
     let task = vertx.spawn(async move {
-        let inbox = event_bus.receiver(&VALUES)?;
+        let inbox = event_bus.register_receiver(&VALUES)?;
         for value in 1..=3 {
             event_bus.send(&VALUES, value).await?;
         }

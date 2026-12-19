@@ -99,7 +99,8 @@ let vertx = Vertx::builder()
     .blocking_pool("writer", BlockingPoolOptions::new(2, 32).with_ordered(true))
     .build()?;
 
-let writer = vertx.blocking_pool("writer")?;
+let ctx = vertx.new_context()?;
+let writer = ctx.blocking_executor("writer")?;
 let job = writer.spawn(|| std::fs::write("output.txt", "done"))?;
 job.await??;
 vertx.close().await?;
@@ -113,9 +114,9 @@ vertx.close().await?;
 | 名称 | 区分大小写。空白、包含 NUL、重名及注册保留名 `default` 在构建时返回 `InvalidOptions`。查找未注册的池返回 `BlockingPoolNotFound` |
 | 生命周期 | 池随实例创建和回收。丢弃执行器或任务句柄都不取消已提交工作。排队时调用 `abort()` 会在轮到该任务时跳过闭包并释放名额。运行中的闭包要自行返回 |
 
-`ctx.blocking_pool(name)?` 和 `ctx.handle().blocking_pool(name)?` 绑定当前 Context。重复获取同一池仍然共享顺序。跨线程使用可以克隆 `runtime::BlockingExecutor`。部署停止后普通句柄拒绝新工作。
+`ctx.blocking_executor(name)?` 和 `ctx.handle().blocking_executor(name)?` 绑定当前 Context。重复获取同一池仍然共享顺序。跨线程使用可以克隆 `runtime::BlockingExecutor`。部署停止后普通句柄拒绝新工作。
 
-`vertx.blocking_pool(name)?` 每次创建独立的实例级 Context。需要实例级保序时，复用一次获取的句柄。每次 `vertx.spawn_blocking(f)?` 都创建独立 Context。
+在部署外，先用 `vertx.new_context()?` 创建实例级 Context，再调用 `ctx.blocking_executor(name)?`。有序池只保证同一 Context 内的顺序。每次 `vertx.spawn_blocking(f)?` 都创建独立 Context。
 
 - 单线程阻塞池内等待同池未完成任务、有序闭包等待自己占用的 FIFO 后续任务都会返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。跨池循环依赖仍可能死锁，优先在异步代码中等待。
 - 停止回调用 `StopContext` 向默认池或具名池提交清理工作，和普通任务共用限额。其他部署占满池时，清理任务也可能被拒绝。应用需要隔离时可以事先配置专用具名池。

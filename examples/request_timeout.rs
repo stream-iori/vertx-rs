@@ -9,7 +9,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run_request(event_bus: EventBus) -> Result<()> {
     // 1. 注册邮箱，先不取消息。
-    let mut inbox = event_bus.receiver(&DOUBLE)?;
+    let mut inbox = event_bus.register_receiver(&DOUBLE)?;
 
     // 2. 等待超时。调用方放弃回复，已经入队的请求还在。
     let client = event_bus
@@ -19,10 +19,10 @@ async fn run_request(event_bus: EventBus) -> Result<()> {
     assert!(matches!(result, Err(VertxError::RequestTimeout(_))));
     println!("调用方等待 30 毫秒后超时");
 
-    // 3. 现在才收件。closed() 立即完成，尝试回复会失败。
+    // 3. 现在才收件。wait_closed() 立即完成，尝试回复会失败。
     let request = inbox.recv().await?.expect("请求已入队");
     let (value, mut reply) = request.into_body_and_reply();
-    reply.closed().await;
+    reply.wait_closed().await;
     let answer = value * 2;
     assert!(matches!(reply.send(answer), Err(VertxError::ReplyClosed)));
     println!("收到 {value}，回复 {answer} 时得到 ReplyClosed");

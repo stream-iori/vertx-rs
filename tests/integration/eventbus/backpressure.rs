@@ -71,8 +71,8 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!((snapshot.waiting_senders, snapshot.reserved_slots), (0, 0));
 
-    let pending = event_bus.send_with_options(
-        &ADDRESS,
+    let sender = event_bus.sender(&ADDRESS);
+    let pending = sender.send_with_options(
         Reading(3),
         DeliveryOptions::new().with_header("path", "send_with_options"),
     );
@@ -143,7 +143,8 @@ async fn send_to_the_current_subscription_requires_an_available_slot(vertx: Vert
                         if *message.body() == CHECK_AVAILABLE {
                             let options = DeliveryOptions::new().with_header("path", "self-send");
                             event_bus
-                                .send_with_options(&ADDRESS, FOLLOW_UP, options)
+                                .sender(&ADDRESS)
+                                .send_with_options(FOLLOW_UP, options)
                                 .await?;
                         }
                         report_message.send(message).unwrap();

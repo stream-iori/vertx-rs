@@ -95,10 +95,10 @@ async fn ordered_capacity_and_progress_are_local_to_each_pool() {
         .unwrap();
     let ctx = vertx.new_context().unwrap();
     assert!(
-        matches!(ctx.blocking_pool("File"), Err(VertxError::BlockingPoolNotFound { name }) if &*name == "File")
+        matches!(ctx.blocking_executor("File"), Err(VertxError::BlockingPoolNotFound { name }) if &*name == "File")
     );
-    let files = ctx.blocking_pool("file").unwrap();
-    let probes = ctx.blocking_pool("probe").unwrap();
+    let files = ctx.blocking_executor("file").unwrap();
+    let probes = ctx.blocking_executor("probe").unwrap();
     let (started, ready) = oneshot::channel();
     let (release, wait) = mpsc::channel();
     let first = files
@@ -108,8 +108,21 @@ async fn ordered_capacity_and_progress_are_local_to_each_pool() {
         })
         .unwrap();
     ready.await.unwrap();
+    // A different Context can use the spare thread in the same ordered pool.
+    let other_ctx = vertx.new_context().unwrap();
+    let other_files = other_ctx.blocking_executor("file").unwrap();
+    let independent = other_files
+        .spawn(|| ExecutionInfo::current().unwrap().context_id)
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), independent)
+            .await
+            .unwrap()
+            .unwrap(),
+        other_ctx.id()
+    );
     // The second file job must wait despite a spare thread and a fresh binding.
-    let second = ctx.blocking_pool("file").unwrap().spawn(|| 2).unwrap();
+    let second = ctx.blocking_executor("file").unwrap().spawn(|| 2).unwrap();
     let snapshot = vertx.diagnostics_snapshot();
     assert_eq!(
         (
@@ -119,7 +132,7 @@ async fn ordered_capacity_and_progress_are_local_to_each_pool() {
         (1, 1)
     );
     assert!(
-        matches!(vertx.blocking_pool("file").unwrap().spawn(|| ()), Err(VertxError::Overloaded { pool, max_tasks: 2 }) if &*pool == "file")
+        matches!(other_files.spawn(|| ()), Err(VertxError::Overloaded { pool, max_tasks: 2 }) if &*pool == "file")
     );
     let probe = probes.spawn(|| ExecutionInfo::current().unwrap()).unwrap();
     let info = tokio::time::timeout(Duration::from_secs(2), probe)
@@ -146,8 +159,8 @@ async fn a_single_thread_can_wait_for_another_pool_of_the_same_context() {
         .build()
         .unwrap();
     let ctx = vertx.new_context().unwrap();
-    let a = ctx.blocking_pool("a").unwrap();
-    let b = ctx.blocking_pool("b").unwrap();
+    let a = ctx.blocking_executor("a").unwrap();
+    let b = ctx.blocking_executor("b").unwrap();
     let result = a
         .spawn(move || futures::executor::block_on(b.spawn(|| 42).unwrap()))
         .unwrap();
@@ -171,7 +184,11 @@ async fn a_discarded_result_cannot_join_the_next_job_in_its_lane() {
         .blocking_pool("file", BlockingPoolOptions::new(2, 2).with_ordered(true))
         .build()
         .unwrap();
-    let files = vertx.blocking_pool("file").unwrap();
+    let files = vertx
+        .new_context()
+        .unwrap()
+        .blocking_executor("file")
+        .unwrap();
     let nested = files.clone();
     let (release, wait) = mpsc::channel();
     let (report, observed) = oneshot::channel();
@@ -203,7 +220,11 @@ async fn concurrent_submitters_cannot_exceed_capacity(#[case] ordered: bool) {
     const PRODUCERS: usize = 16;
     let pool = BlockingPoolOptions::new(2, LIMIT).with_ordered(ordered);
     let vertx = builder().blocking_pool("busy", pool).build().unwrap();
-    let busy = vertx.blocking_pool("busy").unwrap();
+    let busy = vertx
+        .new_context()
+        .unwrap()
+        .blocking_executor("busy")
+        .unwrap();
     let barrier = Arc::new(Barrier::new(PRODUCERS));
     let (release, wait) = tokio::sync::watch::channel(false);
     let accepted = std::thread::scope(|threads| {
@@ -282,7 +303,8 @@ async fn a_deployment_binding_can_cross_threads_but_cannot_outlive_its_owner() {
         .blocking_pool("file", BlockingPoolOptions::new(1, 4))
         .build()
         .unwrap();
-    let (owner, files) = start_local(&vertx, |ctx| async move { ctx.blocking_pool("file") }).await;
+    let (owner, files) =
+        start_local(&vertx, |ctx| async move { ctx.blocking_executor("file") }).await;
     let other = files.clone();
     let job = std::thread::spawn(move || other.spawn(|| ExecutionInfo::current().unwrap()))
         .join()
@@ -303,13 +325,13 @@ struct Flush {
 
 impl Verticle for Flush {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        self.ordinary = Some(ctx.blocking_pool("file")?);
+        self.ordinary = Some(ctx.blocking_executor("file")?);
         Ok(())
     }
 
     async fn stop(&mut self, ctx: &StopContext) -> Result<()> {
         assert!(self.ordinary.as_ref().unwrap().spawn(|| ()).is_err());
-        let files = ctx.blocking_pool("file")?;
+        let files = ctx.blocking_executor("file")?;
         let retained = files.clone();
         self.report.take().unwrap().send(retained).ok().unwrap();
         tokio::task::yield_now().await;
