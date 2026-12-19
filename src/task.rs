@@ -38,7 +38,7 @@ impl std::fmt::Display for TaskId {
 ///
 /// Awaiting the handle yields the task's output `T` or a [`JoinError`].
 /// If the task returns a business error, it stays in `T`. A self-wait or a
-/// detected Worker deadlock returns [`JoinError::WouldDeadlock`].
+/// detected blocking pool deadlock returns [`JoinError::WouldDeadlock`].
 ///
 /// Dropping the handle lets the task continue. To keep the result when another
 /// branch wins a select, await `&mut task`. To request cancellation, call

@@ -55,9 +55,12 @@ impl Diagnostics {
             ThreadIdentity::EventLoop(instance, id) if instance == self.instance => {
                 threads.event_loops.get(id.0)?
             }
-            ThreadIdentity::Worker(instance, index) if instance == self.instance => {
-                threads.workers.get(index)?
-            }
+            ThreadIdentity::Worker(instance, index)
+            | ThreadIdentity::Blocking {
+                instance,
+                slot: index,
+                ..
+            } if instance == self.instance => threads.workers.get(index)?,
             _ => return None,
         };
         slot.enter(threads.origin, record, operation)

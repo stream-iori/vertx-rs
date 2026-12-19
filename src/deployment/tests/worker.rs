@@ -91,10 +91,10 @@ async fn single_worker_reuses_thread_while_future_waits_and_can_await_blocking()
             );
             let result = crate::WorkerContext::try_current()?
                 .spawn_blocking(move || {
-                    assert_eq!(std::thread::current().id(), thread);
+                    assert_ne!(std::thread::current().id(), thread);
                     assert!(matches!(
                         ExecutionInfo::current().map(|info| info.executor_thread),
-                        Some(ExecutorThread::Worker)
+                        Some(ExecutorThread::Blocking)
                     ));
                     assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
                     42
@@ -126,16 +126,20 @@ async fn worker_abort_before_first_poll_drops_on_owner_and_finishes_after_drop()
     let (ctx, _) = capture_worker(&vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let blocker = vertx
-        .spawn_blocking(move || {
+    let blocker = ctx
+        .context()
+        .unwrap()
+        .spawn(async move {
             entered.send(()).ok();
             wait.recv().unwrap();
+            Ok(())
         })
         .unwrap();
 
     started.await.unwrap();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
+        thread: ExecutorThread::Worker,
         id: ctx.id(),
         dropped: dropped.clone(),
         panic: false,
@@ -169,6 +173,7 @@ async fn worker_destructor_panic_does_not_kill_thread_or_leak_context() {
     let (ctx, _) = capture_worker(&vertx).await;
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
+        thread: ExecutorThread::Worker,
         id: ctx.id(),
         dropped: dropped.clone(),
         panic: true,

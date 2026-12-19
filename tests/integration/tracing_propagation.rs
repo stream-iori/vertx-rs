@@ -134,7 +134,7 @@ async fn default_tasks_keep_the_callers_span_across_poll_and_blocking(vertx: Ver
             })
             .unwrap();
         let job = vertx
-            .spawn_blocking(|| tracing::info!("on worker"))
+            .spawn_blocking(|| tracing::info!("on blocking thread"))
             .unwrap();
         task.await.unwrap();
         job.await.unwrap();
@@ -144,7 +144,7 @@ async fn default_tasks_keep_the_callers_span_across_poll_and_blocking(vertx: Ver
     .await;
     vertx.close().await.unwrap();
     let text = output.text();
-    for event in ["after yielding", "on worker"] {
+    for event in ["after yielding", "on blocking thread"] {
         assert!(
             text.lines()
                 .any(|line| line.contains("caller:") && line.contains(event)),

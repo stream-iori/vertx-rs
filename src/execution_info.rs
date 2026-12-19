@@ -5,8 +5,10 @@ use crate::{ContextId, DeploymentId, EventLoopId, ThreadingModel};
 pub enum ExecutorThread {
     /// An EventLoop with a fixed OS thread.
     EventLoop(EventLoopId),
-    /// A thread in the pool shared by Worker futures and blocking closures.
+    /// A thread polling Worker futures.
     Worker,
+    /// A thread in a default or named blocking pool.
+    Blocking,
 }
 
 /// A read-only snapshot of the current managed execution.

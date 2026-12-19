@@ -3,6 +3,7 @@
 #[cfg(test)]
 extern crate self as vertx_rs;
 
+mod blocking_pool;
 mod callback;
 mod context;
 /// Deployment handles and lifetime observation.
@@ -26,6 +27,8 @@ mod worker_pool;
 
 /// Instance construction and shutdown settings.
 pub mod runtime {
+    pub use crate::blocking_pool::BlockingPoolOptions;
+    pub use crate::context::BlockingExecutor;
     pub use crate::eventloop::affinity::CpuAffinity;
     pub use crate::vertx::{ShutdownOptions, VertxBuilder};
 }

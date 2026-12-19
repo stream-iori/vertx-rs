@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct WorkerDropProbe {
+    thread: ExecutorThread,
     id: DeploymentId,
     dropped: Arc<AtomicUsize>,
     panic: bool,
@@ -33,10 +34,10 @@ struct WorkerDropProbe {
 
 impl Drop for WorkerDropProbe {
     fn drop(&mut self) {
-        assert!(matches!(
-            ExecutionInfo::current().map(|info| info.executor_thread),
-            Some(ExecutorThread::Worker)
-        ));
+        assert_eq!(
+            ExecutionInfo::current().unwrap().executor_thread,
+            self.thread
+        );
         assert_eq!(
             ExecutionInfo::current().unwrap().deployment_id,
             Some(self.id)

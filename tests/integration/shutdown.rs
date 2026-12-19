@@ -498,7 +498,7 @@ async fn blocking_admitted_during_stop_can_be_awaited_by_an_external_task(vertx:
 }
 
 #[tokio::test]
-async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
+async fn single_worker_stop_can_await_default_pool_cleanup() {
     struct StopWorker(Option<oneshot::Sender<()>>);
     impl WorkerVerticle for StopWorker {
         async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
@@ -509,7 +509,7 @@ async fn single_worker_stop_can_await_blocking_cleanup_in_the_shared_pool() {
             ctx.spawn_blocking(move || {
                 assert!(matches!(
                     ExecutionInfo::current().map(|info| info.executor_thread),
-                    Some(ExecutorThread::Worker)
+                    Some(ExecutorThread::Blocking)
                 ));
                 assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
             })?
@@ -634,7 +634,7 @@ async fn disabled_close_branches_do_not_change_admission() {
 }
 
 #[tokio::test]
-async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
+async fn abandoned_blocking_output_cannot_wait_for_its_own_pool_to_exit() {
     use futures::FutureExt;
     use std::mem::DropGuard;
     let build = || {
@@ -654,7 +654,7 @@ async fn abandoned_blocking_output_cannot_wait_for_its_own_worker_to_exit() {
         .spawn_blocking(move || {
             wait.recv().unwrap();
             DropGuard::new(owner, move |owner| {
-                // Sending the discarded output drops it on the Worker after leaving Context.
+                // Sending the discarded output drops it on a blocking thread after leaving Context.
                 assert!(ExecutionInfo::current().is_none());
                 for result in [
                     owner.wait_closed().now_or_never(),

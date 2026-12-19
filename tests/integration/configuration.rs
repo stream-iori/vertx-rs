@@ -22,9 +22,9 @@ fn default_event_loops() -> usize {
 }
 
 #[rstest]
-#[case::default(Vertx::builder(), default_event_loops(), 20)]
-#[case::unbound(Vertx::builder().event_loop_cpu_affinity(CpuAffinity::Disabled), 2 * parallelism(), 20)]
-#[case::auto(Vertx::builder().event_loop_cpu_affinity(CpuAffinity::Auto), default_event_loops(), 20)]
+#[case::default(Vertx::builder(), default_event_loops(), 4)]
+#[case::unbound(Vertx::builder().event_loop_cpu_affinity(CpuAffinity::Disabled), 2 * parallelism(), 4)]
+#[case::auto(Vertx::builder().event_loop_cpu_affinity(CpuAffinity::Auto), default_event_loops(), 4)]
 #[case::explicit(Vertx::builder().event_loop_threads(3).worker_threads(4), 3, 4)]
 #[tokio::test]
 async fn fallible_builder_creates_a_closable_instance(

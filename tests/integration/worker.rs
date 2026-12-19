@@ -70,11 +70,12 @@ async fn worker_contexts_can_execute_in_parallel() {
 }
 
 #[tokio::test]
-async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
+async fn worker_and_blocking_use_disjoint_fixed_thread_sets() {
     use std::collections::HashSet;
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(2)
+        .default_blocking_pool(vertx_rs::runtime::BlockingPoolOptions::new(2, 4))
         .build()
         .unwrap();
     let threads = Arc::new(Mutex::new(HashSet::new()));
@@ -110,7 +111,13 @@ async fn worker_and_blocking_use_exactly_the_same_fixed_thread_set() {
         result.unwrap();
     }
     assert_eq!(threads.lock().unwrap().len(), 2);
-    assert_eq!(*threads.lock().unwrap(), *blocking_threads.lock().unwrap());
+    assert_eq!(blocking_threads.lock().unwrap().len(), 2);
+    assert!(
+        threads
+            .lock()
+            .unwrap()
+            .is_disjoint(&blocking_threads.lock().unwrap())
+    );
     vertx.close().await.unwrap();
 }
 

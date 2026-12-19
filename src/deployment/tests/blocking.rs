@@ -1,8 +1,8 @@
-//! Shared fixed pool, ordered admission and non-preemptible work.
+//! Default blocking pool, admission and non-preemptible work.
 
 use super::WorkerDropProbe;
 use super::support::capture;
-use crate::context::BlockingOrder;
+use crate::blocking_pool::PoolId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
@@ -13,6 +13,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 2))
         .build()
         .unwrap();
     let (deployment, _) = capture(&vertx).await;
@@ -26,7 +27,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
                 wait.recv().unwrap();
                 42
             },
-            BlockingOrder::Unordered,
+            PoolId::DEFAULT,
         )
         .unwrap();
     started.await.unwrap();
@@ -34,6 +35,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let count = executed.clone();
     let dropped = Arc::new(AtomicUsize::new(0));
     let probe = WorkerDropProbe {
+        thread: crate::ExecutorThread::Blocking,
         id: deployment.id(),
         dropped: dropped.clone(),
         panic: false,
@@ -44,7 +46,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
                 let _probe = probe;
                 count.fetch_add(1, Ordering::SeqCst);
             },
-            BlockingOrder::Unordered,
+            PoolId::DEFAULT,
         )
         .unwrap();
     deployment.begin_stop();

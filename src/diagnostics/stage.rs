@@ -51,7 +51,7 @@ pub enum CloseStage {
     Deployments,
     /// Waiting for remaining instance-level blocking work.
     Blocking,
-    /// Stopping and joining Worker threads.
+    /// Stopping and joining Worker and blocking pool threads.
     WorkerJoin,
     /// Stopping and joining EventLoop threads.
     EventLoopJoin,
@@ -91,7 +91,7 @@ pub enum ThreadOperation {
     FuturePoll,
     /// Destroying a managed future.
     FutureDrop,
-    /// Running a blocking job on a Worker thread.
+    /// Running a blocking job on a blocking pool thread.
     Blocking,
 }
 
@@ -123,8 +123,8 @@ pub enum TaskStage {
     Polling,
     /// Awaiting the source Context's FIFO blocking admission.
     BlockingOrderedWait,
-    /// Submitted to the shared Worker pool.
+    /// Ready in the selected blocking pool.
     BlockingQueued,
-    /// Executing on a Worker thread.
+    /// Executing on a blocking pool thread.
     BlockingRunning,
 }

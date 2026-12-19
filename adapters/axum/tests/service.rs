@@ -168,7 +168,7 @@ async fn http_drain_keeps_context_and_event_bus_alive() {
 }
 
 #[tokio::test]
-async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
+async fn draining_the_instance_keeps_event_bus_and_blocking_pool_available_for_http() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
@@ -197,7 +197,7 @@ async fn draining_the_instance_keeps_event_bus_and_worker_available_for_http() {
                         .spawn_blocking(move || {
                             let execution = ExecutionInfo::current().unwrap();
                             assert_eq!(execution.context_id, origin.context_id);
-                            assert_eq!(execution.executor_thread, ExecutorThread::Worker);
+                            assert_eq!(execution.executor_thread, ExecutorThread::Blocking);
                             text.to_uppercase()
                         })
                         .unwrap();

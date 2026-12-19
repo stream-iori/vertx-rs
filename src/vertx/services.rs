@@ -1,5 +1,6 @@
 use super::Vertx;
-use crate::context::{BlockingOrder, Context};
+use crate::blocking_pool::PoolId;
+use crate::context::{BlockingExecutor, Context};
 use crate::diagnostics::CloseStage;
 use crate::task::TaskHandle;
 use crate::{
@@ -45,14 +46,23 @@ impl Vertx {
         self.create_event_loop_context().submit(future)
     }
 
-    /// Immediately submits independent blocking work to the fixed Worker pool.
+    /// Creates an independent instance-level Context bound to a blocking pool.
+    /// Reuse the binding for per-Context ordering. Unknown names return
+    /// [`crate::VertxError::BlockingPoolNotFound`].
+    pub fn blocking_pool(&self, name: &str) -> Result<BlockingExecutor> {
+        self.create_event_loop_context().blocking_pool(name)
+    }
+
+    /// Submits independent work to the default blocking pool. Each call creates
+    /// a separate Context. A full pool returns [`crate::VertxError::Overloaded`].
+    /// Running closures cannot be interrupted.
     pub fn spawn_blocking<F, T>(&self, f: F) -> Result<TaskHandle<T>>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
         self.create_event_loop_context()
-            .submit_blocking(f, BlockingOrder::Unordered)
+            .submit_blocking(f, PoolId::DEFAULT)
     }
 
     /// Returns whether ordinary work admission has closed. During TCP drain it remains open.
@@ -98,7 +108,7 @@ impl Vertx {
         self.inner.executors.event_loops.size()
     }
 
-    /// Returns the number of OS threads shared by Worker futures and blocking jobs.
+    /// Returns the number of OS threads dedicated to Worker futures.
     pub fn worker_thread_count(&self) -> usize {
         self.inner.executors.workers.threads()
     }

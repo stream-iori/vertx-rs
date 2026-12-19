@@ -1,25 +1,15 @@
 use super::task::Task;
 use crate::context::{ThreadIdentity, enter_thread};
-use crate::diagnostics::catch_panic;
 use crate::{ContextId, Result, TaskId, VertxError};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Default)]
-struct Lane {
-    ready_tasks: VecDeque<Arc<Task>>,
-    scheduled: bool,
-}
-
-enum Dispatch {
-    Context(ContextId),
-    Blocking(Box<dyn FnOnce() + Send>),
-}
-
-#[derive(Default)]
 struct State {
-    ready: VecDeque<Dispatch>,
-    lanes: HashMap<ContextId, Lane>,
+    ready: VecDeque<ContextId>,
+    // An entry owns one turn, either queued or currently running.
+    lanes: HashMap<ContextId, VecDeque<Arc<Task>>>,
     live_tasks: HashMap<TaskId, Arc<Task>>,
     closing: bool,
 }
@@ -53,18 +43,6 @@ impl Scheduler {
         Ok(())
     }
 
-    pub(super) fn submit_blocking(&self, job: impl FnOnce() + Send + 'static) -> Result<()> {
-        let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
-            component: "worker_scheduler",
-        })?;
-        if state.closing {
-            return Err(VertxError::VertxClosed);
-        }
-        state.ready.push_back(Dispatch::Blocking(Box::new(job)));
-        self.available.notify_one();
-        Ok(())
-    }
-
     // Accepted tasks can still requeue during shutdown.
     pub(super) fn enqueue(&self, task: Arc<Task>) {
         let mut state = self
@@ -72,13 +50,13 @@ impl Scheduler {
             .lock()
             .expect("cannot enqueue into a poisoned worker lane");
         let id = task.context_id;
-        let lane = state.lanes.entry(id).or_default();
-        lane.ready_tasks.push_back(task);
-        // A running or queued lane cannot be polled by a second Worker.
-        if !lane.scheduled {
-            lane.scheduled = true;
-            state.ready.push_back(Dispatch::Context(id));
-            self.available.notify_one();
+        match state.lanes.entry(id) {
+            Entry::Occupied(mut lane) => lane.get_mut().push_back(task),
+            Entry::Vacant(lane) => {
+                lane.insert(VecDeque::from([task]));
+                state.ready.push_back(id);
+                self.available.notify_one();
+            }
         }
     }
 
@@ -111,26 +89,20 @@ impl Scheduler {
 
     pub(super) fn run(&self, index: usize) {
         let _identity = enter_thread(ThreadIdentity::Worker(self.instance, index));
-        while let Some(dispatch) = self.next_dispatch() {
-            match dispatch {
-                Dispatch::Context(id) => self.run_lane(id),
-                Dispatch::Blocking(job) => {
-                    if let Err(error) = catch_panic(job) {
-                        crate::diagnostics::log_drop_failure(
-                            error,
-                            "blocking result destructor panicked",
-                        );
-                    }
-                }
-            }
+        while let Some(task) = self.next_task() {
+            let id = task.context_id;
+            // The lane remains scheduled until the poll or destructor returns.
+            task.run(self);
+            self.release_lane(id);
         }
     }
 
-    fn next_dispatch(&self) -> Option<Dispatch> {
+    fn next_task(&self) -> Option<Arc<Task>> {
         let mut state = self.state.lock().ok()?;
         loop {
-            if let Some(dispatch) = state.ready.pop_front() {
-                return Some(dispatch);
+            if let Some(id) = state.ready.pop_front() {
+                let lane = state.lanes.get_mut(&id).expect("scheduled lane exists");
+                return Some(lane.pop_front().expect("scheduled lane owns ready work"));
             }
             if state.closing && state.live_tasks.is_empty() {
                 return None;
@@ -139,30 +111,17 @@ impl Scheduler {
         }
     }
 
-    fn run_lane(&self, id: ContextId) {
-        let task = self
-            .state
-            .lock()
-            .expect("cannot dispatch from a poisoned worker lane")
-            .lanes
-            .get_mut(&id)
-            .expect("scheduled lane exists")
-            .ready_tasks
-            .pop_front()
-            .expect("scheduled lane owns ready work");
-        // Keep the lane scheduled until this poll or user destructor returns.
-        task.run(self);
-
+    fn release_lane(&self, id: ContextId) {
         let mut state = self
             .state
             .lock()
             .expect("cannot reschedule a poisoned worker lane");
-        if state.lanes[&id].ready_tasks.is_empty() {
+        if state.lanes[&id].is_empty() {
             state.lanes.remove(&id);
         } else {
-            // This Worker is returning to next_dispatch. Requeueing its own
+            // This Worker is returning to next_task. Requeueing its own
             // lane does not add parallel work, even when another lane is first.
-            state.ready.push_back(Dispatch::Context(id));
+            state.ready.push_back(id);
         }
     }
 
@@ -176,17 +135,24 @@ impl Scheduler {
 mod tests {
     use super::*;
 
-    #[test]
-    fn poisoned_scheduler_rejects_jobs_and_exits_without_dispatch() {
-        let scheduler = Scheduler::new(1);
+    #[tokio::test]
+    async fn poisoned_scheduler_rejects_jobs_and_exits_without_dispatch() {
+        let scheduler = Arc::new(Scheduler::new(1));
+        let (task, _) = Task::new(
+            TaskId::next(),
+            ContextId(1),
+            tokio::runtime::Handle::current(),
+            &scheduler,
+            async { Ok(()) },
+        );
         crate::error::poison(&scheduler.state);
         assert!(matches!(
-            scheduler.submit_blocking(|| {}),
+            scheduler.submit(&task),
             Err(VertxError::LockPoisoned {
                 component: "worker_scheduler"
             })
         ));
         scheduler.close();
-        assert!(scheduler.next_dispatch().is_none());
+        assert!(scheduler.next_task().is_none());
     }
 }

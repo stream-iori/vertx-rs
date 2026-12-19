@@ -89,6 +89,8 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
         Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
+            .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 1))
+            .blocking_pool("file", crate::runtime::BlockingPoolOptions::new(1, 1))
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_event_loop_threshold(Duration::ZERO)
@@ -99,6 +101,7 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
             .unwrap()
     });
     let (ctx, execution) = capture(&vertx).await;
+    let (worker_ctx, _) = capture_worker(&vertx).await;
     let (entered, ready) = oneshot::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let task = tracing::dispatcher::with_default(&dispatch, || {
@@ -119,12 +122,25 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     let poll_warning = |line: &str| line.contains(running) && is_task(line);
     let poll_reported = wait_for_warning(&output, poll_warning).await;
 
-    // A second warning proves the checker sampled again while the first poll
-    // was still blocked. Both managed executors are busy during this scan.
+    // Keep all three executors busy. Their diagnostic slots must not overlap.
     let (release_worker, worker_gate) = std::sync::mpsc::channel();
-    let worker = vertx
-        .spawn_blocking(move || {
+    let (started, running_worker) = oneshot::channel();
+    let worker = worker_ctx
+        .context()
+        .unwrap()
+        .spawn(async move {
+            started.send(()).unwrap();
             worker_gate.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    running_worker.await.unwrap();
+    let (release_file, file_gate) = std::sync::mpsc::channel();
+    let file = vertx
+        .blocking_pool("file")
+        .unwrap()
+        .spawn(move || {
+            file_gate.recv().unwrap();
         })
         .unwrap();
 
@@ -133,11 +149,18 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     })
     .await;
     let while_running = output.text();
+    let active = vertx.diagnostics_snapshot().active_thread_operations;
+    let task_ids = [task_id, worker.id(), file.id()];
+    release_file.send(()).unwrap();
     release_worker.send(()).unwrap();
     release.send(()).unwrap();
+    file.await.unwrap();
     worker.await.unwrap();
     task.await.unwrap();
 
+    for id in task_ids {
+        assert!(active.iter().any(|op| op.task_id == id));
+    }
     let operation = snapshot
         .active_thread_operations
         .iter()
@@ -246,8 +269,8 @@ enum TaskSubmission {
 }
 
 #[tokio::test]
-async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
-    use crate::context::BlockingOrder;
+async fn diagnostics_distinguish_ordered_wait_blocking_queue_and_running_work() {
+    use crate::blocking_pool::PoolId;
     use tracing::instrument::WithSubscriber;
     use vertx_rs::diagnostics::{DiagnosticsOptions, TaskStage};
     let output = TraceOutput::default();
@@ -256,6 +279,9 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
         let vertx = Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
+            .default_blocking_pool(
+                crate::runtime::BlockingPoolOptions::new(1, 3).with_ordered(true),
+            )
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_task_details(true)
@@ -273,16 +299,12 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
                     entered.send(()).ok();
                     gate.recv().unwrap();
                 },
-                BlockingOrder::Ordered,
+                PoolId::DEFAULT,
             )
             .unwrap();
         ready.await.unwrap();
-        let second = context
-            .submit_blocking(|| (), BlockingOrder::Ordered)
-            .unwrap();
-        let third = context
-            .submit_blocking(|| (), BlockingOrder::Unordered)
-            .unwrap();
+        let second = context.submit_blocking(|| (), PoolId::DEFAULT).unwrap();
+        let third = vertx.spawn_blocking(|| ()).unwrap();
 
         let snapshot = vertx.diagnostics_snapshot();
         release.send(()).unwrap();

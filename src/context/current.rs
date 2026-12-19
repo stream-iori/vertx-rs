@@ -10,6 +10,11 @@ use std::rc::Rc;
 pub(crate) enum ThreadIdentity {
     EventLoop(u64, EventLoopId),
     Worker(u64, usize),
+    Blocking {
+        instance: u64,
+        pool: crate::blocking_pool::PoolId,
+        slot: usize,
+    },
     BlockedThreadChecker(u64),
 }
 
@@ -54,7 +59,9 @@ impl Context {
 
     pub(super) fn active() -> Result<Self> {
         Self::current()
-            .filter(|ctx| !ctx.cleanup && !super::blocking::is_blocking())
+            .filter(|ctx| {
+                !ctx.cleanup && !matches!(thread_identity(), Some(ThreadIdentity::Blocking { .. }))
+            })
             .ok_or(VertxError::ContextMismatch)
     }
 
@@ -70,6 +77,7 @@ impl Context {
         let thread = match thread_identity()? {
             ThreadIdentity::EventLoop(_, id) => ExecutorThread::EventLoop(id),
             ThreadIdentity::Worker(..) => ExecutorThread::Worker,
+            ThreadIdentity::Blocking { .. } => ExecutorThread::Blocking,
             ThreadIdentity::BlockedThreadChecker(_) => return None,
         };
         let event_loop_id = self.event_loop_id();

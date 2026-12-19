@@ -3,13 +3,13 @@ use crate::context::{Context, ThreadIdentity, thread_identity};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::CloseStage;
 use crate::task::{wait_for_completion, wait_with_context_check};
-use crate::worker_pool::WorkerPool;
 use crate::{DeploymentId, Result, TaskId, TcpServer, VertxError};
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 enum CloseRequest {
     Immediate(Vec<Arc<DeploymentScope>>),
@@ -120,6 +120,7 @@ impl VertxInner {
                 deployment.work.abort_tasks();
             }
             self.executors.workers.begin_stop();
+            self.executors.blocking.begin_stop();
             self.executors.event_loops.begin_stop();
             let checker = self
                 .blocked_thread_checker
@@ -212,9 +213,7 @@ impl VertxInner {
         diagnostics.close_stage(CloseStage::Blocking);
         root.wait_blocking().await;
         diagnostics.close_stage(CloseStage::WorkerJoin);
-        let cleanup_pool =
-            WorkerPool::with_thread_name(1, diagnostics.instance, "vertx-rs-cleanup");
-        errors.extend(shutdown_workers(&self.executors, cleanup_pool).await);
+        errors.extend(shutdown_workers(&self.executors, start_join_thread).await);
 
         errors.extend(self.services.exceptions.finish());
         errors.extend(self.lock_failures());
@@ -232,12 +231,12 @@ impl VertxInner {
 
     pub(super) fn check_close_waiter(self: &Arc<Self>) -> Result<()> {
         // A discarded output can run its destructor after the logical Context
-        // has been restored. Shutdown still has to join that physical Worker.
+        // has been restored. Shutdown still has to join that physical thread.
         let instance = self.services.diagnostics.instance;
         if self.executors.event_loops.owns_current_thread()
             || Context::with_current(|current| current.is_some_and(|ctx| ctx.belongs_to(self)))
             || matches!(thread_identity(),
-                Some(ThreadIdentity::Worker(id, _) | ThreadIdentity::BlockedThreadChecker(id))
+                Some(ThreadIdentity::Worker(id, _) | ThreadIdentity::Blocking { instance: id, .. } | ThreadIdentity::BlockedThreadChecker(id))
                     if id == instance
             )
         {
@@ -254,34 +253,39 @@ impl VertxInner {
     }
 }
 
+// Joining can block in thread-local destructors. Never put this work on a
+// pool being joined, or on the EventLoop coordinating the close.
+fn start_join_thread(executors: Arc<Executors>) -> Result<oneshot::Receiver<Vec<VertxError>>> {
+    let (tx, rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("vertx-rs-join".into())
+        .spawn(move || {
+            let mut errors = executors.blocking.join_threads();
+            errors.extend(executors.workers.join_threads());
+            let _ = tx.send(errors);
+        })
+        .map_err(|error| VertxError::other(format!("failed to start join thread: {error}")))?;
+    Ok(rx)
+}
+
 async fn shutdown_workers(
     executors: &Arc<Executors>,
-    cleanup_pool: Result<WorkerPool>,
+    start: impl FnOnce(Arc<Executors>) -> Result<oneshot::Receiver<Vec<VertxError>>>,
 ) -> Vec<VertxError> {
     executors.workers.begin_stop();
-    let (joined, cleanup_errors) = match cleanup_pool {
-        Ok(pool) => {
-            let executors = executors.clone();
-            let joined = async {
-                let job = pool.spawn_blocking(move || Ok(executors.workers.join_threads()))?;
-                job.await.map_err(|_| {
-                    VertxError::JoinFailed("worker cleanup result channel closed".into())
-                })?
-            }
-            .await;
-            (joined, pool.shutdown().await)
-        }
-        Err(error) => (Err(error), Vec::new()),
+    executors.blocking.begin_stop();
+    let failure = match start(executors.clone()) {
+        Ok(joined) => match joined.await {
+            Ok(errors) => return errors,
+            Err(_) => VertxError::JoinFailed("pool join thread exited without a result".into()),
+        },
+        Err(error) => error,
     };
-    let mut errors = match joined {
-        Ok(errors) => errors,
-        Err(error) => {
-            let mut errors = vec![error];
-            errors.extend(executors.workers.shutdown().await);
-            errors
-        }
-    };
-    errors.extend(cleanup_errors);
+    // Wait asynchronously until the OS threads have finished before joining locally.
+    let mut errors = vec![failure];
+    executors.blocking.wait_for_exit().await;
+    errors.extend(executors.blocking.join_threads());
+    errors.extend(executors.workers.shutdown().await);
     errors
 }
 
@@ -334,37 +338,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_pool_start_failure_still_joins_workers() {
+    async fn join_thread_start_failure_still_joins_all_pools() {
         thread_local! {
             static EXIT: RefCell<Option<oneshot::Sender<()>>> = const { RefCell::new(None) };
         }
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
             .worker_threads(1)
+            .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 1))
+            .blocking_pool("file", crate::runtime::BlockingPoolOptions::new(1, 1))
             .build()
             .unwrap();
         let executors = &vertx.inner.executors;
-        let (exit, mut ended) = oneshot::channel();
+        let mut exits = Vec::new();
+        for name in ["default", "file"] {
+            let (exit, ended) = oneshot::channel();
+            vertx
+                .blocking_pool(name)
+                .unwrap()
+                .spawn(move || {
+                    EXIT.with(|slot| *slot.borrow_mut() = Some(exit));
+                })
+                .unwrap()
+                .await
+                .unwrap();
+            exits.push(ended);
+        }
+        let (worker, worker_exited) = oneshot::channel();
         executors
             .workers
-            .spawn_blocking(move || {
-                EXIT.with(|slot| *slot.borrow_mut() = Some(exit));
-                Ok(())
-            })
+            .spawn(
+                crate::TaskId::next(),
+                crate::ContextId(1),
+                tokio::runtime::Handle::current(),
+                async move {
+                    EXIT.with(|slot| *slot.borrow_mut() = Some(worker));
+                    Ok(())
+                },
+            )
             .unwrap()
             .await
-            .unwrap()
             .unwrap();
+        exits.push(worker_exited);
 
-        let error = VertxError::other("injected cleanup pool start failure");
-        let errors = shutdown_workers(executors, Err(error)).await;
+        let error = VertxError::other("injected join thread start failure");
+        let errors = shutdown_workers(executors, |_| Err(error)).await;
         assert!(
-            matches!(&errors[..], [VertxError::Other(failure)] if failure.message == "injected cleanup pool start failure")
+            matches!(&errors[..], [VertxError::Other(failure)] if failure.message == "injected join thread start failure")
         );
-        assert!(matches!(
-            ended.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        ));
+        for mut exit in exits {
+            assert!(matches!(
+                exit.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+        }
         vertx.close().await.unwrap();
     }
 
@@ -415,7 +442,12 @@ mod tests {
         assert!(vertx.is_work_admission_closed());
         assert!(vertx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
-            vertx.inner.executors.workers.spawn_blocking(|| Ok(())),
+            vertx.inner.executors.workers.spawn(
+                crate::TaskId::next(),
+                crate::ContextId(1),
+                tokio::runtime::Handle::current(),
+                async { Ok(()) }
+            ),
             Err(VertxError::VertxClosed)
         ));
         assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);

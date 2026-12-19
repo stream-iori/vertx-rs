@@ -189,17 +189,22 @@ mod scheduling {
         let (blocked, blocking) = oneshot::channel();
         let blocked = Arc::new(Mutex::new(Some(blocked)));
         let mut jobs = Vec::new();
-        for _ in 0..2 {
+        for id in 2..=3 {
             let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
             jobs.push(
-                pool.spawn_blocking(move || {
-                    barrier.wait();
-                    if std::thread::current().id() == first {
-                        blocked.lock().unwrap().take().unwrap().send(()).ok();
-                        wait.lock().unwrap().recv().unwrap();
-                    }
-                    Ok(())
-                })
+                pool.spawn(
+                    TaskId::next(),
+                    ContextId(id),
+                    Handle::current(),
+                    async move {
+                        barrier.wait();
+                        if std::thread::current().id() == first {
+                            blocked.lock().unwrap().take().unwrap().send(()).ok();
+                            wait.lock().unwrap().recv().unwrap();
+                        }
+                        Ok(())
+                    },
+                )
                 .unwrap(),
             );
         }
@@ -209,7 +214,7 @@ mod scheduling {
         release.send(()).unwrap();
         result.unwrap().unwrap();
         for job in jobs {
-            job.await.unwrap().unwrap();
+            job.await.unwrap();
         }
         pool.shutdown().await;
     }
@@ -271,33 +276,41 @@ mod shutdown {
                 panic!("abandoned result destructor");
             }
         }
-        let pool = WorkerPool::new(1, 1003).unwrap();
         if blocking {
+            let vertx = crate::Vertx::builder()
+                .event_loop_threads(1)
+                .worker_threads(1)
+                .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 2))
+                .build()
+                .unwrap();
             let (release, wait) = std::sync::mpsc::channel();
-            let result = pool
+            let result = vertx
                 .spawn_blocking(move || {
                     wait.recv().unwrap();
-                    Ok(PanicDrop)
+                    PanicDrop
                 })
                 .unwrap();
             drop(result);
             release.send(()).unwrap();
-        } else {
-            let (release, wait) = oneshot::channel();
-            let task = pool
-                .spawn(
-                    TaskId::next(),
-                    ContextId(1),
-                    Handle::current(),
-                    async move {
-                        wait.await.unwrap();
-                        Ok(PanicDrop)
-                    },
-                )
-                .unwrap();
-            drop(task);
-            release.send(()).unwrap();
+            vertx.spawn_blocking(|| ()).unwrap().await.unwrap();
+            vertx.close().await.unwrap();
+            return;
         }
+        let pool = WorkerPool::new(1, 1003).unwrap();
+        let (release, wait) = oneshot::channel();
+        let task = pool
+            .spawn(
+                TaskId::next(),
+                ContextId(1),
+                Handle::current(),
+                async move {
+                    wait.await.unwrap();
+                    Ok(PanicDrop)
+                },
+            )
+            .unwrap();
+        drop(task);
+        release.send(()).unwrap();
         // One Worker and the same lane: completion follows the result's Drop.
         pool.spawn(TaskId::next(), ContextId(1), Handle::current(), async {
             Ok(())

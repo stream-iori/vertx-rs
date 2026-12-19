@@ -6,6 +6,7 @@ mod support;
 mod worker;
 use std::time::Instant;
 use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::runtime::BlockingPoolOptions;
 use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const N: usize = 2000;
@@ -38,9 +39,15 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
     let vertx = Vertx::builder()
         .event_loop_threads(loops)
         .worker_threads(workers)
+        .default_blocking_pool(BlockingPoolOptions::new(workers, N))
+        .blocking_pool(
+            "writer",
+            BlockingPoolOptions::new(workers, N).with_ordered(true),
+        )
         .build()
         .unwrap();
     let context_handle = vertx.new_context().unwrap();
+    let writer = context_handle.blocking_pool("writer").unwrap();
     let mut result = [0.; 6];
     for (kind, time) in result[..4].iter_mut().enumerate() {
         let now = Instant::now();
@@ -50,7 +57,7 @@ async fn sample(loops: usize, workers: usize) -> [f64; 6] {
                     0 => vertx.spawn(async move { i }),
                     1 => context_handle.spawn(async move { i }),
                     2 => context_handle.spawn_blocking(move || i),
-                    _ => context_handle.spawn_ordered_blocking(move || i),
+                    _ => writer.spawn(move || i),
                 }
                 .unwrap()
             })
@@ -131,9 +138,12 @@ async fn profile(kind: &str) {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(1)
+        .default_blocking_pool(BlockingPoolOptions::new(1, N))
+        .blocking_pool("writer", BlockingPoolOptions::new(1, N).with_ordered(true))
         .build()
         .unwrap();
     let context_handle = vertx.new_context().unwrap();
+    let writer = context_handle.blocking_pool("writer").unwrap();
     let jobs: Vec<_> = if kind == "local" {
         vertx
             .spawn(async {
@@ -152,7 +162,7 @@ async fn profile(kind: &str) {
                     "instance" => vertx.spawn(async move { i }),
                     "scope" => context_handle.spawn(async move { i }),
                     "blocking" => context_handle.spawn_blocking(move || i),
-                    "ordered" => context_handle.spawn_ordered_blocking(move || i),
+                    "ordered" => writer.spawn(move || i),
                     _ => panic!("unknown task profile {kind}"),
                 }
                 .unwrap()

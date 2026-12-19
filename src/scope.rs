@@ -53,7 +53,6 @@ pub(crate) struct WorkScope {
     pub stopping: Arc<AtomicBool>,
     instance_admission: InstanceAdmission,
     state: Mutex<ScopeState>,
-    pub(crate) blocking_poisoned: AtomicBool,
     tracker: TaskTracker,
     blocking: TaskTracker,
 }
@@ -89,7 +88,6 @@ impl WorkScope {
             cancel,
             stopping: Arc::new(AtomicBool::new(false)),
             instance_admission,
-            blocking_poisoned: AtomicBool::new(false),
             state: Mutex::new(ScopeState {
                 phase,
                 tasks: ActiveTasks::default(),
@@ -136,17 +134,12 @@ impl WorkScope {
     }
 
     pub(crate) fn lock_failures(&self) -> impl Iterator<Item = VertxError> {
-        [
-            ("work_scope", self.state.is_poisoned()),
-            (
-                "ordered_blocking",
-                self.blocking_poisoned.load(Ordering::Acquire),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(component, poisoned)| {
-            poisoned.then_some(VertxError::LockPoisoned { component })
-        })
+        self.state
+            .is_poisoned()
+            .then_some(VertxError::LockPoisoned {
+                component: "work_scope",
+            })
+            .into_iter()
     }
 
     fn admit(&self) -> Result<std::sync::MutexGuard<'_, ScopeState>> {

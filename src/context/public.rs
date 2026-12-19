@@ -136,7 +136,7 @@ macro_rules! impl_common_context_methods {
 
             /// Installs or replaces this Context's synchronous exception handler.
             /// Call from the owning Context. The callback runs on the failing thread,
-            /// including Workers for blocking jobs, so it must be short and nonblocking.
+            /// including blocking pool threads, so it must be short and nonblocking.
             /// It overrides the [instance default](crate::runtime::VertxBuilder::exception_handler).
             /// A previously running handler may still finish after replacement.
             /// Returns an error for a different or stopping context. A destructor

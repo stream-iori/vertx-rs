@@ -19,6 +19,7 @@ fn vertx_builder() -> vertx_rs::runtime::VertxBuilder {
     Vertx::builder()
         .event_loop_threads(2)
         .worker_threads(2)
+        .default_blocking_pool(vertx_rs::runtime::BlockingPoolOptions::new(2, 128))
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(250)),
         )

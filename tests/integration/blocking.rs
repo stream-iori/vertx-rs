@@ -6,16 +6,19 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::runtime::BlockingPoolOptions;
 use vertx_rs::task::JoinError;
 use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
-#[case::one_worker(false)]
+#[case::one_blocking_thread(false)]
 #[case::same_ordered_lane(true)]
 #[tokio::test]
 async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool) {
     let vertx = Vertx::builder()
-        .worker_threads(if ordered { 2 } else { 1 })
+        .default_blocking_pool(
+            BlockingPoolOptions::new(if ordered { 2 } else { 1 }, 2).with_ordered(ordered),
+        )
         .event_loop_threads(1)
         .build()
         .unwrap();
@@ -23,13 +26,8 @@ async fn reentry_rejects_join_without_rejecting_submission(#[case] ordered: bool
     let nested = context_handle.clone();
     let (send, recv) = oneshot::channel();
     let outer = context_handle
-        .spawn_ordered_blocking(move || {
-            let mut task = if ordered {
-                nested.spawn_ordered_blocking(|| 42)
-            } else {
-                nested.spawn_blocking(|| 42)
-            }
-            .unwrap();
+        .spawn_blocking(move || {
+            let mut task = nested.spawn_blocking(|| 42).unwrap();
             assert!(matches!(
                 futures::executor::block_on(&mut task),
                 Err(JoinError::WouldDeadlock)
@@ -50,7 +48,7 @@ async fn deployment_offloads_blocking_work_and_restores_its_own_context(vertx: V
         let thread = std::thread::current().id();
         let task = ctx.spawn_blocking(move || {
             let execution = ExecutionInfo::current().unwrap();
-            assert_eq!(execution.executor_thread, ExecutorThread::Worker);
+            assert_eq!(execution.executor_thread, ExecutorThread::Blocking);
             assert_eq!(execution.context_id, info.context_id);
             assert_eq!(execution.deployment_id, info.deployment_id);
             assert_ne!(std::thread::current().id(), thread);
@@ -69,16 +67,20 @@ async fn deployment_offloads_blocking_work_and_restores_its_own_context(vertx: V
     vertx.close().await.unwrap();
 }
 
-#[rstest]
 #[tokio::test]
-async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(vertx: Vertx) {
+async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse() {
+    let vertx = Vertx::builder()
+        .event_loop_threads(1)
+        .default_blocking_pool(BlockingPoolOptions::new(2, 64).with_ordered(true))
+        .build()
+        .unwrap();
     let context_handle = vertx.new_context().unwrap();
     let (tx, rx) = mpsc::channel();
     let jobs: Vec<_> = (0..64)
         .map(|i| {
             let sender = tx.clone();
             context_handle
-                .spawn_ordered_blocking(move || sender.send(i).unwrap())
+                .spawn_blocking(move || sender.send(i).unwrap())
                 .unwrap()
         })
         .collect();
@@ -96,7 +98,12 @@ async fn ordered_submission_is_fifo_even_when_handles_are_awaited_in_reverse(ver
 #[case::parallel_default(false)]
 #[case::independent_ordered_lanes(true)]
 #[tokio::test]
-async fn independent_jobs_run_before_join(#[case] ordered: bool, vertx: Vertx) {
+async fn independent_jobs_run_before_join(#[case] ordered: bool) {
+    let vertx = Vertx::builder()
+        .event_loop_threads(1)
+        .default_blocking_pool(BlockingPoolOptions::new(2, 2).with_ordered(ordered))
+        .build()
+        .unwrap();
     let context_handle = vertx.new_context().unwrap();
     let other = vertx.new_context().unwrap();
     let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
@@ -112,7 +119,7 @@ async fn independent_jobs_run_before_join(#[case] ordered: bool, vertx: Vertx) {
         };
         handles.push(
             if ordered {
-                lane.spawn_ordered_blocking(work)
+                lane.spawn_blocking(work)
             } else {
                 context_handle.spawn_blocking(work)
             }
@@ -130,7 +137,7 @@ async fn independent_jobs_run_before_join(#[case] ordered: bool, vertx: Vertx) {
 }
 
 #[rstest]
-#[case::worker_queue(false)]
+#[case::parallel_queue(false)]
 #[case::ordered_queue(true)]
 #[tokio::test]
 async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
@@ -138,17 +145,15 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
 ) {
     let vertx = Vertx::builder()
         .worker_threads(1)
+        .default_blocking_pool(BlockingPoolOptions::new(1, 2).with_ordered(ordered))
         .event_loop_threads(1)
         .build()
         .unwrap();
     let context_handle = vertx.new_context().unwrap();
     let (enter, ready) = oneshot::channel();
     let (release, wait) = mpsc::channel();
-    let slots = Arc::new(tokio::sync::Semaphore::new(2));
-    let running_permit = slots.clone().try_acquire_owned().unwrap();
     let started = context_handle
-        .spawn_ordered_blocking(move || {
-            let _permit = running_permit;
+        .spawn_blocking(move || {
             enter.send(()).unwrap();
             wait.recv().unwrap();
             42
@@ -159,27 +164,30 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     let flag = executed.clone();
     let (send, mut dropped) = oneshot::channel();
     let guard = std::mem::DropGuard::new(send, |tx| tx.send(()).unwrap());
-    let queued_permit = slots.clone().try_acquire_owned().unwrap();
     let work = move || {
-        let _permit = queued_permit;
         let _guard = guard;
         flag.store(true, Ordering::SeqCst);
     };
-    let queued = if ordered {
-        context_handle.spawn_ordered_blocking(work)
-    } else {
-        context_handle.spawn_blocking(work)
-    }
-    .unwrap();
+    let queued = context_handle.spawn_blocking(work).unwrap();
     queued.abort_handle().abort();
     started.abort();
     assert!(!started.is_finished());
-    assert_eq!(slots.available_permits(), 0);
+    assert!(matches!(
+        context_handle.spawn_blocking(|| ()),
+        Err(VertxError::Overloaded { max_tasks: 2, .. })
+    ));
     release.send(()).unwrap();
     assert_eq!(started.await.unwrap(), 42);
     assert!(queued.await.unwrap_err().is_cancelled());
     dropped.try_recv().unwrap();
-    assert_eq!(slots.available_permits(), 2);
+    let (release, wait) = mpsc::channel();
+    let first = context_handle
+        .spawn_blocking(move || wait.recv().unwrap())
+        .unwrap();
+    let second = context_handle.spawn_blocking(|| ()).unwrap();
+    release.send(()).unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
     assert!(!executed.load(Ordering::SeqCst));
     vertx.close().await.unwrap();
 }
@@ -228,11 +236,7 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
         .unwrap()
         .await
         .unwrap();
-    if workers == 1 && !cross_instance {
-        assert!(matches!(first, Some(Err(JoinError::WouldDeadlock))));
-    } else {
-        assert!(first.is_none());
-    }
+    assert!(first.is_none(), "blocking closures use a different pool");
     release.send(()).unwrap();
     assert_eq!(job.await.unwrap(), 42);
 

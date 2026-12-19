@@ -43,7 +43,7 @@ async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
             ctx.spawn_blocking(move || {
                 let execution = ExecutionInfo::current().unwrap();
                 assert_eq!(execution.deployment_id, Some(deployment));
-                assert_eq!(execution.executor_thread, ExecutorThread::Worker);
+                assert_eq!(execution.executor_thread, ExecutorThread::Blocking);
             })?
             .await?;
             self.stopped.take().unwrap().send(()).ok();

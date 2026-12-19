@@ -175,15 +175,15 @@ async fn business_errors_stay_in_task_outputs_and_panics_also_reach_the_handler(
     assert!(matches!(error, VertxError::Panic(s) if s.message == "task"));
     assert!(
         vertx
-            .spawn_blocking(|| panic!("worker"))
+            .spawn_blocking(|| panic!("blocking"))
             .unwrap()
             .await
             .unwrap_err()
             .is_panic()
     );
     let (info, error) = reports.try_recv().unwrap();
-    assert_eq!(info.executor_thread, ExecutorThread::Worker);
-    assert!(matches!(error, VertxError::Panic(s) if s.message == "worker"));
+    assert_eq!(info.executor_thread, ExecutorThread::Blocking);
+    assert!(matches!(error, VertxError::Panic(s) if s.message == "blocking"));
     vertx.close().await.unwrap();
     assert!(reports.try_recv().is_err());
 }
@@ -258,7 +258,7 @@ async fn handler_can_replace_and_clear_itself_without_affecting_other_contexts()
 }
 
 #[tokio::test]
-async fn blocking_reports_on_the_worker_with_the_original_local_context() {
+async fn blocking_reports_on_its_pool_with_the_original_local_context() {
     let (vertx, mut fallback) = super::support::reporting_vertx();
     let (tx, mut reports) = mpsc::unbounded_channel();
     vertx
@@ -274,7 +274,7 @@ async fn blocking_reports_on_the_worker_with_the_original_local_context() {
             let (info, kind) = reports.try_recv().unwrap();
             assert_eq!(info.context_id, ctx.id());
             assert!(info.event_loop_id.is_some());
-            assert_eq!(info.executor_thread, ExecutorThread::Worker);
+            assert_eq!(info.executor_thread, ExecutorThread::Blocking);
             assert_eq!(kind, "panic");
             Ok(())
         }))

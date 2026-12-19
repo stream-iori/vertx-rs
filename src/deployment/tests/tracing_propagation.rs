@@ -250,11 +250,16 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vertx: Ver
     let (blocked, blocking) = oneshot::channel();
     let blocked = Arc::new(Mutex::new(Some(blocked)));
     let mut jobs = Vec::new();
-    for _ in 0..2 {
+    // Occupy the original Worker without holding the migrating task's Context.
+    let (left, _) = super::support::capture_worker(&vertx).await;
+    let (right, _) = super::support::capture_worker(&vertx).await;
+    for deployment in [&left, &right] {
         let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
         jobs.push(
-            vertx
-                .spawn_blocking(move || {
+            deployment
+                .context()
+                .unwrap()
+                .submit(async move {
                     barrier.wait();
                     if std::thread::current().id() == first {
                         blocked.lock().unwrap().take().unwrap().send(()).ok();
@@ -264,7 +269,10 @@ async fn scoped_tracing_follows_worker_migration_and_restores_context(vertx: Ver
                 .unwrap(),
         );
     }
-    blocking.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), blocking)
+        .await
+        .unwrap()
+        .unwrap();
     wake.wake();
     let result = tokio::time::timeout(Duration::from_secs(2), task).await;
     release.send(()).unwrap();

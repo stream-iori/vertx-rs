@@ -5,8 +5,10 @@ mod future;
 mod public;
 mod spawn;
 
-pub(crate) use blocking::{BlockingOrder, holds_only_worker};
-pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_identity};
+pub use blocking::BlockingExecutor;
+pub(crate) use current::{
+    ThreadIdentity, current_task_id, enter_task, enter_thread, thread_identity,
+};
 pub use exception_handler::{ErrorPhase, ErrorSource, ExceptionEvent};
 pub(crate) use exception_handler::{ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
@@ -20,7 +22,6 @@ use crate::net::TcpListeners;
 use crate::scope::WorkScope;
 use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
 use crate::{Deployment, DeploymentId, EventBus, Result, ShutdownOptions, VertxError};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -32,7 +33,6 @@ pub(crate) struct ContextData {
     lifetime: Arc<InstanceLifetime>,
     deployment: Option<Arc<DeploymentScope>>,
     vertx: Weak<VertxInner>,
-    blocking: Mutex<blocking::Lane>,
     has_exception_handler: AtomicBool,
 }
 
@@ -84,7 +84,6 @@ impl Context {
                 lifetime: vertx.lifetime.clone(),
                 deployment,
                 vertx: Arc::downgrade(vertx),
-                blocking: Mutex::default(),
                 has_exception_handler: AtomicBool::new(false),
             }),
             cleanup: false,

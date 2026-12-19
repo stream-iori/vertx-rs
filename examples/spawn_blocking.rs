@@ -1,4 +1,4 @@
-//! 把同步调用交给 Worker，完成后回到原 EventLoop。
+//! 把同步调用交给独立的阻塞池，完成后回到原 EventLoop。
 //! cargo run --example spawn_blocking
 
 use std::thread;
@@ -26,7 +26,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     let [before, during, after] = vertx.spawn(run_job())?.await??;
     assert_eq!(before, after);
     assert_eq!(before.context_id, during.context_id);
-    assert_eq!(during.executor_thread, ExecutorThread::Worker);
+    assert_eq!(during.executor_thread, ExecutorThread::Blocking);
     println!(
         "{}  {:?} -> {:?} -> {:?}",
         before.context_id, before.executor_thread, during.executor_thread, after.executor_thread

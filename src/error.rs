@@ -41,6 +41,18 @@ pub enum VertxError {
     DeploymentUnavailable(crate::DeploymentId),
     /// The specified child deployment attempted to create a child of its own.
     DeploymentDepthExceeded(crate::DeploymentId),
+    /// A blocking pool has reached its total running and waiting job limit.
+    Overloaded {
+        /// Configured pool name, or `default`.
+        pool: Arc<str>,
+        /// Configured maximum unfinished jobs.
+        max_tasks: usize,
+    },
+    /// The requested blocking pool was not registered at startup.
+    BlockingPoolNotFound {
+        /// Requested pool name.
+        name: Arc<str>,
+    },
     /// The instance no longer accepts ordinary work.
     VertxClosed,
     /// The instance is draining selected services and rejects new deployments and listeners.
@@ -138,6 +150,10 @@ impl fmt::Display for VertxError {
                 f,
                 "child deployment {id} cannot create another child deployment"
             ),
+            Self::Overloaded { pool, max_tasks } => {
+                write!(f, "blocking pool {pool} is full (limit {max_tasks})")
+            }
+            Self::BlockingPoolNotFound { name } => write!(f, "unknown blocking pool {name}"),
             Self::VertxClosed => f.write_str("Vertx has been closed"),
             Self::VertxDraining => f.write_str("Vertx is draining TCP services"),
             Self::ContextMismatch => {
@@ -269,6 +285,8 @@ impl VertxError {
             Self::ChannelClosed(_) => "channel_closed",
             Self::DeploymentUnavailable(_) => "deployment_unavailable",
             Self::DeploymentDepthExceeded(_) => "deployment_depth_exceeded",
+            Self::Overloaded { .. } => "overloaded",
+            Self::BlockingPoolNotFound { .. } => "blocking_pool_not_found",
             Self::VertxClosed => "vertx_closed",
             Self::VertxDraining => "vertx_draining",
             Self::ContextMismatch => "context_mismatch",

@@ -54,7 +54,7 @@ pub struct TaskSnapshot {
 pub struct ThreadSnapshot {
     /// Physical thread executing the operation.
     pub thread_id: ThreadId,
-    /// Assigned EventLoop for local execution, or `None` for Worker execution.
+    /// Assigned EventLoop for local execution, or `None` for Worker or blocking execution.
     pub event_loop_id: Option<EventLoopId>,
     /// Logical Context of the operation, including the source of blocking work.
     pub context_id: ContextId,
@@ -132,9 +132,9 @@ pub struct DiagnosticsSnapshot {
     pub queue_details_truncated: bool,
     /// Managed operations whose tracked state has yet to be destroyed.
     pub active_tasks: usize,
-    /// Blocking operations waiting for ordering or a Worker thread.
+    /// Blocking operations waiting for ordering or a blocking pool thread.
     pub waiting_blocking_tasks: usize,
-    /// Blocking operations running on Worker threads.
+    /// Blocking operations running on blocking pool threads.
     pub running_blocking_tasks: usize,
     /// Cumulative count of managed operations completed successfully.
     pub completed_tasks: u64,

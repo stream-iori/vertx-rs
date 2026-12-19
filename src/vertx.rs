@@ -23,6 +23,7 @@ use tokio::sync::watch;
 pub(crate) struct Executors {
     pub event_loops: EventLoopPool,
     pub workers: WorkerPool,
+    pub blocking: crate::blocking_pool::BlockingPools,
 }
 
 pub(crate) struct InstanceServices {

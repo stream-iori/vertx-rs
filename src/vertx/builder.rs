@@ -1,5 +1,6 @@
 use super::{Executors, InstanceLifetime, InstanceServices, Vertx, VertxInner};
 
+use crate::blocking_pool::{BlockingPoolOptions, BlockingPools, PoolConfig};
 use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::error::retain_failure;
 use crate::eventloop::EventLoopPool;
@@ -49,6 +50,7 @@ pub struct VertxBuilder {
     event_loop_threads: Option<usize>,
     event_loop_cpu_affinity: CpuAffinity,
     worker_threads: usize,
+    blocking: PoolConfig,
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
 }
@@ -59,7 +61,8 @@ impl Default for VertxBuilder {
             exception_handler: None,
             event_loop_threads: None,
             event_loop_cpu_affinity: CpuAffinity::default(),
-            worker_threads: 20,
+            worker_threads: 4,
+            blocking: PoolConfig::default(),
             shutdown_options: ShutdownOptions::default(),
             diagnostics: crate::DiagnosticsOptions::default(),
         }
@@ -120,9 +123,33 @@ impl VertxBuilder {
         self
     }
 
-    /// Sets the shared Worker/Future/blocking thread count; zero is rejected when built.
+    /// Sets the Worker Future thread count (default 4). Zero is rejected at build time.
     pub fn worker_threads(mut self, n: usize) -> Self {
         self.worker_threads = n;
+        self
+    }
+
+    /// Configures the pool used by `spawn_blocking`, including stop callbacks.
+    /// Defaults to 16 threads, at most 128 unfinished jobs and parallel execution.
+    pub fn default_blocking_pool(mut self, options: BlockingPoolOptions) -> Self {
+        self.blocking.default = options;
+        self
+    }
+
+    /// Adds an isolated pool for the lifetime of this instance. Names are case-sensitive.
+    /// Blank names, NUL bytes, duplicates and `default` are rejected during build.
+    ///
+    /// ```
+    /// use vertx_rs::{Vertx, runtime::BlockingPoolOptions};
+    /// let builder = Vertx::builder()
+    ///     .blocking_pool("writer", BlockingPoolOptions::new(2, 32).with_ordered(true));
+    /// ```
+    pub fn blocking_pool(
+        mut self,
+        name: impl Into<Arc<str>>,
+        options: BlockingPoolOptions,
+    ) -> Self {
+        self.blocking.named.push((name.into(), options));
         self
     }
 
@@ -176,9 +203,23 @@ impl VertxBuilder {
         let pools = event_loops(loop_count, instance, affinity).and_then(|event_loops| {
             let workers = workers(self.worker_threads, instance)
                 .map_err(|error| event_loops.rollback_initialization(error))?;
-            Ok((event_loops, workers))
+            let blocking = BlockingPools::start(self.blocking, instance, workers.threads())
+                .map_err(|error| {
+                    workers.begin_stop();
+                    let mut result = Err(error);
+                    for error in workers.join_threads() {
+                        retain_failure(&mut result, error);
+                    }
+                    event_loops
+                        .rollback_initialization(result.expect_err("blocking startup failed"))
+                })?;
+            Ok(Executors {
+                event_loops,
+                workers,
+                blocking,
+            })
         });
-        let (event_loops, workers) = match pools {
+        let executors = match pools {
             Ok(pools) => pools,
             Err(error) => {
                 let mut outcome = Err(error);
@@ -195,8 +236,7 @@ impl VertxBuilder {
             self.exception_handler,
             diagnostics,
             checker,
-            event_loops,
-            workers,
+            executors,
         ))
     }
 
@@ -211,7 +251,7 @@ impl VertxBuilder {
                 "blocked thread check interval must be positive".into(),
             ));
         }
-        Ok(())
+        self.blocking.validate(self.worker_threads)
     }
 
     fn assemble(
@@ -219,17 +259,19 @@ impl VertxBuilder {
         exception_handler: Option<crate::context::ExceptionHandler>,
         diagnostics: Arc<Diagnostics>,
         checker: Option<BlockedThreadChecker>,
-        event_loops: EventLoopPool,
-        mut workers: WorkerPool,
+        mut executors: Executors,
     ) -> Vertx {
-        diagnostics.register_threads(&event_loops.affinities, workers.thread_ids());
+        diagnostics.register_threads(
+            &executors.event_loops.affinities,
+            executors
+                .workers
+                .thread_ids()
+                .chain(executors.blocking.thread_ids()),
+        );
         let scope = Arc::new(WorkScope::instance());
         let event_bus = EventBus::new(&scope, diagnostics.clone());
         let inner = Arc::new(VertxInner {
-            executors: Arc::new(Executors {
-                event_loops,
-                workers,
-            }),
+            executors: Arc::new(executors),
             services: Arc::new(InstanceServices {
                 diagnostics,
                 event_bus,
@@ -250,6 +292,7 @@ impl VertxBuilder {
 
 #[cfg(test)]
 mod tests {
+    use super::{BlockingPoolOptions, VertxBuilder};
     use crate::eventloop::EventLoopPool;
     use crate::worker_pool::WorkerPool;
     use crate::{DiagnosticsOptions, Result, Vertx, VertxError};
@@ -271,6 +314,7 @@ mod tests {
     #[rstest::rstest]
     #[case::event_loop(0, 1, None)]
     #[case::worker(1, 0, None)]
+    #[case::thread_count_overflow(1, usize::MAX, None)]
     #[case::check_interval(1, 1, Some(Duration::ZERO))]
     fn invalid_options_are_rejected_before_pool_creation(
         #[case] event_loops: usize,
@@ -309,7 +353,7 @@ mod tests {
 
     #[test]
     fn worker_initialization_failure_joins_event_loops_before_returning() {
-        let error = build_with_worker_failure(1, |_, _| {
+        let error = build_with_pool_failure(Vertx::builder().worker_threads(1), |_, _| {
             Err(VertxError::other("injected worker pool failure"))
         });
         assert!(
@@ -319,21 +363,37 @@ mod tests {
 
     #[test]
     fn oversized_worker_pool_joins_event_loops_before_returning() {
-        let error = build_with_worker_failure(usize::MAX, WorkerPool::new);
+        let builder = Vertx::builder().worker_threads(usize::MAX / 2);
+        let error = build_with_pool_failure(builder, WorkerPool::new);
         assert!(
             matches!(error, VertxError::InvalidOptions(message) if message.contains("vertx-rs-worker"))
         );
     }
 
-    fn build_with_worker_failure(
-        worker_threads: usize,
+    #[test]
+    fn oversized_named_pool_rolls_back_after_other_pools_have_started() {
+        let one = BlockingPoolOptions::new(1, 1);
+        // The thread count fits, but reserving this many JoinHandles cannot.
+        let oversized = BlockingPoolOptions::new(usize::MAX / 2, usize::MAX / 2);
+        let builder = Vertx::builder()
+            .worker_threads(1)
+            .default_blocking_pool(one)
+            .blocking_pool("file", one)
+            .blocking_pool("bad", oversized);
+        let error = build_with_pool_failure(builder, WorkerPool::new);
+        assert!(
+            matches!(error, VertxError::InvalidOptions(message) if message.contains("vertx-rs-blocking-bad"))
+        );
+    }
+
+    fn build_with_pool_failure(
+        builder: VertxBuilder,
         start_workers: impl FnOnce(usize, u64) -> Result<WorkerPool>,
     ) -> VertxError {
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
-        let error = Vertx::builder()
+        let error = builder
             .event_loop_threads(2)
-            .worker_threads(worker_threads)
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_blocked_thread_check_interval(Some(Duration::from_secs(60))),
@@ -350,7 +410,7 @@ mod tests {
                 start_workers,
             )
             .err()
-            .expect("initializing workers must fail");
+            .expect("pool initialization must fail");
         assert_eq!(
             exited.load(Ordering::SeqCst),
             2,
