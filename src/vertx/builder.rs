@@ -320,7 +320,9 @@ mod tests {
     #[test]
     fn oversized_worker_pool_joins_event_loops_before_returning() {
         let error = build_with_worker_failure(usize::MAX, WorkerPool::new);
-        assert!(matches!(error, VertxError::InvalidOptions(message) if message.contains("Worker")));
+        assert!(
+            matches!(error, VertxError::InvalidOptions(message) if message.contains("vertx-rs-worker"))
+        );
     }
 
     fn build_with_worker_failure(

@@ -12,7 +12,7 @@ mod scheduling {
 
     #[tokio::test]
     async fn wakes_during_poll_are_coalesced_and_late_wakes_are_ignored() {
-        let pool = WorkerPool::new(2, 1001).unwrap();
+        let mut pool = WorkerPool::new(2, 1001).unwrap();
         let (send, receive) = oneshot::channel::<Waker>();
         let mut send = Some(send);
         let release = Arc::new(std::sync::Barrier::new(2));
@@ -44,7 +44,7 @@ mod scheduling {
         assert_eq!(polls.load(Ordering::SeqCst), 2);
         wake.wake_by_ref();
         pool.shutdown().await;
-        assert!(pool.handles.lock().unwrap().is_empty());
+        assert_eq!(pool.thread_ids().count(), 0);
         // A retained waker must not keep pool threads alive or enqueue new work.
         wake.wake_by_ref();
         assert!(pool.scheduler.ready_is_empty());
@@ -224,7 +224,7 @@ mod shutdown {
     #[case::multiple(8)]
     #[tokio::test]
     async fn close_allows_accepted_work_to_wake_and_releases_idle_threads(#[case] workers: usize) {
-        let pool = WorkerPool::new(workers, 1010).unwrap();
+        let mut pool = WorkerPool::new(workers, 1010).unwrap();
         let (entered, started) = oneshot::channel();
         let (release, wait) = oneshot::channel();
         let task = pool
@@ -255,20 +255,7 @@ mod shutdown {
         })
         .await
         .unwrap();
-        assert!(pool.handles.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn shutdown_retains_thread_join_failures() {
-        let pool = WorkerPool::new(1, 1004).unwrap();
-        pool.handles
-            .lock()
-            .unwrap()
-            .push(std::thread::spawn(|| panic!("worker join failure")));
-        let errors = pool.shutdown().await;
-        assert!(
-            matches!(&errors[..], [VertxError::Panic(s)] if s.message == "worker join failure")
-        );
+        assert_eq!(pool.thread_ids().count(), 0);
     }
 
     #[rstest::rstest]

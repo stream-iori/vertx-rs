@@ -18,6 +18,7 @@ mod scope;
 pub mod stream;
 /// Managed tasks and cancellation.
 pub mod task;
+mod thread_group;
 mod threading_model;
 mod verticle;
 mod vertx;

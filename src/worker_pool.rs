@@ -1,23 +1,19 @@
 mod scheduler;
 mod task;
 
-use crate::diagnostics::{catch_panic, panic_error, thread_entry};
-use crate::error::retain_failure;
+use crate::diagnostics::catch_panic;
+use crate::thread_group::ThreadGroup;
 use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use scheduler::Scheduler;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::Arc;
 use task::Task;
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 
 pub(crate) struct WorkerPool {
     scheduler: Arc<Scheduler>,
-    handles: Mutex<Vec<JoinHandle<()>>>,
-    threads: usize,
-    exited: Arc<Notify>,
+    group: ThreadGroup,
 }
 
 impl WorkerPool {
@@ -26,44 +22,23 @@ impl WorkerPool {
     }
 
     pub(crate) fn with_thread_name(threads: usize, instance: u64, name: &str) -> Result<Self> {
-        assert!(threads > 0, "worker thread count must be > 0");
-        let mut handles = Vec::new();
-        handles.try_reserve_exact(threads).map_err(|error| {
-            VertxError::InvalidOptions(format!("cannot reserve {threads} Worker slots: {error}"))
-        })?;
         let scheduler = Arc::new(Scheduler::new(instance));
-        let exited = Arc::new(Notify::new());
-        for index in 0..threads {
-            let worker = scheduler.clone();
-            let exit = exited.clone();
-            match std::thread::Builder::new()
-                .name(name.into())
-                .spawn(thread_entry(move || {
-                    worker.run(index);
-                    exit.notify_one();
-                })) {
-                Ok(handle) => handles.push(handle),
-                Err(error) => return Err(rollback_startup(&scheduler, handles, name, error)),
-            }
-        }
-        Ok(Self {
-            scheduler,
-            handles: Mutex::new(handles),
+        let worker = scheduler.clone();
+        let group = ThreadGroup::start(
+            name,
             threads,
-            exited,
-        })
+            move |index| worker.run(index),
+            || scheduler.close(),
+        )?;
+        Ok(Self { scheduler, group })
     }
 
     pub(crate) fn thread_ids(&mut self) -> impl Iterator<Item = std::thread::ThreadId> + '_ {
-        self.handles
-            .get_mut()
-            .expect("new Worker pool is still exclusively owned")
-            .iter()
-            .map(|handle| handle.thread().id())
+        self.group.thread_ids()
     }
 
     pub fn threads(&self) -> usize {
-        self.threads
+        self.group.count()
     }
 
     pub fn spawn<F, T>(
@@ -105,60 +80,18 @@ impl WorkerPool {
 
     pub async fn shutdown(&self) -> Vec<VertxError> {
         self.begin_stop();
-        self.wait_for_exit().await;
+        self.group.wait_for_exit().await;
         self.join_threads()
     }
 
-    // After requesting stop, join from outside the pool. A join can block
-    // until the thread finishes running its thread-local destructors.
     pub(crate) fn join_threads(&self) -> Vec<VertxError> {
-        let threads = std::mem::take(
-            &mut *self
-                .handles
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        let panics: Vec<_> = threads
-            .into_iter()
-            .filter_map(|handle| handle.join().err())
-            .collect();
-        panics
-            .into_iter()
-            .map(panic_error)
-            .chain(
-                self.handles
-                    .is_poisoned()
-                    .then_some(VertxError::LockPoisoned {
-                        component: "worker_handles",
-                    }),
-            )
-            .chain(
-                self.scheduler
-                    .is_poisoned()
-                    .then_some(VertxError::LockPoisoned {
-                        component: "worker_scheduler",
-                    }),
-            )
-            .collect()
-    }
-
-    async fn wait_for_exit(&self) {
-        loop {
-            let notified = self.exited.notified();
-            if self
-                .handles
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .all(JoinHandle::is_finished)
-            {
-                return;
-            }
-            tokio::select! {
-                _ = notified => {},
-                _ = tokio::time::sleep(Duration::from_millis(1)) => {},
-            }
+        let mut errors = self.group.join();
+        if self.scheduler.is_poisoned() {
+            errors.push(VertxError::LockPoisoned {
+                component: "worker_scheduler",
+            });
         }
+        errors
     }
 }
 
@@ -166,24 +99,6 @@ impl Drop for WorkerPool {
     fn drop(&mut self) {
         self.begin_stop();
     }
-}
-
-fn rollback_startup(
-    scheduler: &Scheduler,
-    handles: Vec<JoinHandle<()>>,
-    name: &str,
-    error: std::io::Error,
-) -> VertxError {
-    scheduler.close();
-    let mut outcome = Err(VertxError::other(format!(
-        "failed to start {name} thread: {error}"
-    )));
-    for handle in handles {
-        if let Err(error) = handle.join() {
-            retain_failure(&mut outcome, panic_error(error));
-        }
-    }
-    outcome.expect_err("initialization failure retains its cause")
 }
 
 #[cfg(test)]
