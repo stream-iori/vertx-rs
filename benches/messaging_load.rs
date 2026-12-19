@@ -3,10 +3,8 @@ mod support;
 use futures::{StreamExt, stream};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, WorkerVerticle, eventbus::DeliveryOptions,
-    eventbus::EventBus, eventbus::MessageAddress, eventbus::RequestAddress,
-};
+use vertx_rs::eventbus::{DeliveryOptions, EventBus, MessageAddress, RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, WorkerVerticle};
 
 const N: usize = 150_000;
 const INPUT: MessageAddress<usize> = MessageAddress::new("input");
@@ -442,7 +440,9 @@ struct TimedConsumer {
 
 impl Verticle for TimedConsumer {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        use std::{cell::RefCell, rc::Rc, task::Poll};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::task::Poll;
         let pending = self.pending;
         let state = Rc::new(RefCell::new((Vec::with_capacity(N), self.times.take())));
         let mut next = 0;

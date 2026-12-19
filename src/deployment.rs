@@ -25,6 +25,7 @@ impl DeploymentId {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
+
 impl std::fmt::Display for DeploymentId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "deployment#{}", self.0)

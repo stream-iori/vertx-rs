@@ -8,10 +8,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
-use vertx_rs::{
-    Vertx, VertxError, diagnostics::ExecutionInfo, eventbus::MessageAddress,
-    eventbus::RequestAddress, eventbus::RequestOptions,
-};
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::eventbus::{MessageAddress, RequestAddress, RequestOptions};
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest::fixture]
 fn vertx() -> Vertx {

@@ -48,6 +48,7 @@ pub struct TaskSnapshot {
     /// Time since submission, including asynchronous waits.
     pub elapsed_since_submission: Duration,
 }
+
 /// One OS thread sampled inside a managed synchronous operation.
 #[derive(Debug, Clone)]
 pub struct ThreadSnapshot {
@@ -64,6 +65,7 @@ pub struct ThreadSnapshot {
     /// Time the current synchronous operation began.
     pub started_at: Instant,
 }
+
 /// Lifecycle stage of a deployment present at sampling time.
 #[derive(Debug, Clone)]
 pub struct DeploymentSnapshot {
@@ -76,6 +78,7 @@ pub struct DeploymentSnapshot {
     /// Current stage from queueing through cleanup.
     pub stage: DeploymentStage,
 }
+
 /// Counts only registered consumer queues. Capacity is in messages, not bytes.
 #[derive(Debug, Clone)]
 pub struct QueueSnapshot {
@@ -98,6 +101,7 @@ pub struct QueueSnapshot {
     /// Observed full-queue events since this registration began.
     pub full_events: u64,
 }
+
 /// Sampling view. Counters include lifecycle drivers and blocking work as tasks;
 /// active_thread_operations lists only in-progress managed poll/drop/blocking operations.
 /// Bare Tokio tasks and time spent waiting for the Worker execution gate are
@@ -161,6 +165,7 @@ pub struct DiagnosticsSnapshot {
     /// Immutable startup records in EventLoop order. Empty when diagnostics are disabled.
     pub event_loop_affinities: Arc<[EventLoopAffinity]>,
 }
+
 impl Diagnostics {
     pub fn snapshot(&self) -> DiagnosticsSnapshot {
         if !self.options.enabled() {

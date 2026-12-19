@@ -1,10 +1,8 @@
 //! 两个字节表示商品数量。解码后交给报价服务，返回四字节的总价。
 //! cargo run -p vertx-rs-codec --example eventbus_codec
 
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    eventbus::{Request, RequestAddress},
-};
+use vertx_rs::eventbus::{Request, RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 use vertx_rs_codec::{ByteRequestAdapter, Codec, U32BeCodec};
 
 struct Quantity(u16);

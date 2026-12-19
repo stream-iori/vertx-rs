@@ -1,10 +1,8 @@
 //! 一个消费者一次处理一份文件，邮箱还能排队一份。继续指令走独立邮箱。
 //! cargo run --example admission_limits
 
-use vertx_rs::{
-    Result, Vertx,
-    eventbus::{EventBus, MessageAddress, TrySendError},
-};
+use vertx_rs::eventbus::{EventBus, MessageAddress, TrySendError};
+use vertx_rs::{Result, Vertx};
 
 const FILES: MessageAddress<u32> = MessageAddress::new("files");
 const RESUME: MessageAddress<()> = MessageAddress::new("resume");

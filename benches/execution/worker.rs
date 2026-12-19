@@ -1,9 +1,8 @@
 //! Exercise a fixed pool with both fewer and more runnable contexts than threads.
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
-use vertx_rs::{
-    ContextHandle, Result, Vertx, WorkerContext, WorkerVerticle, eventbus::MessageAddress,
-};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{ContextHandle, Result, Vertx, WorkerContext, WorkerVerticle};
 
 const N: usize = 1500;
 

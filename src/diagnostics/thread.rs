@@ -2,10 +2,8 @@
 use super::{Diagnostics, EventLoopAffinity, TaskRecord, ThreadOperation, ThreadSnapshot};
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::{ContextId, EventLoopId, TaskId};
-use std::sync::atomic::{
-    AtomicU8, AtomicU64,
-    Ordering::{Acquire, Relaxed, Release},
-};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicU8, AtomicU64};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 

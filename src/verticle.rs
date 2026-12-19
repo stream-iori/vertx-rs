@@ -18,6 +18,7 @@ pub trait Verticle: 'static {
         ready(Ok(()))
     }
 }
+
 /// Worker executions may migrate threads, but ordinary polls sharing a
 /// logical context are serialized. Blocking closures are separately ordered.
 ///

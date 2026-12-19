@@ -4,9 +4,9 @@ use super::support::{vertx, worker};
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use vertx_rs::{
-    Vertx, diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::RequestAddress,
-};
+use vertx_rs::Vertx;
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::eventbus::RequestAddress;
 
 #[rstest]
 #[tokio::test]

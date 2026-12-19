@@ -7,10 +7,9 @@ use std::rc::Rc;
 use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, WorkerVerticle, deployment::Deployment,
-    diagnostics::ExecutionInfo, diagnostics::ThreadingModel,
-};
+use vertx_rs::deployment::Deployment;
+use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
+use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 
 #[tokio::test]
 async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {

@@ -1,7 +1,8 @@
 //! 两个 Worker 分别计算 3² 和 4²，调用方把结果相加。
 //! cargo run --example pipeline
 
-use vertx_rs::{Result, Vertx, WorkerContext, WorkerVerticle, eventbus::RequestAddress};
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::{Result, Vertx, WorkerContext, WorkerVerticle};
 
 const SQUARE: RequestAddress<u32, u32> = RequestAddress::new("square");
 

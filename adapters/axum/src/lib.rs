@@ -1,16 +1,17 @@
 #![doc = include_str!("../README.md")]
 
-use axum::{Router, extract::ConnectInfo};
+use axum::Router;
+use axum::extract::ConnectInfo;
 use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
-use hyper_util::{
-    rt::{TokioIo, TokioTimer},
-    service::TowerToHyperService,
-};
-use std::{future::Future, net::SocketAddr, pin::pin, time::Duration};
-use vertx_rs::{
-    Result, Vertx, VertxError, net::TcpConnection, net::TcpServer, net::TcpServerOptions,
-};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::time::Duration;
+use vertx_rs::net::{TcpConnection, TcpServer, TcpServerOptions};
+use vertx_rs::{Result, Vertx, VertxError};
 
 /// Serve a router on the owning EventLoop with the default TCP options.
 ///

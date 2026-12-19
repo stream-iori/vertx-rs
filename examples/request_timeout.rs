@@ -2,10 +2,8 @@
 //! cargo run --example request_timeout
 
 use std::time::Duration;
-use vertx_rs::{
-    Result, Vertx, VertxError,
-    eventbus::{EventBus, RequestAddress},
-};
+use vertx_rs::eventbus::{EventBus, RequestAddress};
+use vertx_rs::{Result, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 

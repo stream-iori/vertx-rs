@@ -6,10 +6,9 @@ use std::future::pending;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, diagnostics::DiagnosticsOptions,
-    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, eventbus::MessageAddress,
-};
+use vertx_rs::diagnostics::{DiagnosticsOptions, ExecutionInfo, ExecutorThread};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]

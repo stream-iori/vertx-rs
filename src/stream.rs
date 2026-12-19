@@ -23,6 +23,7 @@ pub enum PipeError<E> {
         close: E,
     },
 }
+
 impl From<PipeError<VertxError>> for VertxError {
     fn from(error: PipeError<VertxError>) -> Self {
         match error {
@@ -47,6 +48,7 @@ pub struct PipeOptions {
     close_on_success: bool,
     close_on_failure: bool,
 }
+
 impl Default for PipeOptions {
     fn default() -> Self {
         Self {
@@ -106,6 +108,7 @@ where
 {
     pipe_to_with_options(source, sink, PipeOptions::default()).await
 }
+
 /// Transfer with explicit ending policy. Even with close_on_success=false, EOF
 /// waits for flush. If transfer and close fail, preserve both errors.
 /// Cancellation drops an unsent item and reservations; previously admitted

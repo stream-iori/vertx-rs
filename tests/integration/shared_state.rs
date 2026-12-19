@@ -6,7 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vertx_rs::{Vertx, eventbus::RequestAddress};
+use vertx_rs::Vertx;
+use vertx_rs::eventbus::RequestAddress;
 
 #[rstest]
 #[tokio::test]

@@ -2,7 +2,8 @@
 //! cargo run --example message_stream
 
 use futures::{StreamExt, TryStreamExt};
-use vertx_rs::{Result, Vertx, eventbus::MessageAddress};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{Result, Vertx};
 
 const VALUES: MessageAddress<u32> = MessageAddress::new("values");
 

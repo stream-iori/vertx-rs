@@ -5,9 +5,8 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::{Result, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]

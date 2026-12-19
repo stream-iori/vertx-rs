@@ -4,12 +4,12 @@ use super::support::{call_on_context, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError,
-    diagnostics::{AffinityStatus, CloseStage, DeploymentStage, DiagnosticsOptions, ExecutionInfo},
-    eventbus::MessageAddress,
-    runtime::CpuAffinity,
+use vertx_rs::diagnostics::{
+    AffinityStatus, CloseStage, DeploymentStage, DiagnosticsOptions, ExecutionInfo,
 };
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::runtime::CpuAffinity;
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[rstest]
 #[case::auto(CpuAffinity::Auto)]

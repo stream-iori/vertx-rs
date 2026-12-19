@@ -7,10 +7,8 @@ use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem::DropGuard;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
@@ -29,6 +27,7 @@ impl Active {
 thread_local! {
     static ACTIVE: Cell<Option<Active>> = const { Cell::new(None) };
 }
+
 pub(super) fn is_blocking() -> bool {
     ACTIVE.get().is_some()
 }
@@ -48,15 +47,18 @@ struct Control {
     state: AtomicU8,
     target: Active,
 }
+
 impl TaskControl for Control {
     fn abort(&self) {
         let _ = self
             .state
             .compare_exchange(QUEUED, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
     }
+
     fn is_finished(&self) -> bool {
         self.state.load(Ordering::Acquire) == FINISHED
     }
+
     fn would_deadlock(&self) -> bool {
         ACTIVE.get().is_some_and(|current| {
             !self.is_finished()
@@ -70,6 +72,7 @@ struct Job {
     record: TaskRecord,
     run: Box<dyn FnOnce(TaskRecord, Result<()>) + Send>,
 }
+
 #[derive(Default)]
 pub(super) struct Lane {
     active: bool,
@@ -95,6 +98,7 @@ impl Context {
         }
         self.dispatch_next(job, ordered)
     }
+
     fn dispatch_next(&self, mut job: Job, ordered: bool) -> Result<()> {
         loop {
             let owner = self.clone();
@@ -117,6 +121,7 @@ impl Context {
             job = next;
         }
     }
+
     fn next_job(&self) -> Option<Job> {
         // Do not dispatch a partially updated FIFO. Release queued jobs outside the lock.
         let mut lane = match self.data.blocking.lock() {
@@ -248,6 +253,7 @@ macro_rules! blocking_methods {
             {
                 ($get)(self)?.submit_blocking(f, false)
             }
+
             /// Submits blocking work in FIFO order within this logical context.
             pub fn spawn_ordered_blocking<F, T>(&self, f: F) -> Result<TaskHandle<T>>
             where

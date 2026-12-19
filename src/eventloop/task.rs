@@ -37,9 +37,11 @@ impl LocalTaskControl {
             abort.abort();
         }
     }
+
     pub(super) fn is_finished(&self) -> bool {
         self.state().finished
     }
+
     pub(super) fn bind(&self, abort: tokio::task::AbortHandle) {
         let cancel = {
             let mut state = self.state();
@@ -54,18 +56,22 @@ impl LocalTaskControl {
         }
     }
 }
+
 impl crate::task::TaskControl for LocalTaskControl {
     fn abort(&self) {
         self.abort();
     }
+
     fn is_finished(&self) -> bool {
         self.is_finished()
     }
 }
+
 struct Completion<T> {
     sender: Option<oneshot::Sender<Result<T>>>,
     control: Arc<LocalTaskControl>,
 }
+
 impl<T> Completion<T> {
     fn finish(&mut self, output: Result<T>) {
         let abort = {
@@ -87,6 +93,7 @@ impl<T> Completion<T> {
         }
     }
 }
+
 impl<T> Drop for Completion<T> {
     fn drop(&mut self) {
         if self.sender.is_some() {
@@ -100,6 +107,7 @@ struct LocalTask<F: Future<Output = Result<T>>, T> {
     future: Option<F>,
     completion: Completion<T>,
 }
+
 impl<F: Future<Output = Result<T>>, T> LocalTask<F, T> {
     fn finish(&mut self, output: Result<T>) {
         let dropped = catch_panic(|| drop(self.future.take()));
@@ -109,6 +117,7 @@ impl<F: Future<Output = Result<T>>, T> LocalTask<F, T> {
         });
     }
 }
+
 impl<F: Future<Output = Result<T>> + Unpin, T> Future for LocalTask<F, T> {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -126,6 +135,7 @@ impl<F: Future<Output = Result<T>> + Unpin, T> Future for LocalTask<F, T> {
         Poll::Ready(())
     }
 }
+
 impl<F: Future<Output = Result<T>>, T> Drop for LocalTask<F, T> {
     fn drop(&mut self) {
         if self.future.is_some() {
@@ -133,6 +143,7 @@ impl<F: Future<Output = Result<T>>, T> Drop for LocalTask<F, T> {
         }
     }
 }
+
 pub(super) trait Command: Send {
     fn run(self: Box<Self>);
 }
@@ -168,6 +179,7 @@ struct PendingTask<F, T> {
     factory: F,
     completion: Completion<T>,
 }
+
 impl<F, Fut, T> Command for SpawnCommand<F, T>
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -204,6 +216,7 @@ where
         }
     }
 }
+
 impl<F, T> Drop for SpawnCommand<F, T> {
     fn drop(&mut self) {
         if let Some(PendingTask {

@@ -1,9 +1,9 @@
 //! 父部署启动一个 Worker 服务，按 ID 停止父部署时一起清理。
 //! cargo run --example deployment_management
 
+use vertx_rs::eventbus::RequestAddress;
 use vertx_rs::{
     EventLoopContext, Result, Verticle, Vertx, VertxError, WorkerContext, WorkerVerticle,
-    eventbus::RequestAddress,
 };
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");

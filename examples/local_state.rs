@@ -1,8 +1,10 @@
 //! 同一个 EventLoop 上，任务和回调用 Rc 共享一份列表。
 //! cargo run --example local_state
 
-use std::{cell::RefCell, rc::Rc};
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
+use std::cell::RefCell;
+use std::rc::Rc;
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 const READ: RequestAddress<(), Vec<u32>> = RequestAddress::new("read");
 

@@ -1,7 +1,6 @@
 #![doc = include_str!("../README.md")]
-use vertx_rs::{
-    Result, VertxError, eventbus::EventBus, eventbus::RequestAddress, eventbus::RequestOptions,
-};
+use vertx_rs::eventbus::{EventBus, RequestAddress, RequestOptions};
+use vertx_rs::{Result, VertxError};
 
 /// A byte representation of a typed value at an application protocol boundary.
 pub trait Codec<T> {

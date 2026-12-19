@@ -11,11 +11,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    eventbus::{EventBus, Request, RequestAddress},
-    net::TcpConnection,
-};
+use vertx_rs::eventbus::{EventBus, Request, RequestAddress};
+use vertx_rs::net::TcpConnection;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const NUMBER_BYTES: usize = size_of::<u32>();
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");

@@ -1,21 +1,15 @@
 //! Mailbox ownership, cancellation and request handling.
 use super::support::{start_local, vertx, worker};
 use rstest::rstest;
-use std::{
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Vertx, VertxError,
-    eventbus::MessageAddress,
-    eventbus::RequestAddress,
-    eventbus::{Message, Receiver, RequestOptions, TrySendError},
+use vertx_rs::eventbus::{
+    Message, MessageAddress, Receiver, RequestAddress, RequestOptions, TrySendError,
 };
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]
@@ -33,7 +27,8 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
             Err(VertxError::InvalidOptions(_))
         ));
         let mut inbox = ctx.vertx().event_bus().receiver(&IN)?;
-        tokio::select! { biased;
+        tokio::select! {
+            biased;
             _ = inbox.recv() => panic!("empty inbox"),
             _ = std::future::ready(()) => {}
         }
@@ -268,10 +263,8 @@ async fn stop_joins_the_last_committed_send_even_with_a_retained_receiver(vertx:
     ) {
         return;
     }
-    use std::{
-        sync::Mutex,
-        task::{Context, Wake, Waker},
-    };
+    use std::sync::Mutex;
+    use std::task::{Context, Wake, Waker};
     struct Pause {
         entered: Mutex<Option<oneshot::Sender<()>>>,
         release: Mutex<Option<oneshot::Receiver<()>>>,

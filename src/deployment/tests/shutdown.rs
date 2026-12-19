@@ -7,10 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError, diagnostics::ExecutionInfo, diagnostics::ThreadingModel,
-    runtime::ShutdownOptions,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Result, Vertx, VertxError};
 
 #[rstest]
 #[case::event_loop(ThreadingModel::EventLoop)]

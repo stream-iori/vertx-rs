@@ -8,12 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, WorkerVerticle,
-    deployment::DeploymentId,
-    diagnostics::ExecutionInfo,
-    eventbus::{EventBus, MessageAddress, RequestAddress, Subscription},
-};
+use vertx_rs::deployment::DeploymentId;
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::eventbus::{EventBus, MessageAddress, RequestAddress, Subscription};
+use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
 

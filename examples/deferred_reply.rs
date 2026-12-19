@@ -2,10 +2,8 @@
 //! cargo run --example deferred_reply
 
 use std::time::Duration;
-use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Verticle, Vertx,
-    eventbus::{DeliveryOptions, Request, RequestAddress},
-};
+use vertx_rs::eventbus::{DeliveryOptions, Request, RequestAddress};
+use vertx_rs::{ContextHandle, EventLoopContext, Result, Verticle, Vertx};
 
 const TRANSFORM: RequestAddress<String, String> = RequestAddress::new("transform");
 const CORRELATION_ID: &str = "correlation-id";

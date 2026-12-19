@@ -6,11 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, WorkerVerticle, diagnostics::ExecutionInfo,
-    diagnostics::ExecutorThread, eventbus::MessageAddress, eventbus::RequestAddress,
-    runtime::ShutdownOptions,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::eventbus::{MessageAddress, RequestAddress};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 
 #[tokio::test]
 async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
@@ -47,15 +46,18 @@ async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
 }
 
 #[tokio::test]
-async fn stop_timeout_reports_error_then_cleanup_continues() {
+async fn timing_out_the_stop_wait_preserves_cleanup_and_its_context() {
     struct SlowStop(Option<oneshot::Receiver<()>>);
     impl Verticle for SlowStop {
         async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
-        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
-            self.0.take().unwrap().await.ok();
-            assert!(ExecutionInfo::current() == ExecutionInfo::current());
+        async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> Result<()> {
+            let before = ExecutionInfo::current().expect("stop must run in a managed Context");
+            assert_eq!(before.context_id, ctx.id());
+            self.0.take().unwrap().await.unwrap();
+            tokio::task::yield_now().await;
+            assert_eq!(ExecutionInfo::current(), Some(before));
             Ok(())
         }
     }
@@ -113,17 +115,17 @@ async fn undeploy_waits_for_detached_blocking_work_from_stop(vertx: Vertx) {
         async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> Result<()> {
             let (started, running) = oneshot::channel();
             let release = self.release.take().unwrap();
+            let cleanup = ctx.spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = release.recv();
+            })?;
             tokio::select! {
-                            result = ctx.spawn_blocking(move || {
-                                started.send(()).unwrap();
-                                let _ = release.recv();
-
-            })? => {
-                                result?;
-                                panic!("blocking cleanup must wait for release");
-                            }
-                            result = running => result.unwrap(),
-                        }
+                result = cleanup => {
+                    result?;
+                    panic!("blocking cleanup must wait for release");
+                }
+                result = running => result.unwrap(),
+            }
             Ok(())
         }
     }

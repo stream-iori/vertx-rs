@@ -94,6 +94,7 @@ pub enum DeploymentStage {
     /// The deployment ended and its snapshot record was removed.
     Stopped,
 }
+
 impl DeploymentStage {
     /// Returns the phase name used in logs.
     pub fn as_str(self) -> &'static str {
@@ -137,6 +138,7 @@ pub enum CloseStage {
     /// An error was recorded as the shutdown result.
     Failed,
 }
+
 impl CloseStage {
     /// Returns the phase name used in logs.
     pub fn as_str(self) -> &'static str {
@@ -204,6 +206,7 @@ pub enum TaskStage {
     /// Executing on a Worker thread.
     BlockingRunning,
 }
+
 #[derive(Default)]
 struct State {
     active_consumers: usize,
@@ -218,6 +221,7 @@ struct DeploymentRecord {
     parent_id: Option<DeploymentId>,
     stage: DeploymentStage,
 }
+
 pub(crate) struct Diagnostics {
     pub instance: u64,
     pub options: DiagnosticsOptions,
@@ -232,6 +236,7 @@ pub(crate) struct Diagnostics {
     request_timeouts: AtomicU64,
     dropped_broadcast_messages: AtomicU64,
 }
+
 impl Diagnostics {
     // Only advisory counters and ID-indexed metadata live here. Cleanup
     // must still remove stale entries when a previous update panicked.
@@ -313,12 +318,14 @@ impl Diagnostics {
             );
         });
     }
+
     pub fn consumer(&self, delta: isize) {
         if self.options.enabled() {
             let mut s = self.registry();
             s.active_consumers = s.active_consumers.saturating_add_signed(delta);
         }
     }
+
     #[inline]
     pub fn handler_activity(&self, delta: isize) {
         if self.options.enabled() {
@@ -352,6 +359,7 @@ impl Diagnostics {
             self.request_timeouts.fetch_add(1, Ordering::Relaxed);
         }
     }
+
     pub fn dropped(&self, n: usize) {
         if self.options.enabled() {
             self.dropped_broadcast_messages

@@ -22,10 +22,8 @@ mod tracing_propagation;
 mod worker;
 
 use crate::{DeploymentId, ExecutionInfo, ExecutorThread};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct WorkerDropProbe {
     id: DeploymentId,

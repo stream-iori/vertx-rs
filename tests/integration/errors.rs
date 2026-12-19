@@ -4,13 +4,10 @@ use super::support::{call_on_context, local, vertx, worker};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    diagnostics::{DiagnosticsOptions, ErrorSource, ExecutorThread},
-    eventbus::MessageAddress,
-    eventbus::RequestAddress,
-    task::JoinError,
-};
+use vertx_rs::diagnostics::{DiagnosticsOptions, ErrorSource, ExecutorThread};
+use vertx_rs::eventbus::{MessageAddress, RequestAddress};
+use vertx_rs::task::JoinError;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 struct OnDrop<F: FnOnce()>(Option<F>);
 
@@ -690,7 +687,8 @@ fn io_errors_keep_their_cause_after_cloning() {
 
 #[tokio::test]
 async fn startup_and_cleanup_report_each_phase_once_for_same_named_services() -> Result<()> {
-    use vertx_rs::{StopContext, diagnostics::ErrorPhase};
+    use vertx_rs::StopContext;
+    use vertx_rs::diagnostics::ErrorPhase;
     struct Broken;
     impl Verticle for Broken {
         async fn start(&mut self, _: &EventLoopContext) -> Result<()> {

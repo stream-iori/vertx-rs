@@ -7,10 +7,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
-use vertx_rs::{
-    Vertx, VertxError, diagnostics::CloseStage, net::TcpConnection, net::TcpServer,
-    net::TcpServerOptions, runtime::ShutdownOptions,
-};
+use vertx_rs::diagnostics::CloseStage;
+use vertx_rs::net::{TcpConnection, TcpServer, TcpServerOptions};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Vertx, VertxError};
 
 #[path = "../shared/tcp_server.rs"]
 mod fixture;

@@ -1,7 +1,11 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
-use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError, task::TaskHandle};
-use std::{future::Future, marker::PhantomData, rc::Rc, sync::Weak};
+use crate::task::TaskHandle;
+use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError};
+use std::future::Future;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Weak;
 use tokio_util::sync::CancellationToken;
 
 /// Access to one EventLoop context. Only the owning thread can use this handle.

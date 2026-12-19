@@ -3,10 +3,9 @@ use rstest::rstest;
 use std::future::pending;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, WorkerVerticle, diagnostics::ExecutionInfo,
-    diagnostics::ExecutorThread, diagnostics::ThreadingModel, runtime::ShutdownOptions,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread, ThreadingModel};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Result, Verticle, Vertx, WorkerVerticle};
 
 #[rstest]
 #[case::event_loop(ThreadingModel::EventLoop)]

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{Vertx, diagnostics::ExecutionInfo, eventbus::MessageAddress};
+use vertx_rs::Vertx;
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::eventbus::MessageAddress;
 
 #[tokio::test]
 async fn span_creation_can_reenter_deployment_admission() {
@@ -118,7 +120,8 @@ async fn message_callback_and_destructor_keep_the_receiver_dispatch(vertx: Vertx
 #[rstest]
 #[tokio::test]
 async fn default_tasks_keep_the_callers_span_across_poll_and_blocking(vertx: Vertx) {
-    use tracing::{Instrument, instrument::WithSubscriber};
+    use tracing::Instrument;
+    use tracing::instrument::WithSubscriber;
 
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
@@ -210,7 +213,8 @@ async fn default_diagnostics_create_no_task_or_message_spans(vertx: Vertx) {
 #[rstest]
 #[tokio::test]
 async fn rollback_discards_an_escaped_inbox_with_a_different_sender_dispatch(vertx: Vertx) {
-    use tracing::{Instrument, instrument::WithSubscriber};
+    use tracing::Instrument;
+    use tracing::instrument::WithSubscriber;
     const INPUT: MessageAddress<Arc<()>> = MessageAddress::new("trace.rollback");
     let sender = TraceOutput::default().dispatch();
     let receiver = TraceOutput::default().dispatch();

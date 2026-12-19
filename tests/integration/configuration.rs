@@ -5,11 +5,9 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use vertx_rs::{
-    Vertx, VertxError,
-    diagnostics::CloseStage,
-    runtime::{CpuAffinity, ShutdownOptions},
-};
+use vertx_rs::diagnostics::CloseStage;
+use vertx_rs::runtime::{CpuAffinity, ShutdownOptions};
+use vertx_rs::{Vertx, VertxError};
 
 fn parallelism() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
@@ -115,7 +113,8 @@ async fn shutdown_defaults_allow_zero_task_drain_timeout() {
 
 #[test]
 fn option_accessors_reflect_defaults_and_overrides() {
-    use vertx_rs::{diagnostics::DiagnosticsOptions, stream::PipeOptions};
+    use vertx_rs::diagnostics::DiagnosticsOptions;
+    use vertx_rs::stream::PipeOptions;
 
     let defaults = DiagnosticsOptions::default();
     assert!(defaults.enabled());

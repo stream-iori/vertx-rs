@@ -1,10 +1,13 @@
 //! Tokio time belongs to the polling runtime. The stop signal belongs to the calling scope.
 use super::support::{start_local, vertx};
 use rstest::rstest;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
-use vertx_rs::{Vertx, VertxError, diagnostics::ExecutionInfo};
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::{Vertx, VertxError};
 
 #[tokio::test]
 async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors() {

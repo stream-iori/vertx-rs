@@ -2,8 +2,9 @@
 
 use super::{Registration, Router, SubscriptionOwner};
 use crate::diagnostics::Diagnostics;
+use crate::eventbus::Message;
 use crate::scope::WorkScope;
-use crate::{ContextId, EventBus, MessageAddress, TaskId, VertxError, eventbus::Message};
+use crate::{ContextId, EventBus, MessageAddress, TaskId, VertxError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 

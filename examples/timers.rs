@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 use tokio::time::{self, MissedTickBehavior};
-use vertx_rs::{Result, Vertx, eventbus::MessageAddress};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{Result, Vertx};
 
 const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 

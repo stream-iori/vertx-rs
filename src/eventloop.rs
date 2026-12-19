@@ -32,12 +32,14 @@ pub(crate) struct EventLoopPool {
     instance: u64,
     rr: AtomicUsize,
 }
+
 impl EventLoopPool {
     pub fn new(size: usize, instance: u64, affinity: AffinityPlan) -> Result<Self> {
         Self::with_runtime_factory(size, instance, affinity, |_| {
             Builder::new_current_thread().enable_all().build()
         })
     }
+
     pub(crate) fn with_runtime_factory<F>(
         size: usize,
         instance: u64,
@@ -92,6 +94,7 @@ impl EventLoopPool {
         pool.affinities = affinities.into();
         Ok(pool)
     }
+
     pub(crate) fn rollback_initialization(&self, cause: VertxError) -> VertxError {
         let mut outcome = Err(cause);
         for error in self.shutdown_initialization() {
@@ -135,25 +138,31 @@ impl EventLoopPool {
     pub fn driver(&self, id: EventLoopId) -> Handle {
         self.loops[id.0].driver.clone()
     }
+
     pub fn size(&self) -> usize {
         self.loops.len()
     }
+
     pub fn pick(&self) -> EventLoopId {
         EventLoopId(self.rr.fetch_add(1, Ordering::Relaxed) % self.size())
     }
+
     pub fn check_thread(&self, id: EventLoopId) -> bool {
         thread_identity() == Some(ThreadIdentity::EventLoop(self.instance, id))
             && self.loops[id.0].thread == std::thread::current().id()
     }
+
     pub fn owns_current_thread(&self) -> bool {
         self.current_thread_loop().is_some()
     }
+
     fn current_thread_loop(&self) -> Option<EventLoopId> {
         match thread_identity() {
             Some(ThreadIdentity::EventLoop(_, id)) if self.check_thread(id) => Some(id),
             _ => None,
         }
     }
+
     pub fn spawn_pinned<F, Fut, T>(
         &self,
         loop_id: EventLoopId,
@@ -195,6 +204,7 @@ impl EventLoopPool {
         sent.map_err(|_| VertxError::VertxClosed)?;
         Ok(handle)
     }
+
     pub(crate) fn begin_stop(&self) {
         for event_loop in &self.loops {
             event_loop.begin_stop();
@@ -239,6 +249,7 @@ impl EventLoopPool {
         }
     }
 }
+
 impl Drop for EventLoopPool {
     fn drop(&mut self) {
         self.begin_stop();

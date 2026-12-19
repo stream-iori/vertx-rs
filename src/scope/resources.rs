@@ -6,7 +6,8 @@ use crate::{ContextId, Result, VertxError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 /// Ownership metadata for a resource that may outlive its execution target.
 #[derive(Clone)]

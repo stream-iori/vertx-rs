@@ -1,11 +1,10 @@
 //! 把同步调用交给 Worker，完成后回到原 EventLoop。
 //! cargo run --example spawn_blocking
 
-use std::{thread, time::Duration};
-use vertx_rs::{
-    EventLoopContext, Result, Vertx,
-    diagnostics::{ExecutionInfo, ExecutorThread},
-};
+use std::thread;
+use std::time::Duration;
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::{EventLoopContext, Result, Vertx};
 
 fn here() -> ExecutionInfo {
     ExecutionInfo::current().expect("在受管任务内")

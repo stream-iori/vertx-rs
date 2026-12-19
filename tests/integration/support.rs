@@ -4,14 +4,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, WorkerVerticle,
-    deployment::Deployment,
-    diagnostics::ExecutionInfo,
-    eventbus::RequestAddress,
-    eventbus::{ConsumerBuilder, Message, Subscription},
-    runtime::ShutdownOptions,
-};
+use vertx_rs::deployment::Deployment;
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::eventbus::{ConsumerBuilder, Message, RequestAddress, Subscription};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 
 #[fixture]
 pub(super) fn vertx() -> Vertx {

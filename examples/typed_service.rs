@@ -1,7 +1,8 @@
 //! 请求成功送达后，业务仍可能返回溢出错误。
 //! cargo run --example typed_service
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 #[derive(Debug, PartialEq)]
 struct Overflow;

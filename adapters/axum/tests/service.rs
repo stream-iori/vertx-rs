@@ -1,10 +1,8 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
-use axum::{
-    Router,
-    extract::{ConnectInfo, State},
-    routing::get,
-};
+use axum::Router;
+use axum::extract::{ConnectInfo, State};
+use axum::routing::get;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -12,14 +10,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    diagnostics::CloseStage,
-    diagnostics::ExecutionInfo,
-    diagnostics::ExecutorThread,
-    eventbus::RequestAddress,
-    net::{TcpServer, TcpServerOptions},
-};
+use vertx_rs::diagnostics::{CloseStage, ExecutionInfo, ExecutorThread};
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::net::{TcpServer, TcpServerOptions};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const WORK: RequestAddress<(), String> = RequestAddress::new("work");
 

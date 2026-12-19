@@ -6,9 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError, diagnostics::ExecutionInfo, diagnostics::ExecutorThread,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::{Result, Vertx, VertxError};
 
 #[tokio::test]
 async fn worker_context_serializes_all_ordinary_executions() {

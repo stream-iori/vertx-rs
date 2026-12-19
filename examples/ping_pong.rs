@@ -1,7 +1,8 @@
 //! 先启动服务，再发一次请求。
 //! cargo run --example ping_pong
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 const PING: RequestAddress<(), &'static str> = RequestAddress::new("ping");
 

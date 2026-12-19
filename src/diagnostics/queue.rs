@@ -52,6 +52,7 @@ impl QueueStats {
         }
     }
 }
+
 impl Diagnostics {
     pub fn register_queue(
         self: &Arc<Self>,
@@ -88,6 +89,7 @@ impl Diagnostics {
             .insert(consumer_id, Arc::downgrade(&stats));
         Some(stats)
     }
+
     pub fn unregister_queue(&self, id: u64) {
         if self.options.enabled() {
             self.registry().queues.remove(&id);

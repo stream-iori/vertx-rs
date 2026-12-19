@@ -1,7 +1,8 @@
 //! 每次请求加一个数，回复累加后的总数。
 //! cargo run --example counter
 
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, eventbus::RequestAddress};
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 const ADD: RequestAddress<u64, u64> = RequestAddress::new("add");
 

@@ -3,15 +3,12 @@
 mod gate;
 mod support;
 use futures::{StreamExt, stream};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
-use vertx_rs::{
-    Vertx, diagnostics::DiagnosticsOptions, eventbus::ConsumerOptions, eventbus::MessageAddress,
-    eventbus::RequestAddress,
-};
+use vertx_rs::Vertx;
+use vertx_rs::diagnostics::DiagnosticsOptions;
+use vertx_rs::eventbus::{ConsumerOptions, MessageAddress, RequestAddress};
 
 const N: usize = 20_000;
 const REQUESTS: usize = 2_000;

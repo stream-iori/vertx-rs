@@ -5,7 +5,8 @@ mod support;
 #[path = "execution/worker.rs"]
 mod worker;
 use std::time::Instant;
-use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::MessageAddress};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const N: usize = 2000;
 const FAIL: MessageAddress<usize> = MessageAddress::new("execution.fail");

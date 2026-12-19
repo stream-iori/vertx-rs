@@ -6,11 +6,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, deployment::Deployment, deployment::DeploymentId,
-    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, diagnostics::ThreadingModel,
-    eventbus::MessageAddress, eventbus::RequestAddress,
-};
+use vertx_rs::deployment::{Deployment, DeploymentId};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread, ThreadingModel};
+use vertx_rs::eventbus::{MessageAddress, RequestAddress};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]

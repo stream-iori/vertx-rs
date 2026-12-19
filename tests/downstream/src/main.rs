@@ -1,19 +1,16 @@
 //! External application check. Uses public interfaces and loopback sockets only.
-use axum::{Router, extract::State, routing::get};
-use std::{net::SocketAddr, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::oneshot,
-    time::timeout,
-};
-use vertx_rs::{
-    ContextHandle, Result, Verticle, Vertx, VertxError,
-    diagnostics::CloseStage,
-    eventbus::RequestAddress,
-    eventbus::Requester,
-    eventbus::{ConsumerOptions, RequestOptions},
-};
+use axum::Router;
+use axum::extract::State;
+use axum::routing::get;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+use vertx_rs::diagnostics::CloseStage;
+use vertx_rs::eventbus::{ConsumerOptions, RequestAddress, RequestOptions, Requester};
+use vertx_rs::{ContextHandle, Result, Verticle, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 const HEALTH: RequestAddress<(), bool> = RequestAddress::new("health");

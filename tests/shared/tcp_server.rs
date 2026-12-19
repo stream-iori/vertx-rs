@@ -4,10 +4,10 @@ use std::num::NonZeroUsize;
 use std::ops::AsyncFn;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError, deployment::Deployment, net::TcpConnection, net::TcpServer,
-    net::TcpServerOptions, runtime::ShutdownOptions,
-};
+use vertx_rs::deployment::Deployment;
+use vertx_rs::net::{TcpConnection, TcpServer, TcpServerOptions};
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::{Result, Vertx, VertxError};
 
 pub(super) const GRACE: Duration = Duration::from_secs(2);
 pub(super) const DEADLINE: Duration = Duration::from_secs(5);

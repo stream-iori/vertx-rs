@@ -1,5 +1,7 @@
 use crate::diagnostics::{ErrorTrace, Failure, panic_error};
-use std::{error::Error, fmt, io, sync::Arc};
+use std::error::Error;
+use std::sync::Arc;
+use std::{fmt, io};
 
 /// Runtime, lifecycle and local messaging errors with stable categories.
 #[derive(Debug, Clone)]

@@ -2,17 +2,13 @@
 //! cargo run --example tcp_shared_listener
 
 use std::net::{Ipv4Addr, SocketAddr};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::mpsc,
-};
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    diagnostics::{EventLoopId, ExecutionInfo},
-    net::TcpListener,
-    task::TaskHandle,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use vertx_rs::diagnostics::{EventLoopId, ExecutionInfo};
+use vertx_rs::net::TcpListener;
+use vertx_rs::task::TaskHandle;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 struct BoundEcho {
     addr: SocketAddr,

@@ -1,10 +1,8 @@
 //! 应用 → Greeter → Uppercase。两个部署在同一个 EventLoop 上互相请求。
 //! cargo run --example verticle_to_verticle
 
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx,
-    eventbus::{Request, RequestAddress, Requester},
-};
+use vertx_rs::eventbus::{Request, RequestAddress, Requester};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 const GREET: RequestAddress<String, String> = RequestAddress::new("greet");
 const UPPERCASE: RequestAddress<String, String> = RequestAddress::new("uppercase");

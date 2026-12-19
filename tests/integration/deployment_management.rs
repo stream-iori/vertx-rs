@@ -1,9 +1,11 @@
 use super::support::{vertx, worker};
 use rstest::rstest;
 use tokio::sync::oneshot;
+use vertx_rs::diagnostics::DiagnosticsOptions;
+use vertx_rs::eventbus::RequestAddress;
 use vertx_rs::{
     EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, WorkerContext,
-    WorkerVerticle, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
+    WorkerVerticle,
 };
 
 struct Service {

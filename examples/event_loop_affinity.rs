@@ -1,14 +1,10 @@
 //! 两个 Context 共用一条 EventLoop 线程，等待后各自回到原 Context。
 //! cargo run --example event_loop_affinity
 
-use std::{
-    thread::{self, ThreadId},
-    time::Duration,
-};
-use vertx_rs::{
-    ContextHandle, Result, Vertx,
-    diagnostics::{ContextId, ExecutionInfo},
-};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
+use vertx_rs::diagnostics::{ContextId, ExecutionInfo};
+use vertx_rs::{ContextHandle, Result, Vertx};
 
 fn location() -> (ContextId, ThreadId) {
     let info = ExecutionInfo::current().expect("在受管任务内");

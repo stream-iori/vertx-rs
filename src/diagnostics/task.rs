@@ -1,7 +1,8 @@
 use super::{Diagnostics, DiagnosticsSnapshot, TaskSnapshot, TaskStage};
 use crate::{ContextId, DeploymentId, TaskId};
 use futures::task::{ArcWake, waker};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::Waker;
 use std::time::Instant;

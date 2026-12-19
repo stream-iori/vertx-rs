@@ -52,6 +52,7 @@ pub struct VertxBuilder {
     shutdown_options: ShutdownOptions,
     diagnostics: crate::DiagnosticsOptions,
 }
+
 impl Default for VertxBuilder {
     fn default() -> Self {
         Self {
@@ -124,6 +125,7 @@ impl VertxBuilder {
         self.worker_threads = n;
         self
     }
+
     /// Configures the cooperative task drain grace (default 500 ms).
     /// Zero requests immediate abort of remaining tasks. Use
     /// [`tokio::time::timeout`] to limit how long a caller waits for shutdown.
@@ -131,6 +133,7 @@ impl VertxBuilder {
         self.shutdown_options = options;
         self
     }
+
     /// Creates an instance, joining startup threads before returning a failure.
     ///
     /// The first build chains a process-wide panic hook to capture managed

@@ -1,20 +1,13 @@
 //! Immediate admission, ordering, cancellation and reentrant joins.
 use super::support::{start_local, vertx};
 use rstest::rstest;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Vertx, VertxError,
-    diagnostics::{ExecutionInfo, ExecutorThread},
-    task::JoinError,
-};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
+use vertx_rs::task::JoinError;
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[case::one_worker(false)]

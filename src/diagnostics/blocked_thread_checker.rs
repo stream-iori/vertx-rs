@@ -52,10 +52,14 @@ fn report_blocked_threads(diagnostics: &Diagnostics) {
         let elapsed = thread.started_at.elapsed();
         let threshold = diagnostics.threshold(&thread);
         tracing::warn!(
-            instance_id = diagnostics.instance, context_id = %thread.context_id,
-            task_id = %thread.task_id, thread_id = ?thread.thread_id,
-            event_loop_id = ?thread.event_loop_id, operation = thread.operation.as_str(),
-            synchronous_elapsed = ?elapsed, threshold = ?threshold,
+            instance_id = diagnostics.instance,
+            context_id = %thread.context_id,
+            task_id = %thread.task_id,
+            thread_id = ?thread.thread_id,
+            event_loop_id = ?thread.event_loop_id,
+            operation = thread.operation.as_str(),
+            synchronous_elapsed = ?elapsed,
+            threshold = ?threshold,
             "slow synchronous operation still running"
         );
     }

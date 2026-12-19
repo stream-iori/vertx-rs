@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{
-    Result, Verticle, Vertx, VertxError, deployment::Deployment, diagnostics::ExecutionInfo,
-    diagnostics::ThreadingModel,
-};
+use vertx_rs::deployment::Deployment;
+use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[rstest]
 #[tokio::test]

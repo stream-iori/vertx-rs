@@ -5,10 +5,8 @@ use rstest::rstest;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError, diagnostics::CloseStage, diagnostics::DiagnosticsOptions,
-    diagnostics::ThreadOperation,
-};
+use vertx_rs::diagnostics::{CloseStage, DiagnosticsOptions, ThreadOperation};
+use vertx_rs::{Result, Vertx, VertxError};
 
 #[tokio::test]
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
@@ -250,7 +248,7 @@ enum TaskSubmission {
 #[tokio::test]
 async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
     use tracing::instrument::WithSubscriber;
-    use vertx_rs::{diagnostics::DiagnosticsOptions, diagnostics::TaskStage};
+    use vertx_rs::diagnostics::{DiagnosticsOptions, TaskStage};
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {

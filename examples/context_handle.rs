@@ -3,10 +3,8 @@
 
 use std::thread;
 use tokio::sync::mpsc;
-use vertx_rs::{
-    ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxError,
-    diagnostics::ExecutionInfo,
-};
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::{ContextHandle, EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 struct ReportContext {
     report: mpsc::Sender<(ContextHandle, thread::ThreadId)>,

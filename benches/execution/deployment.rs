@@ -1,9 +1,7 @@
 //! Time empty deployments from outside the instance, with one deployment in flight.
 use std::time::{Duration, Instant};
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, WorkerContext, WorkerVerticle,
-    diagnostics::ThreadingModel,
-};
+use vertx_rs::diagnostics::ThreadingModel;
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, WorkerContext, WorkerVerticle};
 
 const DEPLOYMENTS: u32 = 100;
 const ROUNDS: usize = 7;

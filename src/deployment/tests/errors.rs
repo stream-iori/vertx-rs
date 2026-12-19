@@ -3,7 +3,8 @@
 use super::support::{capture, capture_worker};
 use rstest::rstest;
 use tokio::sync::mpsc;
-use vertx_rs::{Vertx, VertxError, diagnostics::ErrorSource};
+use vertx_rs::diagnostics::ErrorSource;
+use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
 #[case::event_loop(false)]

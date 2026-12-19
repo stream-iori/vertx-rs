@@ -16,6 +16,7 @@ pub struct DiagnosticsOptions {
     worker_threshold: Duration,
     blocked_thread_check_interval: Option<Duration>,
 }
+
 impl Default for DiagnosticsOptions {
     fn default() -> Self {
         Self {

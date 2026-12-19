@@ -24,10 +24,12 @@ impl DeploymentGroup {
     pub fn len(&self) -> usize {
         self.members.len()
     }
+
     /// True when no deployments were started.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
+
     /// Visits members in startup order.
     pub fn iter(&self) -> std::slice::Iter<'_, Deployment> {
         self.members.iter()
@@ -111,6 +113,7 @@ impl IntoIterator for DeploymentGroup {
         self.members.into_iter()
     }
 }
+
 impl<'a> IntoIterator for &'a DeploymentGroup {
     type Item = &'a Deployment;
     type IntoIter = std::slice::Iter<'a, Deployment>;

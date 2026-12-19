@@ -1,7 +1,13 @@
-use super::*;
-use crate::DiagnosticsOptions;
+use super::{Diagnostics, TaskStage};
+use crate::{ContextId, DiagnosticsOptions, TaskId};
+use futures::task::{ArcWake, waker};
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
+
 #[derive(Default)]
 struct Probe(AtomicUsize);
+
 impl ArcWake for Probe {
     fn wake_by_ref(this: &Arc<Self>) {
         this.0.fetch_add(1, Relaxed);

@@ -16,6 +16,7 @@ struct WorkerControl {
     task: Weak<Task>,
     finished: Arc<AtomicBool>,
 }
+
 impl crate::task::TaskControl for WorkerControl {
     fn would_deadlock(&self) -> bool {
         crate::context::holds_only_worker(self.instance) && !self.is_finished()
@@ -26,6 +27,7 @@ impl crate::task::TaskControl for WorkerControl {
             task.signal(TaskSignal::Abort);
         }
     }
+
     fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
     }
@@ -37,11 +39,13 @@ trait Work: Send {
     // Drop user state before publishing completion, even if its destructor panics.
     fn finish(self: Box<Self>, error: Option<VertxError>) -> Completion;
 }
+
 struct FutureWork<F: Future<Output = Result<T>>, T> {
     future: Option<Pin<Box<F>>>,
     output: Option<Result<T>>,
     sender: oneshot::Sender<Result<T>>,
 }
+
 impl<F, T> Work for FutureWork<F, T>
 where
     F: Future<Output = Result<T>> + Send + 'static,
@@ -62,6 +66,7 @@ where
             }
         }
     }
+
     fn finish(mut self: Box<Self>, error: Option<VertxError>) -> Completion {
         let dropped = catch_panic(|| drop(self.future.take()));
         let output = match dropped {
@@ -76,6 +81,7 @@ where
         })
     }
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TaskSignal {
     Wake,
@@ -278,6 +284,7 @@ impl Task {
         }
     }
 }
+
 impl ArcWake for Task {
     fn wake_by_ref(task: &Arc<Self>) {
         task.schedule();

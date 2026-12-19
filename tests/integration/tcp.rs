@@ -11,11 +11,12 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Barrier, oneshot};
-use vertx_rs::{
-    Result, Vertx, VertxError, deployment::Deployment, diagnostics::EventLoopId,
-    diagnostics::ExecutionInfo, diagnostics::ExecutorThread, net::TcpListener,
-    runtime::ShutdownOptions, task::TaskHandle,
-};
+use vertx_rs::deployment::Deployment;
+use vertx_rs::diagnostics::{EventLoopId, ExecutionInfo, ExecutorThread};
+use vertx_rs::net::TcpListener;
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::task::TaskHandle;
+use vertx_rs::{Result, Vertx, VertxError};
 
 const EPHEMERAL: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);

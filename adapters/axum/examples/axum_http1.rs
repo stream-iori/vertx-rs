@@ -3,7 +3,8 @@
 
 mod support;
 
-use axum::{Router, routing::get};
+use axum::Router;
+use axum::routing::get;
 use std::time::Duration;
 use vertx_rs::{Result, Vertx};
 

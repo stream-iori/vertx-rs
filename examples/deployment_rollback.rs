@@ -3,9 +3,8 @@
 
 mod support;
 
-use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, eventbus::MessageAddress,
-};
+use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::{EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError};
 
 const BATCH: MessageAddress<()> = MessageAddress::new("batch");
 

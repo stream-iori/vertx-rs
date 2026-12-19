@@ -2,11 +2,10 @@
 //! cargo run --example tcp_echo
 
 use std::time::Duration;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
-use vertx_rs::{Result, Vertx, net::TcpConnection};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use vertx_rs::net::TcpConnection;
+use vertx_rs::{Result, Vertx};
 
 async fn echo(mut connection: TcpConnection<'_>) -> Result<()> {
     let mut bytes = [0; 4];

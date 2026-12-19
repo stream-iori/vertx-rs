@@ -3,7 +3,8 @@ use super::support::{capture, capture_worker, vertx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{Vertx, diagnostics::ExecutionInfo};
+use vertx_rs::Vertx;
+use vertx_rs::diagnostics::ExecutionInfo;
 
 #[rstest]
 #[case::event_loop(false)]

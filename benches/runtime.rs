@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, watch};
-use vertx_rs::{
-    Result, Verticle, Vertx, diagnostics::DiagnosticsOptions, eventbus::RequestAddress,
-    runtime::ShutdownOptions, task::TaskHandle,
-};
+use vertx_rs::diagnostics::DiagnosticsOptions;
+use vertx_rs::eventbus::RequestAddress;
+use vertx_rs::runtime::ShutdownOptions;
+use vertx_rs::task::TaskHandle;
+use vertx_rs::{Result, Verticle, Vertx};
 
 const WARMUPS: usize = 2;
 const SAMPLES: usize = 7;

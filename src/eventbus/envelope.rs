@@ -15,6 +15,7 @@ pub struct Message<T> {
     body: T,
     headers: Option<Box<Headers>>,
 }
+
 impl<T> Message<T> {
     pub(super) fn new(body: T, headers: Headers) -> Self {
         let headers = (!headers.is_empty()).then(|| Box::new(headers));
@@ -25,15 +26,18 @@ impl<T> Message<T> {
     pub fn body(&self) -> &T {
         &self.body
     }
+
     /// Borrows the body mutably.
     pub fn body_mut(&mut self) -> &mut T {
         &mut self.body
     }
+
     /// Returns the headers attached by the sender.
     pub fn headers(&self) -> &Headers {
         static EMPTY: Headers = Headers::new();
         self.headers.as_deref().unwrap_or(&EMPTY)
     }
+
     /// Takes both the body and headers.
     pub fn into_parts(self) -> (T, Headers) {
         (
@@ -41,6 +45,7 @@ impl<T> Message<T> {
             self.headers.map(|headers| *headers).unwrap_or_default(),
         )
     }
+
     /// Takes the body.
     pub fn into_body(self) -> T {
         self.body

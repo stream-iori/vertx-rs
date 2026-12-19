@@ -1,7 +1,8 @@
 //! 同一 Context 内，普通 blocking 允许并行，ordered 按提交顺序执行。
 //! cargo run --example ordered_blocking
 
-use std::{sync::mpsc, time::Duration};
+use std::sync::mpsc;
+use std::time::Duration;
 use vertx_rs::{ContextHandle, Result, Vertx};
 
 async fn parallel(context_handle: &ContextHandle) -> Result<()> {

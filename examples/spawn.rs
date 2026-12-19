@@ -2,7 +2,8 @@
 //! cargo run --example spawn
 
 use std::future::pending;
-use vertx_rs::{Result, Vertx, task::JoinError};
+use vertx_rs::task::JoinError;
+use vertx_rs::{Result, Vertx};
 
 async fn run(vertx: &Vertx) -> Result<()> {
     let greeting = vertx.spawn(async { "Hello, Vertx!" })?;

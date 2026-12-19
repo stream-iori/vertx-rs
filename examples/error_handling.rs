@@ -2,10 +2,8 @@
 //! cargo run --example error_handling
 
 use tokio::sync::mpsc;
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError,
-    eventbus::{Request, RequestAddress},
-};
+use vertx_rs::eventbus::{Request, RequestAddress};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const READ: RequestAddress<i32, i32> = RequestAddress::new("read");
 

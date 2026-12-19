@@ -8,10 +8,10 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::{
-    Result, Vertx, VertxError,
-    eventbus::{DeliveryOptions, Headers, MessageAddress, Request, RequestAddress, RequestOptions},
+use vertx_rs::eventbus::{
+    DeliveryOptions, Headers, MessageAddress, Request, RequestAddress, RequestOptions,
 };
+use vertx_rs::{Result, Vertx, VertxError};
 
 #[test]
 fn header_values_outlive_the_lookup_key() {

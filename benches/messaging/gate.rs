@@ -1,6 +1,7 @@
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
-use vertx_rs::{Vertx, eventbus::MessageAddress};
+use vertx_rs::Vertx;
+use vertx_rs::eventbus::MessageAddress;
 
 const N: usize = 150_000;
 const INPUT: MessageAddress<usize> = MessageAddress::new("input");

@@ -106,7 +106,8 @@ async fn invoke<F: Future<Output = Result<()>>>(
         }
     });
     let outcome = if let Some(cancel) = cancel {
-        tokio::select! { biased;
+        tokio::select! {
+            biased;
             _ = cancel.cancelled() => CallbackOutcome::Cancelled,
             outcome = poll => outcome,
         }

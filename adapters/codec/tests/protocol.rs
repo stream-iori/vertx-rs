@@ -1,7 +1,5 @@
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, eventbus::RequestAddress,
-    eventbus::RequestOptions,
-};
+use vertx_rs::eventbus::{RequestAddress, RequestOptions};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
 
 #[tokio::test]

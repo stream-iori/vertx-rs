@@ -2,7 +2,7 @@
 
 **`matches!(值, 模式)` 判断一个值是否符合指定的模式，返回 `true` 或 `false`。**
 
-在[请求超时示例](../examples/request_timeout.rs#L27)里，`reply.closed().await` 等到调用方放弃接收回复。随后用这条断言验证迟到的回复会得到 `ReplyClosed`。
+在[请求超时示例](../examples/request_timeout.rs#L25)里，`reply.closed().await` 等到调用方放弃接收回复。随后用这条断言验证迟到的回复会得到 `ReplyClosed`。
 
 ```rust
 assert!(matches!(reply.send(answer), Err(VertxError::ReplyClosed)));
