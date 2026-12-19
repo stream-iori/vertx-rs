@@ -48,7 +48,7 @@ impl BlockedThreadChecker {
 }
 
 fn report_blocked_threads(diagnostics: &Diagnostics) {
-    for thread in diagnostics.operations(true) {
+    for thread in diagnostics.take_blocked_operations() {
         let elapsed = thread.started_at.elapsed();
         let threshold = diagnostics.threshold(&thread);
         tracing::warn!(

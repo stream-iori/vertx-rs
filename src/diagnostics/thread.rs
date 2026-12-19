@@ -63,29 +63,33 @@ impl Diagnostics {
         slot.enter(threads.origin, record, operation)
     }
 
-    pub(super) fn operations(
-        &self,
-        warnings_only: bool,
-    ) -> impl Iterator<Item = ThreadSnapshot> + '_ {
-        self.threads.get().into_iter().flat_map(move |threads| {
+    fn samples(&self) -> impl Iterator<Item = (&Slot, u64, ThreadSnapshot)> {
+        self.threads.get().into_iter().flat_map(|threads| {
             threads
                 .event_loops
                 .iter()
                 .chain(&threads.workers)
                 .filter_map(move |slot| {
                     let (generation, snapshot) = slot.sample(threads.origin)?;
-                    if warnings_only {
-                        let threshold = self.threshold(&snapshot);
-                        if snapshot.started_at.elapsed() < threshold
-                            || slot.warned.load(Relaxed) == generation
-                        {
-                            return None;
-                        }
-                        // Only the checker marks warnings. A later operation has a new generation.
-                        slot.warned.store(generation, Relaxed);
-                    }
-                    Some(snapshot)
+                    Some((slot, generation, snapshot))
                 })
+        })
+    }
+
+    pub(super) fn active_operations(&self) -> impl Iterator<Item = ThreadSnapshot> {
+        self.samples().map(|(_, _, snapshot)| snapshot)
+    }
+
+    // Only the checker marks warnings. A later operation has a new generation.
+    pub(super) fn take_blocked_operations(&self) -> impl Iterator<Item = ThreadSnapshot> {
+        self.samples().filter_map(|(slot, generation, snapshot)| {
+            if snapshot.started_at.elapsed() < self.threshold(&snapshot)
+                || slot.warned.load(Relaxed) == generation
+            {
+                return None;
+            }
+            slot.warned.store(generation, Relaxed);
+            Some(snapshot)
         })
     }
 
@@ -199,8 +203,8 @@ mod tests {
             let current = diagnostics.snapshot().active_thread_operations;
             assert_eq!(current.len(), 1);
             assert_eq!(current[0].task_id, outer.id);
-            assert_eq!(diagnostics.operations(true).count(), 1);
-            assert_eq!(diagnostics.operations(true).count(), 0);
+            assert_eq!(diagnostics.take_blocked_operations().count(), 1);
+            assert_eq!(diagnostics.take_blocked_operations().count(), 0);
             drop(guard);
             assert!(diagnostics.snapshot().active_thread_operations.is_empty());
         }
@@ -226,7 +230,7 @@ mod tests {
         });
         wait.recv().unwrap();
         while !worker.is_finished() {
-            for sample in diagnostics.operations(false) {
+            for sample in diagnostics.active_operations() {
                 let expected = if sample.task_id == first_id {
                     (ContextId(1), ThreadOperation::FuturePoll)
                 } else {
@@ -237,7 +241,7 @@ mod tests {
             }
         }
         worker.join().unwrap();
-        assert!(diagnostics.operations(false).next().is_none());
+        assert!(diagnostics.active_operations().next().is_none());
     }
 
     #[test]

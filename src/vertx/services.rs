@@ -1,5 +1,5 @@
 use super::Vertx;
-use crate::context::Context;
+use crate::context::{BlockingOrder, Context};
 use crate::diagnostics::CloseStage;
 use crate::task::TaskHandle;
 use crate::{
@@ -51,7 +51,8 @@ impl Vertx {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.create_event_loop_context().submit_blocking(f, false)
+        self.create_event_loop_context()
+            .submit_blocking(f, BlockingOrder::Unordered)
     }
 
     /// Returns whether ordinary work admission has closed. During TCP drain it remains open.

@@ -219,7 +219,8 @@ impl Diagnostics {
         for counts in &self.task_counts {
             counts.sample(&mut out);
         }
-        out.active_thread_operations.extend(self.operations(false));
+        out.active_thread_operations
+            .extend(self.active_operations());
         out.task_details_truncated =
             self.options.task_details() && out.active_tasks > out.tasks.len();
         out.queues = queues

@@ -2,6 +2,7 @@
 
 use super::WorkerDropProbe;
 use super::support::capture;
+use crate::context::BlockingOrder;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
@@ -25,7 +26,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
                 wait.recv().unwrap();
                 42
             },
-            false,
+            BlockingOrder::Unordered,
         )
         .unwrap();
     started.await.unwrap();
@@ -43,7 +44,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
                 let _probe = probe;
                 count.fetch_add(1, Ordering::SeqCst);
             },
-            false,
+            BlockingOrder::Unordered,
         )
         .unwrap();
     deployment.begin_stop();

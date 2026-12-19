@@ -166,6 +166,12 @@ pub(super) enum ConsumerTask {
     Pull,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeliveryKind {
+    Send,
+    Request,
+}
+
 pub(super) struct QueueSender<M> {
     tx: mpsc::Sender<M>,
     pub(super) state: Arc<QueueState>,
@@ -174,12 +180,14 @@ pub(super) struct QueueSender<M> {
 }
 
 impl<M> QueueSender<M> {
-    pub(super) fn waits_for_self(&self, request: bool) -> bool {
+    pub(super) fn waits_for_self(&self, kind: DeliveryKind) -> bool {
         let Some(current) = crate::context::current_task_id() else {
             return false;
         };
         match self.consumer {
-            ConsumerTask::Handler { id, serial } => current == id && (!request || serial),
+            ConsumerTask::Handler { id, serial } => {
+                current == id && (kind == DeliveryKind::Send || serial)
+            }
             ConsumerTask::Pull => self.state.reader.load(Ordering::Acquire) == current.0,
         }
     }
@@ -237,8 +245,8 @@ impl<M> QueueSender<M> {
     }
 
     #[cold]
-    async fn wait(&self, request: bool) -> Result<mpsc::Permit<'_, M>> {
-        if self.waits_for_self(request) {
+    async fn wait(&self, kind: DeliveryKind) -> Result<mpsc::Permit<'_, M>> {
+        if self.waits_for_self(kind) {
             return Err(VertxError::WouldDeadlock);
         }
         let _waiting = self.state.stats.as_ref().map(|stats| {
@@ -258,7 +266,7 @@ impl<M> QueueSender<M> {
     pub(super) async fn send(&self, message: M) -> Result<()> {
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(false).await?,
+            None => self.wait(DeliveryKind::Send).await?,
         };
         self.commit(permit, message)
             .map_err(|_| self.closed_error())
@@ -270,7 +278,7 @@ impl<M> QueueSender<M> {
         tokio::task::consume_budget().await;
         let permit = match self.immediate()? {
             Some(p) => p,
-            None => self.wait(true).await?,
+            None => self.wait(DeliveryKind::Request).await?,
         };
         self.reservation(permit)
     }

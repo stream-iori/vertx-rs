@@ -1,4 +1,4 @@
-use super::queue::QueueSender;
+use super::queue::{DeliveryKind, QueueSender};
 use super::{
     DeliveryOptions, EventBus, Headers, Message, MessageAddress, Request, RequestAddress,
     RequestOptions, Response,
@@ -345,7 +345,7 @@ impl EventBus {
             let sender = self
                 .router()
                 .select::<Request<Req, Resp>>(address.address(), address.protocol())?;
-            if sender.waits_for_self(true) {
+            if sender.waits_for_self(DeliveryKind::Request) {
                 return Err(VertxError::WouldDeadlock);
             }
             let reservation = sender.reserve_request().await?;

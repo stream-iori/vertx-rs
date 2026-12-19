@@ -11,6 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::oneshot;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockingOrder {
+    Ordered,
+    Unordered,
+}
+
 #[derive(Clone, Copy)]
 struct Active {
     instance: u64,
@@ -80,8 +86,8 @@ pub(super) struct Lane {
 }
 
 impl Context {
-    fn enqueue(&self, job: Job, ordered: bool) -> Result<()> {
-        if ordered {
+    fn enqueue(&self, job: Job, order: BlockingOrder) -> Result<()> {
+        if order == BlockingOrder::Ordered {
             let mut lane = self.data.blocking.lock().map_err(|_| {
                 self.scope()
                     .blocking_poisoned
@@ -96,22 +102,24 @@ impl Context {
             }
             lane.active = true;
         }
-        self.dispatch_next(job, ordered)
+        self.dispatch_next(job, order)
     }
 
-    fn dispatch_next(&self, mut job: Job, ordered: bool) -> Result<()> {
+    fn dispatch_next(&self, mut job: Job, order: BlockingOrder) -> Result<()> {
         loop {
             let owner = self.clone();
             job.record.stage(TaskStage::BlockingQueued);
             let result = self.data.executors.workers.submit_job(move || {
                 let _next = DropGuard::new(owner, move |ctx| {
-                    if ordered && let Some(next) = ctx.next_job() {
-                        let _ = ctx.dispatch_next(next, true);
+                    if order == BlockingOrder::Ordered
+                        && let Some(next) = ctx.next_job()
+                    {
+                        let _ = ctx.dispatch_next(next, order);
                     }
                 });
                 (job.run)(job.record, Ok(()));
             });
-            if result.is_ok() || !ordered {
+            if result.is_ok() || order == BlockingOrder::Unordered {
                 return result;
             }
             // A closed pool rejects every remaining slot. Release closures outside the lane lock.
@@ -149,7 +157,7 @@ impl Context {
         next
     }
 
-    pub(crate) fn submit_blocking<F, T>(&self, f: F, ordered: bool) -> Result<TaskHandle<T>>
+    pub(crate) fn submit_blocking<F, T>(&self, f: F, order: BlockingOrder) -> Result<TaskHandle<T>>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
@@ -183,7 +191,7 @@ impl Context {
             state: AtomicU8::new(QUEUED),
             target: Active {
                 instance: diag.instance,
-                lane: ordered.then_some(self.id()),
+                lane: (order == BlockingOrder::Ordered).then_some(self.id()),
                 single: self.data.executors.workers.threads() == 1,
             },
         });
@@ -236,7 +244,7 @@ impl Context {
                 record,
                 run: Box::new(run),
             },
-            ordered,
+            order,
         )?;
         Ok(TaskHandle(handle))
     }
@@ -251,7 +259,7 @@ macro_rules! blocking_methods {
                 F: FnOnce() -> T + Send + 'static,
                 T: Send + 'static,
             {
-                ($get)(self)?.submit_blocking(f, false)
+                ($get)(self)?.submit_blocking(f, BlockingOrder::Unordered)
             }
 
             /// Submits blocking work in FIFO order within this logical context.
@@ -260,7 +268,7 @@ macro_rules! blocking_methods {
                 F: FnOnce() -> T + Send + 'static,
                 T: Send + 'static,
             {
-                ($get)(self)?.submit_blocking(f, true)
+                ($get)(self)?.submit_blocking(f, BlockingOrder::Ordered)
             }
         }
     };

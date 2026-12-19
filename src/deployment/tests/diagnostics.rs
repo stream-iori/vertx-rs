@@ -247,6 +247,7 @@ enum TaskSubmission {
 
 #[tokio::test]
 async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
+    use crate::context::BlockingOrder;
     use tracing::instrument::WithSubscriber;
     use vertx_rs::diagnostics::{DiagnosticsOptions, TaskStage};
     let output = TraceOutput::default();
@@ -272,12 +273,16 @@ async fn diagnostics_distinguish_ordered_wait_worker_queue_and_running_work() {
                     entered.send(()).ok();
                     gate.recv().unwrap();
                 },
-                true,
+                BlockingOrder::Ordered,
             )
             .unwrap();
         ready.await.unwrap();
-        let second = context.submit_blocking(|| (), true).unwrap();
-        let third = context.submit_blocking(|| (), false).unwrap();
+        let second = context
+            .submit_blocking(|| (), BlockingOrder::Ordered)
+            .unwrap();
+        let third = context
+            .submit_blocking(|| (), BlockingOrder::Unordered)
+            .unwrap();
 
         let snapshot = vertx.diagnostics_snapshot();
         release.send(()).unwrap();

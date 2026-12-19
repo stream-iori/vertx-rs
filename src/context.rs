@@ -5,7 +5,7 @@ mod future;
 mod public;
 mod spawn;
 
-pub(crate) use blocking::holds_only_worker;
+pub(crate) use blocking::{BlockingOrder, holds_only_worker};
 pub(crate) use current::{ThreadIdentity, current_task_id, enter_thread, thread_identity};
 pub use exception_handler::{ErrorPhase, ErrorSource, ExceptionEvent};
 pub(crate) use exception_handler::{ExceptionHandler, ExceptionHandlers};
