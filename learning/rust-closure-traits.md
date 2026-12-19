@@ -98,3 +98,5 @@ async fn main() {
 ```
 
 也可以写 `async |value| { ... }` 创建异步闭包。用 `AsyncFn` 作为参数约束时，可以通过共享引用多次调用异步闭包，返回的 Future 可以借用闭包捕获的值。
+
+想看闭包如何作为宏参数传入，见[从加一到生成方法，读懂 Rust 的 `macro_rules!`](rust-macro-rules.md)。
