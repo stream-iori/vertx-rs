@@ -46,5 +46,10 @@ harness = false
 name = "execution"
 harness = false
 
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "packed"
+incremental = true
+
 [profile.release]
 debug = "line-tables-only"
