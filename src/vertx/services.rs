@@ -198,7 +198,7 @@ where
             .await
             .map(startup_ticket))
     })?;
-    let cancel = DropGuard::new(task.abort_handle(), |task| task.abort());
+    let cancel = DropGuard::new(task.abort_handle().clone(), |task| task.abort());
     let result = task.await;
     drop(DropGuard::dismiss(cancel));
     Ok(DropGuard::dismiss(result??))

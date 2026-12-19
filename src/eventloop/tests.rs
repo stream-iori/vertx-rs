@@ -150,7 +150,7 @@ mod cancellation {
                 }
             })
             .unwrap();
-        let abort = task.abort_handle();
+        let abort = task.abort_handle().clone();
         abort.abort();
         assert!(!abort.is_finished());
         assert!(!dropped.load(Ordering::Acquire));
@@ -221,7 +221,7 @@ mod shutdown {
             })
             .unwrap();
         let wake = started.await.unwrap();
-        let abort = task.abort_handle();
+        let abort = task.abort_handle().clone();
         finish(&pool).await;
         assert_eq!(exited.load(Ordering::SeqCst), 1);
         assert!(abort.is_finished());

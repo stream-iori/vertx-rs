@@ -78,7 +78,7 @@ impl WorkerPool {
         T: Send + 'static,
     {
         let (task, receiver) = Task::new(id, lane, driver, &self.scheduler, future);
-        self.scheduler.submit(task.clone())?;
+        self.scheduler.submit(&task)?;
         Ok(task.handle(self.scheduler.instance, receiver))
     }
 

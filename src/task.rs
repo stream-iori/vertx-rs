@@ -70,7 +70,7 @@ impl<T> TaskHandle<T> {
 
     /// Returns a transferable cancellation handle.
     pub fn abort_handle(&self) -> AbortHandle {
-        self.0.abort_handle()
+        self.0.abort_handle().clone()
     }
 
     /// True after the task has released its future or closure.

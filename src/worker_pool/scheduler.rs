@@ -39,7 +39,7 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn submit(&self, task: Arc<Task>) -> Result<()> {
+    pub(super) fn submit(&self, task: &Arc<Task>) -> Result<()> {
         {
             let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
                 component: "worker_scheduler",
@@ -47,7 +47,7 @@ impl Scheduler {
             if state.closing {
                 return Err(VertxError::VertxClosed);
             }
-            state.live_tasks.insert(task.id, task.clone());
+            state.live_tasks.insert(task.id, Arc::clone(task));
         }
         task.schedule();
         Ok(())

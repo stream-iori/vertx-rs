@@ -112,8 +112,8 @@ impl ServerState {
         })
     }
 
-    fn attach(&self, id: TaskId, task: AbortHandle) {
-        let abort = self.children.borrow_mut().attach(id, &task);
+    fn attach(&self, id: TaskId, task: &AbortHandle) {
+        let abort = self.children.borrow_mut().attach(id, task);
         if abort {
             task.abort();
         }

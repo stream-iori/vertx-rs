@@ -185,8 +185,8 @@ impl WorkScope {
         })
     }
 
-    pub fn attach_task(&self, id: TaskId, handle: AbortHandle) {
-        let abort = self.cleanup_state().tasks.attach(id, &handle);
+    pub fn attach_task(&self, id: TaskId, handle: &AbortHandle) {
+        let abort = self.cleanup_state().tasks.attach(id, handle);
         if abort {
             handle.abort();
         }

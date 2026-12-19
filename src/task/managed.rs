@@ -75,9 +75,9 @@ impl<T> ManagedTask<T> {
         self.abort.abort();
     }
 
-    /// Returns a cloneable cancellation handle that does not keep pool threads alive.
-    pub(crate) fn abort_handle(&self) -> AbortHandle {
-        self.abort.clone()
+    /// Borrow for registration. Only a live registry entry needs an owned copy.
+    pub(crate) fn abort_handle(&self) -> &AbortHandle {
+        &self.abort
     }
 
     /// Returns true after user Future destruction, including cancellation.
