@@ -9,6 +9,8 @@
 | `let r: &mut Vec<i32> = &mut batch;` | 冒号后的 `&mut Vec<i32>` 是类型，等号后的 `&mut batch` 是借用表达式 |
 | `*r = vec![3];` | `*r` 指向原来的存储位置，可以在赋值左边替换其中的值 |
 
+把借来的引用保存到结构体里时，参见[结构体里的 `'a` 是什么意思](rust-struct-lifetimes.md)。
+
 ## 为什么等号右边能写 `&mut`
 
 `let r = &mut batch;` 的右边是初始化表达式，Rust 会求值并把得到的引用绑定给 `r`。这里有两层：`batch` 是有存储位置的表达式，整个 `&mut batch` 则产生一个引用值。因此借用表达式也可以直接出现在函数参数里，例如 `std::mem::take(&mut batch)`。
