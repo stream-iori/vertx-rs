@@ -20,7 +20,7 @@ counter.request(4).await              ──→ total += 4
 
 `total` 写在回调外，启动时只创建一次。`move` 把它交给回调保存。默认逐条处理，第二次请求能读到第一次留下的 3。加法和回复都是同步操作，回调直接返回 `request.reply(total)`。
 
-如果另一个本地任务也要读写这份状态，见 [local_state](../examples/local_state.rs)。任务和回调用 `Rc` 指向同一份列表，`RefCell` 的借用在每次等待前结束。捕获 `Rc` 的回调使用 `register_local`。
+两个回调共享列表的例子见 [local_state](../examples/local_state.rs)。两个回调都用 `register_local` 注册在同一个 EventLoop 上，通过 `Rc` 共享列表。收到 `add` 的回复后再发 `read`，就能读到刚添加的值。
 
 ## 两个服务互相调用
 
