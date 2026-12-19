@@ -1,4 +1,5 @@
-use super::{Diagnostics, DiagnosticsOptions, DiagnosticsSnapshot, QueueSnapshot, State};
+use super::registry::State;
+use super::{Diagnostics, DiagnosticsOptions, DiagnosticsSnapshot, QueueSnapshot};
 use crate::{ContextId, DeploymentId};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
