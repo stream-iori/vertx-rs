@@ -3,7 +3,7 @@ mod task;
 
 use crate::diagnostics::{catch_panic, panic_error, thread_entry};
 use crate::error::retain_failure;
-use crate::{ManagedTask, Result, TaskId, VertxError};
+use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use scheduler::Scheduler;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -69,7 +69,7 @@ impl WorkerPool {
     pub fn spawn<F, T>(
         &self,
         id: TaskId,
-        lane: u64,
+        context_id: ContextId,
         driver: Handle,
         future: F,
     ) -> Result<ManagedTask<T>>
@@ -77,7 +77,7 @@ impl WorkerPool {
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let (task, receiver) = Task::new(id, lane, driver, &self.scheduler, future);
+        let (task, receiver) = Task::new(id, context_id, driver, &self.scheduler, future);
         self.scheduler.submit(&task)?;
         Ok(task.handle(self.scheduler.instance, receiver))
     }

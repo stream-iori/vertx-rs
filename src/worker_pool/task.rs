@@ -1,7 +1,7 @@
 use super::scheduler::Scheduler;
 use crate::context::{ThreadIdentity, thread_identity};
 use crate::diagnostics::catch_panic;
-use crate::{ManagedTask, Result, TaskId, VertxError};
+use crate::{ContextId, ManagedTask, Result, TaskId, VertxError};
 use futures::task::{ArcWake, waker_ref};
 use std::future::Future;
 use std::pin::Pin;
@@ -140,7 +140,7 @@ impl TaskState {
 
 pub(super) struct Task {
     pub(super) id: TaskId,
-    pub(super) lane: u64,
+    pub(super) context_id: ContextId,
     driver: Handle,
     scheduler: Weak<Scheduler>,
     state: Mutex<TaskState>,
@@ -156,7 +156,7 @@ enum PollOutcome {
 impl Task {
     pub(super) fn new<F, T>(
         id: TaskId,
-        lane: u64,
+        context_id: ContextId,
         driver: Handle,
         scheduler: &Arc<Scheduler>,
         future: F,
@@ -168,7 +168,7 @@ impl Task {
         let (sender, receiver) = oneshot::channel();
         let task = Arc::new(Self {
             id,
-            lane,
+            context_id,
             driver,
             scheduler: Arc::downgrade(scheduler),
             finished: Arc::new(AtomicBool::new(false)),

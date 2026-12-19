@@ -97,6 +97,6 @@ impl Context {
         self.data
             .executors
             .workers
-            .spawn(id, self.data.id.0, driver.clone(), task)
+            .spawn(id, self.id(), driver.clone(), task)
     }
 }

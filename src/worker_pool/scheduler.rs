@@ -1,7 +1,7 @@
 use super::task::Task;
 use crate::context::{ThreadIdentity, enter_thread};
 use crate::diagnostics::catch_panic;
-use crate::{Result, TaskId, VertxError};
+use crate::{ContextId, Result, TaskId, VertxError};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -12,14 +12,14 @@ struct Lane {
 }
 
 enum Dispatch {
-    Context(u64),
+    Context(ContextId),
     Blocking(Box<dyn FnOnce() + Send>),
 }
 
 #[derive(Default)]
 struct State {
     ready: VecDeque<Dispatch>,
-    lanes: HashMap<u64, Lane>,
+    lanes: HashMap<ContextId, Lane>,
     live_tasks: HashMap<TaskId, Arc<Task>>,
     closing: bool,
 }
@@ -71,7 +71,7 @@ impl Scheduler {
             .state
             .lock()
             .expect("cannot enqueue into a poisoned worker lane");
-        let id = task.lane;
+        let id = task.context_id;
         let lane = state.lanes.entry(id).or_default();
         lane.ready_tasks.push_back(task);
         // A running or queued lane cannot be polled by a second Worker.
@@ -139,7 +139,7 @@ impl Scheduler {
         }
     }
 
-    fn run_lane(&self, id: u64) {
+    fn run_lane(&self, id: ContextId) {
         let task = self
             .state
             .lock()

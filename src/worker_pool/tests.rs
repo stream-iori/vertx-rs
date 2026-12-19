@@ -1,5 +1,5 @@
 use super::WorkerPool;
-use crate::{TaskId, VertxError};
+use crate::{ContextId, TaskId, VertxError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
@@ -22,7 +22,7 @@ mod scheduling {
         let task = pool
             .spawn(
                 TaskId::next(),
-                1,
+                ContextId(1),
                 Handle::current(),
                 futures::future::poll_fn(move |cx| {
                     if count.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -70,24 +70,29 @@ mod scheduling {
         let dropped = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(dropped.clone());
         let task = pool
-            .spawn(TaskId::next(), 1, Handle::current(), async move {
-                let _probe = probe;
-                let mut entered = Some(entered);
-                futures::future::poll_fn(move |cx| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    let Some(entered) = entered.take() else {
-                        return Poll::Ready(Ok(()));
-                    };
-                    entered.send(cx.waker().clone()).unwrap();
-                    wait.recv().unwrap();
-                    if returns_ready {
-                        Poll::Ready(Ok(()))
-                    } else {
-                        Poll::Pending
-                    }
-                })
-                .await
-            })
+            .spawn(
+                TaskId::next(),
+                ContextId(1),
+                Handle::current(),
+                async move {
+                    let _probe = probe;
+                    let mut entered = Some(entered);
+                    futures::future::poll_fn(move |cx| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let Some(entered) = entered.take() else {
+                            return Poll::Ready(Ok(()));
+                        };
+                        entered.send(cx.waker().clone()).unwrap();
+                        wait.recv().unwrap();
+                        if returns_ready {
+                            Poll::Ready(Ok(()))
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await
+                },
+            )
             .unwrap();
         let wake = first_poll.await.unwrap();
         wake.wake_by_ref();
@@ -118,7 +123,7 @@ mod scheduling {
         let busy = pool
             .spawn(
                 TaskId::next(),
-                1,
+                ContextId(1),
                 Handle::current(),
                 std::future::poll_fn(move |cx| {
                     if let Some(entered) = entered.take() {
@@ -134,10 +139,15 @@ mod scheduling {
             .unwrap();
         started.await.unwrap();
         let other = pool
-            .spawn(TaskId::next(), 2, Handle::current(), async move {
-                turns.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
+            .spawn(
+                TaskId::next(),
+                ContextId(2),
+                Handle::current(),
+                async move {
+                    turns.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
             .unwrap();
         release.send(()).unwrap();
         assert_eq!(busy.await.unwrap(), 1);
@@ -154,7 +164,7 @@ mod scheduling {
         let task = pool
             .spawn(
                 TaskId::next(),
-                1,
+                ContextId(1),
                 Handle::current(),
                 futures::future::poll_fn(move |cx| {
                     let thread = std::thread::current().id();
@@ -218,17 +228,24 @@ mod shutdown {
         let (entered, started) = oneshot::channel();
         let (release, wait) = oneshot::channel();
         let task = pool
-            .spawn(TaskId::next(), 1, Handle::current(), async move {
-                entered.send(()).unwrap();
-                wait.await.unwrap();
-                tokio::task::yield_now().await;
-                Ok(42)
-            })
+            .spawn(
+                TaskId::next(),
+                ContextId(1),
+                Handle::current(),
+                async move {
+                    entered.send(()).unwrap();
+                    wait.await.unwrap();
+                    tokio::task::yield_now().await;
+                    Ok(42)
+                },
+            )
             .unwrap();
         started.await.unwrap();
         pool.begin_stop();
         assert!(matches!(
-            pool.spawn(TaskId::next(), 2, Handle::current(), async { Ok(()) }),
+            pool.spawn(TaskId::next(), ContextId(2), Handle::current(), async {
+                Ok(())
+            }),
             Err(VertxError::VertxClosed)
         ));
         release.send(()).unwrap();
@@ -281,19 +298,26 @@ mod shutdown {
         } else {
             let (release, wait) = oneshot::channel();
             let task = pool
-                .spawn(TaskId::next(), 1, Handle::current(), async move {
-                    wait.await.unwrap();
-                    Ok(PanicDrop)
-                })
+                .spawn(
+                    TaskId::next(),
+                    ContextId(1),
+                    Handle::current(),
+                    async move {
+                        wait.await.unwrap();
+                        Ok(PanicDrop)
+                    },
+                )
                 .unwrap();
             drop(task);
             release.send(()).unwrap();
         }
         // One Worker and the same lane: completion follows the result's Drop.
-        pool.spawn(TaskId::next(), 1, Handle::current(), async { Ok(()) })
-            .unwrap()
-            .await
-            .unwrap();
+        pool.spawn(TaskId::next(), ContextId(1), Handle::current(), async {
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
         pool.shutdown().await;
     }
 }
