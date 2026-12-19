@@ -7,7 +7,7 @@
 | 普通 Verticle 部署后的 start、stop、析构及框架调用的构造闭包 | 部署分配的同一个 OS 线程 | 可持有 Rc/Cell/RefCell，直接传入的对象要求 Send |
 | EventLoop Context 的受管任务 | await 后仍在同一 EventLoop 的 OS 线程 | 支持 !Send Future |
 | Worker Context 的普通执行 | 可以换线程；同 Context 的 poll 和任务析构串行 | Send |
-| spawn_blocking | 与 Worker Future 共用固定线程池；保留来源逻辑 Context | 闭包和结果要求 Send |
+| spawn_blocking | 独立固定阻塞池，保留来源逻辑 Context | 闭包和结果要求 Send |
 | 裸 tokio::spawn/spawn_local | 遵循 Tokio 自身规则，不继承逻辑 Context | 不受部署任务管理 |
 
 每个 EventLoop 固定一个 OS 线程。普通 Verticle 的 Context 始终回到这条线程，包括关闭 CPU 绑定或绑定失败时。
@@ -22,8 +22,9 @@ Vertx
  ├─ EventLoop #1: OS T1 + current-thread runtime + LocalSet
  │    └─ Verticle C / Context C
  ├─ Worker pool：固定 N 个 OS 线程，Context 就绪队列串行派发 Future poll
- │    └─ spawn_blocking 共用该池，默认并行，显式 ordered 按来源 FIFO
- ├─ 内部清理池：关闭时启动一个线程回收 Worker
+ ├─ Blocking pools
+ │    ├─ default     spawn_blocking 的目标，默认 16 条线程
+ │    └─ 具名池      独立线程与容量，可按 Context 保序
  └─ EventBus：进程内共享地址路由，每个消费者一个有界队列
 ```
 
@@ -40,7 +41,7 @@ EventLoop 3 → OS 线程 D → CPU 3
 
 - 读取 CPU 集合失败时，整个实例跳过绑核。单条线程绑定失败时，仅该线程保留继承的 CPU 集合。两种情况都会记录启动告警。
 - 调用线程、框架 Worker 和 blocking 线程的亲和性保持原样。Linux 新线程会继承创建者的 CPU 集合，在已绑核的 EventLoop 中自行创建线程或另一个 Runtime 时要留意这一点。
-- 逻辑 CPU 可能共享物理核心。不同实例独立分配，其他进程也能使用这些 CPU。绑核不提供独占，耗时同步工作仍应移到 Worker 池。
+- 逻辑 CPU 可能共享物理核心。不同实例独立分配，其他进程也能使用这些 CPU。绑核不提供独占，耗时同步工作仍应移到阻塞池。
 - 启动后不跟踪 CPU 热插拔或容器限制变化。通过 [诊断快照](diagnostics.md) 查看启动结果。默认线程数和开关见 [配置说明](timers-and-config.md#eventloop-线程与-cpu-绑定)。
 
 ## 业务入口和资源归属
@@ -52,8 +53,9 @@ EventLoop 3 → OS 线程 D → CPU 3
 | `EventLoopContext::spawn` | 原 EventLoop，允许 Future 和输出为 `!Send` | 当前 Context |
 | `WorkerContext::spawn` | Worker 池，Future 和输出要求 `Send` | 当前 Context |
 | `ctx.handle().spawn` | 从任意线程向原 Context 提交任务，Future 和输出都要求 `Send` | 原 Context |
-| `ctx.spawn_blocking` | 固定 Worker 池，保留来源 ID | 当前 Context |
-| `vertx.spawn_blocking` | 固定 Worker 池，独立的来源 ID | 实例 |
+| `ctx.spawn_blocking` | 默认阻塞池，保留来源 ID | 当前 Context |
+| `vertx.spawn_blocking` | 默认阻塞池，独立的来源 ID | 实例 |
+| `ctx.blocking_pool(name)?.spawn` | 指定阻塞池，保留来源 ID | 当前 Context |
 
 通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
 
@@ -67,7 +69,7 @@ vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管
 - `ctx.handle().id() == ctx.id()`。克隆句柄保留同一 ID 和停止信号。EventLoop 回派保持原 OS 线程，Worker 回派保持逻辑 Context，执行线程可能改变。
 - 在部署中取得的 `ContextHandle` 通过弱引用访问原 Context。持有句柄不会延长部署寿命，部署停止后提交任务返回 `DeploymentUnavailable`。见[跨线程回派示例](../examples/context_handle.rs)。
 - `vertx.new_context()?` 每次创建新的逻辑 Context，`deployment_id()` 为 `None`。同一个句柄可反复提交任务。两个独立 Context 也可能在同一条 EventLoop 线程上执行，见[隔离示例](../examples/event_loop_affinity.rs)。
-- `context_handle.spawn(future)?` 返回单个任务的 `TaskHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在 Worker 池执行，保留来源 Context 的 ID。
+- `context_handle.spawn(future)?` 返回单个任务的 `TaskHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在默认阻塞池执行，保留来源 Context 的 ID。
 
 普通回调内可用 `ContextHandle::try_current()?` 取得当前执行句柄，不创建新 Context。跨线程前用 `ctx.handle()` 保存原目标。需要特定执行器能力时，`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
@@ -87,20 +89,20 @@ poll(A): CURRENT=A → poll user A → restore
 ```
 
 `ExecutionInfo::current()` 读取执行身份，框架外和裸 Tokio 任务返回 `None`。`ctx.deployment()` 返回所属部署句柄，实例级 Context 返回 `None`。
-blocking 闭包沿用来源 Context，物理线程在 Worker 池上。
+blocking 闭包沿用来源 Context，物理线程属于选定的阻塞池。
 
 | 字段 | EventLoop 任务 | 它的 blocking 闭包 | await 返回后 |
 |---|---|---|---|
 | `context_id` | 来源 ID | 同一 ID | 同一 ID |
 | `threading_model` | EventLoop | EventLoop | EventLoop |
-| `executor_thread` | EventLoop | Worker | EventLoop |
+| `executor_thread` | EventLoop | Blocking | EventLoop |
 
 EventLoop 在所属线程构造受管包装，并同时校验 poll 与 drop 的线程亲和性。线程私有执行依靠 LocalSet 串行。
 Worker 的执行门覆盖同一 Context 的普通 poll 和 drop。用户析构 panic 时，先恢复 Context、Dispatch、Span 并释放执行门，再由执行器处理 panic。
 部署、路由和监听等共享注册状态仍同步处理跨线程准入。
 
 EventLoop 初始化记录实例 ID、EventLoop ID 和实际 ThreadId，受管 poll 校验物理位置。
-Worker 原生线程启动/退出时设置和清除物理线程类型。
+Worker 和阻塞池的原生线程启动/退出时设置和清除物理线程类型。
 
 ## EventLoop 直接派发
 
@@ -116,7 +118,7 @@ EventLoop 的 OS 线程、启动握手及退出回收由项目管理；每个线
 - 同线程受管任务直接排入本地调度器。跨线程提交经过命令队列，结果经 oneshot 返回。两条路径都不会内联执行新 Future。
 - EventLoop 从无界命令队列一次领取最多 8 条，有命令就处理。跨批累计处理 64 条后主动让出执行权。执行每条命令前检查停止信号，已领取但未执行的命令和队列余项都在所属 EventLoop 上析构。持续发送业务消息需要背压时，选用有界邮箱。
 - `Vertx::builder().build()` 校验配置并等待线程就绪，初始化失败时回收已创建的线程。`Vertx::try_new()` 使用默认配置。
-- 一个 EventLoop 上各任务在 await 处交替执行。长时间的同步 I/O、CPU 计算或阻塞锁会拖住整条线程，必须移到 Worker 池或独立执行器。框架无法抢占用户同步代码。
+- 一个 EventLoop 上各任务在 await 处交替执行。长时间的同步 I/O、CPU 计算或阻塞锁会拖住整条线程，必须移到阻塞池或独立执行器。框架无法抢占用户同步代码。
 
 ## 共享 TCP 监听
 

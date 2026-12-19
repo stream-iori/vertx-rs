@@ -4,7 +4,7 @@
 
 ## 项目边界与文档入口
 
-Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单进程执行核心。
+Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x 5 的单进程执行核心。
 
 - 范围及模块设计见 [docs/index.md](docs/index.md)，仅按任务需要扩展能力。
 - 版本、Edition、MSRV 和依赖特性以 [Cargo.toml](Cargo.toml) 为准，不擅自提高 MSRV。
@@ -73,7 +73,8 @@ Rust Future + 固定 OS Worker 线程池 + Tokio IO 驱动实现 Vert.x 5 的单
 
 - EventLoop 上的普通 Verticle 保持 OS 线程亲和性，支持 `!Send` 状态与 Future。跨线程回派复用捕获的 Context，提交不内联 poll。
 - Context、Span、Dispatch 按每次 poll/drop 设置和恢复，覆盖失败与取消路径，guard 不跨 await；区分逻辑 Context 与物理线程。
-- Worker Future 与 blocking 共用固定线程池；同 Context 的普通 poll/drop 互斥，异步等待释放执行权。EventLoop 不执行同步阻塞或长 CPU 计算。
+- Worker 只执行 Future。同一 Context 的普通 poll/drop 互斥，异步等待释放执行权。同步阻塞或长 CPU 计算交给独立 BlockingPool。
+- 默认与具名阻塞池各自限额，计入运行、就绪和有序等待的任务。只在同池同 Context 内保序。StopContext 复用这些池和限额，线程回收独立于业务队列。
 - 停止与资源准入原子协调；完成通知晚于用户状态析构。部署失败、取消及回滚均需清理并保留原始与清理错误。
 - 显式等待关闭，成功返回前完成线程 join；拒绝等待自身。取消不能抢占同步代码或中断已开始的 blocking，Drop 不替代异步清理。
 - 调用用户回调、取消 token 或释放可能触发 Waker 的资源前释放注册表锁；执行门仅保持保证串行所需的同步范围。

@@ -14,11 +14,11 @@ Future wake → 合并重复通知 → 所属 Context 就绪队列
 
 - 实现 `WorkerVerticle`，再用 [`deploy_worker`](../examples/deployment_management.rs) 部署。`start` 借用 `&WorkerContext`，需要异步清理时实现 `stop`。对象和生命周期 Future 均需 `Send`。
 - 每个 Context 同时只有一个队列执行权，每次 poll 后重新排到共享队尾，避免单个 Context 连续独占。
-- Context 首次进入就绪队列或新提交 blocking 时通知一个 Worker。已有执行权的 Context 回到队尾时，当前 Worker 会继续从队首取活。开始关闭和关闭期间最后一个任务退出时唤醒全部等待线程。
+- Context 首次进入就绪队列时通知一个 Worker。已有执行权的 Context 回到队尾时，当前 Worker 会继续从队首取活。开始关闭和关闭期间最后一个任务退出时唤醒全部等待线程。
 - poll 中发生 wake，记录为再次就绪；已入队任务不重复入队，完成后的迟到 wake 被忽略。
 - 执行器持有全部存活任务，包括 Pending 状态；取消在所属 Worker 的 Context 执行权下完成析构。
-- Future 和 blocking 共用线程。同 Context 的有序队列独立于普通 poll 执行权，仅将队首交给 Worker。`ctx.spawn_blocking(f)?.await?` 等待期间会让出线程。自等待规则见[阻塞工作](timers-and-config.md#阻塞工作)。
-- 如果 blocking 闭包占用了实例唯一的 Worker，同步等待同池尚未完成的普通 Future 或 blocking 会得到 `JoinError::WouldDeadlock`。两条路径共用[单 Worker 判断](../src/context/blocking.rs)，有序 blocking 还检查是否在等待同一队列。拒绝等待不会撤销任务。用 `&mut handle` 轮询后可把原句柄交给外部等待。多线程池也可能被互相等待的闭包占满，业务应在异步代码里等待结果。
+- 同步工作交给单独的阻塞池。`ctx.spawn_blocking(f)?.await?` 等待期间会让出线程。自等待规则见[阻塞工作](timers-and-config.md#阻塞工作)。
+- 阻塞闭包占用所在池的唯一线程时，等待同池未完成的任务会得到 `JoinError::WouldDeadlock`。[等待检查](../src/blocking_pool/job.rs)也会拒绝有序任务等待同池同 Context 的后续任务。拒绝等待不会撤销任务。用 `&mut handle` 轮询后可把原句柄交给外部等待。多线程池也可能被互相等待的闭包占满，业务应在异步代码里等待结果。
 - Worker 每次 poll 进入分配的 EventLoop runtime Handle，Tokio 仅提供 IO/Timer 注册和驱动。
   Handle::enter 不推进 Future，也不创建 Worker Tokio runtime。实际 Future 调度由原生池完成。
 - 原生线程池只提供普通 Future 执行环境，不提供 Tokio 多线程任务环境特有的 block_in_place 等保证。

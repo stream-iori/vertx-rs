@@ -8,7 +8,8 @@
 └─ Vertx                 实例级任务、根部署、共享 EventBus、显式关闭
    ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
    ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
-   └─ ContextHandle      从任意线程向指定 Context 提交任务
+   ├─ ContextHandle      从任意线程向指定 Context 提交任务
+   └─ BlockingExecutor   在默认或具名阻塞池执行同步闭包，保留来源 Context
 ```
 
 应用用 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 创建实例，结束时等待 `vertx.close().await`。克隆的句柄和 `ctx.vertx()` 指向同一实例。丢弃句柄只释放引用，仍在运行的任务可能继续持有实例。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
@@ -117,7 +118,8 @@ async fn main() -> Result<()> {
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
 | 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
 | 限制排队数量 | [文件与指令分开收](examples/admission_limits.rs)，文件队列满时拒绝新文件，仍可接收继续指令 |
-| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 立即提交，按同一 Context 的提交顺序执行时选 `ctx.spawn_ordered_blocking(f)?` |
+| 同步阻塞或长计算 | `ctx.spawn_blocking(f)?` 提交到独立阻塞池，池满立即返回 `Overloaded` |
+| 隔离业务或按顺序执行 | 启动时注册[具名阻塞池](docs/timers-and-config.md#阻塞工作)，用 `ctx.blocking_pool("writer")?.spawn(f)?` 提交 |
 
 `ContextHandle` 从 `vertx_rs` 根目录导入。在受管回调里用 [`ContextHandle::try_current()?`](examples/deferred_reply.rs) 取得当前句柄。通过句柄提交的 Future 和输出都需要 `Send`。在 EventLoop 上使用 `Rc` 等本地状态时，直接用 `ctx.spawn(...)`。
 

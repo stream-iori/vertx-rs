@@ -54,7 +54,7 @@
 | 执行线程 | 同步操作 | 默认告警阈值 |
 |---|---|---:|
 | EventLoop | Future 的 poll、drop | 2 秒 |
-| Worker | Future 的 poll、drop 和 blocking 闭包 | 60 秒 |
+| Worker 和阻塞池 | Worker 的 poll、drop 以及阻塞池的同步闭包 | 60 秒 |
 
 ```text
 执行线程    写入本线程的任务 ID、操作和开始时间 → 执行用户代码 → 清空活跃标记
@@ -173,6 +173,7 @@ debug = "line-tables-only"
 | 发生位置 | 调用者看到的结果 | 是否报告给异常回调 |
 |---|---|---|
 | 任务提交被拒、TCP 绑定失败、发送失败或请求超时 | 对应操作返回 `Err` | 否 |
+| 阻塞池已满或名称不存在 | 提交返回 `Overloaded` 或查找返回 `BlockingPoolNotFound` | 否 |
 | `spawn` / `spawn_blocking` 返回业务错误 | 等待任务得到 `Ok(Err(e))` | 否，后台任务自行处理 |
 | `request.reply(result)` 返回业务结果，或用 `request.fail(...)` 拒绝请求 | 收到业务结果或 `RequestRejected` | 否 |
 | 受管任务或 blocking 闭包 panic | `JoinError::Panic` | 是，丢弃句柄也会报告 |
@@ -184,7 +185,7 @@ debug = "line-tables-only"
 
 通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离测试](../tests/integration/errors.rs)和[主动拒绝与处理器失败](../examples/error_handling.rs)。
 
-- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的 Worker 上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。多个 blocking 可以同时进入同一回调。
+- 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的阻塞线程上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `TaskHandle`、`wait_stopped()` 或 `wait_closed()`。
 - 框架释放注册表锁后才调用或释放回调。替换不打断正在执行的旧回调。部署停止和实例关闭会释放相应注册。回调自身 panic 时记录原始异常和回调失败的类别，避免递归调用。Rust 的 panic hook 仍会先运行。
 - 未安装回调时，框架发出带有来源、错误类别、实例和 Context 的 `tracing` 错误，关联可用的部署和任务 ID。框架默认日志不输出错误正文。应用日志和进程 panic hook 需要单独脱敏。关闭诊断计数不会关闭这条日志。安装 subscriber 和选择输出方式由应用负责。
@@ -215,9 +216,9 @@ EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业�
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `BatchDeploymentFailed { cause, rollback }` | 批量部署成员提交或启动失败时保留原始错误及回滚错误，包含单成员批次 |
 | `DeploymentCleanupFailed { deployment_id, cause }` | 批量回滚、组停止、父部署清理和实例关闭汇总时标出失败部署，并保留原始错误 |
-| `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理和 Worker/EventLoop join 错误 |
+| `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理、Worker、阻塞池与 EventLoop 的线程回收错误 |
 
-带 `cause` 的错误可用标准 `Error::source` 继续查看原始错误。Worker join 失败也由实例关闭结果报告。
+带 `cause` 的错误可用标准 `Error::source` 继续查看原始错误。
 任务取消、业务失败、类型错误、请求超时、panic、关闭超时仍保持各自的结构化错误类型。
 
 ### 锁中毒后的行为
@@ -230,6 +231,7 @@ EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业�
 | 异常处理器 | 回退到框架日志，关闭时释放处理器并报告故障 |
 | 诊断明细 | 登记表中毒后停止读写样本，只按 ID 清理已有记录。原子计数、线程采样、业务请求和任务唤醒仍可继续 |
 | Worker 调度器 | 停止从损坏的队列取任务。内部状态断言仍可能触发 panic，框架不保证修复已经损坏的调度状态 |
+| 阻塞池队列 | 拒绝提交。未开始的闭包在来源 Context 下释放，等待者收到执行错误，实例关闭保留 `blocking_queue` 锁中毒错误 |
 
 诊断登记表不可用时，快照的部署、消费者和队列统计为零，任务、部署和队列明细为空。开启队列明细时，`queue_details_truncated` 为真。此时 `enabled` 仍反映配置，`close_stage` 暂时显示 `Disabled`，实例关闭完成后仍显示 `Closed` 或 `Failed`。判断清理是否完成请等待 `wait_closed().await`。
 

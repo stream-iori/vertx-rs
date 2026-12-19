@@ -12,9 +12,9 @@
 | 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，普通部署和 Worker 分别使用 `EventLoopContext`、`WorkerContext` |
 | 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | `ctx.handle()` 复用原 Context，`vertx.new_context()?` 创建独立 Context。两者都返回 `ContextHandle`，调用 `spawn` 提交 `Send` 任务并取得 `TaskHandle` |
 | Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
-| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。显式 `spawn_ordered_blocking` 按同 Context FIFO |
-| 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 关闭时启动一个独立清理线程，负责回收 Worker 线程 |
-| 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 提供实例级固定 Worker 池 |
+| blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。`with_ordered(true)` 在同一池内按 Context 保序 |
+| 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 停止回调复用业务阻塞池。关闭时临时线程负责回收执行池 |
+| 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | Worker Future 共享固定线程池。同步闭包可以选择具名阻塞池 |
 | 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
 | 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deployer().deploy_with_factory` 在目标 EventLoop 构造。单次部署返回 `Deployment`，批量部署返回 `DeploymentGroup`，可按 ID [查询和停止部署](lifecycle.md#查询和停止部署) |
 | 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |

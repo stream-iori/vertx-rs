@@ -4,6 +4,9 @@
 
 ### API 变更
 
+- **破坏性变更**　Worker 仅调度 Future，默认 4 条线程。同步任务使用独立的默认池（16 条线程、128 个名额）或具名池。实际执行线程新增 `ExecutorThread::Blocking`。池满返回 `Overloaded`，未注册的名称返回 `BlockingPoolNotFound`。
+- **破坏性变更**　移除 `spawn_ordered_blocking`。在启动时用 `BlockingPoolOptions::with_ordered(true)` 配置同池同 Context 顺序，使用 `ctx.blocking_pool(name)?.spawn(f)?` 提交。详见[阻塞工作](docs/timers-and-config.md#阻塞工作)。
+
 - **破坏性变更**　阻塞检测默认每秒扫描一次，EventLoop 采用 `with_event_loop_threshold`（2 秒），Worker 与 blocking 统一采用 `with_worker_threshold`（60 秒）。替换原先分开的 poll 和 blocking 阈值。仅在扫描发现持续阻塞时告警。`with_blocked_thread_check_interval(None)` 同时关闭线程采样。
 - **破坏性变更**　删除快照的 `ready_tasks`。默认直接使用执行器 Waker，就绪阶段仅在启用 `with_task_details(true)` 且有采集名额时可见。框架生成的任务 Span 需用 `with_task_spans(true)` 开启，应用 Span 和 Dispatch 继续传播。
 - 移除逐任务调度、管道收尾日志，以及请求超时和广播丢弃的逐次 WARN。保留请求错误、广播报告和累计计数。
@@ -25,7 +28,7 @@
 - `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 管理部署任务、消费者与子部署。停止时使用 `StopContext`。
 - `ctx.handle()` 取得原 Context 的句柄，`vertx.new_context()?` 创建独立的实例级 Context。两者都返回 `vertx_rs::ContextHandle`，支持跨线程提交任务，用 `id()` 读取逻辑身份。
 - 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。
-- `spawn` 接受任意 Future 输出，返回 `Result<TaskHandle<T>>`。`spawn_blocking` 立即提交，默认并行，按 Context 保序用 `spawn_ordered_blocking`。
+- `spawn` 接受任意 Future 输出，返回 `Result<TaskHandle<T>>`。`spawn_blocking` 立即提交，默认并行。
 - `begin_*` 同步发起，异步关闭、停止和注销在首次 poll 发起。`wait_closed()` 和 `wait_stopped()` 只等待结果。
 - 异常处理采用同步回调，Context 的 `set_exception_handler` 优先于 `VertxBuilder::exception_handler`，缺省时用 `tracing` 记录错误。普通任务的业务错误只通过任务输出返回。
 - 错误分类跟随枚举改名。按日志字段 `error_kind` 筛选请求超时或拒绝时，使用 `request_timeout` 和 `request_rejected`。

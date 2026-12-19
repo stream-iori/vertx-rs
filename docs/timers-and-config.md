@@ -53,7 +53,9 @@ fn heartbeat(ctx: &EventLoopContext) -> Result<TaskHandle<()>> {
 |---|---|
 | EventLoop 线程数 | Linux 默认按可用并行度创建，其他平台取两倍。可用 `event_loop_threads` 覆盖 |
 | EventLoop CPU 绑定 | Linux 默认 `CpuAffinity::Auto`，其他平台默认 `CpuAffinity::Disabled` |
-| Worker 与 blocking 共用的 OS 线程数 | 20，worker_threads 可覆盖 |
+| Worker 线程数 | 4，`worker_threads(n)` 仅控制 Worker Future |
+| 默认阻塞池 | 16 条线程，最多 128 个未完成任务，允许并行 |
+| 具名阻塞池 | 按配置额外创建，每个池独立限制线程和任务总数 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_queue_capacity` 配置 |
 | 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_concurrency(n)` 可重叠 |
 | 请求 timeout | 30 秒 |
@@ -86,11 +88,40 @@ vertx.close().await?;
 
 ## 阻塞工作
 
-`spawn_blocking(f)?` 立即向共享 Worker 池提交，默认允许并行。`ctx.spawn_ordered_blocking(f)?` 或 `context_handle.spawn_ordered_blocking(f)?` 按同一逻辑 Context 的提交顺序入队。调用者是否等待以及等待顺序都不影响调度。
+同步文件读写或第三方库调用用 `ctx.spawn_blocking(f)?.await?`。需要隔离不同业务时，启动前注册具名池。
 
-- 队首完成后才派发下一项，排队期间不占 Worker 线程。`abort` 或停止会跳过尚未开始的普通闭包。已运行的同步工作必须自行返回。
-- 有序闭包等待自己占用的 FIFO 队列、唯一 Worker 上的阻塞闭包等待同池未完成工作，返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。不要在同步工作里阻塞等待同一池上的任务。
-- 普通 Worker Future 可安全地异步等待 blocking。停止阶段使用 `StopContext` 提交清理操作，清理会等这些操作结束。
+```rust
+use vertx_rs::{Vertx, runtime::BlockingPoolOptions};
+
+let vertx = Vertx::builder()
+    .worker_threads(4)
+    .default_blocking_pool(BlockingPoolOptions::new(16, 128))
+    .blocking_pool("writer", BlockingPoolOptions::new(2, 32).with_ordered(true))
+    .build()?;
+
+let writer = vertx.blocking_pool("writer")?;
+let job = writer.spawn(|| std::fs::write("output.txt", "done"))?;
+job.await??;
+vertx.close().await?;
+```
+
+| 关心的问题 | 执行规则 |
+|---|---|
+| 线程与容量 | `new(threads, max_tasks)` 要求线程数大于零，任务上限至少等于线程数。16 条线程和 128 个名额表示满负荷运行 16 个时，最多还有 112 个等待 |
+| 过载 | 运行、就绪排队和有序等待合计占用名额。池满立即返回 `VertxError::Overloaded { pool, max_tasks }`，不会让调用线程执行闭包 |
+| 顺序 | 默认可并行。池配置 `with_ordered(true)` 后，同一 Context 在这个池内按提交顺序串行执行。其他池或其他 Context 可以同时执行。等待句柄的顺序不影响调度 |
+| 名称 | 区分大小写。空白、包含 NUL、重名及注册保留名 `default` 在构建时返回 `InvalidOptions`。查找未注册的池返回 `BlockingPoolNotFound` |
+| 生命周期 | 池随实例创建和回收。丢弃执行器或任务句柄都不取消已提交工作。排队时调用 `abort()` 会在轮到该任务时跳过闭包并释放名额。运行中的闭包要自行返回 |
+
+`ctx.blocking_pool(name)?` 和 `ctx.handle().blocking_pool(name)?` 绑定当前 Context。重复获取同一池仍然共享顺序。跨线程使用可以克隆 `runtime::BlockingExecutor`。部署停止后普通句柄拒绝新工作。
+
+`vertx.blocking_pool(name)?` 每次创建独立的实例级 Context。需要实例级保序时，复用一次获取的句柄。每次 `vertx.spawn_blocking(f)?` 都创建独立 Context。
+
+- 单线程阻塞池内等待同池未完成任务、有序闭包等待自己占用的 FIFO 后续任务都会返回 `JoinError::WouldDeadlock`。内层任务已提交，可以交给外部等待。跨池循环依赖仍可能死锁，优先在异步代码中等待。
+- 停止回调用 `StopContext` 向默认池或具名池提交清理工作，和普通任务共用限额。其他部署占满池时，清理任务也可能被拒绝。应用需要隔离时可以事先配置专用具名池。
+- 阻塞池只隔离线程和队列，CPU、内存及外部服务仍共享。直接使用 `tokio::task::spawn_blocking` 不受这些池的容量和部署管理。
+
+[默认池示例](../examples/spawn_blocking.rs) · [有序写入示例](../examples/ordered_blocking.rs)
 
 ## 关闭选项
 

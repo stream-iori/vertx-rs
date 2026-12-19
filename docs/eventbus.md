@@ -223,7 +223,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 [消费循环](../src/eventbus/consumer.rs)先检查订阅还能否启动回调，再通过[消费预算](../src/eventbus/budget.rs)决定本次是否读取[邮箱](../src/eventbus/receiver.rs)。Worker 每个订阅独立计数。EventLoop 直接读取，沿用 Tokio 的协作调度。手动 `Receiver` 的消费循环由业务控制。
 
-需要同步计算时用 `ctx.spawn_blocking(f)?.await?`。要求同一来源依次执行时用 [`spawn_ordered_blocking`](../examples/ordered_blocking.rs)。
+需要同步计算时用 `ctx.spawn_blocking(f)?.await?`。要求同一来源依次执行时，选择[启用保序的阻塞池](../examples/ordered_blocking.rs)。
 
 ## 归属与竞态
 

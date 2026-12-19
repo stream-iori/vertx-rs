@@ -1,12 +1,13 @@
 # vertx-rs 0.3 设计文档索引
 
-用 Rust Future、固定 OS Worker 线程池和 Tokio I/O 驱动实现 Vert.x 5 的单进程执行核心。
+用 Rust Future、独立的 Worker 与阻塞线程池和 Tokio I/O 驱动实现 Vert.x 5 的单进程执行核心。
 
 ```text
 应用创建 Vertx，发起部署并显式等待 close()
   ├─ Vertx                 实例任务、根部署、共享 EventBus
   ├─ EventLoopContext      普通部署，绑定一条 EventLoop 线程
-  └─ WorkerContext         Worker 部署，普通 poll 和析构按 Context 串行
+  ├─ WorkerContext         Worker 部署，普通 poll 和析构按 Context 串行
+  └─ BlockingExecutor      绑定来源 Context 的同步任务提交句柄
 两种 Context 通过 ctx.handle() 跨线程回派，受管回调内也可用 ContextHandle::try_current()?
 停止阶段传入 StopContext，应用负责业务收尾，框架负责回收资源和线程
 ```
@@ -48,6 +49,7 @@
 | 从哪里读 | 继续跟到哪里 |
 |---|---|
 | [`Vertx` 的创建与关闭](../src/vertx.rs) | [创建线程池](../src/vertx/builder.rs) · [排空服务和回收线程](../src/vertx/shutdown.rs) |
+| [默认与具名阻塞池](../src/blocking_pool.rs) | [启动与回收](../src/blocking_pool/registry.rs) · [有序执行](../src/blocking_pool/queue.rs) · [取消与完成](../src/blocking_pool/job.rs) |
 | [`Vertx` 的实例服务](../src/vertx/services.rs) | [提交异步任务](../src/context/spawn.rs) · [提交 blocking 任务](../src/context/blocking.rs) |
 | [`TaskHandle` 的等待与取消](../src/task.rs) | [执行器与任务结果](../src/task/managed.rs) · [登记与批量取消](../src/task/registry.rs) · [恢复追踪上下文](../src/task/trace.rs) · [等待清理](../src/task/wait.rs) |
 | [`Vertx` 和 Context 的部署入口](../src/vertx/deploy.rs) | [登记与提交](../src/vertx/submission.rs) · [驱动 start 和 stop](../src/vertx/lifecycle.rs) |

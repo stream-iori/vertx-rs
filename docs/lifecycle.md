@@ -103,15 +103,16 @@ T                  → 可为业务自己的 Result               业务
 - `ctx.spawn` 绑定当前 Context，`vertx.spawn` 独立于部署。`ctx.handle()` 或受管回调内的 `ContextHandle::try_current()?` 返回可跨线程提交任务的 `ContextHandle`。`context_handle.wait_for_stop_signal()` 等待所属作用域发出停止信号，`run_until_stopping(future)` 在停止与操作同轮完成时优先停止。
 - `TaskHandle::abort` 和可克隆的 `abort_handle()` 请求取消。正在执行的 poll 若返回结果，就保留该结果。取消生效得到 `JoinError::Cancelled`。用户 Future 析构后才发布结果。丢弃句柄会分离等待者。
 - 任务输出按原类型交给等待者，分离的后台任务自行记录业务错误。框架捕获的异常见[异常路由](diagnostics.md#异常路由)。
-- `spawn_blocking` 立即提交，默认允许并行。`spawn_ordered_blocking` 在同一 Context 内按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
+- `spawn_blocking` 立即提交，默认允许并行。用 `ctx.blocking_pool(name)?` 选择具名池。配置有序后同池同 Context 按提交顺序执行。见[阻塞工作](timers-and-config.md#阻塞工作)。
 
-有序 blocking 队列中毒后，已运行的作业继续执行。框架在原 Context 释放排队作业的闭包并通知等待者，句柄返回 `JoinError::Executor`。同一队列的新提交返回 `LockPoisoned`，所属部署停止或实例关闭时也会报告该故障。
+阻塞池队列中毒后，已运行的作业继续执行。框架在原 Context 释放排队作业的闭包并通知等待者，句柄返回 `JoinError::Executor`。同一队列的新提交返回 `LockPoisoned`，实例关闭时也会报告该故障。
 
 ## 丢弃句柄时会发生什么
 
 | 丢弃的对象 | Drop 的效果 | 主动结束或确认清理 |
 |---|---|---|
 | `Vertx` | 释放这一份引用。部署和任务仍可能持有实例 | 由应用等待 `vertx.close().await`，或显式排空 TCP 后关闭 |
+| `BlockingExecutor` | 释放提交句柄，不取消任务，也不关闭池 | 等待任务句柄或所属作用域停止。线程由实例关闭时回收 |
 | `ContextHandle` | 释放这份句柄，已提交的任务继续受原作用域管理 | 等待任务的 `TaskHandle`，或停止所属部署、关闭实例 |
 | `Deployment` / `DeploymentGroup` | 部署由所属作用域继续管理 | `stop().await` |
 | `Subscription` | 路由继续接收消息，所属作用域停止时自动注销 | `unsubscribe().await` |
@@ -141,6 +142,8 @@ T                  → 可为业务自己的 Result               业务
 3. 等待子部署清理和已开始的 blocking，执行用户 stop。`StopContext` 提供身份与同步清理工作的提交入口。
 4. 析构 Verticle，等待 stop 期间提交的 blocking，移除部署记录并发布结果。
 
+停止时，普通任务句柄不能再提交工作。只有当前 `stop` 回调能用 `StopContext` 向默认或具名阻塞池提交清理任务。池满仍返回 `Overloaded`，用 `?` 把错误交给生命周期管理。回调结束后不能再使用它取得的清理句柄。
+
 中止只能在执行器取得控制权后生效，已开始的 blocking 会自然结束。丢弃 `TcpListener` 会注销监听。最后一个登记退出时释放端口。
 已接收的 socket 由调用者持有，可交给受管任务随任务清理。
 子部署在开始派发前登记，父部署的失败或取消也会等待尚在启动的子部署。子部署在自己的 Context 上报告清理错误，父部署汇总时不重复调用异常回调。 [父子部署示例](examples.md#父子部署与关闭)
@@ -156,9 +159,9 @@ T                  → 可为业务自己的 Result               业务
 - `vertx.close_with_drain(&services, grace)` 在首次 poll 时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
 - [实例进入排空阶段](../src/scope/admission.rs)后，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `vertx.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
-- `Vertx::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架启动单线程内部池回收 Worker，EventLoop 在等待期间继续驱动 I/O。Worker、内部清理池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
+- `Vertx::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架用一次性线程回收所有阻塞池和 Worker，EventLoop 在等待期间继续驱动 I/O。阻塞池、Worker、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions::task_drain_timeout()`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
-- 在本实例的受管执行、EventLoop、Worker 或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的 Worker 上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
+- 在本实例的受管执行、EventLoop、Worker、阻塞池或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的执行线程上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
 - `is_work_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
 ### 应用所有权和停止信号
