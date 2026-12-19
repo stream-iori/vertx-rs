@@ -41,6 +41,8 @@ async fn lookup(event_bus: &EventBus, body: u32) -> Result<String> {
 | `request.await` | 推进请求并等待，完成时得到 `Result<String>` |
 | `result?` | 成功时取出 `String`，失败时将错误向上传递 |
 
+如果要验证请求是否超时，就保留 `.await` 得到的 `Result`，用 [`matches!` 判断错误类型](rust-matches.md)。直接写 `.await?` 会在超时时提前返回。
+
 当请求需要等队列空位或消费者回复时，Future 会暂停，EventLoop 可以继续运行其他任务。若函数体里调用 `std::thread::sleep`，睡眠期间仍会占住执行它的线程。
 
 ## 为什么连续两次 `.await` 可能卡住
