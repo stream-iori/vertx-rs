@@ -10,7 +10,8 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use vertx_rs::diagnostics::CloseStage;
 use vertx_rs::eventbus::{ConsumerOptions, RequestAddress, RequestOptions, Requester};
-use vertx_rs::{ContextHandle, Result, Verticle, Vertx, VertxError};
+use vertx_rs::runtime::BlockingPoolOptions;
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 const HEALTH: RequestAddress<(), bool> = RequestAddress::new("health");
@@ -27,6 +28,7 @@ impl Verticle for Calculator {
             .consumer(&HEALTH)?
             .register(|request| request.reply(true))?;
         let mut gate = self.gate.take();
+        let calculator = ctx.blocking_pool("calculator")?;
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
@@ -36,16 +38,14 @@ impl Verticle for Calculator {
             .options(options)
             .register(move |request| {
                 let n = *request.body();
+                let calculator = calculator.clone();
                 let pause = if n == 21 { gate.take() } else { None };
                 async move {
                     if let Some((started, resume)) = pause {
                         started.send(()).unwrap();
                         resume.await.unwrap();
                     }
-                    match ContextHandle::try_current()?
-                        .spawn_blocking(move || n.checked_mul(2))?
-                        .await?
-                    {
+                    match calculator.spawn(move || n.checked_mul(2))?.await? {
                         Some(value) => request.reply(value),
                         None => request.fail(422, "overflow"),
                     }
@@ -115,7 +115,7 @@ async fn cycle(vertx: &Vertx) -> Result<()> {
     begin_close.await.unwrap();
     vertx.begin_close_with_drain(&[server], LIMIT)?;
     let closing = vertx.wait_closed();
-    // Both HTTP requests were accepted before drain and still need the Worker pool.
+    // Both HTTP requests were accepted before drain and still need the named calculator pool.
     resume.send(()).unwrap();
     closing.await?;
     first.await.unwrap();
@@ -141,6 +141,8 @@ async fn main() -> Result<()> {
         let vertx = Vertx::builder()
             .event_loop_threads(2)
             .worker_threads(2)
+            .default_blocking_pool(BlockingPoolOptions::new(1, 8))
+            .blocking_pool("calculator", BlockingPoolOptions::new(2, 8))
             .build()?;
         let result = timeout(Duration::from_secs(15), cycle(&vertx)).await;
         // An early error or timeout can skip the drain. Otherwise close observes its result.
@@ -148,6 +150,6 @@ async fn main() -> Result<()> {
         result.expect("application stalled")?;
         closed.expect("shutdown stalled")?;
     }
-    println!("10 HTTP / EventBus / Worker cycles completed");
+    println!("10 HTTP / EventBus / Blocking cycles completed");
     Ok(())
 }

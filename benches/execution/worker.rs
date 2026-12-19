@@ -2,6 +2,7 @@
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use vertx_rs::eventbus::MessageAddress;
+use vertx_rs::runtime::BlockingPoolOptions;
 use vertx_rs::{ContextHandle, Result, Vertx, WorkerContext, WorkerVerticle};
 
 const N: usize = 1500;
@@ -39,6 +40,7 @@ enum Case {
     Short,
     Wake,
     Mixed,
+    Saturated,
     Consumer,
 }
 
@@ -46,6 +48,11 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
     let vertx = Vertx::builder()
         .event_loop_threads(1)
         .worker_threads(workers)
+        .default_blocking_pool(if case == Case::Saturated {
+            BlockingPoolOptions::new(1, 1)
+        } else {
+            BlockingPoolOptions::new(workers, N * contexts)
+        })
         .build()
         .unwrap();
     let event_bus = vertx.event_bus();
@@ -64,6 +71,25 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
             .unwrap();
         lanes.push((ready.await.unwrap(), address, end));
     }
+    // Keep the only blocking thread occupied until all Worker Futures complete.
+    let blocker = if case == Case::Saturated {
+        let (entered, ready) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let job = vertx
+            .spawn_blocking(move || {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(25)).unwrap();
+            })
+            .unwrap();
+        ready.await.unwrap();
+        assert!(matches!(
+            vertx.spawn_blocking(|| ()),
+            Err(vertx_rs::VertxError::Overloaded { .. })
+        ));
+        Some((release, job))
+    } else {
+        None
+    };
     let mut tasks = Vec::with_capacity(N * contexts);
     let mut waits = vec![Vec::with_capacity(N); contexts];
     let start = Instant::now();
@@ -102,6 +128,10 @@ async fn sample(workers: usize, contexts: usize, case: Case) -> (f64, Duration, 
         waits[index % contexts].push(delay);
     }
     let rate = (contexts * N) as f64 / start.elapsed().as_secs_f64();
+    if let Some((release, job)) = blocker {
+        release.send(()).unwrap();
+        job.await.unwrap();
+    }
     let closing = Instant::now();
     vertx.close().await.unwrap();
     let close = closing.elapsed();
@@ -121,7 +151,13 @@ pub(super) async fn run() {
     println!("workers,contexts,case,per_s,min,max,worst_context_p99_us,close_us");
     for workers in [1, 4, 20] {
         for contexts in [1, 4, workers + 1] {
-            for case in [Case::Short, Case::Wake, Case::Mixed, Case::Consumer] {
+            for case in [
+                Case::Short,
+                Case::Wake,
+                Case::Mixed,
+                Case::Saturated,
+                Case::Consumer,
+            ] {
                 let mut rows = Vec::new();
                 for round in 0..6 {
                     let row = tokio::time::timeout(

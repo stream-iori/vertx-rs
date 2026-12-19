@@ -1,4 +1,6 @@
 //! Immediate admission, ordering, cancellation and reentrant joins.
+#[path = "blocking/pools.rs"]
+mod pools;
 use super::support::{start_local, vertx};
 use rstest::rstest;
 use std::sync::atomic::{AtomicBool, Ordering};
