@@ -203,24 +203,30 @@ pub(crate) fn retain_failure(outcome: &mut Result<()>, error: VertxError) {
     if let VertxError::LockPoisoned { component } = &error
         && let Err(previous) = outcome.as_ref()
     {
-        let same = |e: &VertxError| matches!(e, VertxError::LockPoisoned {component: name} if name == component);
-        if same(previous)
-            || matches!(previous, VertxError::LifecycleFailed {cause, cleanup}
-            if same(cause) || cleanup.iter().any(same))
-        {
+        let same_lock = |failure: &VertxError| matches!(failure, VertxError::LockPoisoned { component: name } if name == component);
+        let already_reported = match previous {
+            VertxError::LifecycleFailed { cause, cleanup } => {
+                same_lock(cause) || cleanup.iter().any(same_lock)
+            }
+            cause => same_lock(cause),
+        };
+        if already_reported {
             return;
         }
     }
-    match outcome {
-        Ok(()) => *outcome = Err(error),
-        Err(VertxError::LifecycleFailed { cleanup, .. }) => cleanup.push(error),
-        Err(cause) => {
-            *outcome = Err(VertxError::LifecycleFailed {
-                cause: Box::new(cause.clone()),
-                cleanup: vec![error],
-            });
+
+    let previous = std::mem::replace(outcome, Ok(()));
+    *outcome = Err(match previous {
+        Ok(()) => error,
+        Err(VertxError::LifecycleFailed { cause, mut cleanup }) => {
+            cleanup.push(error);
+            VertxError::LifecycleFailed { cause, cleanup }
         }
-    }
+        Err(cause) => VertxError::LifecycleFailed {
+            cause: Box::new(cause),
+            cleanup: vec![error],
+        },
+    });
 }
 
 impl VertxError {
@@ -305,22 +311,4 @@ pub(crate) fn poison<T>(lock: &std::sync::Mutex<T>) {
 }
 
 #[cfg(test)]
-#[test]
-fn lock_failure_keeps_original_cause() {
-    let lock = std::sync::Mutex::new(());
-    poison(&lock);
-    let failure = lock
-        .lock()
-        .map_err(|_| VertxError::LockPoisoned {
-            component: "deployments",
-        })
-        .unwrap_err();
-    assert_eq!(failure.kind(), "lock_poisoned");
-    assert!(failure.to_string().contains("deployments"));
-    let mut outcome = Err(VertxError::TaskCancelled);
-    retain_failure(&mut outcome, failure);
-    assert!(
-        matches!(outcome, Err(VertxError::LifecycleFailed { cause, cleanup })
-        if matches!(*cause, VertxError::TaskCancelled) && cleanup[0].kind()=="lock_poisoned")
-    );
-}
+mod tests;
