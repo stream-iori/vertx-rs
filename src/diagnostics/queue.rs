@@ -85,7 +85,7 @@ impl Diagnostics {
             full: AtomicU64::new(0),
             diagnostics: Arc::downgrade(self),
         });
-        self.registry()
+        self.try_registry()?
             .queues
             .insert(consumer_id, Arc::downgrade(&stats));
         Some(stats)
@@ -93,7 +93,7 @@ impl Diagnostics {
 
     pub fn unregister_queue(&self, id: u64) {
         if self.options.enabled() {
-            self.registry().queues.remove(&id);
+            self.cleanup_registry().queues.remove(&id);
         }
     }
 }

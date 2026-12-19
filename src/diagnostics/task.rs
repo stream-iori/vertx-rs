@@ -82,7 +82,7 @@ impl Diagnostics {
         });
 
         if self.options.task_details()
-            && let Ok(mut registry) = self.state.lock()
+            && let Some(mut registry) = self.try_registry()
             && registry.tasks.len() < self.options.max_task_details()
         {
             let stage = Arc::new(Mutex::new(Some(initial)));
@@ -194,7 +194,7 @@ impl TaskRecord {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            self.diagnostics.registry().tasks.remove(&self.id);
+            self.diagnostics.cleanup_registry().tasks.remove(&self.id);
         }
         let counts = self.diagnostics.counts(self.id);
         match activity {

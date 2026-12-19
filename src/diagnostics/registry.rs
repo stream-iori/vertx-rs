@@ -3,7 +3,7 @@ use crate::deployment::{DeploymentName, DeploymentScope};
 use crate::{DeploymentId, TaskId};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -36,14 +36,6 @@ pub(crate) struct Diagnostics {
 }
 
 impl Diagnostics {
-    // Only advisory counters and ID-indexed metadata live here. Cleanup
-    // must still remove stale entries when a previous update panicked.
-    pub(super) fn registry(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     pub fn new(instance: u64, options: DiagnosticsOptions) -> Arc<Self> {
         Arc::new(Self {
             instance,
@@ -64,6 +56,16 @@ impl Diagnostics {
         })
     }
 
+    // Contention still waits. Poison disables ordinary reads and writes.
+    pub(super) fn try_registry(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.lock().ok()
+    }
+
+    // Only remove entries whose owner is known. Never clear the poison flag.
+    pub(super) fn cleanup_registry(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn deployment(&self, scope: &DeploymentScope, stage: DeploymentStage) {
         self.record_deployment(scope, stage);
         self.trace_deployment(scope, stage);
@@ -73,10 +75,9 @@ impl Diagnostics {
         if !self.options.enabled() {
             return;
         }
-        let mut state = self.registry();
         if stage == DeploymentStage::Stopped {
-            state.deployments.remove(&scope.id);
-        } else {
+            self.cleanup_registry().deployments.remove(&scope.id);
+        } else if let Some(mut state) = self.try_registry() {
             state.deployments.insert(
                 scope.id,
                 DeploymentRecord {
@@ -92,14 +93,17 @@ impl Diagnostics {
         if !self.options.enabled() {
             return;
         }
-        self.registry().close_stage = stage;
+        if let Some(mut state) = self.try_registry() {
+            state.close_stage = stage;
+        }
         self.trace_close_stage(stage);
     }
 
     pub fn consumer(&self, delta: isize) {
-        if self.options.enabled() {
-            let mut s = self.registry();
-            s.active_consumers = s.active_consumers.saturating_add_signed(delta);
+        if self.options.enabled()
+            && let Some(mut state) = self.try_registry()
+        {
+            state.active_consumers = state.active_consumers.saturating_add_signed(delta);
         }
     }
 
@@ -144,3 +148,6 @@ impl Diagnostics {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

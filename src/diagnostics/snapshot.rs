@@ -106,6 +106,8 @@ pub struct QueueSnapshot {
 /// active_thread_operations lists only in-progress managed poll/drop/blocking operations.
 /// Bare Tokio tasks and time spent waiting for the Worker execution gate are
 /// not monitored. Successful close leaves all active counts at zero.
+/// If the detail registry is poisoned, its counts and lists are empty.
+/// Independent counters and thread sampling remain available.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticsSnapshot {
     /// Whether the instance collects runtime diagnostics.
@@ -126,7 +128,7 @@ pub struct DiagnosticsSnapshot {
     pub queue_full_events: u64,
     /// Sampled queue details when enabled.
     pub queues: Vec<QueueSnapshot>,
-    /// Whether some registered queues are omitted from the details.
+    /// Whether queue details were omitted or the enabled registry was unavailable.
     pub queue_details_truncated: bool,
     /// Managed operations whose tracked state has yet to be destroyed.
     pub active_tasks: usize,
@@ -174,23 +176,22 @@ impl Diagnostics {
                 ..DiagnosticsSnapshot::default()
             };
         }
-        let (mut out, queues) = {
-            let state = self.registry();
-            let mut out = DiagnosticsSnapshot {
-                enabled: true,
-                instance_id: self.instance,
-                active_consumers: state.active_consumers,
-                waiting_replies: self.waiting_replies.load(Ordering::Relaxed),
-                active_message_handlers: self.in_flight.load(Ordering::Relaxed),
-                queue_full_events: self.full_events.load(Ordering::Relaxed),
-                rejected_try_sends: self.rejected.load(Ordering::Relaxed),
-                late_replies: self.late_replies.load(Ordering::Relaxed),
-                request_timeouts: self.request_timeouts.load(Ordering::Relaxed),
-                dropped_broadcast_messages: self.dropped_broadcast_messages.load(Ordering::Relaxed),
-                close_stage: state.close_stage,
-                active_deployments: state.deployments.len(),
-                ..DiagnosticsSnapshot::default()
-            };
+        let mut out = DiagnosticsSnapshot {
+            enabled: true,
+            instance_id: self.instance,
+            waiting_replies: self.waiting_replies.load(Ordering::Relaxed),
+            active_message_handlers: self.in_flight.load(Ordering::Relaxed),
+            queue_full_events: self.full_events.load(Ordering::Relaxed),
+            rejected_try_sends: self.rejected.load(Ordering::Relaxed),
+            late_replies: self.late_replies.load(Ordering::Relaxed),
+            request_timeouts: self.request_timeouts.load(Ordering::Relaxed),
+            dropped_broadcast_messages: self.dropped_broadcast_messages.load(Ordering::Relaxed),
+            ..DiagnosticsSnapshot::default()
+        };
+        let queues = if let Some(state) = self.try_registry() {
+            out.active_consumers = state.active_consumers;
+            out.close_stage = state.close_stage;
+            out.active_deployments = state.deployments.len();
             out.deployments = state
                 .deployments
                 .iter()
@@ -201,7 +202,7 @@ impl Diagnostics {
                     stage: record.stage,
                 })
                 .collect();
-            if !self.state.is_poisoned() && !state.tasks.is_empty() {
+            if !state.tasks.is_empty() {
                 // Sampling takes the registry lock before the individual stage.
                 // Finish releases the stage before removing the registry entry.
                 let now = Instant::now();
@@ -213,8 +214,10 @@ impl Diagnostics {
                         .filter_map(|(&id, detail)| detail.sample(id, now)),
                 );
             }
-            let queues = state.sample_queues(&mut out, &self.options);
-            (out, queues)
+            state.sample_queues(&mut out, &self.options)
+        } else {
+            out.queue_details_truncated = self.options.queue_details();
+            Vec::new()
         };
         for counts in &self.task_counts {
             counts.sample(&mut out);

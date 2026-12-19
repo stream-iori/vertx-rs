@@ -42,7 +42,7 @@ impl fmt::Display for DeploymentStage {
 pub enum CloseStage {
     /// The instance is running with no shutdown phase recorded.
     Running,
-    /// Diagnostic sampling is disabled.
+    /// Stage sampling is disabled or the diagnostics registry is unavailable.
     #[default]
     Disabled,
     /// Draining selected TCP services before stopping the instance.

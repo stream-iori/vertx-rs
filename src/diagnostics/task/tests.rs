@@ -68,7 +68,9 @@ async fn poisoned_diagnostics_do_not_block_requests_or_runtime_close() {
     assert_eq!(vertx.event_bus().request(&PING, ()).await.unwrap(), 42);
     deployment.stop().await.unwrap();
     vertx.close().await.unwrap();
-    assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
+    let snapshot = vertx.diagnostics_snapshot();
+    assert_eq!(snapshot.active_tasks, 0);
+    assert_eq!(snapshot.close_stage, crate::diagnostics::CloseStage::Closed);
 }
 
 #[test]
@@ -86,7 +88,7 @@ fn poisoned_diagnostics_skip_details_but_finish_and_forward_wakes() {
     assert_eq!(probe.0.load(Relaxed), 1);
     record.finish();
     assert_eq!(diag.snapshot().active_tasks, 0);
-    assert!(diag.registry().tasks.is_empty());
+    assert!(diag.cleanup_registry().tasks.is_empty());
 }
 
 #[test]
