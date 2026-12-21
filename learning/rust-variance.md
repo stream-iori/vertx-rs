@@ -79,3 +79,5 @@ fn main() {
 ```
 
 发送和订阅 API 用地址声明的 `T` 检查消息体。运行时，路由还会用 `TypeId::of::<T>()` 比对独立声明的同名地址。`PhantomData<fn(T) -> T>` 保证已有地址的消息类型在编译期保持固定。
+
+同一个标记也能用来限制跨线程访问，见[用 PhantomData 和 Rc 把结构体标记为 !Send + !Sync](rust-phantom-data.md)。
