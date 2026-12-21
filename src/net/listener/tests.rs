@@ -106,7 +106,15 @@ async fn unregistration_reserves_address_and_tracks_close_until_poll_releases_li
                 addr,
                 Slot::Open(OpenListener {
                     bound: bound.clone(),
-                    members: HashMap::from([(scope.owner, Member { id, tracked })]),
+                    members: HashMap::from([(
+                        scope.owner,
+                        Member {
+                            id,
+                            tracked,
+                            group_id: None,
+                            ephemeral: true,
+                        },
+                    )]),
                     budget: None,
                 }),
             );

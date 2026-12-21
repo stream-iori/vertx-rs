@@ -47,8 +47,7 @@ impl Context {
     /// A live Worker Context or a different Context returns
     /// [`VertxError::ContextMismatch`]. Registering twice in one deployment
     /// on the same address returns [`VertxError::InvalidOptions`].
-    /// Port zero requests a new address. Use [`TcpListener::local_addr`] to
-    /// get the address that other deployments can register on.
+    /// Port zero shares an ephemeral listener between members of one batch.
     pub(crate) async fn listen_tcp(&self, addr: SocketAddr) -> Result<TcpListener> {
         let (incoming, _) = open_tcp(self, addr, ListenMode::Raw).await?;
         Ok(incoming)
@@ -235,6 +234,8 @@ impl ListenMode {
 }
 
 struct Member {
+    group_id: Option<ResourceId>,
+    ephemeral: bool,
     id: ResourceId,
     tracked: TaskTrackerToken,
 }
@@ -304,7 +305,60 @@ enum Registration {
     Closing(CancellationToken),
 }
 
+impl State {
+    // Pair repeated zero-port requests in registration order. A member can
+    // join each live listener only once. Fixed-address joins never seed a group.
+    fn group_listener(
+        &self,
+        group_id: ResourceId,
+        owner: ScopeOwner,
+        requested: SocketAddr,
+    ) -> Option<SocketAddr> {
+        self.entries
+            .iter()
+            .filter_map(|(&addr, slot)| {
+                let Slot::Open(open) = slot else {
+                    return None;
+                };
+                let mut host = addr;
+                host.set_port(0);
+                if host != requested || open.members.contains_key(&owner) {
+                    return None;
+                }
+                open.members
+                    .values()
+                    .filter(|member| member.group_id == Some(group_id) && member.ephemeral)
+                    .map(|member| (member.id.0, addr))
+                    .min()
+            })
+            .min()
+            .map(|(_, addr)| addr)
+    }
+}
+
 impl TcpListeners {
+    pub(crate) fn group_addrs(&self, group_id: ResourceId) -> Result<Vec<SocketAddr>> {
+        let state = self.state.lock().map_err(|_| VertxError::LockPoisoned {
+            component: "tcp_listeners",
+        })?;
+        let mut addrs: Vec<_> = state
+            .entries
+            .iter()
+            .filter_map(|(&addr, slot)| {
+                let Slot::Open(open) = slot else {
+                    return None;
+                };
+                open.members
+                    .values()
+                    .any(|member| member.group_id == Some(group_id))
+                    .then_some(addr)
+            })
+            .collect();
+        drop(state);
+        addrs.sort_unstable();
+        Ok(addrs)
+    }
+
     async fn listen(
         &self,
         ctx: &Context,
@@ -314,7 +368,7 @@ impl TcpListeners {
         loop {
             let binding = self.binding.lock().await;
             ctx.ensure_current_event_loop_context()?;
-            let registration = if requested.port() == 0 {
+            let registration = if requested.port() == 0 && ctx.group_id().is_none() {
                 Registration::Unbound
             } else {
                 self.register(ctx, requested, mode, None)?
@@ -329,7 +383,7 @@ impl TcpListeners {
                     let addr = socket
                         .local_addr()
                         .map_err(|error| io_error("bind", requested, error))?;
-                    self.register(ctx, addr, mode, Some(socket))?
+                    self.register(ctx, requested, mode, Some((addr, socket)))?
                 }
                 registration => registration,
             };
@@ -359,9 +413,9 @@ impl TcpListeners {
     fn register(
         &self,
         ctx: &Context,
-        addr: SocketAddr,
+        requested: SocketAddr,
         mode: ListenMode,
-        mut socket: Option<TokioTcpListener>,
+        mut socket: Option<(SocketAddr, TokioTcpListener)>,
     ) -> Result<Registration> {
         ctx.ensure_current_event_loop_context()?;
         let scope = ctx.scope();
@@ -373,6 +427,20 @@ impl TcpListeners {
             if state.closed {
                 return Err(VertxError::VertxClosed);
             }
+            let ephemeral = requested.port() == 0;
+            let addr = match &socket {
+                Some((addr, _)) => *addr,
+                None if !ephemeral => requested,
+                None => {
+                    let Some(addr) = ctx
+                        .group_id()
+                        .and_then(|id| state.group_listener(id, scope.owner, requested))
+                    else {
+                        return Ok(Registration::Unbound);
+                    };
+                    addr
+                }
+            };
             let State {
                 entries, budgets, ..
             } = &mut *state;
@@ -388,6 +456,8 @@ impl TcpListeners {
                 id: ResourceId::next(),
             };
             let new_member = || Member {
+                group_id: ctx.group_id(),
+                ephemeral,
                 id: registration.id,
                 tracked: admission.track(),
             };
@@ -406,7 +476,7 @@ impl TcpListeners {
                     Slot::Closing { done, .. } => return Ok(Registration::Closing(done.clone())),
                 },
                 Entry::Vacant(entry) => {
-                    let Some(socket) = socket.take() else {
+                    let Some((_, socket)) = socket.take() else {
                         return Ok(Registration::Unbound);
                     };
                     if budget.is_none() {

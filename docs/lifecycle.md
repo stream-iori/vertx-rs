@@ -83,6 +83,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 批量部署从序号 0 开始，等前一个成员启动成功后再构造下一个。共享配置可由闭包捕获。成员数为 0 时返回 `InvalidOptions`。
 单次部署返回 `Deployment`。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
 
+- 同一批 EventLoop 成员在相同 IP 上监听端口 0 时[共享随机端口](execution-model.md#共享-tcp-监听)。`group.tcp_addrs()?` 返回当前成员监听地址的去重排序快照，不含子部署。最后一份登记退出后，该地址从快照消失。
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
 - 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 

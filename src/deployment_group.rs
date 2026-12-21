@@ -20,6 +20,20 @@ impl DeploymentGroup {
         &self.members
     }
 
+    /// Returns a sorted snapshot of distinct TCP addresses currently registered
+    /// by members of this group. Stopped members and child deployments are excluded.
+    /// Returns [`VertxError::LockPoisoned`] if the listener registry is poisoned.
+    pub fn tcp_addrs(&self) -> Result<Vec<std::net::SocketAddr>> {
+        for member in &self.members {
+            if let Ok(ctx) = member.context()
+                && let Some(group_id) = ctx.group_id()
+            {
+                return ctx.tcp_listeners().group_addrs(group_id);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Number of deployments.
     pub fn len(&self) -> usize {
         self.members.len()

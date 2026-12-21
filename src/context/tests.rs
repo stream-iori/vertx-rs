@@ -144,7 +144,7 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     let ctx = if worker {
         Context::new_worker(&vertx.inner, scope)
     } else {
-        Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope))
+        Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope), None)
     };
     let (ready, started) = tokio::sync::oneshot::channel();
     let probe = PanicDrop {
@@ -249,7 +249,7 @@ async fn rejected_dispatch_releases_its_task_registration() {
         &vertx.inner.lifetime.scope,
         crate::deployment::DeploymentName::new("test", None),
     ));
-    let ctx = Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope.clone()));
+    let ctx = Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope.clone()), None);
     let (completion, mut joined) = tokio::sync::watch::channel(None);
     vertx
         .inner

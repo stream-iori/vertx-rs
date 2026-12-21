@@ -87,7 +87,6 @@ impl Deployment {
         wait_with_context_check(move || Self::check_waiter(id), self.wait())
     }
 
-    #[cfg(test)]
     pub(crate) fn context(&self) -> Result<Context> {
         self.target
             .upgrade()

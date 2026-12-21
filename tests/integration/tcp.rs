@@ -562,3 +562,68 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
     drop_notice.try_recv().unwrap();
     assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn zero_port_listeners_pair_in_order_within_each_batch() {
+    let vertx = instance(2);
+    let deploy = || {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let builder = vertx.deployment_builder();
+        async move {
+            let group = builder
+                .deploy_many(2, move |index| {
+                    let tx = tx.clone();
+                    local(move |ctx| async move {
+                        let first = ctx.listen_tcp(EPHEMERAL).await?;
+                        let second = ctx.listen_tcp(EPHEMERAL).await?;
+                        tx.send([first.local_addr(), second.local_addr()]).unwrap();
+                        for mut listener in [first, second] {
+                            ctx.spawn(async move {
+                                while let Ok((socket, _)) = listener.accept().await {
+                                    reply(socket, index as u8).await;
+                                }
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await
+                .unwrap();
+            let addrs = rx.try_recv().unwrap();
+            assert_ne!(addrs[0], addrs[1]);
+            assert_eq!(rx.try_recv().unwrap(), addrs);
+            let mut expected = addrs;
+            expected.sort();
+            assert_eq!(group.tcp_addrs().unwrap(), expected);
+            group
+        }
+    };
+    let first = deploy().await;
+    let second = deploy().await;
+    let addrs = first.tcp_addrs().unwrap();
+    let others = second.tcp_addrs().unwrap();
+    assert!(others.iter().all(|addr| !addrs.contains(addr)));
+    first.members()[0].stop().await.unwrap();
+    assert_eq!(first.tcp_addrs().unwrap(), addrs);
+    for addr in addrs {
+        request(addr, 1).await;
+    }
+    first.stop().await.unwrap();
+    assert!(first.tcp_addrs().unwrap().is_empty());
+    assert_eq!(second.tcp_addrs().unwrap(), others);
+    vertx.close().await.unwrap();
+    assert!(second.tcp_addrs().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn separate_deployments_get_independent_zero_ports() {
+    let vertx = instance(1);
+    let hold = |listener| async move {
+        let _listener: TcpListener = listener;
+        pending::<Result<()>>().await
+    };
+    let (_, first, _) = serve(&vertx, EPHEMERAL, hold).await;
+    let (_, second, _) = serve(&vertx, EPHEMERAL, hold).await;
+    assert_ne!(first, second);
+    vertx.close().await.unwrap();
+}

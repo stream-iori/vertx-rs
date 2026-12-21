@@ -109,12 +109,12 @@ RUST_LOG=vertx_rs=debug LOG_FORMAT=json cargo run --example deployment_rollback
 
 ## TCP 与 HTTP 示例
 
-所有服务都在本机启动，端口 0 交给系统分配。程序自带客户端。
+所有服务都在本机启动，端口由系统分配。程序自带客户端。
 
 | 示例 | 数据怎么走 |
 |---|---|
 | [tcp_echo](../examples/tcp_echo.rs) | `serve_tcp` 接收连接，原样写回四字节 `ping` |
-| [tcp_shared_listener](../examples/tcp_shared_listener.rs) | 两个部署用 `listen_tcp` 共享端口，各自在自己的 EventLoop 上接收一条连接 |
+| [tcp_shared_listener](../examples/tcp_shared_listener.rs) | `deploy_many` 一次启动两个实例，都监听端口 0，共享随机端口，各自在自己的 EventLoop 上接收一条连接 |
 | [axum_http1](../adapters/axum/examples/axum_http1.rs) | `serve_axum` 启动 Router，`GET /` 返回 `hello`，应用用 `close_with_drain` 排空并关闭 |
 
 ### TCP 分帧与类型化请求

@@ -1,89 +1,63 @@
-//! 两个部署在各自的 EventLoop 上共用一个 TCP 端口，各接收一条连接。
+//! 一次部署两个 Echo，共用系统分配的随机端口，各接收一条连接。
 //! cargo run --example tcp_shared_listener
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use vertx_rs::diagnostics::{EventLoopId, ExecutionInfo};
 use vertx_rs::net::TcpListener;
-use vertx_rs::task::TaskHandle;
 use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
-struct BoundEcho {
-    addr: SocketAddr,
-    exchange: TaskHandle<Result<EventLoopId>>,
-}
+async fn run(vertx: &Vertx) -> Result<()> {
+    let group = vertx.deployment_builder().deploy_many(2, |_| Echo).await?;
+    let addrs = group.tcp_addrs()?;
+    let &[addr] = addrs.as_slice() else {
+        return Err(VertxError::other("两个 Echo 应共用一个监听地址"));
+    };
+    println!("共享监听地址 {addr}");
 
-async fn echo_once(mut incoming: TcpListener) -> Result<EventLoopId> {
-    // 这个任务只接收一次连接，读一个字节并原样写回。
-    let (mut socket, _) = incoming.accept().await?;
-    let mut byte = [0];
-    socket.read_exact(&mut byte).await?;
-    socket.write_all(&byte).await?;
-    let id = ExecutionInfo::current()
-        .and_then(|info| info.event_loop_id)
-        .expect("接收任务运行在 EventLoop");
-    Ok(id)
-}
-
-struct Echo {
-    addr: SocketAddr,
-    ready: mpsc::Sender<BoundEcho>,
-}
-
-impl Verticle for Echo {
-    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let incoming = ctx.listen_tcp(self.addr).await?;
-        let addr = incoming.local_addr();
-        let exchange = ctx.spawn(echo_once(incoming))?;
-        self.ready
-            .try_send(BoundEcho { addr, exchange })
-            .map_err(|_| VertxError::other("应用已退出"))
+    // 每次新建连接，两个 Echo 各回显一次。
+    for byte in [1, 2] {
+        let mut client = TcpStream::connect(addr).await?;
+        client.write_u8(byte).await?;
+        if client.read_u8().await? != byte {
+            return Err(VertxError::other("回显内容不一致"));
+        }
     }
-}
-
-async fn start_echo(vertx: &Vertx, addr: SocketAddr) -> Result<BoundEcho> {
-    let (send, mut receive) = mpsc::channel(1);
-    vertx.deploy(Echo { addr, ready: send }).await?;
-    receive
-        .recv()
-        .await
-        .ok_or_else(|| VertxError::other("监听器已退出"))
-}
-
-async fn check_echo(addr: SocketAddr, byte: u8) -> Result<()> {
-    let mut socket = TcpStream::connect(addr).await?;
-    socket.write_all(&[byte]).await?;
-    let mut echoed = [0];
-    socket.read_exact(&mut echoed).await?;
-    assert_eq!(echoed, [byte]);
     Ok(())
 }
 
-async fn run(vertx: &Vertx) -> Result<()> {
-    // 第一个监听器让系统分配端口，第二个使用同一个实际地址。
-    let first = start_echo(vertx, (Ipv4Addr::LOCALHOST, 0).into()).await?;
-    let second = start_echo(vertx, first.addr).await?;
-    assert_eq!(first.addr, second.addr);
+struct Echo;
 
-    check_echo(first.addr, 41).await?;
-    check_echo(first.addr, 42).await?;
-    // 两个接收任务早已启动，分别取回它们所在的 EventLoop。
-    let first_loop = first.exchange.await??;
-    let second_loop = second.exchange.await??;
-    assert_ne!(first_loop, second_loop);
-    println!(
-        "{} 在 {first_loop:?} 和 {second_loop:?} 上各回显一次",
-        first.addr
-    );
+impl Verticle for Echo {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
+        // 同一批的两个实例都传 0，共用系统分配的端口。
+        let listener = ctx.listen_tcp((Ipv4Addr::LOCALHOST, 0).into()).await?;
+
+        // 在后台等连接，让 start 先返回，主程序才能继续部署和连接。
+        ctx.spawn(async move {
+            if let Err(error) = echo_once(listener).await {
+                eprintln!("TCP 回显失败：{error}");
+            }
+        })?;
+        Ok(())
+    }
+}
+
+async fn echo_once(mut listener: TcpListener) -> Result<()> {
+    let (mut socket, _) = listener.accept().await?;
+    let byte = socket.read_u8().await?;
+    socket.write_u8(byte).await?;
+    println!("{:?} 已回显 {byte}", std::thread::current().id());
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let vertx = Vertx::builder().event_loop_threads(2).build()?;
-    let result = run(&vertx).await;
+    let result = tokio::time::timeout(Duration::from_secs(5), run(&vertx)).await;
     let closed = vertx.close().await;
-    result.and(closed)
+    result
+        .map_err(|_| VertxError::other("共享监听示例超时"))?
+        .and(closed)
 }

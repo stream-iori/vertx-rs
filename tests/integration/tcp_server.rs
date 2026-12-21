@@ -554,3 +554,61 @@ async fn external_server_runs_a_local_connection_future_and_closes_with_vertx() 
     server.wait_closed().await.unwrap();
     drop(std::net::TcpListener::bind(addr).unwrap());
 }
+
+#[tokio::test]
+async fn batch_services_share_zero_port_and_keep_serving_after_one_stops() {
+    let vertx = instance();
+    let group = vertx
+        .deployment_builder()
+        .deploy_many(2, |index| {
+            local(move |ctx| async move {
+                ctx.serve_tcp(ephemeral(), async move |mut connection| {
+                    connection.write_u8(index as u8).await?;
+                    Ok(())
+                })
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let [addr]: [_; 1] = group.tcp_addrs().unwrap().try_into().unwrap();
+    assert_ne!(addr.port(), 0);
+    group.members()[0].stop().await.unwrap();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, client.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        1
+    );
+    group.stop().await.unwrap();
+    assert!(group.tcp_addrs().unwrap().is_empty());
+    vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn incompatible_zero_port_limits_roll_back_the_batch() {
+    let vertx = instance();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let result = vertx
+        .deployment_builder()
+        .deploy_many(2, move |index| {
+            let tx = tx.clone();
+            local(move |ctx| async move {
+                let server = ctx
+                    .serve_tcp_with_options(ephemeral(), options(index + 1), async |_| Ok(()))
+                    .await?;
+                tx.send(server.local_addr()).unwrap();
+                Ok(())
+            })
+        })
+        .await;
+    assert!(
+        matches!(result, Err(VertxError::BatchDeploymentFailed { cause, .. }) if matches!(*cause, VertxError::InvalidOptions(_)))
+    );
+    let addr = rx.try_recv().unwrap();
+    drop(std::net::TcpListener::bind(addr).unwrap());
+    vertx.close().await.unwrap();
+}

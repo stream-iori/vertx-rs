@@ -12,7 +12,12 @@ use std::net::SocketAddr;
 
 impl Vertx {
     fn create_event_loop_context(&self) -> Context {
-        Context::new_event_loop(self.inner.executors.event_loops.pick(), &self.inner, None)
+        Context::new_event_loop(
+            self.inner.executors.event_loops.pick(),
+            &self.inner,
+            None,
+            None,
+        )
     }
 
     /// Returns the shared bus for this instance. Send from any thread.
@@ -149,6 +154,7 @@ impl Vertx {
 
 impl crate::EventLoopContext {
     /// Starts a local TCP service with the default connection budget.
+    /// Port zero follows the deployment group rules of [`Self::listen_tcp`].
     pub fn serve_tcp<F>(
         &self,
         addr: SocketAddr,
@@ -161,6 +167,7 @@ impl crate::EventLoopContext {
     }
 
     /// Starts a TCP service on this EventLoop with explicit options.
+    /// Port zero follows [`Self::listen_tcp`]. Shared services require equal limits.
     pub fn serve_tcp_with_options<F>(
         &self,
         addr: SocketAddr,
@@ -176,7 +183,10 @@ impl crate::EventLoopContext {
 
     /// Registers a shared TCP listener on the current EventLoop. Poll the
     /// startup and accept connections in the same owning execution.
-    /// Request port zero to bind an ephemeral address.
+    /// Port zero shares an ephemeral address across members of one
+    /// [`crate::deployment::DeploymentBuilder::deploy_many`] call. Repeated
+    /// requests by one member get distinct sockets. Outside a group, each
+    /// request gets a fresh port.
     pub fn listen_tcp(
         &self,
         addr: SocketAddr,

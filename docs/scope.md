@@ -25,7 +25,7 @@
 | 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer(&address)?.register(...)?` 注册同步或异步回调，用 `request.reply(...)` 回复。默认串行并要求 `Send`，EventLoop 上用 `register_local` 捕获 `!Send` 状态 |
 | EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。`Receiver::into_stream` 可直接作为源。逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
-| 共享 TCP 监听 | 同地址共享底层监听，连接分发给已登记的服务 | 同一实例内多部署共享绑定地址，按等待顺序分发 Tokio TCP 连接 |
+| 共享 TCP 监听 | 同一主机的相同正端口共享固定端口，0 独立分配，相同负数共享随机端口 | 固定地址共享。同一批 `deploy_many` 的成员在相同 IP 上用 0 [共享随机端口](execution-model.md#共享-tcp-监听)，跨批独立分配 |
 | TCP 服务与排空 | `NetServer` 管理连接回调，`shutdown` 排空服务 | `serve_tcp` 管理连接任务，支持同地址连接上限、单服务排空和实例显式排空 |
 | HTTP 与 WebSocket | Core 提供 HTTP 客户端、服务端和 WebSocket | `vertx-rs-axum` 提供基于受管 TCP 的 HTTP/1.1 服务端 |
 | TCP 客户端、文件系统、DNS、UDP、TLS | Core 提供对应 API | 当前框架范围为 TCP 服务端。连接 I/O 使用 Tokio，协议分帧由应用或适配器提供。 [分帧示例](examples.md#tcp-分帧与类型化请求) |

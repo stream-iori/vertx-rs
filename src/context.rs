@@ -19,7 +19,7 @@ use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;
 use crate::eventloop::EventLoopId;
 use crate::net::TcpListeners;
-use crate::scope::WorkScope;
+use crate::scope::{ResourceId, WorkScope};
 use crate::vertx::{Executors, InstanceLifetime, InstanceServices, VertxInner};
 use crate::{Deployment, DeploymentId, EventBus, Result, ShutdownOptions, VertxError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -32,6 +32,7 @@ pub(crate) struct ContextData {
     services: Arc<InstanceServices>,
     lifetime: Arc<InstanceLifetime>,
     deployment: Option<Arc<DeploymentScope>>,
+    group_id: Option<ResourceId>,
     vertx: Weak<VertxInner>,
     has_exception_handler: AtomicBool,
 }
@@ -74,6 +75,7 @@ impl Context {
         target: Target,
         vertx: &Arc<VertxInner>,
         deployment: Option<Arc<DeploymentScope>>,
+        group_id: Option<ResourceId>,
     ) -> Self {
         Self {
             data: Arc::new(ContextData {
@@ -83,6 +85,7 @@ impl Context {
                 services: vertx.services.clone(),
                 lifetime: vertx.lifetime.clone(),
                 deployment,
+                group_id,
                 vertx: Arc::downgrade(vertx),
                 has_exception_handler: AtomicBool::new(false),
             }),
@@ -94,8 +97,9 @@ impl Context {
         id: EventLoopId,
         vertx: &Arc<VertxInner>,
         deployment: Option<Arc<DeploymentScope>>,
+        group_id: Option<ResourceId>,
     ) -> Self {
-        Self::new(Target::EventLoop(id), vertx, deployment)
+        Self::new(Target::EventLoop(id), vertx, deployment, group_id)
     }
 
     pub(crate) fn new_worker(vertx: &Arc<VertxInner>, scope: Arc<DeploymentScope>) -> Self {
@@ -107,6 +111,7 @@ impl Context {
             },
             vertx,
             Some(scope),
+            None,
         )
     }
 
@@ -115,6 +120,10 @@ impl Context {
             .deployment
             .as_ref()
             .map_or(&self.data.lifetime.scope, |scope| &scope.work)
+    }
+
+    pub(crate) fn group_id(&self) -> Option<ResourceId> {
+        self.data.group_id
     }
 
     pub(crate) fn deployment_scope(&self) -> &DeploymentScope {

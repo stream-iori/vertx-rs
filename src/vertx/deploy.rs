@@ -4,6 +4,7 @@ use super::{Vertx, VertxInner};
 use crate::context::Context;
 use crate::deployment::DeploymentName;
 use crate::deployment_group::{begin_stop_all, cleanup_failures};
+use crate::scope::ResourceId;
 use crate::{
     Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError, WorkerVerticle,
 };
@@ -116,6 +117,7 @@ impl DeploymentBuilder {
         self.instance()?
             .submit_local(
                 self.parent,
+                None,
                 DeploymentName::new(type_name::<V>(), self.name),
                 factory,
             )?
@@ -140,6 +142,8 @@ impl DeploymentBuilder {
 
     /// Constructs and starts Verticles in order on their target EventLoops.
     /// The closure receives the zero-based index and can capture shared configuration.
+    /// Members listening on the same IP and port zero share an ephemeral
+    /// TCP port. Read the bound addresses with [`DeploymentGroup::tcp_addrs`].
     /// A zero count returns [`VertxError::InvalidOptions`].
     /// All members use the parent captured when the builder is created, as in [`Self::deploy`].
     /// If submission or startup of any member fails, even in a batch of one,
@@ -151,11 +155,13 @@ impl DeploymentBuilder {
         V: Verticle,
     {
         self.instance()?;
+        let group_id = ResourceId::next();
         let factory = Arc::new(factory);
         let submissions = (0..count).map(|index| {
             let factory = factory.clone();
             self.instance()?.submit_local(
                 self.parent,
+                Some(group_id),
                 DeploymentName::new(type_name::<V>(), self.name.clone()),
                 move || factory(index),
             )
@@ -204,6 +210,7 @@ impl VertxInner {
     fn submit_local<F, V>(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
+        group_id: Option<ResourceId>,
         name: DeploymentName,
         factory: F,
     ) -> Result<PendingDeployment>
@@ -214,7 +221,7 @@ impl VertxInner {
         let loops = &self.executors.event_loops;
         self.submit_deployment(parent_id, name, |scope, submission| {
             let loop_id = loops.pick();
-            let ctx = Context::new_event_loop(loop_id, self, Some(scope));
+            let ctx = Context::new_event_loop(loop_id, self, Some(scope), group_id);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
             loops.spawn_pinned(loop_id, task_id, move || async move {
