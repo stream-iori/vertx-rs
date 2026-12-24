@@ -10,8 +10,7 @@ struct Ping;
 
 impl Verticle for Ping {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus
+        ctx.event_bus()
             .consumer(&PING)?
             .register(|request| request.reply("pong"))?;
         Ok(())

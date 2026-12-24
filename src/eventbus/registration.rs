@@ -37,7 +37,7 @@ impl EventBus {
     /// ```compile_fail,E0277
     /// use vertx_rs::EventLoopContext;
     /// fn register_without_address_type(ctx: &EventLoopContext) {
-    ///     let _ = ctx.vertx().event_bus().consumer("numbers");
+    ///     let _ = ctx.event_bus().consumer("numbers");
     /// }
     /// ```
     pub fn consumer<A: Address>(&self, address: &A) -> Result<ConsumerBuilder<A::Item>> {

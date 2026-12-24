@@ -23,8 +23,7 @@ struct Calculator {
 
 impl Verticle for Calculator {
     async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&HEALTH)?
             .register(|request| request.reply(true))?;
         let mut gate = self.gate.take();
@@ -32,8 +31,7 @@ impl Verticle for Calculator {
         let options = ConsumerOptions::new()
             .with_queue_capacity(1)
             .with_max_concurrency(1);
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&DOUBLE)?
             .options(options)
             .register(move |request| {

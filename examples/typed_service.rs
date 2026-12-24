@@ -14,8 +14,7 @@ struct Double;
 
 impl Verticle for Double {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&DOUBLE)?.register(|request| {
+        ctx.event_bus().consumer(&DOUBLE)?.register(|request| {
             let answer = request.body().checked_mul(2).ok_or(Overflow);
             request.reply(answer)
         })?;

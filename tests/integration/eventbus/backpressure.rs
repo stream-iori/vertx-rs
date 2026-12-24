@@ -33,7 +33,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     event_bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
     call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         assert!(matches!(
             event_bus.consumer(&OTHER_TYPE)?.register(|_| Ok(())),
             Err(VertxError::TypeMismatch(address)) if address == ADDRESS.address()
@@ -114,10 +114,9 @@ async fn send_to_the_current_subscription_requires_an_available_slot(vertx: Vert
         let started = started.clone();
         let check_full = check_full.clone();
         move |ctx| {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             let handle = ctx.vertx().clone();
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&ADDRESS)?
                 .queue_capacity(1)
                 .max_concurrency(1)
@@ -203,7 +202,7 @@ async fn send_can_wait_for_another_subscription_in_the_same_context(vertx: Vertx
         let waiting = waiting.clone();
         move |ctx| {
             // Both subscriptions inherit this call's Context and run in separate tasks.
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             let consumer = event_bus
                 .consumer(&TARGET)?
                 .queue_capacity(1)
@@ -259,7 +258,6 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(vertx: Vertx) {
     let handler_gate = gate.clone();
     let (deployment, (handler, mut observed)) = start_local(&vertx, move |ctx| async move {
         let consumer = ctx
-            .vertx()
             .event_bus()
             .consumer(&FULL)?
             .queue_capacity(1)

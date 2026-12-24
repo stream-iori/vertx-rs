@@ -25,8 +25,7 @@ impl Verticle for Sensor {
         ctx.set_exception_handler(move |event| {
             let _ = report.try_send(event.error.clone());
         })?;
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&READ)?.register(read)?;
+        ctx.event_bus().consumer(&READ)?.register(read)?;
         Ok(())
     }
 }

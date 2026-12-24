@@ -43,7 +43,7 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let subscription = call_on_context(&vertx, move |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let consumer = event_bus.consumer(&LOOKUP)?;
         assert_eq!(consumer.address(), address);
         let subscription = consumer.register(|request| request.reply("ok".to_owned()))?;
@@ -96,7 +96,7 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
         Err(VertxError::NoConsumer(_))
     ));
     let replacement = call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let subscription = event_bus.consumer(&MESSAGE)?.register(|_| Ok(()))?;
         assert!(matches!(
             event_bus.consumer(&LOOKUP)?.register(|_| Ok(())),
@@ -112,8 +112,7 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
     ));
     replacement.unsubscribe().await.unwrap();
     call_on_context(&vertx, |ctx| {
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&WRONG_REPLY)?
             .register(|request| request.reply(true))?;
         Ok(())
@@ -129,7 +128,7 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
 async fn synchronous_and_asynchronous_handlers_share_an_address(vertx: Vertx) {
     const ADDRESS: RequestAddress<u32, u32> = RequestAddress::new("mixed-handlers");
     call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         event_bus.consumer(&ADDRESS)?.register(|request| {
             let value = *request.body();
             request.reply(value + 1)
@@ -158,14 +157,11 @@ async fn synchronous_and_asynchronous_handlers_share_an_address(vertx: Vertx) {
 async fn request_and_reply_can_carry_send_only_bodies(vertx: Vertx) {
     const COUNTER: RequestAddress<Cell<u32>, Cell<u32>> = RequestAddress::new("counter");
     call_on_context(&vertx, |ctx| {
-        ctx.vertx()
-            .event_bus()
-            .consumer(&COUNTER)?
-            .register(|request| {
-                let (body, reply_sender) = request.into_body_and_reply();
-                body.set(body.get() + 1);
-                reply_sender.send(body)
-            })?;
+        ctx.event_bus().consumer(&COUNTER)?.register(|request| {
+            let (body, reply_sender) = request.into_body_and_reply();
+            body.set(body.get() + 1);
+            reply_sender.send(body)
+        })?;
         Ok(())
     })
     .await
@@ -187,8 +183,7 @@ async fn consumer_owns_its_runtime_request_address(vertx: Vertx) {
     call_on_context(&vertx, move |ctx| {
         let consumer = {
             let name = String::from("lookup.runtime");
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&RequestAddress::<u32, String>::new(&name))
                 .unwrap()
         };
@@ -216,7 +211,7 @@ async fn typed_subscribers_round_robin_through_replies_and_failure(vertx: Vertx)
     const FIND: RequestAddress<u32, String> = RequestAddress::new("find");
     let event_bus = vertx.event_bus();
     call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         event_bus.consumer(&FIND)?.register(|request| {
             if *request.body() == 44 {
                 return request.fail(404, "missing");
@@ -280,8 +275,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vertx: Vertx) {
     call_on_context(&vertx, move |ctx| {
         let mut warmup = Some((entered, wait));
         let mut report = Some(report);
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&FULL)?
             .queue_capacity(1)
             .max_concurrency(1)
@@ -314,7 +308,7 @@ async fn typed_timeout_covers_admission_and_late_replies(vertx: Vertx) {
     .unwrap();
     // Use the EventLoop clock for the warmup, independently of paused sender time.
     let warmup = call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         ctx.spawn(async move { event_bus.request(&FULL, 0).await })
     })
     .await
@@ -393,10 +387,9 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vertx:
         ($ctx:expr) => {{
             let ctx = $ctx;
 
-            drop(ctx.vertx().event_bus().consumer(&KEEP)?.register(echo)?);
+            drop(ctx.event_bus().consumer(&KEEP)?.register(echo)?);
             let mut signals = Some((started, destroyed, gate));
             let handle = ctx
-                .vertx()
                 .event_bus()
                 .consumer(&CANCEL)?
                 .queue_capacity(1)
@@ -471,8 +464,7 @@ async fn per_request_options_move_headers_without_copying(vertx: Vertx) {
     let value = String::from("request-42");
     let allocation = value.as_ptr() as usize;
     call_on_context(&vertx, move |ctx| {
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&ADDRESS)?
             .register(move |request| {
                 let id = request.headers().get("id").unwrap();
@@ -498,17 +490,14 @@ async fn per_request_options_move_headers_without_copying(vertx: Vertx) {
 async fn owned_messages_preserve_allocations_and_headers(vertx: Vertx) {
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("owned");
     call_on_context(&vertx, |ctx| {
-        ctx.vertx()
-            .event_bus()
-            .consumer(&ADDRESS)?
-            .register(|request| {
-                let (mut name, headers, reply_sender) = request.into_parts();
-                name.make_ascii_uppercase();
-                reply_sender.send_with_options(
-                    name.into_bytes(),
-                    DeliveryOptions::new().with_headers(headers),
-                )
-            })?;
+        ctx.event_bus().consumer(&ADDRESS)?.register(|request| {
+            let (mut name, headers, reply_sender) = request.into_parts();
+            name.make_ascii_uppercase();
+            reply_sender.send_with_options(
+                name.into_bytes(),
+                DeliveryOptions::new().with_headers(headers),
+            )
+        })?;
         Ok(())
     })
     .await
@@ -533,7 +522,7 @@ async fn owned_messages_preserve_allocations_and_headers(vertx: Vertx) {
 async fn returning_ok_only_completes_the_handler_and_does_not_send_a_reply(vertx: Vertx) {
     const ACK: RequestAddress<bool, ()> = RequestAddress::new("explicit-ack");
     call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         event_bus.consumer(&ACK)?.register(|request| {
             if *request.body() {
                 return request.reply(());
@@ -562,7 +551,7 @@ async fn synchronous_late_replies_and_rejections_are_counted_without_reporting_e
     const ASK: RequestAddress<u8, u8> = RequestAddress::new("cancel-before-dispatch");
     let (vertx, mut errors) = super::support::reporting_vertx();
     let subscription = call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let subscription = event_bus
             .consumer(&ASK)?
             .register(|request| match *request.body() {
@@ -593,7 +582,7 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
     let (entered, started) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     call_on_context(&vertx, move |ctx| {
-        let consumer = ctx.vertx().event_bus().consumer(&ADDRESS)?;
+        let consumer = ctx.event_bus().consumer(&ADDRESS)?;
 
         let mut signals = Some((entered, gate));
         consumer.register(move |message| {
@@ -641,14 +630,11 @@ async fn ending_request_wakes_reply_sender(vertx: Vertx, #[case] close: bool) {
     const JOB: RequestAddress<oneshot::Sender<vertx_rs::eventbus::ReplySender<()>>, ()> =
         RequestAddress::new("job");
     call_on_context(&vertx, |ctx| {
-        ctx.vertx()
-            .event_bus()
-            .consumer(&JOB)?
-            .register(|request| {
-                let (started, reply) = request.into_body_and_reply();
-                assert!(started.send(reply).is_ok());
-                Ok(())
-            })?;
+        ctx.event_bus().consumer(&JOB)?.register(|request| {
+            let (started, reply) = request.into_body_and_reply();
+            assert!(started.send(reply).is_ok());
+            Ok(())
+        })?;
         Ok(())
     })
     .await
@@ -700,18 +686,15 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
     ));
     let owner = vertx
         .deploy(local(move |ctx| async move {
-            ctx.vertx()
-                .event_bus()
-                .consumer(&GET)?
-                .register(|request| {
-                    assert_eq!(request.headers().len(), 2);
-                    assert_eq!(
-                        request.headers().get_all("id").collect::<Vec<_>>(),
-                        ["a", "b"]
-                    );
-                    let (value, reply) = request.into_body_and_reply();
-                    reply.send_with_options(value, DeliveryOptions::new().with_header("ok", "yes"))
-                })?;
+            ctx.event_bus().consumer(&GET)?.register(|request| {
+                assert_eq!(request.headers().len(), 2);
+                assert_eq!(
+                    request.headers().get_all("id").collect::<Vec<_>>(),
+                    ["a", "b"]
+                );
+                let (value, reply) = request.into_body_and_reply();
+                reply.send_with_options(value, DeliveryOptions::new().with_header("ok", "yes"))
+            })?;
             Ok(())
         }))
         .await
@@ -726,13 +709,10 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
     owner.stop().await.unwrap();
     vertx
         .deploy(local(move |ctx| async move {
-            ctx.vertx()
-                .event_bus()
-                .consumer(&GET)?
-                .register(|request| {
-                    let updated = Value(request.body().0 + 1);
-                    request.reply(updated)
-                })?;
+            ctx.event_bus().consumer(&GET)?.register(|request| {
+                let updated = Value(request.body().0 + 1);
+                request.reply(updated)
+            })?;
             Ok(())
         }))
         .await
@@ -746,10 +726,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
 async fn requester_timeout_closes_the_reply_channel(vertx: Vertx) {
     const JOB: RequestAddress<(), ()> = RequestAddress::new("timeout");
     let (owner, (mut inbox, handle)) = super::support::start_local(&vertx, |ctx| async move {
-        Ok((
-            ctx.vertx().event_bus().register_receiver(&JOB)?,
-            ctx.handle(),
-        ))
+        Ok((ctx.event_bus().register_receiver(&JOB)?, ctx.handle()))
     })
     .await;
     let limit = Duration::from_millis(20);

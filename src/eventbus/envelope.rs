@@ -7,7 +7,7 @@ use super::Headers;
 ///
 /// const NEWS: MessageAddress<u32> = MessageAddress::new("news");
 /// fn reply_to_broadcast(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().consumer(&NEWS)?.register(|message| message.reply(2))?;
+///     ctx.event_bus().consumer(&NEWS)?.register(|message| message.reply(2))?;
 ///     Ok(())
 /// }
 /// ```

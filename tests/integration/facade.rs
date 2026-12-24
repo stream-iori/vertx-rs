@@ -103,8 +103,7 @@ async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
                 let _peer = listener.accept().await.unwrap();
                 assert_eq!(thread, std::thread::current().id());
             })?;
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&ECHO)?
                 .register(move |request| async move {
                     assert_eq!(thread, std::thread::current().id());
@@ -227,7 +226,6 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
         ctx.spawn(async move {
             let consumer = observe(
                 vertx_rs::EventLoopContext::try_current()?
-                    .vertx()
                     .event_bus()
                     .consumer(&INSTANCE)?,
                 None,
@@ -332,10 +330,7 @@ async fn retained_subscription_does_not_prevent_event_loop_shutdown() {
     let (report, exited) = oneshot::channel();
     let consumer = call_on_context(&vertx, move |ctx| {
         report_on_thread_exit(report);
-        ctx.vertx()
-            .event_bus()
-            .consumer(&RETAINED)?
-            .register(|_| Ok(()))
+        ctx.event_bus().consumer(&RETAINED)?.register(|_| Ok(()))
     })
     .await
     .unwrap();

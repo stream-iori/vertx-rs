@@ -2,7 +2,9 @@
 
 [返回文档索引](index.md)
 
-用 `vertx.event_bus()` 获取实例的共享总线，在部署的 `start` 中可以用 `ctx.vertx().event_bus()`。发送可以跨线程，注册时绑定当前实例的受管 Context。所有通信类型都从 `vertx_rs::eventbus` 导入。
+在 `EventLoopContext` 和 `WorkerContext` 上用 `ctx.event_bus()`，在应用中用 `vertx.event_bus()`。三个入口返回同一实例的共享总线句柄。所有通信类型都从 `vertx_rs::eventbus` 导入。
+
+句柄可以跨线程发送消息。订阅归注册时的受管 Context 所有。比如在 Worker 的 `start` 中注册消费者，Worker 部署停止时会注销这个消费者，其他部署仍可使用总线。
 
 ## 先选通信方式
 

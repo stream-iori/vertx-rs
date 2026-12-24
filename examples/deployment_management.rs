@@ -12,8 +12,7 @@ struct Lookup;
 
 impl WorkerVerticle for Lookup {
     async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&LOOKUP)?
             .register(|request| request.reply(42))?;
         Ok(())

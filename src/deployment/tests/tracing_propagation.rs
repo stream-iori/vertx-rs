@@ -125,17 +125,14 @@ async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
         .await;
         call_on_context(&vertx, |ctx| {
             let context_handle = ctx.handle();
-            ctx.vertx()
-                .event_bus()
-                .consumer(&TIMED)?
-                .register(move |request| {
-                    let stopping = context_handle.wait_for_stop_signal();
-                    async move {
-                        stopping.await;
-                        drop(request);
-                        Ok(())
-                    }
-                })?;
+            ctx.event_bus().consumer(&TIMED)?.register(move |request| {
+                let stopping = context_handle.wait_for_stop_signal();
+                async move {
+                    stopping.await;
+                    drop(request);
+                    Ok(())
+                }
+            })?;
             Ok(())
         })
         .await
@@ -308,8 +305,7 @@ async fn request_handler_logs_use_the_receiving_task_context(vertx: Vertx) {
         .deploy(local(move |ctx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             send.send(id).ok();
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&TRACE_HOP)?
                 .register(move |request| {
                     assert_eq!(ExecutionInfo::current().unwrap().context_id, id);

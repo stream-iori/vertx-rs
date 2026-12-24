@@ -422,7 +422,6 @@ mod tests {
         vertx
             .spawn(async move {
                 crate::EventLoopContext::try_current()?
-                    .vertx()
                     .event_bus()
                     .consumer(&ADDRESS)?
                     .register(|_| Ok(()))?;

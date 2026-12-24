@@ -39,8 +39,7 @@ impl Verticle for Runner {
 
         let (ready, wait) = (self.ready.clone(), self.wait.clone());
         let (sampling, churn) = (self.sampling.clone(), self.churn.clone());
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&address)?
             .register(move |request| {
                 let ctx = vertx_rs::EventLoopContext::try_current()?;

@@ -18,8 +18,7 @@ async fn worker_verticle_processes_messages(vertx: Vertx) {
             assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);
 
             let startup = ExecutionInfo::current().unwrap();
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&DOUBLE)?
                 .register(move |request| async move {
                     assert_eq!(ExecutionInfo::current(), Some(startup));

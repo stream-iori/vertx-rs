@@ -34,7 +34,6 @@ async fn span_creation_can_reenter_deployment_admission() {
             {
                 let _builder = vertx_rs::EventLoopContext::try_current()
                     .unwrap()
-                    .vertx()
                     .event_bus()
                     .consumer(&MessageAddress::<()>::new("probe"))
                     .unwrap();
@@ -84,20 +83,17 @@ async fn message_callback_and_destructor_keep_the_receiver_dispatch(vertx: Vertx
         .deploy(local(move |ctx| async move {
             let id = ExecutionInfo::current().unwrap().context_id;
             let mut send = Some(send);
-            ctx.vertx()
-                .event_bus()
-                .consumer(&DROP_TRACE)?
-                .register(move |_| {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
-                    tracing::info!("message callback probe");
-                    let send = send.take().unwrap();
-                    async move {
-                        let _probe = DropProbe(id);
-                        send.send(()).ok();
-                        futures::future::pending::<()>().await;
-                        Ok(())
-                    }
-                })?;
+            ctx.event_bus().consumer(&DROP_TRACE)?.register(move |_| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, id);
+                tracing::info!("message callback probe");
+                let send = send.take().unwrap();
+                async move {
+                    let _probe = DropProbe(id);
+                    send.send(()).ok();
+                    futures::future::pending::<()>().await;
+                    Ok(())
+                }
+            })?;
             Ok(())
         }))
         .with_subscriber(receiver.dispatch())
@@ -186,7 +182,7 @@ async fn default_diagnostics_create_no_task_or_message_spans(vertx: Vertx) {
         let (done, received) = oneshot::channel();
         let deployment = vertx
             .deploy(local(move |ctx| async move {
-                let bus = ctx.vertx().event_bus();
+                let bus = ctx.event_bus();
                 let mut done = Some(done);
                 bus.consumer(&INPUT)?.register(move |_| {
                     done.take().unwrap().send(()).unwrap();
@@ -223,10 +219,10 @@ async fn rollback_discards_an_escaped_inbox_with_a_different_sender_dispatch(ver
     let value = item.clone();
     let result = vertx
         .deploy(local(move |ctx| async move {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             assert!(
                 escape
-                    .send(ctx.vertx().event_bus().register_receiver(&INPUT)?)
+                    .send(ctx.event_bus().register_receiver(&INPUT)?)
                     .is_ok()
             );
             let parent =
@@ -281,15 +277,12 @@ async fn warn_only_delivery_logs_to_the_receiving_task() {
     vertx
         .deploy(local(move |ctx| async move {
             let mut tx = Some(tx);
-            ctx.vertx()
-                .event_bus()
-                .consumer(&PUSH)?
-                .register(move |_| {
-                    tracing::warn!("push receiver");
-                    tx.take().unwrap().send(()).unwrap();
-                    Ok(())
-                })?;
-            let mut inbox = ctx.vertx().event_bus().register_receiver(&PULL)?;
+            ctx.event_bus().consumer(&PUSH)?.register(move |_| {
+                tracing::warn!("push receiver");
+                tx.take().unwrap().send(()).unwrap();
+                Ok(())
+            })?;
+            let mut inbox = ctx.event_bus().register_receiver(&PULL)?;
             ctx.spawn(async move {
                 inbox.recv().await.unwrap().unwrap();
                 tokio::task::yield_now().await;

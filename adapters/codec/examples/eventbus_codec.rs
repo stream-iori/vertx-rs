@@ -43,8 +43,7 @@ struct Quote;
 
 impl Verticle for Quote {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&QUOTE)?.register(quote)?;
+        ctx.event_bus().consumer(&QUOTE)?.register(quote)?;
         Ok(())
     }
 }

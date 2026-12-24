@@ -353,8 +353,7 @@ async fn handled_failures_do_not_also_log_and_a_panicking_handler_does_not_end_t
                         panic!("broken exception handler");
                     }
                 })?;
-                ctx.vertx()
-                    .event_bus()
+                ctx.event_bus()
                     .consumer(&CHECK)?
                     .register(|message| match *message.body() {
                         0 => Err(VertxError::other("unhandled message")),
@@ -503,8 +502,7 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                 tx.send((event.execution_info.unwrap(), event.error.clone()))
                     .unwrap();
             })?;
-            $ctx.vertx()
-                .event_bus()
+            $ctx.event_bus()
                 .consumer(&ASK)?
                 .register(|message| match *message.body() {
                     0 => Err(VertxError::other("handler")),
@@ -551,11 +549,7 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(&vertx, move |ctx| {
-        let consumer = ctx
-            .vertx()
-            .event_bus()
-            .consumer(&DROP_PANIC)?
-            .max_concurrency(1);
+        let consumer = ctx.event_bus().consumer(&DROP_PANIC)?.max_concurrency(1);
         consumer.register(move |_| {
             let entered = entered.clone();
             async move {
@@ -634,20 +628,17 @@ async fn cancelled_child_fails_one_message_and_keeps_subscription_alive() {
     vertx
         .deploy(local(|ctx| async move {
             let context_handle = ctx.handle();
-            ctx.vertx()
-                .event_bus()
-                .consumer(&CHECK)?
-                .register(move |request| {
-                    let context_handle = context_handle.clone();
-                    async move {
-                        if *request.body() {
-                            let child = context_handle.spawn(std::future::pending::<()>())?;
-                            child.abort();
-                            child.await?;
-                        }
-                        request.reply(42)
+            ctx.event_bus().consumer(&CHECK)?.register(move |request| {
+                let context_handle = context_handle.clone();
+                async move {
+                    if *request.body() {
+                        let child = context_handle.spawn(std::future::pending::<()>())?;
+                        child.abort();
+                        child.await?;
                     }
-                })?;
+                    request.reply(42)
+                }
+            })?;
             Ok(())
         }))
         .await

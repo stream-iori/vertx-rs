@@ -206,7 +206,6 @@ async fn registration_and_stop_share_one_admission_transaction() {
             b.wait();
             let _entered = c.enter();
             crate::WorkerContext::try_current()?
-                .vertx()
                 .event_bus()
                 .consumer(&RACE)?
                 .register(|_| Ok(()))

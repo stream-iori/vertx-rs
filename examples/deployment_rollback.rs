@@ -14,8 +14,7 @@ struct Member {
 
 impl Verticle for Member {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&BATCH)?.register(|_| Ok(()))?;
+        ctx.event_bus().consumer(&BATCH)?.register(|_| Ok(()))?;
         if self.index == 1 {
             return Err(VertxError::deployment_start_failed("第二个实例启动失败"));
         }

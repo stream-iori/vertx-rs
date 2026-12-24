@@ -32,9 +32,8 @@ struct Transform;
 
 impl Verticle for Transform {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
         // 一个请求等待定时器时，其他请求也能开始处理。
-        event_bus
+        ctx.event_bus()
             .consumer(&TRANSFORM)?
             .queue_capacity(8)
             .max_concurrency(4)

@@ -16,7 +16,7 @@ async fn message_consumer_owns_its_runtime_address(vertx: Vertx) {
         let consumer = {
             let name = String::from("reading.runtime");
             let address = MessageAddress::<u32>::new(&name);
-            ctx.vertx().event_bus().consumer(&address).unwrap()
+            ctx.event_bus().consumer(&address).unwrap()
         };
         let name = String::from("reading.runtime");
         assert_eq!(consumer.address(), name);
@@ -96,7 +96,7 @@ async fn verticles_communicate_through_their_bound_buses(vertx: Vertx) {
     echo(&vertx, &UPSTREAM).await;
     vertx
         .deploy(local(|ctx| async move {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             event_bus.consumer(&CALLER)?.register(move |request| {
                 let event_bus = event_bus.clone();
                 async move {
@@ -126,7 +126,7 @@ async fn registration_in_stopping_deployment_is_rejected(vertx: Vertx) {
     struct LateConsumer(Option<ConsumerBuilder<Message<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> vertx_rs::Result<()> {
-            self.0 = Some(ctx.vertx().event_bus().consumer(&LATE)?);
+            self.0 = Some(ctx.event_bus().consumer(&LATE)?);
             Ok(())
         }
         async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> vertx_rs::Result<()> {
@@ -150,7 +150,7 @@ async fn registration_in_stopping_deployment_is_rejected(vertx: Vertx) {
 async fn undeploy_removes_only_its_own_subscribers(vertx: Vertx) {
     const SHARED: MessageAddress<u32> = MessageAddress::new("shared");
     let register = |ctx: vertx_rs::EventLoopContext| async move {
-        observe(ctx.vertx().event_bus().consumer(&SHARED)?, None)
+        observe(ctx.event_bus().consumer(&SHARED)?, None)
     };
     let (first, (removed, _)) = start_local(&vertx, register).await;
     let (_second, (_retained, mut retained)) = start_local(&vertx, register).await;
@@ -181,7 +181,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
         .worker_threads(1)
         .build()
         .unwrap();
-    let candidate = call_on_context(&other, |ctx| ctx.vertx().event_bus().consumer(&FOREIGN))
+    let candidate = call_on_context(&other, |ctx| ctx.event_bus().consumer(&FOREIGN))
         .await
         .unwrap();
 
@@ -200,10 +200,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
                 candidate.register(|_| Ok(())),
                 Err(VertxError::ContextMismatch)
             ));
-            ctx.vertx()
-                .event_bus()
-                .consumer(&OWNED)?
-                .register(|_| Ok(()))?;
+            ctx.event_bus().consumer(&OWNED)?.register(|_| Ok(()))?;
             Ok(())
         }))
         .await
@@ -233,7 +230,7 @@ async fn message_passing_between_consumer_tasks(vertx: Vertx) {
     const FORWARD: RequestAddress<u32, u32> = RequestAddress::new("forward");
     vertx
         .deploy(local(|ctx| async move {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             event_bus.consumer(&DOUBLE)?.register(|request| {
                 let n = *request.body() * 2;
                 request.reply(n)
@@ -265,8 +262,7 @@ async fn send_supports_non_unpin_messages_and_close_discards_queued_messages(ver
     let (sent, mut seen) = mpsc::unbounded_channel();
     let handler = call_on_context(&vertx, move |ctx| {
         let mut stopping = Some(ctx.wait_for_stop_signal());
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&PINNED)?
             .max_concurrency(1)
             .register(move |envelope| {

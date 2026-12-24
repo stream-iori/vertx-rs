@@ -51,7 +51,7 @@ pub struct Binding<'a> {
 /// const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 ///
 /// fn register(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().consumer(&HEARTBEAT)?.register(|message| {
+///     ctx.event_bus().consumer(&HEARTBEAT)?.register(|message| {
 ///         println!("heartbeat {}", message.into_body());
 ///         Ok(())
 ///     })?;
@@ -128,7 +128,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// impl Verticle for LengthService {
 ///     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-///         ctx.vertx().event_bus().consumer(&LENGTH)?.register(|request| {
+///         ctx.event_bus().consumer(&LENGTH)?.register(|request| {
 ///             let length = request.body().len();
 ///             request.reply(length)
 ///         })?;
@@ -174,7 +174,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// const LENGTH: RequestAddress<String, usize> = RequestAddress::new("length");
 /// fn wrong_reply(ctx: &EventLoopContext) -> Result<()> {
-///     ctx.vertx().event_bus().consumer(&LENGTH)?
+///     ctx.event_bus().consumer(&LENGTH)?
 ///         .register(|request| request.reply(String::from("four")))?;
 ///     Ok(())
 /// }

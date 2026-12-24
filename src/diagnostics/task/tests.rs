@@ -57,8 +57,7 @@ async fn poisoned_diagnostics_do_not_block_requests_or_runtime_close() {
     struct Ping;
     impl crate::Verticle for Ping {
         async fn start(&mut self, ctx: &crate::EventLoopContext) -> crate::Result<()> {
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&PING)?
                 .register(|request| request.reply(42))?;
             Ok(())

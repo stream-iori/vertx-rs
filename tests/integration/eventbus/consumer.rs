@@ -16,7 +16,7 @@ use vertx_rs::{Vertx, VertxError};
 async fn a_consumer_is_routable_only_after_its_handler_starts(vertx: Vertx) {
     const DROP: MessageAddress<()> = MessageAddress::new("drop");
     let event_bus = vertx.event_bus();
-    let consumer = call_on_context(&vertx, |ctx| ctx.vertx().event_bus().consumer(&DROP))
+    let consumer = call_on_context(&vertx, |ctx| ctx.event_bus().consumer(&DROP))
         .await
         .unwrap();
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -61,23 +61,19 @@ async fn local_callback_can_start_its_own_unregister(vertx: Vertx) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = ctx
-            .vertx()
-            .event_bus()
-            .consumer(&SELF)?
-            .register_local(move |_| {
-                let (handle, on_drop) = pending.take().expect("exactly one callback");
-                async move {
-                    let _on_drop = on_drop;
-                    let subscription = handle.await.unwrap();
-                    assert!(matches!(
-                        subscription.unsubscribe().await,
-                        Err(VertxError::WouldDeadlock)
-                    ));
-                    subscription.begin_unsubscribe();
-                    Ok(())
-                }
-            })?;
+        let subscription = ctx.event_bus().consumer(&SELF)?.register_local(move |_| {
+            let (handle, on_drop) = pending.take().expect("exactly one callback");
+            async move {
+                let _on_drop = on_drop;
+                let subscription = handle.await.unwrap();
+                assert!(matches!(
+                    subscription.unsubscribe().await,
+                    Err(VertxError::WouldDeadlock)
+                ));
+                subscription.begin_unsubscribe();
+                Ok(())
+            }
+        })?;
         let waiter = ctx.spawn(subscription.wait_closed())?;
         Ok((subscription, waiter))
     })
@@ -117,8 +113,7 @@ async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
     let observed = drops.clone();
     vertx
         .deploy(local(move |ctx| async move {
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&WORK)?
                 .max_concurrency(1)
                 .register_local(move |request| {
@@ -164,7 +159,6 @@ async fn serial_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
     vertx
         .deploy(local(move |ctx| async move {
             let consumer = ctx
-                .vertx()
                 .event_bus()
                 .consumer(&WORK)?
                 .queue_capacity(1)
@@ -185,13 +179,10 @@ async fn serial_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
                     request.reply(value)
                 }
             })?;
-            ctx.vertx()
-                .event_bus()
-                .consumer(&CHECK)?
-                .register(move |request| {
-                    assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                    request.reply(())
-                })?;
+            ctx.event_bus().consumer(&CHECK)?.register(move |request| {
+                assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
+                request.reply(())
+            })?;
             Ok(())
         }))
         .await
@@ -227,7 +218,6 @@ async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions,
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
         call_on_context(&vertx, move |ctx| ctx
-            .vertx()
             .event_bus()
             .consumer(&INVALID)?
             .options(options)
@@ -253,8 +243,7 @@ async fn default_handlers_keep_starting_and_report_backlog_on_one_event_loop() {
     vertx
         .deploy(local(move |ctx| async move {
             let thread = std::thread::current().id();
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&WORK)?
                 .queue_capacity(1)
                 .register(move |message| {
@@ -307,8 +296,7 @@ async fn handlers_overlap_until_the_in_flight_limit(vertx: Vertx) {
     let subscription = call_on_context(&vertx, move |ctx| {
         let mut first_gate = Some(first_gate);
         let mut second_gate = Some(second_gate);
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&WORK)?
             .queue_capacity(1)
             .max_concurrency(2)
@@ -401,7 +389,7 @@ async fn busy_worker_subscription_shares_the_context(
     let deploy = vertx.deploy_worker(worker(move |ctx| async move {
         let count = Arc::new(AtomicUsize::new(0));
         let processed = count.clone();
-        let sender = ctx.vertx().event_bus().sender(&ADDRESS);
+        let sender = ctx.event_bus().sender(&ADDRESS);
         let (done, finished) = oneshot::channel();
         let mut done = Some(done);
         let mut consume = move |message: Message<usize>| {
@@ -414,17 +402,13 @@ async fn busy_worker_subscription_shares_the_context(
             }
             Ok(())
         };
-        let consumer = ctx
-            .vertx()
-            .event_bus()
-            .consumer(&ADDRESS)?
-            .max_concurrency(limit);
+        let consumer = ctx.event_bus().consumer(&ADDRESS)?.max_concurrency(limit);
         let subscription = if immediate {
             consumer.register(consume)?
         } else {
             consumer.register(move |m| std::future::ready(consume(m)))?
         };
-        ctx.vertx().event_bus().try_send(&ADDRESS, 0).unwrap();
+        ctx.event_bus().try_send(&ADDRESS, 0).unwrap();
         // Both tasks are queued before the first callback. Only a yield in
         // the subscription can let this heartbeat run before the last message.
         let progress = count.clone();
@@ -476,9 +460,8 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     vertx
         .deploy_worker(worker(move |ctx| async move {
             let context_handle = ctx.handle();
-            let sender = ctx.vertx().event_bus().sender(&ADDRESS);
-            ctx.vertx()
-                .event_bus()
+            let sender = ctx.event_bus().sender(&ADDRESS);
+            ctx.event_bus()
                 .consumer(&ADDRESS)?
                 .register(move |message| {
                     if let Some(vertx) = owner.take() {
@@ -510,7 +493,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
 async fn request_builder_checks_only_final_settings_before_activation(vertx: Vertx) {
     const ADDRESS: RequestAddress<u8, u8> = RequestAddress::new("builder.options");
     let subscription = call_on_context(&vertx, |ctx| {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let invalid = ConsumerOptions::default().with_queue_capacity(0);
         let rejected = event_bus
             .consumer(&ADDRESS)?

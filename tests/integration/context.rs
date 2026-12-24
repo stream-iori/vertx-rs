@@ -36,8 +36,7 @@ async fn verticle_pinned_to_single_thread(vertx: Vertx) {
                 .push(std::thread::current().id());
             let (samples, count) = (self.samples.clone(), self.non_send.clone());
             let context_handle = ctx.handle();
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&AFFINITY)?
                 .register_local(move |request| {
                     let (samples, count, context_handle) =
@@ -94,13 +93,10 @@ async fn verticle_can_hold_non_send_state_directly(vertx: Vertx) {
     vertx
         .deploy(local(|ctx| async move {
             let count = Cell::new(0u64);
-            ctx.vertx()
-                .event_bus()
-                .consumer(&INC)?
-                .register(move |request| {
-                    count.set(count.get() + 1);
-                    request.reply(count.get())
-                })?;
+            ctx.event_bus().consumer(&INC)?.register(move |request| {
+                count.set(count.get() + 1);
+                request.reply(count.get())
+            })?;
             Ok(())
         }))
         .await
@@ -152,6 +148,38 @@ async fn context_introspection_worker_full(vertx: Vertx) {
     vertx.close().await.unwrap();
 }
 
+#[rstest]
+#[tokio::test]
+async fn event_loop_and_worker_share_the_instance_bus(vertx: Vertx) {
+    const OWNER: RequestAddress<(), DeploymentId> = RequestAddress::new("owner");
+    let (source, event_bus) =
+        super::support::start_local(&vertx, |ctx| async move { Ok(ctx.event_bus()) }).await;
+    let receiver = vertx
+        .deploy_worker(worker(|ctx| async move {
+            ctx.event_bus().consumer(&OWNER)?.register(|request| {
+                let owner = ExecutionInfo::current().unwrap().deployment_id.unwrap();
+                request.reply(owner)
+            })?;
+            Ok(())
+        }))
+        .await
+        .unwrap();
+
+    source.stop().await.unwrap();
+    assert_eq!(event_bus.request(&OWNER, ()).await.unwrap(), receiver.id());
+    assert_eq!(
+        vertx.event_bus().request(&OWNER, ()).await.unwrap(),
+        receiver.id()
+    );
+
+    receiver.stop().await.unwrap();
+    assert!(matches!(
+        event_bus.request(&OWNER, ()).await,
+        Err(VertxError::NoConsumer(_))
+    ));
+    vertx.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn two_contexts_on_one_event_loop_never_leak_identity() {
     const A: RequestAddress<(), DeploymentId> = RequestAddress::new("a");
@@ -166,8 +194,7 @@ async fn two_contexts_on_one_event_loop_never_leak_identity() {
                 let startup = ExecutionInfo::current().unwrap();
                 let id = startup.deployment_id.unwrap();
                 let thread = std::thread::current().id();
-                ctx.vertx()
-                    .event_bus()
+                ctx.event_bus()
                     .consumer(address)?
                     .register(move |request| async move {
                         assert_eq!(ExecutionInfo::current(), Some(startup));
@@ -231,10 +258,12 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
         .worker_threads(2)
         .build()
         .unwrap();
-    let (first, consumer) = super::support::start_local(&vertx, |ctx| async move {
-        ctx.vertx().event_bus().consumer(&FIRST)
-    })
-    .await;
+    let (first, consumer) =
+        super::support::start_local(
+            &vertx,
+            |ctx| async move { ctx.event_bus().consumer(&FIRST) },
+        )
+        .await;
     let (processed, ready) = oneshot::channel();
     let (second, handler) = super::support::start_local(&vertx, move |ctx| async move {
         let execution = ExecutionInfo::current().unwrap();
@@ -255,17 +284,14 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
             consumer.register(|_| Ok(())),
             Err(VertxError::ContextMismatch)
         ));
-        ctx.vertx()
-            .event_bus()
-            .consumer(&FIRST)?
-            .register_local(move |_| {
-                assert_eq!(ExecutionInfo::current(), Some(execution));
-                assert_eq!(std::thread::current().id(), thread);
-                if let Some(processed) = processed.take() {
-                    processed.send(()).unwrap();
-                }
-                Ok(())
-            })
+        ctx.event_bus().consumer(&FIRST)?.register_local(move |_| {
+            assert_eq!(ExecutionInfo::current(), Some(execution));
+            assert_eq!(std::thread::current().id(), thread);
+            if let Some(processed) = processed.take() {
+                processed.send(()).unwrap();
+            }
+            Ok(())
+        })
     })
     .await;
     let owner = first.id();

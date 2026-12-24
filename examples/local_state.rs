@@ -13,17 +13,17 @@ struct ReadingList;
 
 impl Verticle for ReadingList {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let eb = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let values = Rc::new(RefCell::new(Vec::new()));
 
         // 两个回调共用同一份列表。Rc::clone 只复制指针。
         let writer = Rc::clone(&values);
-        eb.consumer(&ADD)?.register_local(move |request| {
+        event_bus.consumer(&ADD)?.register_local(move |request| {
             writer.borrow_mut().push(*request.body());
             request.reply(())
         })?;
 
-        eb.consumer(&READ)?.register_local(move |request| {
+        event_bus.consumer(&READ)?.register_local(move |request| {
             let snapshot = values.borrow().clone();
             request.reply(snapshot)
         })?;

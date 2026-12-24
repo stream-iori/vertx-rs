@@ -14,7 +14,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
     struct Uppercase;
     impl Verticle for Uppercase {
         async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             event_bus.consumer(&ADDRESS)?.register(|request| {
                 assert_eq!(request.headers().get("source"), Some("adapter"));
                 let reply = request.body().to_uppercase().into_bytes();
@@ -79,7 +79,7 @@ async fn byte_adapter_preserves_raw_payloads_and_service_rejections() {
     struct RawEcho;
     impl Verticle for RawEcho {
         async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-            let event_bus = ctx.vertx().event_bus();
+            let event_bus = ctx.event_bus();
             event_bus.consumer(&RAW)?.register(|request| {
                 let (bytes, reply) = request.into_body_and_reply();
                 if bytes.len() != 4 {

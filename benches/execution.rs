@@ -20,17 +20,14 @@ impl Verticle for FailedCallbacks {
         ctx.set_exception_handler(|_| {})?;
         let mut done = self.0.take();
         let mut processed = 0;
-        ctx.vertx()
-            .event_bus()
-            .consumer(&FAIL)?
-            .register(move |message| {
-                if message.into_body() == N {
-                    done.take().unwrap().send(processed).unwrap();
-                    return Ok(());
-                }
-                processed += 1;
-                Err(VertxError::other("expected"))
-            })?;
+        ctx.event_bus().consumer(&FAIL)?.register(move |message| {
+            if message.into_body() == N {
+                done.take().unwrap().send(processed).unwrap();
+                return Ok(());
+            }
+            processed += 1;
+            Err(VertxError::other("expected"))
+        })?;
         Ok(())
     }
 }

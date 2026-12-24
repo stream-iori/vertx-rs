@@ -47,8 +47,7 @@ struct Ping;
 
 impl Verticle for Ping {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus
+        ctx.event_bus()
             .consumer(&PING)?
             .register(|request| request.reply("pong"))?;
         Ok(())
@@ -79,7 +78,7 @@ async fn main() -> Result<()> {
 
 ## 如何选 API
 
-用 `vertx.event_bus()` 获取实例的共享总线。在 Verticle 的 `start` 里可通过 `ctx.vertx().event_bus()` 获取同一总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
+应用用 `vertx.event_bus()`，普通 Verticle 和 Worker 在 `start` 中用 `ctx.event_bus()`。两者获取同一实例的共享总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
 
 ### 消息通信
 

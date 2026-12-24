@@ -19,8 +19,7 @@ impl WorkerVerticle for Worker {
         let lane = self.0.take().unwrap();
         let mut next = 0;
         let mut done = Some(lane.done);
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&MessageAddress::<usize>::new(&lane.address))?
             .register(move |message| {
                 assert_eq!(message.into_body(), next);

@@ -34,17 +34,14 @@ impl WorkerVerticle for Worker {
     async fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> Result<()> {
         let mut finish = self.0.take();
         let mut next = 0;
-        ctx.vertx()
-            .event_bus()
-            .consumer(&INPUT)?
-            .register(move |message| {
-                assert_eq!(next, message.into_body());
-                next += 1;
-                if next == N {
-                    finish.take().unwrap().send(()).unwrap();
-                }
-                Ok(())
-            })?;
+        ctx.event_bus().consumer(&INPUT)?.register(move |message| {
+            assert_eq!(next, message.into_body());
+            next += 1;
+            if next == N {
+                finish.take().unwrap().send(()).unwrap();
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }
@@ -162,7 +159,7 @@ async fn sample(case: Case) -> (f64, f64) {
         vertx
             .spawn(async move {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-                let bound_bus = ctx.vertx().event_bus();
+                let bound_bus = ctx.event_bus();
                 let mut confirmations = Vec::new();
                 let mut native = Some(rx);
                 for index in 0..count {
@@ -294,7 +291,7 @@ async fn latency(limit: usize) {
     vertx
         .spawn(async move {
             let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
-            let bound_bus = ctx.vertx().event_bus();
+            let bound_bus = ctx.event_bus();
             bound_bus
                 .consumer(&ECHO)
                 .unwrap()
@@ -448,8 +445,7 @@ impl Verticle for TimedConsumer {
         let pending = self.pending;
         let state = Rc::new(RefCell::new((Vec::with_capacity(N), self.times.take())));
         let mut next = 0;
-        ctx.vertx()
-            .event_bus()
+        ctx.event_bus()
             .consumer(&TIMED)?
             .max_concurrency(self.limit)
             .register_local(move |message| {
@@ -531,8 +527,7 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
                 let ctx = vertx_rs::EventLoopContext::try_current().unwrap();
                 (0..subscribers)
                     .map(|_| {
-                        ctx.vertx()
-                            .event_bus()
+                        ctx.event_bus()
                             .register_receiver_with_capacity(&INPUT, n)
                             .unwrap()
                     })

@@ -18,15 +18,11 @@ async fn rc_refcell_shared_state_across_tasks(vertx: Vertx) {
         .deploy(local(|ctx| async move {
             let values = Rc::new(RefCell::new(Vec::<u32>::new()));
             let writer = values.clone();
-            ctx.vertx()
-                .event_bus()
-                .consumer(&PUT)?
-                .register_local(move |env| {
-                    writer.borrow_mut().push(*env.body());
-                    env.reply(())
-                })?;
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus().consumer(&PUT)?.register_local(move |env| {
+                writer.borrow_mut().push(*env.body());
+                env.reply(())
+            })?;
+            ctx.event_bus()
                 .consumer(&GET)?
                 .register_local(move |request| {
                     let n = values.borrow().len();
@@ -50,15 +46,11 @@ async fn rc_cell_shared_scalar_across_tasks(vertx: Vertx) {
         .deploy(local(|ctx| async move {
             let value = Rc::new(Cell::new(0u32));
             let writer = value.clone();
-            ctx.vertx()
-                .event_bus()
-                .consumer(&PUT)?
-                .register_local(move |env| {
-                    writer.set(*env.body());
-                    env.reply(())
-                })?;
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus().consumer(&PUT)?.register_local(move |env| {
+                writer.set(*env.body());
+                env.reply(())
+            })?;
+            ctx.event_bus()
                 .consumer(&GET)?
                 .register_local(move |request| request.reply(value.get()))?;
             Ok(())
@@ -79,13 +71,10 @@ async fn arc_atomic_counter_shared_across_verticles(vertx: Vertx) {
         let count = count.clone();
         vertx
             .deploy(local(move |ctx| async move {
-                ctx.vertx()
-                    .event_bus()
-                    .consumer(&COUNT)?
-                    .register(move |request| {
-                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-                        request.reply(n)
-                    })?;
+                ctx.event_bus().consumer(&COUNT)?.register(move |request| {
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    request.reply(n)
+                })?;
                 Ok(())
             }))
             .await
@@ -106,8 +95,7 @@ async fn arc_immutable_snapshot_shared_across_verticles(vertx: Vertx) {
         let snapshot = snapshot.clone();
         vertx
             .deploy(local(move |ctx| async move {
-                ctx.vertx()
-                    .event_bus()
+                ctx.event_bus()
                     .consumer(&SNAPSHOT)?
                     .register(move |request| {
                         let values = (*snapshot).clone();

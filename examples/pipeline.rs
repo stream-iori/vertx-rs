@@ -30,12 +30,13 @@ struct Calculator {
 impl WorkerVerticle for Calculator {
     async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
         let id = self.id;
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&SQUARE)?.register(move |request| {
-            let number = *request.body();
-            println!("实例 {id} 计算 {number} 的平方");
-            request.reply(number * number)
-        })?;
+        ctx.event_bus()
+            .consumer(&SQUARE)?
+            .register(move |request| {
+                let number = *request.body();
+                println!("实例 {id} 计算 {number} 的平方");
+                request.reply(number * number)
+            })?;
         Ok(())
     }
 }

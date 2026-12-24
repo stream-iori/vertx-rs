@@ -1,7 +1,7 @@
 //! Capability handles for managed execution. The scheduler owns the actual Context.
 use super::{Context, ContextData, Target};
 use crate::task::TaskHandle;
-use crate::{ContextId, Deployment, DeploymentId, Result, Vertx, VertxError};
+use crate::{ContextId, Deployment, DeploymentId, EventBus, Result, Vertx, VertxError};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -158,6 +158,13 @@ macro_rules! impl_common_context_methods {
             /// Explicit access to independent, instance-level services.
             pub fn vertx(&self) -> &Vertx {
                 &self.vertx
+            }
+
+            /// Returns the same shared bus as [`Vertx::event_bus`].
+            /// Send from any thread. Consumer registration binds to the managed
+            /// Context of this instance active at registration time.
+            pub fn event_bus(&self) -> EventBus {
+                self.vertx.event_bus()
             }
 
             /// Returns a cloneable handle for submitting Send tasks to this Context from any thread.

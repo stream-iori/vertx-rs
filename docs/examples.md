@@ -24,7 +24,7 @@ counter.request(4).await              ──→ total += 4
 
 ## 两个服务互相调用
 
-[verticle_to_verticle](../examples/verticle_to_verticle.rs) 中，Greeter 需要先等另一个服务，所以把异步函数 `greet` 交给回调执行。
+[verticle_to_verticle](../examples/verticle_to_verticle.rs) 中，Greeter 和 Uppercase 都用 `ctx.event_bus()` 注册消费者。Greeter 还用同一份总线句柄创建 `Requester`，在 `greet` 中等待 Uppercase 回复。
 
 ```text
 应用 ─── "  vertx  " ─→ Greeter ─── "vertx" ─→ Uppercase

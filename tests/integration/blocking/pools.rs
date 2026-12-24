@@ -49,8 +49,7 @@ async fn saturated_default_pool_leaves_worker_requests_and_event_loop_timers_run
     let vertx = builder().build().unwrap();
     vertx
         .deploy_worker(worker(|ctx| async move {
-            ctx.vertx()
-                .event_bus()
+            ctx.event_bus()
                 .consumer(&PING)?
                 .register(|request| request.reply(42))?;
             Ok(())

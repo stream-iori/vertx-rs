@@ -10,10 +10,9 @@ struct Counter;
 
 impl Verticle for Counter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
         // 只在启动时初始化一次。后续请求由同一个回调依次处理。
         let mut total = 0;
-        event_bus.consumer(&ADD)?.register(move |request| {
+        ctx.event_bus().consumer(&ADD)?.register(move |request| {
             total += request.body();
             request.reply(total)
         })?;

@@ -1,6 +1,7 @@
 //! Typed, in-process messaging with bounded consumer queues.
 //!
-//! Get the shared [`EventBus`] from [`Vertx::event_bus`](crate::Vertx::event_bus).
+//! Get the shared [`EventBus`] from [`EventLoopContext::event_bus`](crate::EventLoopContext::event_bus),
+//! [`WorkerContext::event_bus`](crate::WorkerContext::event_bus) or [`Vertx::event_bus`](crate::Vertx::event_bus).
 //! Send from any thread. Register on a managed Context of the same instance.
 //!
 //! | Address | Send | Received item |

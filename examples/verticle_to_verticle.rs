@@ -11,8 +11,7 @@ struct Uppercase;
 
 impl Verticle for Uppercase {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
-        event_bus.consumer(&UPPERCASE)?.register(|request| {
+        ctx.event_bus().consumer(&UPPERCASE)?.register(|request| {
             let uppercase = request.body().to_uppercase();
             request.reply(uppercase)
         })?;
@@ -24,7 +23,7 @@ struct Greeter;
 
 impl Verticle for Greeter {
     async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-        let event_bus = ctx.vertx().event_bus();
+        let event_bus = ctx.event_bus();
         let uppercase = event_bus.requester(&UPPERCASE);
         event_bus.consumer(&GREET)?.register(move |request| {
             // 每个请求各持有一个句柄。等待回复时，Greeter 也能接收下一条请求。
