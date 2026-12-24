@@ -196,6 +196,7 @@ async fn sample(case: Case) -> (f64, f64) {
                             bound_bus
                                 .consumer(address)
                                 .unwrap()
+                                .max_concurrency(1)
                                 .register(move |m| {
                                     let i = next;
                                     next += 1;

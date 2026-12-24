@@ -78,7 +78,7 @@ vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
 Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
-同 Context 的其他任务可在该 Future 等待时执行。EventBus 的异步订阅默认串行，显式开启并发后可在设定的在途上限内交错轮询消息。同一 EventLoop 上的其他订阅也可以在等待期间执行。
+同 Context 的其他任务可在该 Future 等待时执行。EventBus 的异步订阅默认可交错轮询任意数量的消息。需要逐条完成时设置 `.max_concurrency(1)`。同一 EventLoop 上的其他订阅也可以在等待期间执行。
 
 Worker 以一次 poll 为调度单位。如果一次 poll 内总能取到消息，其他任务就得继续等。为此，受管 Worker 订阅每取出 64 条消息就主动让出一次，详见[消费循环](eventbus.md#消费循环)。框架无法抢占正在执行的同步回调。
 

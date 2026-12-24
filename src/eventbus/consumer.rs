@@ -169,7 +169,9 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     /// Registers a callback on the current managed Context.
     ///
     /// The callback returns `Result<()>` directly or through a Future. Messages
-    /// start in mailbox order and can overlap up to the subscription's limit.
+    /// start in mailbox order. By default, pending Futures do not delay the next
+    /// message and may accumulate without bound. Use [`Self::max_concurrency`]
+    /// to limit overlap or set it to one for strictly serial processing.
     /// For requests, send the response with [`Request::reply`](super::Request::reply)
     /// or [`Request::fail`](super::Request::fail). Returning `Ok(())` alone sends nothing.
     ///
@@ -354,12 +356,19 @@ where
 
     let mut no_cancel = std::pin::pin!(std::future::pending());
     let mut in_flight = FuturesUnordered::new();
+    const FIRST_WARNING: usize = 256;
+    let mut next_warning = FIRST_WARNING;
     let mut outcome = loop {
         let envelope = tokio::select! {
             biased;
             () = &mut cancel => break inbox.cancellation_result(),
             Some(result) = in_flight.next(), if !in_flight.is_empty() => {
-                if let Err(error) = result { break Err(error); }
+                if let Err(error) = result {
+                    break Err(error);
+                }
+                if in_flight.len() < FIRST_WARNING / 2 {
+                    next_warning = FIRST_WARNING;
+                }
                 continue;
             }
             envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_concurrency => envelope,
@@ -371,6 +380,19 @@ where
             HandlerActivity::new(&ctx).start(|| queue.can_start().then(|| callback(message)))
         {
             in_flight.push(operation.run());
+            // Warn on growth, without logging each time load hovers around a threshold.
+            if in_flight.len() == next_warning {
+                let _ = crate::diagnostics::catch_panic(|| {
+                    tracing::warn!(
+                        address = %inbox.registration.address,
+                        context_id = %ctx.id(),
+                        subscription_id = inbox.registration.id.0,
+                        in_flight = in_flight.len(),
+                        "EventBus handler backlog"
+                    );
+                });
+                next_warning = next_warning.saturating_mul(2);
+            }
         }
     };
     inbox.finish_receiving().await;

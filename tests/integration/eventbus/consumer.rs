@@ -120,6 +120,7 @@ async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
             ctx.vertx()
                 .event_bus()
                 .consumer(&WORK)?
+                .max_concurrency(1)
                 .register_local(move |request| {
                     let guard = Guard(observed.clone());
                     async move {
@@ -154,7 +155,7 @@ async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn default_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
+async fn serial_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
     const WORK: RequestAddress<u8, u8> = RequestAddress::new("serial-work");
     const CHECK: RequestAddress<(), ()> = RequestAddress::new("in-flight-check");
     let (entered, mut started) = mpsc::unbounded_channel();
@@ -162,7 +163,12 @@ async fn default_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
     let handler_gate = gate.clone();
     vertx
         .deploy(local(move |ctx| async move {
-            let consumer = ctx.vertx().event_bus().consumer(&WORK)?.queue_capacity(1);
+            let consumer = ctx
+                .vertx()
+                .event_bus()
+                .consumer(&WORK)?
+                .queue_capacity(1)
+                .max_concurrency(1);
             let context_id = ExecutionInfo::current().unwrap().context_id;
             let thread = std::thread::current().id();
             consumer.register(move |request| {
@@ -230,6 +236,65 @@ async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions,
         Err(VertxError::InvalidOptions(_))
     ));
     vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn default_handlers_keep_starting_and_report_backlog_on_one_event_loop() {
+    use crate::support::TraceOutput;
+    use tracing::instrument::WithSubscriber;
+
+    const WORK: MessageAddress<usize> = MessageAddress::new("slow-downstream");
+    const COUNT: usize = 513;
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
+    let output = TraceOutput::default();
+    let gate = Arc::new(Semaphore::new(0));
+    let waiting = gate.clone();
+    let (entered, mut started) = mpsc::unbounded_channel();
+    vertx
+        .deploy(local(move |ctx| async move {
+            let thread = std::thread::current().id();
+            ctx.vertx()
+                .event_bus()
+                .consumer(&WORK)?
+                .queue_capacity(1)
+                .register(move |message| {
+                    let gate = waiting.clone();
+                    let entered = entered.clone();
+                    async move {
+                        assert_eq!(std::thread::current().id(), thread);
+                        entered.send(message.into_body()).unwrap();
+                        gate.acquire().await.unwrap().forget();
+                        Ok(())
+                    }
+                })?;
+            Ok(())
+        }))
+        .with_subscriber(output.dispatch())
+        .await
+        .unwrap();
+
+    let bus = vertx.event_bus();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for index in 0..COUNT {
+            bus.send(&WORK, index).await.unwrap();
+            assert_eq!(started.recv().await, Some(index));
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().active_message_handlers, COUNT);
+    let logs = output.text();
+    assert_eq!(logs.matches("EventBus handler backlog").count(), 2);
+    for threshold in [256, 512] {
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("address=slow-downstream")
+                    && line.contains(&format!("in_flight={threshold}")))
+        );
+    }
+    gate.add_permits(COUNT);
+    vertx.close().await.unwrap();
+    assert_eq!(vertx.diagnostics_snapshot().active_message_handlers, 0);
 }
 
 #[rstest]

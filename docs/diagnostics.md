@@ -47,6 +47,16 @@
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
 裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
 
+### EventBus 积压日志
+
+单个订阅的在途异步回调数首次达到 256 时，框架通过 `tracing` 发出 `WARN`，此后每翻倍再报一次。数量降到 128 以下后，从 256 重新告警。阈值只触发日志，不会暂停消费。应用需要安装能接收该级别的 subscriber。
+
+```text
+WARN EventBus handler backlog address=greet context_id=… subscription_id=… in_flight=512
+```
+
+`in_flight` 统计已经启动、还没结束的回调。对照快照中的 `queued_messages` 看还有多少消息没出队。单次高并发也会触发日志，判断持续积压时结合 `active_message_handlers` 的变化和请求超时次数。
+
 ### 阻塞检测
 
 每个实例默认启动一条独立检查线程，每秒扫描一次。阈值取决于执行操作的物理线程。

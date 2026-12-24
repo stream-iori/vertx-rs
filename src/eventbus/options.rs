@@ -183,13 +183,13 @@ impl Default for ConsumerOptions {
     fn default() -> Self {
         Self {
             capacity: 256,
-            max_concurrency: 1,
+            max_concurrency: usize::MAX,
         }
     }
 }
 
 impl ConsumerOptions {
-    /// Creates options with a mailbox capacity of 256 and serial handler execution.
+    /// Creates options with a mailbox capacity of 256 and no limit on overlapping handler Futures.
     pub fn new() -> Self {
         Self::default()
     }
@@ -212,6 +212,7 @@ impl ConsumerOptions {
     }
 
     /// Returns the configured number of handler Futures that can be active.
+    /// Defaults to `usize::MAX` (unlimited).
     pub fn max_concurrency(&self) -> usize {
         self.max_concurrency
     }

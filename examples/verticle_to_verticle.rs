@@ -27,7 +27,7 @@ impl Verticle for Greeter {
         let event_bus = ctx.vertx().event_bus();
         let uppercase = event_bus.requester(&UPPERCASE);
         event_bus.consumer(&GREET)?.register(move |request| {
-            // 每个请求各持有一个句柄，等待期间 Uppercase 可以继续处理。
+            // 每个请求各持有一个句柄。等待回复时，Greeter 也能接收下一条请求。
             greet(uppercase.clone(), request)
         })?;
         Ok(())

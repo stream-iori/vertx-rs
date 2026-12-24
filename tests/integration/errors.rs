@@ -551,7 +551,11 @@ async fn abort_reports_a_message_destructor_panic_through_the_subscription() {
 
     let (entered, mut started) = mpsc::unbounded_channel();
     let task = call_on_context(&vertx, move |ctx| {
-        let consumer = ctx.vertx().event_bus().consumer(&DROP_PANIC)?;
+        let consumer = ctx
+            .vertx()
+            .event_bus()
+            .consumer(&DROP_PANIC)?
+            .max_concurrency(1);
         consumer.register(move |_| {
             let entered = entered.clone();
             async move {

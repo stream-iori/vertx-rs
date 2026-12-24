@@ -57,7 +57,7 @@ fn heartbeat(ctx: &EventLoopContext) -> Result<TaskHandle<()>> {
 | 默认阻塞池 | 16 条线程，最多 128 个未完成任务，允许并行 |
 | 具名阻塞池 | 按配置额外创建，每个池独立限制线程和任务总数 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_queue_capacity` 配置 |
-| 消费者处理顺序 | 每订阅默认串行，显式设置 `with_max_concurrency(n)` 可重叠 |
+| 消费者处理顺序 | 同步回调逐条执行。异步默认不限并发，`with_max_concurrency(1)` 逐条完成 |
 | 请求 timeout | 30 秒 |
 | [阻塞检测](diagnostics.md#阻塞检测) | 每秒扫描一次，EventLoop 阈值 2 秒，Worker 和 blocking 阈值 60 秒 |
 

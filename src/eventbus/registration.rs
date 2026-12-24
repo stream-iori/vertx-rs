@@ -18,7 +18,7 @@ impl EventBus {
     ///
     /// Call [`ConsumerBuilder::register`] or [`ConsumerBuilder::register_local`]
     /// on the creating Context to activate the subscription. By default, each
-    /// subscription processes one message at a time and can queue 256 messages.
+    /// subscription can queue 256 messages with no limit on overlapping handler Futures.
     /// Creating the builder requires a managed Context of this instance and an open bus.
     ///
     /// ```

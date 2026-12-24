@@ -79,7 +79,7 @@ pub(super) struct Registration<M> {
 #[derive(Clone)]
 pub(crate) struct SubscriptionRegistration {
     router: Weak<Router>,
-    address: Arc<str>,
+    pub(super) address: Arc<str>,
     pub id: ResourceId,
 }
 

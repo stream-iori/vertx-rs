@@ -54,7 +54,7 @@
 - [阻塞检测测试](../src/deployment/tests/diagnostics.rs)同时阻塞 EventLoop、Worker 和具名阻塞池，检查快照能区分三个任务，独立检查线程能在操作返回前告警，同一次阻塞只告警一次。覆盖[线程记录切换与嵌套](../src/diagnostics/thread.rs)和[任务详情上限与 Waker 转发](../src/diagnostics/task/tests.rs)。
 - 队列快照区分 queued/reserved/waiting，详情受限；并发关闭/注销后活跃计数归零。
 - 虚拟时间下验证绝对期限和 Burst、Skip、Delay。真实 EventLoop 和 Worker 验证任务归属与协作停止。
-- Receiver 覆盖跨 Context 拒绝、取消安全和外部保留句柄。Handler 覆盖串行自请求、显式并发和迟到回复。
+- Receiver 覆盖跨 Context 拒绝、取消安全和外部保留句柄。Handler 覆盖默认并发与积压告警、串行自请求、显式限额和迟到回复。
 - 全 workspace 的单测、集成测试、Rustdoc、Clippy 和格式检查通过。跨业务门面的改动实际运行全部核心、Codec 和 Axum 示例。
 - 不以未经测量的性能或完整 Vert.x Core 兼容率作承诺。
 
