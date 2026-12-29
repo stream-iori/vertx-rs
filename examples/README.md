@@ -58,7 +58,7 @@ counter.request(4).await → total += 4 → 回复 7
 
 | 想看什么 | 示例 | 运行结果 |
 |---|---|---|
-| TCP 回显 | [tcp_echo](tcp_echo.rs) | 临时端口回显 `ping` |
+| TCP 回显 | [tcp_server](tcp_server.rs) | 临时端口回显 `ping` |
 | 一次部署两个实例，共享随机端口 | [tcp_shared_listener](tcp_shared_listener.rs) | 两个不同的 EventLoop 各接收一条连接 |
 
 下面三个示例需要指定 Cargo 包名。

@@ -151,7 +151,7 @@ cargo test --test integration read_and_close_errors
 cargo test --lib eventloop::tests::cancellation::
 ```
 
-网络示例先运行 `cargo run --example tcp_echo`，共享监听运行 `cargo run --example tcp_shared_listener`，HTTP 路由运行 `cargo run -p vertx-rs-axum --example axum_http1`。
+网络示例先运行 `cargo run --example tcp_server`，共享监听运行 `cargo run --example tcp_shared_listener`，HTTP 路由运行 `cargo run -p vertx-rs-axum --example axum_http1`。
 [示例说明](examples.md#tcp-与-http-示例)
 
 ## 独立项目与 CI

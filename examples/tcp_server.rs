@@ -1,5 +1,5 @@
 //! 启动一个本机 TCP 服务，内置客户端发送四个字节并检查回显。
-//! cargo run --example tcp_echo
+//! cargo run --example tcp_server
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
