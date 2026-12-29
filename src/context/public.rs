@@ -76,6 +76,12 @@ impl EventLoopContext {
         Ok(Self::new(ctx, vertx))
     }
 
+    /// Returns the shared bus with support for non-Send handlers on an EventLoop.
+    /// Sending works from any thread. Registration binds to the calling Context.
+    pub fn event_bus(&self) -> crate::eventbus::EventLoopBus {
+        crate::eventbus::EventLoopBus::new(self.vertx.event_bus())
+    }
+
     /// Defers a future on the same EventLoop. Both future and output may be !Send.
     pub fn spawn<F: Future + 'static>(&self, future: F) -> Result<TaskHandle<F::Output>>
     where
@@ -103,6 +109,37 @@ impl WorkerContext {
             inner: ctx.instance().ok_or(VertxError::VertxClosed)?,
         };
         Ok(Self::new(ctx, vertx))
+    }
+
+    /// Returns the shared bus. Callbacks and their futures must be Send.
+    /// Registration binds to the calling managed Context of this instance.
+    ///
+    /// ```compile_fail
+    /// use vertx_rs::{WorkerContext, Result, eventbus::MessageAddress};
+    /// fn invalid(ctx: &WorkerContext) -> Result<()> {
+    ///     let value = std::rc::Rc::new(1);
+    ///     ctx.event_bus().consumer(&MessageAddress::<()>::new("work"))?.register(move |_| {
+    ///         println!("{value}");
+    ///         Ok(())
+    ///     })?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use vertx_rs::{WorkerContext, Result, eventbus::MessageAddress};
+    /// fn invalid(ctx: &WorkerContext) -> Result<()> {
+    ///     ctx.event_bus().consumer(&MessageAddress::<()>::new("work"))?.register(|_| async {
+    ///         let value = std::rc::Rc::new(1);
+    ///         tokio::task::yield_now().await;
+    ///         println!("{value}");
+    ///         Ok(())
+    ///     })?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn event_bus(&self) -> EventBus {
+        self.vertx.event_bus()
     }
 
     /// Schedules a Send task on this Worker's logical context.
@@ -158,13 +195,6 @@ macro_rules! impl_common_context_methods {
             /// Explicit access to independent, instance-level services.
             pub fn vertx(&self) -> &Vertx {
                 &self.vertx
-            }
-
-            /// Returns the same shared bus as [`Vertx::event_bus`].
-            /// Send from any thread. Consumer registration binds to the managed
-            /// Context of this instance active at registration time.
-            pub fn event_bus(&self) -> EventBus {
-                self.vertx.event_bus()
             }
 
             /// Returns a cloneable handle for submitting Send tasks to this Context from any thread.

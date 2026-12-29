@@ -38,7 +38,7 @@ async fn verticle_pinned_to_single_thread(vertx: Vertx) {
             let context_handle = ctx.handle();
             ctx.event_bus()
                 .consumer(&AFFINITY)?
-                .register_local(move |request| {
+                .register(move |request| {
                     let (samples, count, context_handle) =
                         (samples.clone(), count.clone(), context_handle.clone());
                     async move {
@@ -284,7 +284,7 @@ async fn local_spawn_and_subscription_ownership_on_one_event_loop() {
             consumer.register(|_| Ok(())),
             Err(VertxError::ContextMismatch)
         ));
-        ctx.event_bus().consumer(&FIRST)?.register_local(move |_| {
+        ctx.event_bus().consumer(&FIRST)?.register(move |_| {
             assert_eq!(ExecutionInfo::current(), Some(execution));
             assert_eq!(std::thread::current().id(), thread);
             if let Some(processed) = processed.take() {

@@ -183,7 +183,7 @@ async fn only_a_serial_request_to_the_same_handler_is_rejected(vertx: Vertx, #[c
         let state = Rc::new(42);
         event_bus
             .consumer(&OTHER)?
-            .register_local(move |request| request.reply(*state))?;
+            .register(move |request| request.reply(*state))?;
         let consumer = event_bus.consumer(&ASK)?.max_concurrency(limit);
         consumer.register(move |request| {
             let event_bus = event_bus.clone();

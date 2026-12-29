@@ -38,6 +38,7 @@
 - [部署提交单测](../src/vertx/submission.rs)控制登记与提交之间的时序，覆盖命令丢弃、提交失败、panic、父部署停止和实例关闭。
 - 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`begin_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
+- 验证 `EventLoopBus` 回调跨 await 持有 `Rc` 后仍在原线程和 Context，Worker 通过该句柄创建回调消费者得到 `ContextMismatch`。Rustdoc 分别验证 Worker 和共享总线拒绝捕获 `Rc` 的闭包及跨 await 持有 `Rc` 的 Future。
 - EventBus 验证同步与异步回调、本地状态、并发上限以及处理单条异常后继续接收。[请求测试](../tests/integration/typed_request.rs)区分 `Ok(())` 和 `reply(())`，检查迟到的回复和拒绝各计数一次，且不触发异常回调。
 - TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `wait_closed()`。
 - [日志归属测试](../tests/integration/tracing_propagation.rs)验证发送方和接收方使用不同订阅器时，回调、手动收件与取消析构沿用接收任务的 Dispatch。默认沿用应用 Span，任务、blocking、发送和请求均不创建额外 Span。

@@ -20,7 +20,7 @@ counter.request(4).await              ──→ total += 4
 
 `total` 写在回调外，启动时只创建一次。`move` 把它交给回调保存。同步回调逐条执行，第二次请求能读到第一次留下的 3。加法和回复都是同步操作，回调直接返回 `request.reply(total)`。
 
-两个回调共享列表的例子见 [local_state](../examples/local_state.rs)。两个回调都用 `register_local` 注册在同一个 EventLoop 上，通过 `Rc` 共享列表。收到 `add` 的回复后再发 `read`，就能读到刚添加的值。
+两个回调共享列表的例子见 [local_state](../examples/local_state.rs)。两个回调都用 `ctx.event_bus().consumer(&address)?.register(...)?` 注册在同一个 EventLoop 上，通过 `Rc` 共享列表。收到 `add` 的回复后再发 `read`，就能读到刚添加的值。
 
 ## 两个服务互相调用
 

@@ -1,4 +1,4 @@
-//! 同一个 EventLoop 上，两个回调用 Rc 共享一份列表。
+//! EventLoop 上用 register 注册两个回调，通过 Rc 共享一份列表。
 //! cargo run --example local_state
 
 use std::cell::RefCell;
@@ -18,12 +18,12 @@ impl Verticle for ReadingList {
 
         // 两个回调共用同一份列表。Rc::clone 只复制指针。
         let writer = Rc::clone(&values);
-        event_bus.consumer(&ADD)?.register_local(move |request| {
+        event_bus.consumer(&ADD)?.register(move |request| {
             writer.borrow_mut().push(*request.body());
             request.reply(())
         })?;
 
-        event_bus.consumer(&READ)?.register_local(move |request| {
+        event_bus.consumer(&READ)?.register(move |request| {
             let snapshot = values.borrow().clone();
             request.reply(snapshot)
         })?;

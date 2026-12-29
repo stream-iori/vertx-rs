@@ -11,8 +11,9 @@
 //!
 //! # Receiving
 //!
-//! - For callbacks, use [`EventBus::consumer`] followed by [`ConsumerBuilder::register`]
-//!   or [`ConsumerBuilder::register_local`] on the same Context. Dropping the returned
+//! - Call [`EventBus::consumer`] or [`EventLoopBus::consumer`], then `register` on the same
+//!   Context. Only the EventLoop handle accepts non-Send callbacks and futures.
+//!   Dropping the returned
 //!   [`Subscription`] leaves the callback running. Call [`Subscription::unsubscribe`]
 //!   to remove the route and wait for cleanup.
 //! - [`EventBus::register_receiver`] and [`EventBus::register_receiver_with_capacity`] register a
@@ -45,8 +46,8 @@ mod request;
 mod route;
 
 pub use address::{Address, MessageAddress, RequestAddress};
-pub use bus::EventBus;
-pub use consumer::{ConsumerBuilder, Subscription};
+pub use bus::{EventBus, EventLoopBus};
+pub use consumer::{ConsumerBuilder, EventLoopConsumerBuilder, Subscription};
 pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};

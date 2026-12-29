@@ -82,7 +82,7 @@ P0 行为和性能基线
 | `Verticle::run` | 保留 `start` / `stop`，启动就绪、常驻工作与异步清理各有明确时机 |
 | `run_on_context` | 捕获 `ctx.handle()` 后通过 `ContextHandle::spawn` 回派，沿用现有任务取消和等待语义 |
 | Receiver 实现 Stream | 使用 `recv` 或 `into_stream`，在错误 Context 读取失败后可回到原 Context 继续读取 |
-| Handler 回调简化 | 同步和异步回调共用 `ConsumerBuilder::register`，EventLoop 本地状态用 `register_local` |
+| Handler 回调简化 | 同步和异步回调共用 `register`。后续线程约束见[消费循环](../docs/eventbus.md#消费循环) |
 | 任务名称和调度延迟 | 保留任务 ID，移除逐次 `ready_queue_wait` 日志，在基准统计等待分位数，暂不为每个任务保存名称 |
 | 其他路由策略 | 保留轮询和预绑定 Sender。扩大缓存、原子游标在冷地址负载有回退 |
 

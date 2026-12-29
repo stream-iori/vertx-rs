@@ -122,7 +122,7 @@ T                  → 可为业务自己的 Result               业务
 | `Receiver` 或其消息流 | 注销消费者并丢弃缓冲消息 | 转成流前可调用 `close()` |
 | `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
 | `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
-| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 或 `register_local` 激活 |
+| `ConsumerBuilder`、`EventLoopConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 激活 |
 
 [ping_pong](../examples/ping_pong.rs) 调用 `register` 后丢弃 `Subscription`，订阅仍然有效。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
 

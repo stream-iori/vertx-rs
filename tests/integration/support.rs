@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::deployment::Deployment;
 use vertx_rs::diagnostics::ExecutionInfo;
-use vertx_rs::eventbus::{ConsumerBuilder, Message, RequestAddress, Subscription};
+use vertx_rs::eventbus::{EventLoopConsumerBuilder, Message, RequestAddress, Subscription};
 use vertx_rs::runtime::ShutdownOptions;
 use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
 
@@ -56,7 +56,7 @@ pub(super) async fn call_on_context<T: Send + 'static>(
 }
 
 pub(super) fn observe<T: Send + 'static>(
-    consumer: ConsumerBuilder<Message<T>>,
+    consumer: EventLoopConsumerBuilder<Message<T>>,
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();

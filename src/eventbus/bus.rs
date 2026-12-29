@@ -13,7 +13,8 @@ use std::sync::Arc;
 /// Consumer registration binds to the current managed Context of this instance.
 /// Outside that Context, registration returns [`crate::VertxError::ContextMismatch`].
 /// Use [`Self::consumer`] with [`super::ConsumerBuilder::register`] for callbacks.
-/// On an EventLoop, [`super::ConsumerBuilder::register_local`] accepts non-Send handlers.
+/// Both callback and future must be Send, even on an EventLoop.
+/// Use [`EventLoopBus::consumer`] for non-Send handlers.
 ///
 /// Share a type contract through
 /// [`super::MessageAddress`] and [`super::RequestAddress`].
@@ -86,5 +87,28 @@ impl EventBus {
         // A global close can cancel before it acquires the router's admission lock.
         self.ensure_open()?;
         Ok(consumer)
+    }
+}
+
+/// The shared bus with an EventLoop-only [`consumer`](Self::consumer) entry point.
+///
+/// Obtain it from [`crate::EventLoopContext::event_bus`]. Clones share the same
+/// [`EventBus`] and can send from any thread, even after the source deployment stops.
+/// Dropping a handle leaves subscriptions intact. Dereferencing to `&EventBus`
+/// selects the shared API, whose callback registrations require Send.
+#[derive(Clone)]
+pub struct EventLoopBus(EventBus);
+
+impl EventLoopBus {
+    pub(crate) fn new(bus: EventBus) -> Self {
+        Self(bus)
+    }
+}
+
+impl std::ops::Deref for EventLoopBus {
+    type Target = EventBus;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }

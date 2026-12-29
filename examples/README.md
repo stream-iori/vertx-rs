@@ -38,7 +38,7 @@ counter.request(4).await → total += 4 → 回复 7
 | 想看什么 | 示例 | 运行结果 |
 |---|---|---|
 | 取回结果和取消任务 | [spawn](spawn.rs) | 第一个任务返回问候，第二个得到 `Cancelled` |
-| 共享本地状态 | [local_state](local_state.rs) | `add` 依次写入 1 和 2，`read` 读到 `[1, 2]` |
+| 用 EventLoop 的 `register` 共享 `Rc` | [local_state](local_state.rs) | `add` 依次写入 1 和 2，`read` 读到 `[1, 2]` |
 | 同一线程上的不同 Context | [event_loop_affinity](event_loop_affinity.rs) | Context 按 A → B → A 切换，线程相同 |
 | 从应用线程回到原部署 | [context_handle](context_handle.rs) | 回调落在原 Context，停止后拒绝提交 |
 | 两个 Worker 分担计算 | [pipeline](pipeline.rs) | 一个算 3 的平方，另一个算 4 的平方，调用方输出 `3² + 4² = 9 + 16 = 25` |

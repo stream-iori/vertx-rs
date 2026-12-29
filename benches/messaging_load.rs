@@ -448,7 +448,7 @@ impl Verticle for TimedConsumer {
         ctx.event_bus()
             .consumer(&TIMED)?
             .max_concurrency(self.limit)
-            .register_local(move |message| {
+            .register(move |message| {
                 let (i, start) = message.into_body();
                 assert_eq!(i, next);
                 next += 1;

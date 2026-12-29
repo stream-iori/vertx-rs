@@ -61,7 +61,7 @@ async fn local_callback_can_start_its_own_unregister(vertx: Vertx) {
             finished.send(()).unwrap();
         });
         let mut pending = Some((handle, on_drop));
-        let subscription = ctx.event_bus().consumer(&SELF)?.register_local(move |_| {
+        let subscription = ctx.event_bus().consumer(&SELF)?.register(move |_| {
             let (handle, on_drop) = pending.take().expect("exactly one callback");
             async move {
                 let _on_drop = on_drop;
@@ -116,7 +116,7 @@ async fn serial_handler_keeps_the_same_future_across_wakes(vertx: Vertx) {
             ctx.event_bus()
                 .consumer(&WORK)?
                 .max_concurrency(1)
-                .register_local(move |request| {
+                .register(move |request| {
                     let guard = Guard(observed.clone());
                     async move {
                         let original = std::ptr::from_ref(&guard);

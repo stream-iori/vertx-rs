@@ -44,7 +44,7 @@ Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x
 ### API 职责与资源归属
 
 - 应用创建 `Vertx`，决定部署顺序、业务就绪与故障处理，在退出时显式等待 `vertx.close().await`。框架负责单次部署的启动和回滚、资源清理与线程回收。`vertx.deploy` 创建根部署，`ctx.deploy` 沿用当前归属。部署管理按 ID 查询，业务名称只用于展示。向原 Context 跨线程回派用 `ctx.handle()` 或在受管回调中用 `ContextHandle::try_current()?`，创建独立的实例级 Context 用 `vertx.new_context()?`。这些入口均返回 `ContextHandle`。
-- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。默认回调和 Future 要求 `Send`，EventLoop 上捕获 `Rc` 等本地状态时用 `_local`。
+- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。回调统一用 `register`。通过 `EventLoopContext::event_bus` 注册时可以捕获 `Rc`，Worker 和共享 `EventBus` 要求回调及 Future 实现 `Send`。
 - 常用操作直接调用，高级配置用 Builder。配置对象用 `with_xxx(value)` 设置，`xxx()` 读取。内部共用注册和校验逻辑，避免重复入口。
 - 有资源归属的类型在 Rustdoc 中明确 Drop 的效果和等待清理的方法。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 

@@ -18,16 +18,14 @@ async fn rc_refcell_shared_state_across_tasks(vertx: Vertx) {
         .deploy(local(|ctx| async move {
             let values = Rc::new(RefCell::new(Vec::<u32>::new()));
             let writer = values.clone();
-            ctx.event_bus().consumer(&PUT)?.register_local(move |env| {
+            ctx.event_bus().consumer(&PUT)?.register(move |env| {
                 writer.borrow_mut().push(*env.body());
                 env.reply(())
             })?;
-            ctx.event_bus()
-                .consumer(&GET)?
-                .register_local(move |request| {
-                    let n = values.borrow().len();
-                    request.reply(n)
-                })?;
+            ctx.event_bus().consumer(&GET)?.register(move |request| {
+                let n = values.borrow().len();
+                request.reply(n)
+            })?;
             Ok(())
         }))
         .await
@@ -46,13 +44,13 @@ async fn rc_cell_shared_scalar_across_tasks(vertx: Vertx) {
         .deploy(local(|ctx| async move {
             let value = Rc::new(Cell::new(0u32));
             let writer = value.clone();
-            ctx.event_bus().consumer(&PUT)?.register_local(move |env| {
+            ctx.event_bus().consumer(&PUT)?.register(move |env| {
                 writer.set(*env.body());
                 env.reply(())
             })?;
             ctx.event_bus()
                 .consumer(&GET)?
-                .register_local(move |request| request.reply(value.get()))?;
+                .register(move |request| request.reply(value.get()))?;
             Ok(())
         }))
         .await

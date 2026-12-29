@@ -57,7 +57,7 @@ EventLoop 3 → OS 线程 D → CPU 3
 | `vertx.spawn_blocking` | 默认阻塞池，独立的来源 ID | 实例 |
 | `ctx.blocking_executor(name)?.spawn` | 指定阻塞池，保留来源 ID | 当前 Context |
 
-普通 Verticle 和 Worker 都能用 `ctx.event_bus()` 访问实例的[共享总线](eventbus.md)。通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
+普通 Verticle 和 Worker 都能用 `ctx.event_bus()` 访问实例的[共享总线](eventbus.md)。普通 Verticle 从 `ctx.event_bus()` 取得 `EventLoopBus`，回调及 Future 可使用 `Rc`。Worker 和 `vertx.event_bus()` 返回的 `EventBus` 要求回调及 Future 实现 `Send`。通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
 
 ### 复用 Context 和新建 Context
 

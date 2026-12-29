@@ -4,7 +4,7 @@ use crate::support::{
 use rstest::rstest;
 use tokio::sync::mpsc;
 use vertx_rs::eventbus::{
-    ConsumerBuilder, DeliveryOptions, Headers, Message, MessageAddress, RequestAddress,
+    DeliveryOptions, EventLoopConsumerBuilder, Headers, Message, MessageAddress, RequestAddress,
 };
 use vertx_rs::{Vertx, VertxError};
 
@@ -123,7 +123,7 @@ async fn verticles_communicate_through_their_bound_buses(vertx: Vertx) {
 #[tokio::test]
 async fn registration_in_stopping_deployment_is_rejected(vertx: Vertx) {
     const LATE: MessageAddress<()> = MessageAddress::new("late");
-    struct LateConsumer(Option<ConsumerBuilder<Message<()>>>);
+    struct LateConsumer(Option<EventLoopConsumerBuilder<Message<()>>>);
     impl vertx_rs::Verticle for LateConsumer {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> vertx_rs::Result<()> {
             self.0 = Some(ctx.event_bus().consumer(&LATE)?);
@@ -321,13 +321,14 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
         event_bus.consumer(&PING),
         Err(VertxError::ContextMismatch)
     ));
+    let loop_bus = call_on_context(&vertx, |ctx| Ok(ctx.event_bus()))
+        .await
+        .unwrap();
     let (send, receive) = tokio::sync::oneshot::channel();
     let worker = vertx
         .deploy_worker(crate::support::worker(move |_| async move {
             assert!(matches!(
-                event_bus
-                    .consumer(&LOCAL)?
-                    .register_local(|request| request.reply(0)),
+                loop_bus.consumer(&LOCAL),
                 Err(VertxError::ContextMismatch)
             ));
             event_bus
@@ -339,19 +340,22 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
         }))
         .await
         .unwrap();
-    let (event_bus, worker_builder) = receive.await.unwrap();
-    let retained = event_bus.clone();
+    let (retained, worker_builder) = receive.await.unwrap();
     let service = vertx
-        .deploy(local(move |_| async move {
+        .deploy(local(move |ctx| async move {
             assert!(matches!(
                 worker_builder.register(|request| request.reply(0)),
                 Err(VertxError::ContextMismatch)
             ));
+            let owner = ctx.id();
+            let thread = std::thread::current().id();
             let count = std::rc::Rc::new(std::cell::Cell::new(0));
-            event_bus.consumer(&LOCAL)?.register_local(move |request| {
+            ctx.event_bus().consumer(&LOCAL)?.register(move |request| {
                 let count = count.clone();
                 async move {
                     tokio::task::yield_now().await;
+                    assert_eq!(std::thread::current().id(), thread);
+                    assert_eq!(vertx_rs::EventLoopContext::try_current()?.id(), owner);
                     count.set(count.get() + 1);
                     request.reply(count.get())
                 }

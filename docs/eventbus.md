@@ -2,7 +2,7 @@
 
 [返回文档索引](index.md)
 
-在 `EventLoopContext` 和 `WorkerContext` 上用 `ctx.event_bus()`，在应用中用 `vertx.event_bus()`。三个入口返回同一实例的共享总线句柄。所有通信类型都从 `vertx_rs::eventbus` 导入。
+在 `EventLoopContext` 和 `WorkerContext` 上用 `ctx.event_bus()`，在应用中用 `vertx.event_bus()`。三个入口使用同一实例的路由表，句柄类型决定注册回调时的线程约束。所有通信类型都从 `vertx_rs::eventbus` 导入。
 
 句柄可以跨线程发送消息。订阅归注册时的受管 Context 所有。比如在 Worker 的 `start` 中注册消费者，Worker 部署停止时会注销这个消费者，其他部署仍可使用总线。
 
@@ -51,7 +51,7 @@ fn register(event_bus: &EventBus) -> Result<()> {
 
 ## 配置回调消费者
 
-`consumer` 只创建 `ConsumerBuilder`。在同一个 Context 上调用 `register` 或 `register_local` 时，框架校验最终配置并注册订阅。丢弃未激活的 Builder 或注册失败都不会留下订阅。
+`consumer` 只创建 Builder。在同一个 Context 上调用 `register` 时，框架校验最终配置并注册订阅。丢弃未激活的 Builder 或注册失败都不会留下订阅。
 
 异步回调默认不限并发。一个请求等待回复时，同一个订阅可以继续处理下一条消息。需要严格逐条完成时，设置 `.max_concurrency(1)`。[延迟回复](../examples/deferred_reply.rs)显式限制为最多 4 个在途请求。
 
@@ -205,12 +205,18 @@ let reader = ctx.spawn(async move {
 | `Result<()>` | 回调返回时完成 |
 | `Future<Output = Result<()>>` | Future 完成时。等待期间默认可以继续启动新消息 |
 
-| 注册方法 | 回调及其 Future | 注册位置 |
-|---|---|---|
-| `register` | 要求 `Send` | EventLoop 或 Worker |
-| `register_local` | 允许 `!Send` | 仅 EventLoop |
+三个入口都用 `consumer(&address)?.register(callback)?`，成功后返回 `Subscription`。
 
-注册成功后返回 `Subscription`。在 EventLoop 上捕获 `Rc` 时用 `register_local`，见[本地状态](../examples/local_state.rs)。Worker 调用它会返回 `ContextMismatch`。
+| 获取句柄的入口 | 句柄 → Builder | 回调及其 Future |
+|---|---|---|
+| `EventLoopContext::event_bus()` | `EventLoopBus` → `EventLoopConsumerBuilder` | 允许 `!Send`，见[共享本地状态](../examples/local_state.rs) |
+| `WorkerContext::event_bus()` | `EventBus` → `ConsumerBuilder` | 要求 `Send`，见[两个 Worker](../examples/pipeline.rs) |
+| `Vertx::event_bus()` | `EventBus` → `ConsumerBuilder` | 要求 `Send`，即使当前在 EventLoop 上 |
+
+编译器根据句柄类型检查回调。两种句柄都要求回调和 Future 满足 `'static`，消息和回复类型满足 `Send + 'static`。
+
+- 需要捕获 `Rc` 时，用普通 Verticle 的 `ctx.event_bus()`。在受管 EventLoop 回调中也可以用 `EventLoopContext::try_current()?.event_bus()`。把句柄传给辅助函数时，参数写成 `&EventLoopBus` 可保留这个能力，写成 `&EventBus` 则要求 `Send`。
+- `EventLoopBus` 可克隆、跨线程发送。它的 `consumer` 绑定调用时所在的同实例 EventLoop Context，在 Worker 上调用会返回 `ContextMismatch`。发送、请求和手动收件通过 `Deref` 沿用 `EventBus` 的规则。
 
 回复和处理完成是两个事件。调用方取消或超时后再回复，回复方拿到 `Err(VertxError::ReplyClosed)`，诊断计入 `late_replies`。受管回调返回 `ReplyClosed` 时，订阅继续消费，不触发异常回调。这条规则看回调最终返回的错误，嵌套请求通过 `?` 传出的 `ReplyClosed` 也一样。需要区分下游未回复时，在回调里捕获该错误并用 `request.fail(...)` 告知上游。手动收件由应用自行处理错误。
 
@@ -230,7 +236,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 ## 归属与竞态
 
-注册需要同一 Vertx 实例的受管 Context。跨实例、裸 Tokio 任务或同步 blocking 中的注册会返回 `ContextMismatch`。`ConsumerBuilder` 绑定创建时的 Context，必须回到同一 Context 激活。即便在同一条 OS 线程，换一个 Context 也会得到 `ContextMismatch`。手动接收的 `recv` 同样检查归属。
+注册需要同一 Vertx 实例的受管 Context。跨实例、裸 Tokio 任务或同步 blocking 中的注册会返回 `ContextMismatch`。两种 Builder 都绑定创建时的 Context，必须回到同一 Context 激活。即便在同一条 OS 线程，换一个 Context 也会得到 `ContextMismatch`。手动接收的 `recv` 同样检查归属。
 
 要让订阅跟随实例，在 `vertx.spawn(...)` 或 `vertx.new_context()?.spawn(...)` 的任务内通过 `event_bus` 注册。
 
@@ -259,7 +265,7 @@ Worker 的每个受管订阅累计取出 64 条消息后，在领取下一条之
 
 ## API 取舍
 
-手动收件只有一个读取者，容量可以在创建邮箱时直接指定。`max_concurrency` 控制框架驱动的回调数量，只在 `ConsumerBuilder` 上配置。
+手动收件只有一个读取者，容量可以在创建邮箱时直接指定。`max_concurrency` 控制框架驱动的回调数量，只在回调消费者的 Builder 上配置。
 
 [计数器](../examples/counter.rs)只需要回复正文，[延迟回复](../examples/deferred_reply.rs)还需要回复头。集成测试还直接轮询请求 Future，[字节适配器](../adapters/codec/src/lib.rs) 需要按次传入 `RequestOptions`。
 

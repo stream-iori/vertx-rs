@@ -1,6 +1,9 @@
 //! Typed registration on the current Context of the bus owner.
 use super::queue::ConsumerTask;
-use super::{Address, ConsumerBuilder, ConsumerOptions, EventBus, Receiver};
+use super::{
+    Address, ConsumerBuilder, ConsumerOptions, EventBus, EventLoopBus, EventLoopConsumerBuilder,
+    Receiver,
+};
 use crate::context::Context;
 use crate::{Result, VertxError};
 use std::sync::Arc;
@@ -16,8 +19,8 @@ impl EventBus {
 
     /// Configures a callback for a message or request address.
     ///
-    /// Call [`ConsumerBuilder::register`] or [`ConsumerBuilder::register_local`]
-    /// on the creating Context to activate the subscription. By default, each
+    /// Call [`ConsumerBuilder::register`] on the creating Context to activate
+    /// the subscription. By default, each
     /// subscription can queue 256 messages with no limit on overlapping handler Futures.
     /// Creating the builder requires a managed Context of this instance and an open bus.
     ///
@@ -41,7 +44,8 @@ impl EventBus {
     /// }
     /// ```
     pub fn consumer<A: Address>(&self, address: &A) -> Result<ConsumerBuilder<A::Item>> {
-        ConsumerBuilder::new(self, address)
+        let ctx = self.registration_context()?;
+        ConsumerBuilder::new(self, ctx.id(), address)
     }
 
     /// Registers a single-reader mailbox immediately on the current managed Context.
@@ -72,5 +76,17 @@ impl EventBus {
             binding.protocol,
             capacity,
         )
+    }
+}
+
+impl EventLoopBus {
+    /// Configures a callback on the calling EventLoop of this instance.
+    /// Returns [`VertxError::ContextMismatch`] on a Worker, outside a managed
+    /// Context or on a different instance. A closed bus rejects new builders.
+    /// Call [`EventLoopConsumerBuilder::register`] on the same Context to activate it.
+    pub fn consumer<A: Address>(&self, address: &A) -> Result<EventLoopConsumerBuilder<A::Item>> {
+        let ctx = self.registration_context()?;
+        ctx.ensure_current_event_loop_context()?;
+        ConsumerBuilder::new(self, ctx.id(), address).map(EventLoopConsumerBuilder)
     }
 }

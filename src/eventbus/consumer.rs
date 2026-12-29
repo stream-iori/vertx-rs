@@ -75,10 +75,10 @@ impl Subscription {
 /// Configuration for a subscription that receives messages of type `M`.
 ///
 /// Activate the route on the creating Context with [`Self::register`].
-/// On an EventLoop, [`Self::register_local`] also accepts non-Send callbacks and futures.
+/// For non-Send callbacks and futures use [`EventLoopConsumerBuilder`].
 /// Dropping an unused builder has no effect.
 /// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
-#[must_use = "call register or register_local to activate this subscription"]
+#[must_use = "call register to activate this subscription"]
 pub struct ConsumerBuilder<M> {
     owner: crate::ContextId,
     event_bus: EventBus,
@@ -89,12 +89,15 @@ pub struct ConsumerBuilder<M> {
 }
 
 impl<M: Send + 'static> ConsumerBuilder<M> {
-    pub(super) fn new(event_bus: &EventBus, address: &impl Address<Item = M>) -> Result<Self> {
+    pub(super) fn new(
+        event_bus: &EventBus,
+        owner: crate::ContextId,
+        address: &impl Address<Item = M>,
+    ) -> Result<Self> {
         let binding = address.binding();
-        let ctx = event_bus.registration_context()?;
         event_bus.ensure_open()?;
         Ok(Self {
-            owner: ctx.id(),
+            owner,
             event_bus: event_bus.clone(),
             address: binding.name.into(),
             protocol: binding.protocol,
@@ -167,6 +170,7 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     }
 
     /// Registers a callback on the current managed Context.
+    /// Both the callback and its future must be Send, even on an EventLoop.
     ///
     /// The callback returns `Result<()>` directly or through a Future. Messages
     /// start in mailbox order. By default, pending Futures do not delay the next
@@ -216,6 +220,19 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     ///     Ok(())
     /// }
     /// ```
+    ///
+    /// ```compile_fail
+    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
+    /// fn invalid(bus: &EventBus) -> Result<()> {
+    ///     bus.consumer(&MessageAddress::<()>::new("work"))?.register(|_| async {
+    ///         let value = std::rc::Rc::new(1);
+    ///         tokio::task::yield_now().await;
+    ///         println!("{value}");
+    ///         Ok(())
+    ///     })?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn register<Output, Mode>(
         self,
         mut callback: impl FnMut(M) -> Output + Send + 'static,
@@ -240,22 +257,6 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
         self.activate(&context, ready, task)
     }
 
-    /// Like [`Self::register`] on the current EventLoop, without the `Send` bounds.
-    ///
-    /// The callback and its Future can hold thread-local state.
-    /// Returns [`VertxError::ContextMismatch`] on a Worker.
-    pub fn register_local<Output, Mode>(
-        self,
-        callback: impl FnMut(M) -> Output + 'static,
-    ) -> Result<Subscription>
-    where
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: 'static,
-    {
-        let context = self.registration_context()?;
-        self.register_on_event_loop(context, callback)
-    }
-
     fn register_on_event_loop<Output, Mode>(
         self,
         context: Context,
@@ -275,6 +276,66 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
             Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)
+    }
+}
+
+/// Configures a subscription whose handler stays on the calling EventLoop.
+/// Dropping an unused builder creates no subscription.
+#[must_use = "call register to activate this subscription"]
+pub struct EventLoopConsumerBuilder<M>(pub(super) ConsumerBuilder<M>);
+
+impl<M: Send + 'static> EventLoopConsumerBuilder<M> {
+    /// Returns the configured address.
+    pub fn address(&self) -> &str {
+        self.0.address()
+    }
+
+    /// Sets mailbox capacity, validated at registration.
+    pub fn queue_capacity(self, capacity: usize) -> Self {
+        Self(self.0.queue_capacity(capacity))
+    }
+
+    /// Limits overlapping handler futures. Set to one for serial processing.
+    pub fn max_concurrency(self, limit: usize) -> Self {
+        Self(self.0.max_concurrency(limit))
+    }
+
+    /// Replaces both settings. Later setters override individual values.
+    pub fn options(self, options: ConsumerOptions) -> Self {
+        Self(self.0.options(options))
+    }
+
+    /// Registers on the creating EventLoop Context, accepting non-Send callbacks and futures.
+    /// Another Context returns [`VertxError::ContextMismatch`]. Configuration, ordering,
+    /// error handling and cleanup follow [`ConsumerBuilder::register`].
+    ///
+    /// ```
+    /// use std::{cell::Cell, rc::Rc};
+    /// use vertx_rs::{EventLoopContext, Result, eventbus::RequestAddress};
+    /// fn register(ctx: &EventLoopContext) -> Result<()> {
+    ///     let count = Rc::new(Cell::new(0));
+    ///     let address = RequestAddress::<(), u32>::new("count");
+    ///     ctx.event_bus().consumer(&address)?.register(move |request| {
+    ///         let count = Rc::clone(&count);
+    ///         async move {
+    ///             tokio::task::yield_now().await;
+    ///             count.set(count.get() + 1);
+    ///             request.reply(count.get())
+    ///         }
+    ///     })?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn register<Output, Mode>(
+        self,
+        callback: impl FnMut(M) -> Output + 'static,
+    ) -> Result<Subscription>
+    where
+        Output: CallbackOutput<(), Mode>,
+        Output::Future: 'static,
+    {
+        let context = self.0.registration_context()?;
+        self.0.register_on_event_loop(context, callback)
     }
 }
 

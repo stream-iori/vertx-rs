@@ -25,7 +25,7 @@
 - `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
 - EventBus 新增可复用的 `Requester` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `wait_closed`。
 - 应用通过 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 直接获得可克隆的实例。移除独立的运行时所有者和应用托管入口。应用在成功和错误路径都要显式等待 `vertx.close().await` 或 `vertx.close_with_drain(...).await`。丢弃句柄只释放引用。
-- 通过 `vertx.event_bus()` 获取实例的共享总线，跨线程发送或在当前受管 Context 注册消费者。默认回调及其 Future 要求 `Send`。在 EventLoop 上捕获本地状态用 `consumer(&address)?.register_local(...)?`。
+- **破坏性变更**　删除 `register_local`，消费者统一用 `register`。`EventLoopContext::event_bus()` 返回 `EventLoopBus`，其 `consumer()` 返回 `EventLoopConsumerBuilder`，支持 `!Send` 回调及 Future。Worker 和 Vertx 仍返回 `EventBus`，回调及 Future 仍要求 `Send`。
 - `deployment_builder().deploy_many` 和 `deployment_builder().deploy_many_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
 - Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。

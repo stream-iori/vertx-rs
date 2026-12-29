@@ -53,7 +53,7 @@ struct CallbackFault {
 }
 
 impl CallbackFault {
-    fn start_callback(&mut self, event_bus: EventBus) -> ReadyCallback {
+    fn start_callback(&mut self, event_bus: &EventBus) -> ReadyCallback {
         let execution = ExecutionInfo::current().unwrap();
         let consumer = event_bus.consumer(&CALLBACK_FAULT).unwrap();
         self.handler = Some(consumer.register(|_| Ok(())).unwrap());
@@ -83,7 +83,7 @@ impl CallbackFault {
 
 impl Verticle for CallbackFault {
     fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> impl Future<Output = Result<()>> {
-        self.start_callback(ctx.event_bus())
+        self.start_callback(&ctx.event_bus())
     }
 
     fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> {
@@ -93,7 +93,7 @@ impl Verticle for CallbackFault {
 
 impl WorkerVerticle for CallbackFault {
     fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> impl Future<Output = Result<()>> + Send {
-        self.start_callback(ctx.event_bus())
+        self.start_callback(&ctx.event_bus())
     }
 
     fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> + Send {

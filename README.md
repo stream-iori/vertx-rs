@@ -101,7 +101,7 @@ async fn main() -> Result<()> {
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.register_receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 跨服务关联业务日志 | 应用在 headers 里传递 [`correlation-id`](examples/deferred_reply.rs)，接收方在自己的任务中记录日志 |
-| 处理器捕获 `Rc` 等本地状态 | 在 EventLoop 上用 `event_bus.consumer(&address)?.register_local(...)?` |
+| 处理器捕获 `Rc` 等本地状态 | 用 [EventLoop 的 `ctx.event_bus().consumer(&address)?.register(...)?`](examples/local_state.rs)。Worker 和 `vertx.event_bus()` 要求回调及 Future 实现 `Send` |
 | 延后回复、返回 headers | 从 `Request` 取出一次性的 `ReplySender`，可[感知调用方超时](examples/request_timeout.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 

@@ -29,6 +29,7 @@ struct Calculator {
 
 impl WorkerVerticle for Calculator {
     async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
+        // Worker 也用 register，回调和返回的 Future 都要满足 Send。
         let id = self.id;
         ctx.event_bus()
             .consumer(&SQUARE)?
