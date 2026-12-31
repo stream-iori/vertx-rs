@@ -26,7 +26,7 @@ counter.request(4).await → total += 4 → 回复 7
 | 一次请求和回复 | [ping_pong](ping_pong.rs) | `ping -> pong` |
 | 回调记住上次的值 | [counter](counter.rs) | 两次回复分别为 3 和 7 |
 | 两个服务互相调用 | [verticle_to_verticle](verticle_to_verticle.rs) | Greeter 等 Uppercase 回复，输出 `Hello, VERTX!` |
-| 定时广播 | [timers](timers.rs) | 监控和审计都收到三次心跳 |
+| 定时广播 | [timers](timers.rs) | 复用 Sender 广播，监控和审计各收到三条带消息头的心跳 |
 | 有界邮箱和并发收发 | [admission_limits](admission_limits.rs) | 文件 1 处理中，文件 2 排队，文件 3 被拒绝，继续指令仍能送达 |
 | 调用方超时 | [request_timeout](request_timeout.rs) | 仍能取出 21，回复 42 时得到 `ReplyClosed` |
 | 把业务错误作为结果返回 | [typed_service](typed_service.rs) | `Ok(42)` 和 `Err(Overflow)` |

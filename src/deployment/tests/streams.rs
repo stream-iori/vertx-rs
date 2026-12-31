@@ -1,6 +1,6 @@
 //! Backpressure cancellation, context isolation and pipe ending policies.
 
-use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_on_instance, vertx};
+use super::support::{PipeProbe, ProbeSink, TraceOutput, capture, observe_serial, vertx};
 use rstest::rstest;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::diagnostics::ExecutionInfo;
-use vertx_rs::eventbus::{ConsumerOptions, MessageAddress};
+use vertx_rs::eventbus::MessageAddress;
 use vertx_rs::{Vertx, VertxError};
 
 #[tokio::test]
@@ -113,15 +113,7 @@ async fn send_abort_and_timeout_release_waiters_and_drop_on_context(vertx: Vertx
     let (ctx, execution) = capture(&vertx).await;
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
-    let (_handler, mut observed) = observe_on_instance(
-        &vertx,
-        &BLOCKED_SEND,
-        ConsumerOptions::new()
-            .with_queue_capacity(1)
-            .with_max_concurrency(1),
-        Some(gate.clone()),
-    )
-    .await;
+    let (_handler, mut observed) = observe_serial(&vertx, &BLOCKED_SEND, 1, gate.clone()).await;
     event_bus.send(&BLOCKED_SEND, 0).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body(), 0);
     event_bus.send(&BLOCKED_SEND, 1).await.unwrap();

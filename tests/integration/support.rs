@@ -75,16 +75,32 @@ pub(super) fn observe<T: Send + 'static>(
 pub(super) async fn observe_on_instance<T: Send + 'static>(
     vertx: &Vertx,
     address: &vertx_rs::eventbus::MessageAddress<'_, T>,
-    options: vertx_rs::eventbus::ConsumerOptions,
-    gate: Option<Arc<Semaphore>>,
 ) -> Observed<T> {
     let name = address.address().to_owned();
     call_on_context(vertx, move |ctx| {
         observe(
             ctx.event_bus()
-                .consumer(&vertx_rs::eventbus::MessageAddress::new(&name))?
-                .options(options),
-            gate,
+                .consumer(&vertx_rs::eventbus::MessageAddress::new(&name))?,
+            None,
+        )
+    })
+    .await
+    .unwrap()
+}
+
+pub(super) async fn observe_serial<T: Send + 'static>(
+    vertx: &Vertx,
+    address: &'static vertx_rs::eventbus::MessageAddress<'static, T>,
+    capacity: usize,
+    gate: Arc<Semaphore>,
+) -> Observed<T> {
+    call_on_context(vertx, move |ctx| {
+        observe(
+            ctx.event_bus()
+                .consumer(address)?
+                .queue_capacity(capacity)
+                .max_concurrency(1),
+            Some(gate),
         )
     })
     .await

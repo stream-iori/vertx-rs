@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
 use vertx_rs::Vertx;
 use vertx_rs::diagnostics::DiagnosticsOptions;
-use vertx_rs::eventbus::{ConsumerOptions, MessageAddress, RequestAddress};
+use vertx_rs::eventbus::{MessageAddress, RequestAddress};
 
 const N: usize = 20_000;
 const REQUESTS: usize = 2_000;
@@ -44,7 +44,7 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
             // Pull consumer
-            let mut inbox = bound_bus.register_receiver(&PULL).unwrap();
+            let mut inbox = bound_bus.consumer(&PULL).unwrap().receiver().unwrap();
             let complete = finish.clone();
             ctx.spawn(async move {
                 for i in 0..N {
@@ -54,12 +54,11 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             })
             .unwrap();
             // Managed consumer
-            let serial = ConsumerOptions::new().with_max_concurrency(1);
             let mut next = 0;
             bound_bus
                 .consumer(&HANDLER)
                 .unwrap()
-                .options(serial.clone())
+                .max_concurrency(1)
                 .register(move |m| {
                     assert_eq!(next, m.into_body());
                     next += 1;
@@ -81,7 +80,8 @@ async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
             bound_bus
                 .consumer(&BLOCKED)
                 .unwrap()
-                .options(serial.with_queue_capacity(1))
+                .max_concurrency(1)
+                .queue_capacity(1)
                 .register(move |m| {
                     let gate = gate.clone();
                     let entered = blocked.clone();

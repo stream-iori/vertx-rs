@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 
 /// Reusable typed destination with owned address and per-request defaults.
 /// Every call selects a current consumer and starts a new timeout.
+/// Requests share the configured headers without copying their strings.
 #[must_use = "use request or request_full to send a request"]
 pub struct Requester<Req, Resp> {
     event_bus: EventBus,
@@ -84,7 +85,7 @@ impl<Req: Send + 'static, Resp: Send + 'static> Requester<Req, Resp> {
     /// Requests a response including its headers.
     pub async fn request_full(&self, body: Req) -> Result<Response<Resp>> {
         self.event_bus
-            .request_full_with_options(
+            .request_response(
                 &RequestAddress::new(&self.address),
                 body,
                 self.options.clone(),

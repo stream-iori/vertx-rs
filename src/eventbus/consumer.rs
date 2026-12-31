@@ -1,7 +1,7 @@
 use super::message_processing::HandlerActivity;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
-use super::{Address, ConsumerOptions, EventBus, Receiver};
+use super::{Address, EventBus, Receiver};
 use crate::context::{Context, current_task_id};
 use crate::scope::ResourceOwner;
 use crate::task::wait_with_context_check;
@@ -73,17 +73,18 @@ impl Subscription {
 
 /// Configuration for a subscription that receives messages of type `M`.
 ///
-/// Activate the route on the creating Context with [`Self::register`].
+/// Activate the route on the creating Context with [`Self::register`] or [`Self::receiver`].
 /// Handlers stay on the registering EventLoop and may capture non-Send state.
 /// Dropping an unused builder has no effect.
 /// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
-#[must_use = "call register to activate this subscription"]
+#[must_use = "call register or receiver to activate this subscription"]
 pub struct ConsumerBuilder<M> {
     owner: crate::ContextId,
     event_bus: EventBus,
     address: String,
     protocol: TypeId,
-    options: ConsumerOptions,
+    capacity: usize,
+    max_concurrency: Option<usize>,
     message: PhantomData<fn(M) -> M>,
 }
 
@@ -97,7 +98,8 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
             event_bus: event_bus.clone(),
             address: binding.name.into(),
             protocol: binding.protocol,
-            options: ConsumerOptions::default(),
+            capacity: 256,
+            max_concurrency: None,
             message: PhantomData,
         })
     }
@@ -109,29 +111,50 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
 
     /// Sets the mailbox capacity. Registration checks Tokio's permit bounds.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
-        self.options = self.options.with_queue_capacity(capacity);
+        self.capacity = capacity;
         self
     }
 
-    /// Sets the maximum number of overlapping handler futures. Must be positive.
+    /// Limits overlapping handler futures to a positive number.
+    /// This setting is valid only with [`Self::register`].
     pub fn max_concurrency(mut self, limit: usize) -> Self {
-        self.options = self.options.with_max_concurrency(limit);
-        self
-    }
-
-    /// Replaces both settings. Later individual setters override the corresponding values.
-    pub fn options(mut self, options: ConsumerOptions) -> Self {
-        self.options = options;
+        self.max_concurrency = Some(limit);
         self
     }
 
     fn registration_context(&self) -> Result<Context> {
-        self.options.validate()?;
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.capacity) {
+            return Err(VertxError::InvalidOptions(
+                "consumer capacity must be in 1..=Semaphore::MAX_PERMITS".into(),
+            ));
+        }
         let ctx = self.event_bus.registration_context()?;
         if ctx.id() != self.owner {
             return Err(VertxError::ContextMismatch);
         }
         Ok(ctx)
+    }
+
+    /// Registers a single-reader mailbox immediately on the creating Context.
+    /// The default capacity is 256. Dropping the receiver unregisters it.
+    /// No callback task is started. Any explicit [`Self::max_concurrency`] setting
+    /// returns [`VertxError::InvalidOptions`], since the caller drives reads.
+    /// Also fails for invalid capacity, a different Context, a conflicting
+    /// address protocol, or a closing scope or bus.
+    pub fn receiver(self) -> Result<Receiver<M>> {
+        if self.max_concurrency.is_some() {
+            return Err(VertxError::InvalidOptions(
+                "max_concurrency applies only to callback consumers".into(),
+            ));
+        }
+        let ctx = self.registration_context()?;
+        self.event_bus.register_consumer(
+            &ctx,
+            ConsumerTask::Pull,
+            &self.address,
+            self.protocol,
+            self.capacity,
+        )
     }
 
     fn activate(
@@ -147,11 +170,11 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
             context,
             ConsumerTask::Handler {
                 id: task_id,
-                serial: self.options.max_concurrency() == 1,
+                serial: self.max_concurrency == Some(1),
             },
             &self.address,
             self.protocol,
-            self.options.queue_capacity(),
+            self.capacity,
         )?;
         let subscription = Subscription {
             registration: inbox.registration.clone(),
@@ -230,13 +253,19 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
+        let max_concurrency = self.max_concurrency.unwrap_or(usize::MAX);
+        if max_concurrency == 0 {
+            return Err(VertxError::InvalidOptions(
+                "consumer max_concurrency must be positive".into(),
+            ));
+        }
         let context = self.registration_context()?;
         let (ready, inbox) = oneshot::channel();
         let callback = move |message| callback(message).into_callback_future();
         let task = context.spawn_local(run_subscription(
             inbox,
             callback,
-            self.options.max_concurrency(),
+            max_concurrency,
             Output::IMMEDIATE,
         ))?;
         self.activate(&context, ready, task)

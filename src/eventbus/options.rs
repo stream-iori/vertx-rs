@@ -1,30 +1,45 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Ordered message headers. Keys are case-sensitive and can have multiple values.
+/// Clones share the entries until modified. Empty headers need no allocation.
+/// The optional Arc also keeps the header field in each message one pointer wide.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Headers(Vec<(String, String)>);
+pub struct Headers(Option<Arc<Vec<(String, String)>>>);
+
 impl Headers {
     /// Creates an empty header collection.
     pub const fn new() -> Self {
-        Self(Vec::new())
+        Self(None)
+    }
+
+    fn entries(&self) -> &[(String, String)] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn entries_mut(&mut self) -> &mut Vec<(String, String)> {
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default))
     }
 
     /// Appends a value, retaining any earlier entries with the same key.
     pub fn append(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.0.push((key.into(), value.into()));
+        let entry = (key.into(), value.into());
+        self.entries_mut().push(entry);
     }
 
     /// Replaces all values for the key and appends the replacement at the end.
     pub fn insert(&mut self, key: impl Into<String>, value: impl Into<String>) {
         let key = key.into();
-        self.0.retain(|(k, _)| k != &key);
-        self.append(key, value);
+        let value = value.into();
+        let entries = self.entries_mut();
+        entries.retain(|(k, _)| k != &key);
+        entries.push((key, value));
     }
 
     /// Returns the first value for a case-sensitive key.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0
+        self.entries()
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
@@ -46,7 +61,7 @@ impl Headers {
     /// let _ = values.next();
     /// ```
     pub fn get_all(&self, key: &str) -> impl Iterator<Item = &str> {
-        self.0
+        self.entries()
             .iter()
             .filter(move |(k, _)| k == key)
             .map(|(_, v)| v.as_str())
@@ -54,29 +69,30 @@ impl Headers {
 
     /// Iterates over all header entries in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+        self.entries().iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
     /// Returns the entry count, including duplicate keys.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.entries().len()
     }
 
     /// Reports whether there are any header entries.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 }
 
 impl From<HashMap<String, String>> for Headers {
     fn from(m: HashMap<String, String>) -> Self {
-        Self(m.into_iter().collect())
+        m.into_iter().collect()
     }
 }
 
 impl FromIterator<(String, String)> for Headers {
     fn from_iter<T: IntoIterator<Item = (String, String)>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        let entries: Vec<_> = iter.into_iter().collect();
+        Self((!entries.is_empty()).then(|| Arc::new(entries)))
     }
 }
 
@@ -168,66 +184,5 @@ impl RequestOptions {
 
     pub(crate) fn into_headers(self) -> Headers {
         self.delivery.into_headers()
-    }
-}
-
-/// Mailbox capacity and asynchronous processing limits for a subscription.
-#[derive(Debug, Clone)]
-#[must_use = "options take effect only when passed to an operation"]
-pub struct ConsumerOptions {
-    capacity: usize,
-    max_concurrency: usize,
-}
-
-impl Default for ConsumerOptions {
-    fn default() -> Self {
-        Self {
-            capacity: 256,
-            max_concurrency: usize::MAX,
-        }
-    }
-}
-
-impl ConsumerOptions {
-    /// Creates options with a mailbox capacity of 256 and no limit on overlapping handler Futures.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the capacity, validated against Tokio's permit bounds.
-    pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
-        self.capacity = capacity;
-        self
-    }
-
-    /// Returns the configured maximum number of queued or reserved messages.
-    pub fn queue_capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// Limits overlapping handler Futures. A value of one processes messages serially.
-    pub fn with_max_concurrency(mut self, max_concurrency: usize) -> Self {
-        self.max_concurrency = max_concurrency;
-        self
-    }
-
-    /// Returns the configured number of handler Futures that can be active.
-    /// Defaults to `usize::MAX` (unlimited).
-    pub fn max_concurrency(&self) -> usize {
-        self.max_concurrency
-    }
-
-    pub(crate) fn validate(&self) -> crate::Result<()> {
-        if self.capacity == 0 || self.capacity > tokio::sync::Semaphore::MAX_PERMITS {
-            Err(crate::VertxError::InvalidOptions(
-                "consumer capacity must be in 1..=Semaphore::MAX_PERMITS".into(),
-            ))
-        } else if self.max_concurrency == 0 {
-            Err(crate::VertxError::InvalidOptions(
-                "consumer max_concurrency must be positive".into(),
-            ))
-        } else {
-            Ok(())
-        }
     }
 }

@@ -13,6 +13,7 @@ use std::sync::Arc;
 /// Consumer registration binds to the current managed Context of this instance.
 /// Outside that Context, registration returns [`crate::VertxError::ContextMismatch`].
 /// Use [`Self::consumer`] with [`super::ConsumerBuilder::register`] for callbacks.
+/// Use [`super::ConsumerBuilder::receiver`] for manual reads.
 /// Handlers may use non-Send state on their owning EventLoop.
 ///
 /// Share a type contract through

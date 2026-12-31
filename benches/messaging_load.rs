@@ -483,7 +483,10 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
                 (0..subscribers)
                     .map(|_| {
                         ctx.event_bus()
-                            .register_receiver_with_capacity(&INPUT, n)
+                            .consumer(&INPUT)
+                            .unwrap()
+                            .queue_capacity(n)
+                            .receiver()
                             .unwrap()
                     })
                     .collect::<Vec<_>>()
@@ -500,13 +503,16 @@ async fn broadcast(subscribers: usize, headers: usize, n: usize) -> f64 {
         })
         .unwrap();
     start.await.unwrap();
+    // Keep building headers inside the timed loop, but reuse the address binding.
+    let mut sender = event_bus.sender(&INPUT);
     let start = Instant::now();
     for i in 0..n {
         let mut options = DeliveryOptions::new();
         for &(key, value) in entries {
             options = options.with_header(key, value);
         }
-        let report = event_bus.publish_with_options(&INPUT, i, options).unwrap();
+        sender = sender.with_options(options);
+        let report = sender.publish(i).unwrap();
         assert_eq!((report.enqueued, report.dropped), (subscribers, 0));
     }
     finished.send(()).unwrap();

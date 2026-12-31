@@ -44,7 +44,7 @@ Rust Future + 固定线程的 EventLoop 和独立阻塞池 + Tokio IO 驱动实�
 ### API 职责与资源归属
 
 - 应用创建 `Vertx`，决定部署顺序、业务就绪与故障处理，在退出时显式等待 `vertx.close().await`。框架负责单次部署的启动和回滚、资源清理与线程回收。`vertx.deploy` 创建根部署，`ctx.deploy` 沿用当前归属。部署管理按 ID 查询，业务名称只用于展示。向原 Context 跨线程回派用 `ctx.handle()` 或在受管回调中用 `ContextHandle::try_current()?`，创建独立的实例级 Context 用 `vertx.new_context()?`。这些入口均返回 `ContextHandle`。
-- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。回调统一用 `register`。回调及其 Future 可以捕获 `Rc`，消息和回复必须满足 `Send + 'static`。
+- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。通过 `consumer` 设置邮箱容量，用 `register` 注册回调或 `receiver` 手动收件。回调及其 Future 可以捕获 `Rc`，消息和回复必须满足 `Send + 'static`。
 - 常用操作直接调用，高级配置用 Builder。配置对象用 `with_xxx(value)` 设置，`xxx()` 读取。内部共用注册和校验逻辑，避免重复入口。
 - 有资源归属的类型在 Rustdoc 中明确 Drop 的效果和等待清理的方法。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 
@@ -66,7 +66,7 @@ Rust Future + 固定线程的 EventLoop 和独立阻塞池 + Tokio IO 驱动实�
 | 结果与错误 | 写清所属操作。用 `?` 取出成功值后，按实际对象命名 | `close_result`、`cleanup_error`、`let deployment = vertx.deploy(verticle).await?;` |
 | 函数与方法 | 动作用动词，访问器写明返回的对象。结合调用方阅读，省去重复信息 | `ctx.handle()`、`ctx.vertx()`、`deployment.stop()` |
 | 创建与绑定 | `new_*` 明确创建独立身份。获取句柄或绑定已有资源用对象名，保留原归属 | `vertx.new_context()`、`ctx.blocking_executor(name)` |
-| 配置与注册 | `*_builder()` 返回待提交的配置，`register_*` 立即注册资源。只创建 Builder 时不注册 | `ctx.deployment_builder()`、`event_bus.register_receiver(&address)` |
+| 配置与注册 | 只创建 Builder 时不注册。消费端用 `register` 或 `receiver` 立即注册 | `ctx.deployment_builder()`、`event_bus.consumer(&address)?.receiver()` |
 | 生命周期 | `begin_*` 立即发起，异步操作首次 poll 时发起并等待，`wait_*` 只等待结果。停止和注销沿用这套命名，`request` 用于消息请求 | `begin_close()`、`close().await`、`wait_closed().await` |
 
 **提交前自查**　只看调用处，能否看出对象的用途、区分相邻变量、判断操作何时生效？在保持术语一致的前提下，删掉多余的词。

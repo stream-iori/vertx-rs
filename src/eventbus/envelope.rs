@@ -13,12 +13,11 @@ use super::Headers;
 /// ```
 pub struct Message<T> {
     body: T,
-    headers: Option<Box<Headers>>,
+    headers: Headers,
 }
 
 impl<T> Message<T> {
     pub(super) fn new(body: T, headers: Headers) -> Self {
-        let headers = (!headers.is_empty()).then(|| Box::new(headers));
         Self { body, headers }
     }
 
@@ -34,16 +33,12 @@ impl<T> Message<T> {
 
     /// Returns the headers attached by the sender.
     pub fn headers(&self) -> &Headers {
-        static EMPTY: Headers = Headers::new();
-        self.headers.as_deref().unwrap_or(&EMPTY)
+        &self.headers
     }
 
     /// Takes both the body and headers.
     pub fn into_parts(self) -> (T, Headers) {
-        (
-            self.body,
-            self.headers.map(|headers| *headers).unwrap_or_default(),
-        )
+        (self.body, self.headers)
     }
 
     /// Takes the body.
@@ -104,5 +99,5 @@ impl<T> Response<T> {
 #[test]
 fn plain_mail_is_two_words() {
     assert_eq!(size_of::<Message<usize>>(), 16);
-    assert!(Message::new(1usize, Headers::new()).headers.is_none());
+    assert!(Message::new(1usize, Headers::new()).headers.is_empty());
 }

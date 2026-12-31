@@ -112,10 +112,12 @@ impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
             reply_codec,
         }
     }
+
     /// Decodes a complete payload, requests a reply and encodes the response body.
     pub async fn request(&self, payload: &[u8]) -> Result<Vec<u8>> {
-        self.request_with_options(payload, RequestOptions::new())
-            .await
+        let body = self.request_codec.decode(payload)?;
+        self.reply_codec
+            .encode(self.event_bus.request(&self.address, body).await?)
     }
 
     /// Passes the supplied headers and timeout to the EventBus request.
@@ -127,7 +129,9 @@ impl<'a, Q: Send + 'static, R: Send + 'static, In: Codec<Q>, Out: Codec<R>>
         let body = self.request_codec.decode(payload)?;
         let reply = self
             .event_bus
-            .request_with_options(&self.address, body, options)
+            .requester(&self.address)
+            .with_options(options)
+            .request(body)
             .await?;
         self.reply_codec.encode(reply)
     }

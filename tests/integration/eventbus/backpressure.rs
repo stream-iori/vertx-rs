@@ -1,10 +1,12 @@
-use crate::support::{call_on_context, observe, observe_on_instance, start_local, vertx};
+use crate::support::{
+    call_on_context, observe, observe_on_instance, observe_serial, start_local, vertx,
+};
 use rstest::rstest;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use vertx_rs::diagnostics::DiagnosticsOptions;
-use vertx_rs::eventbus::{ConsumerOptions, DeliveryOptions, MessageAddress, RequestAddress};
+use vertx_rs::eventbus::{DeliveryOptions, MessageAddress, RequestAddress};
 use vertx_rs::{Vertx, VertxError};
 
 #[tokio::test]
@@ -20,15 +22,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
         .unwrap();
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
-    let (task, mut observed) = observe_on_instance(
-        &vertx,
-        &ADDRESS,
-        ConsumerOptions::new()
-            .with_queue_capacity(1)
-            .with_max_concurrency(1),
-        Some(gate.clone()),
-    )
-    .await;
+    let (task, mut observed) = observe_serial(&vertx, &ADDRESS, 1, gate.clone()).await;
     event_bus.send(&ADDRESS, Reading(0)).await.unwrap();
     assert_eq!(observed.recv().await.unwrap().into_body().0, 0);
     call_on_context(&vertx, |ctx| {
@@ -91,7 +85,7 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     gate.add_permits(1);
     task.unsubscribe().await.unwrap();
     assert!(vertx.diagnostics_snapshot().queues.is_empty());
-    let _replacement = observe_on_instance(&vertx, &OTHER_TYPE, Default::default(), None).await;
+    let _replacement = observe_on_instance(&vertx, &OTHER_TYPE).await;
     vertx.close().await.unwrap();
 }
 
@@ -296,15 +290,7 @@ async fn deployment_stop_releases_a_send_waiting_for_capacity(vertx: Vertx) {
 async fn closing_unblocks_a_send_waiting_for_capacity(vertx: Vertx) {
     const FULL: MessageAddress<()> = MessageAddress::new("full");
     let event_bus = vertx.event_bus();
-    let (_task, mut observed) = observe_on_instance(
-        &vertx,
-        &FULL,
-        ConsumerOptions::new()
-            .with_queue_capacity(1)
-            .with_max_concurrency(1),
-        Some(Arc::new(Semaphore::new(0))),
-    )
-    .await;
+    let (_task, mut observed) = observe_serial(&vertx, &FULL, 1, Arc::new(Semaphore::new(0))).await;
     event_bus.send(&FULL, ()).await.unwrap();
     observed.recv().await.unwrap();
     event_bus.send(&FULL, ()).await.unwrap();

@@ -6,9 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::diagnostics::ExecutionInfo;
-use vertx_rs::eventbus::{
-    ConsumerOptions, Message, MessageAddress, PublishReport, RequestAddress, Subscription,
-};
+use vertx_rs::eventbus::{Message, MessageAddress, PublishReport, RequestAddress, Subscription};
 use vertx_rs::{Vertx, VertxError};
 
 #[rstest]
@@ -33,7 +31,7 @@ async fn a_consumer_is_routable_only_after_its_handler_starts(vertx: Vertx) {
         Err(VertxError::ContextMismatch)
     ));
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
-    let (task, mut observed) = observe_on_instance(&vertx, &DROP, Default::default(), None).await;
+    let (task, mut observed) = observe_on_instance(&vertx, &DROP).await;
     event_bus.send(&DROP, ()).await.unwrap();
     observed.recv().await.unwrap();
     task.unsubscribe().await.unwrap();
@@ -210,17 +208,22 @@ async fn serial_handler_finishes_before_dequeueing_the_next(vertx: Vertx) {
 }
 
 #[rstest]
-#[case::zero_capacity(ConsumerOptions::new().with_queue_capacity(0))]
-#[case::above_semaphore_limit(ConsumerOptions::new().with_queue_capacity(usize::MAX))]
-#[case::zero_in_flight_limit(ConsumerOptions::new().with_max_concurrency(0))]
+#[case::zero_capacity(0, 1)]
+#[case::above_semaphore_limit(usize::MAX, 1)]
+#[case::zero_in_flight_limit(1, 0)]
 #[tokio::test]
-async fn invalid_consumer_options_are_rejected(#[case] options: ConsumerOptions, vertx: Vertx) {
+async fn invalid_consumer_options_are_rejected(
+    #[case] capacity: usize,
+    #[case] limit: usize,
+    vertx: Vertx,
+) {
     const INVALID: MessageAddress<()> = MessageAddress::new("invalid");
     assert!(matches!(
         call_on_context(&vertx, move |ctx| ctx
             .event_bus()
             .consumer(&INVALID)?
-            .options(options)
+            .queue_capacity(capacity)
+            .max_concurrency(limit)
             .register(|_| Ok(())))
         .await,
         Err(VertxError::InvalidOptions(_))
@@ -494,16 +497,15 @@ async fn request_builder_checks_only_final_settings_before_activation(vertx: Ver
     const ADDRESS: RequestAddress<u8, u8> = RequestAddress::new("builder.options");
     let subscription = call_on_context(&vertx, |ctx| {
         let event_bus = ctx.event_bus();
-        let invalid = ConsumerOptions::default().with_queue_capacity(0);
         let rejected = event_bus
             .consumer(&ADDRESS)?
             .queue_capacity(4)
-            .options(invalid.clone())
+            .queue_capacity(0)
             .register(|request| request.reply(0));
         assert!(matches!(rejected, Err(VertxError::InvalidOptions(_))));
         let builder = event_bus
             .consumer(&ADDRESS)?
-            .options(invalid)
+            .queue_capacity(0)
             .queue_capacity(1)
             .max_concurrency(2);
         assert_eq!(ctx.vertx().diagnostics_snapshot().active_consumers, 0);

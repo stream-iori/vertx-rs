@@ -9,7 +9,7 @@ const DOUBLE: RequestAddress<u32, u32> = RequestAddress::new("double");
 
 async fn run_request(event_bus: EventBus) -> Result<()> {
     // 1. 注册邮箱，先不取消息。
-    let mut inbox = event_bus.register_receiver(&DOUBLE)?;
+    let mut inbox = event_bus.consumer(&DOUBLE)?.receiver()?;
 
     // 2. 等待超时。调用方放弃回复，已经入队的请求还在。
     let client = event_bus

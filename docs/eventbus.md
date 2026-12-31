@@ -14,7 +14,7 @@
 | 广播给所有订阅者 | `publish(&NEWS, value)?` 返回入队和丢弃数 | 每个有空位的订阅者各收到一条 `Message<T>` |
 | 等一个结果 | `request(&DOUBLE, 21).await?` 等待回复 | 一个订阅者收到 `Request<Q, R>`，可以回复、拒绝或转交回复权 |
 
-**两种地址共用同一个回调入口。** 在部署的 `start` 中调用 `consumer(&address)?.register(...)?`。编译器从地址推导回调参数。
+**两种地址都从 `consumer(&address)?` 开始。** 在部署的 `start` 中调用 `register` 注册回调，或调用 `receiver` 取得手动收件的邮箱。编译器从地址推导消息类型。
 
 ```rust
 use vertx_rs::{Result, eventbus::{EventBus, MessageAddress, RequestAddress}};
@@ -45,13 +45,13 @@ fn register(event_bus: &EventBus) -> Result<()> {
 | 使用场景 | 写法 | 丢弃返回值的效果 |
 |---|---|---|
 | 框架驱动回调 | `consumer(&address)?.register(callback)?` | 丢弃 `Subscription` 后继续消费。提前结束用 `unsubscribe().await` |
-| 应用控制收件顺序 | `register_receiver(&address)?`，随后 `recv().await?` | 丢弃 `Receiver` 时立即注销，丢弃未读消息 |
+| 应用控制收件顺序 | `consumer(&address)?.receiver()?`，随后 `recv().await?` | 丢弃 `Receiver` 时立即注销，丢弃未读消息 |
 
-同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `register_receiver_with_capacity(&address, n)?` [限制排队数量](../examples/admission_limits.rs)。
+同一地址可以有多个独立订阅。回调可以像[计数器](../examples/counter.rs)一样保存状态。手动收件可以像[两份广播](../examples/timers.rs)一样同时持有多个邮箱，或用 `consumer(&address)?.queue_capacity(n).receiver()?` [限制排队数量](../examples/admission_limits.rs)。
 
-## 配置回调消费者
+## 配置邮箱和回调并发数
 
-`consumer` 只创建 Builder。在同一个 Context 上调用 `register` 时，框架校验最终配置并注册订阅。丢弃未激活的 Builder 或注册失败都不会留下订阅。
+`consumer` 只创建 Builder。在同一个 Context 上调用 `register` 或 `receiver` 时，框架校验最终配置并注册订阅。丢弃未激活的 Builder 或注册失败都不会留下订阅。
 
 异步回调默认不限并发。一个请求等待回复时，同一个订阅可以继续处理下一条消息。需要严格逐条完成时，设置 `.max_concurrency(1)`。[延迟回复](../examples/deferred_reply.rs)显式限制为最多 4 个在途请求。
 
@@ -62,7 +62,11 @@ event_bus.consumer(&TRANSFORM)?
     .register(handle_transform)?;
 ```
 
-用 `.options(options)` 一次替换全部设置，后续的单项设置只覆盖对应字段。
+手动收件也用 `queue_capacity`，由调用方决定何时取下一条。显式设置 `max_concurrency` 后调用 `receiver()` 会返回 `InvalidOptions`，即使上限为 1 也一样。
+
+```rust
+let mut inbox = event_bus.consumer(&TRANSFORM)?.queue_capacity(8).receiver()?;
+```
 
 容量范围为 `1..=Semaphore::MAX_PERMITS`，默认 256 条。发送、广播和回复用 `DeliveryOptions` 设置 headers。请求用 `RequestOptions`，默认 30 秒，超时覆盖入队和等待回复。
 
@@ -86,7 +90,14 @@ const HEARTBEAT: MessageAddress<u32> = MessageAddress::new("heartbeat");
 
 `try_send` 同步尝试一次，无空位时立即返回 `TrySendError::Full(body)`。其余错误为 `NoConsumer`、`TypeMismatch` 和 `Closed`，均可用 `into_inner()` 取回原值。本次不会改投下一个订阅。见[满邮箱拒绝新文件](../examples/admission_limits.rs)。
 
-广播取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#定时广播) · [满队列示例](examples.md#邮箱满了怎么办)
+带消息头广播时可以复用同一个 `Sender`。每次广播都面向当前全部订阅者。已绑定的目标仍是唯一订阅者时，直接向它投递。新增订阅或目标注销后，按当前路由获取订阅者列表。广播不会推进单发的轮询游标。
+
+```rust
+let sender = event_bus.sender(&HEARTBEAT).with_header("source", "timer");
+let report = sender.publish(tick)?;
+```
+
+广播要求消息体实现 `Clone`，取得队列许可后才克隆消息体。`enqueued` 统计入队数，`dropped` 统计满队列或入队前注销的目标。无订阅者时两个计数都是零。关闭诊断时仍可读取报告。 [类型化心跳](examples.md#定时广播) · [满队列示例](examples.md#邮箱满了怎么办)
 
 ## 重复发送
 
@@ -104,19 +115,19 @@ async fn submit(event_bus: &EventBus, configured: &str) -> Result<()> {
 }
 ```
 
-单次发送可直接用 `event_bus.send`。循环发送时可以保存 `Sender<T>`，用 `sender.address()` 读取地址。创建时可以没有订阅者，发送时才检查订阅者和类型。克隆句柄保留各自的配置，消息体无需实现 `Clone`。
+单次发送可直接用 `event_bus.send`。循环发送时可以保存 `Sender<T>`，用 `sender.address()` 读取地址。创建时可以没有订阅者，发送时才检查订阅者和类型。克隆句柄保留各自的配置。单发的消息体无需实现 `Clone`。
 
 | 操作 | 发送时使用的消息头 |
 |---|---|
 | `sender.with_header` | 追加一个默认值，保留同名键的已有值 |
 | `sender.with_headers` / `sender.with_options` | 分别替换全部默认消息头或全部默认投递配置 |
-| `sender.send` / `sender.try_send` | 当前默认值 |
+| `sender.send` / `sender.try_send` / `sender.publish` | 当前默认值 |
 | `sender.send_with_options` | 只用本次配置，传 `DeliveryOptions::new()` 即可清空本次消息头。后续发送仍用原默认值 |
 
 - 等待空位时，即使同名地址重新注册了订阅，当前发送也不会改投新订阅。下一次调用才会重新选取目标。
 - 普通发送缓存当前线程最近一次的单订阅路由，按实例、地址内容和协议校验。预绑定发送者还会记住创建时的单个目标。两处只存弱引用，注销后可以释放队列并重绑。新订阅加入时撤销独占标记，多订阅共用一个轮询游标。
 - 反复调用 `try_send` 不会主动让出执行权，循环发送宜用 `send().await`。
-- 空 headers 的普通消息只存正文和一个空指针。只有携带 headers 时才分配消息头容器。应用可以用 [`correlation-id`](../examples/deferred_reply.rs) 关联请求与回复。
+- 空 headers 的普通消息只存正文和一个空指针。只有携带 headers 时才分配消息头容器。克隆句柄、发送请求和广播都共享只读消息头。修改仍在共享的消息头时才复制，其他接收者和原句柄的配置保持不变。应用可以用 [`correlation-id`](../examples/deferred_reply.rs) 关联请求与回复。
 
 ## 固定请求地址
 
@@ -131,12 +142,12 @@ const LOOKUP: RequestAddress<u64, String> = RequestAddress::new("lookup");
 | 需求 | 调用方式 | 返回值 |
 |---|---|---|
 | 只取正文 | `event_bus.request(&LOOKUP, id).await?` | `String` |
-| 本次指定超时或请求头 | `event_bus.request_with_options(&LOOKUP, id, options).await?` | `String` |
+| 本次指定超时或请求头 | `event_bus.requester(&LOOKUP).with_options(options).request(id).await?` | `String` |
 | 同时取正文和回复头 | `event_bus.requester(&LOOKUP).request_full(id).await?` | `Response<String>`，可用 `into_parts()` 拆开 |
 
-`request_with_options` 直接移交本次请求头。反复请求同一地址时，可在循环外创建 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。见[计数器示例](../examples/counter.rs)。
+反复请求同一地址时，可在循环外创建 `let lookup = event_bus.requester(&LOOKUP).with_timeout(limit);`，随后调用 `lookup.request(id).await` 或 `lookup.request_full(id).await`。见[计数器示例](../examples/counter.rs)。
 
-`Requester` 每次请求会复制默认配置。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。
+`Requester` 每次请求都沿用自己的配置。`with_header` 追加，`with_headers` 替换全部请求头，`with_options` 替换全部配置。克隆句柄无需请求或响应实现 `Clone`。
 
 服务端用 `event_bus.consumer(&LOOKUP)?.register(...)?` 注册，处理器收到 `Request<u64, String>`。用 `reply` 回复正文，`reply_with_options` 附带 headers，`fail` 返回业务拒绝。
 只转交回复权用 `request.into_reply_sender()`，同时取消息体用 `into_body_and_reply()`，还需要 headers 用 `into_parts()`。一次性 `ReplySender` 支持 `send`、`send_with_options` 和 `fail`。
@@ -181,7 +192,7 @@ async fn lookup(event_bus: &EventBus, configured_name: &str, id: u64) -> Result<
 ## 手动接收
 
 ```rust
-let mut inbox = event_bus.register_receiver(&HEARTBEAT)?;
+let mut inbox = event_bus.consumer(&HEARTBEAT)?.receiver()?;
 let reader = ctx.spawn(async move {
     while let Some(message) = inbox.recv().await? {
         println!("{}", message.into_body());
@@ -250,11 +261,11 @@ let reader = ctx.spawn(async move {
 
 邮箱容量只计算排队的消息和投递时占用的槽位。每来一条消息就 `spawn` 一个任务去等空位，仍可能堆积大量任务。让生产者直接等待发送，能把压力传回上游。
 
-排队和请求共用一个时间预算时，先算出截止时间 `deadline`。从上游通道取出工作后，检查剩余时间，再把 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `RequestOptions::new().with_timeout(...)`。预算耗尽就跳过这次请求。超时后服务端仍可能执行，重试写操作要考虑幂等。
+排队和请求共用一个时间预算时，先算出截止时间 `deadline`。从上游通道取出工作后，检查剩余时间，再把 `deadline.saturating_duration_since(tokio::time::Instant::now())` 传给 `event_bus.requester(&LOOKUP).with_timeout(...)`。预算耗尽就跳过这次请求。超时后服务端仍可能执行，重试写操作要考虑幂等。
 
 ## API 取舍
 
-手动收件只有一个读取者，容量可以在创建邮箱时直接指定。`max_concurrency` 控制框架驱动的回调数量，只在回调消费者的 Builder 上配置。
+一个 `ConsumerBuilder` 只能激活一次。`register` 启动框架管理的回调任务，`receiver` 只注册邮箱。
 
 [计数器](../examples/counter.rs)只需要回复正文，[延迟回复](../examples/deferred_reply.rs)还需要回复头。集成测试还直接轮询请求 Future，[字节适配器](../adapters/codec/src/lib.rs) 需要按次传入 `RequestOptions`。
 
@@ -262,11 +273,9 @@ let reader = ctx.spawn(async move {
 |---|---|
 | `request(...).with_timeout(...).full().await` | 保留普通 Rust Future。链式配置已有 `requester(&addr).with_timeout(...)`，适合复用。只实现 `IntoFuture` 的配置对象会改变直接轮询的用法 |
 | 请求一律返回 `Response<R>` | 保留默认返回正文。多数调用只读正文，需要回复头时用 `Requester::request_full`，见[延迟回复](../examples/deferred_reply.rs) |
-| 增加 `Publisher` | 继续用 `publish` 和 `publish_with_options`。[定时广播](../examples/timers.rs) 已能直接复用同一地址，每轮仍需查询全部当前订阅者 |
+| 增加 `Publisher` | 简单广播用 `EventBus::publish`，带配置的广播复用 `Sender::publish`。[定时广播](../examples/timers.rs)复用同一地址，每轮都向当前订阅者投递。见[基准对比](testing.md#eventbus-消费入口与消息头共享) |
 
 在 Rust 1.100.1 和 Tokio 1.54.0 下做了最小编译验证。只实现 `IntoFuture` 的对象可直接用于 `.await`、`tokio::select!` 和 `tokio::try_join!`。但用 `pin!` 固定后直接调用 `poll` 会报 E0599，需要先调用 `into_future()`。[请求测试](../tests/integration/typed_request.rs) 用直接轮询区分等待入队和等待回复，现有调用需要继续可用。
-
-若单次链式配置有明确需求，候选类型应实现 `Future`，保留借用地址的生命周期、首次轮询才发请求、取消后释放等待和已入队请求不撤回的行为。还要验证无需为每次请求额外分配堆内存。若多个广播点需要复用同一组配置，再评估独立的 `Publisher`。
 
 ## 相关主题
 

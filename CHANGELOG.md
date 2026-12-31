@@ -5,9 +5,10 @@
 ### API 变更
 
 - **破坏性变更**　实例级阻塞执行器改用 `vertx.new_context()?.blocking_executor(name)?`。已有 Context 直接调用 `ctx.blocking_executor(name)?`，启动配置仍用 `VertxBuilder::blocking_pool`。
-- **破坏性变更**　手动收件改用 `register_receiver` 或 `register_receiver_with_capacity`。等待请求方放弃回复改用 `ReplySender::wait_closed`。
+- **破坏性变更**　移除 `EventBus::register_receiver` 和 `register_receiver_with_capacity`，手动收件改用 `consumer(&address)?.receiver()?`。移除 `ConsumerOptions`，在 Builder 上设置 `queue_capacity` 和回调专用的 `max_concurrency`。等待请求方放弃回复改用 `ReplySender::wait_closed`。
 - **破坏性变更**　部署配置入口改为 `deployment_builder()`，批量部署用 `deploy_many()`。进程级 panic 退出策略改用 `diagnostics::enable_process_abort_on_panic()`。
-- **破坏性变更**　需要回复头时使用 `Requester::request_full`，带消息头发送使用 `Sender::send_with_options`。保留 `EventBus::request_with_options`，单次传入的请求头可直接移交给接收方。
+- **破坏性变更**　需要回复头时使用 `Requester::request_full`，带消息头发送使用 `Sender::send_with_options`。
+- **破坏性变更**　移除 `EventBus::request_with_options` 和 `EventBus::publish_with_options`。自定义请求用 `requester(&address).with_options(options).request(body)`，带消息头的广播用 `sender(&address).with_header(key, value).publish(body)`。消息头按需复制。
 - **破坏性变更**　移除 `WorkerVerticle`、`WorkerContext`、Worker 池和线程数配置。所有部署固定在 EventLoop 上，改用 `deploy` 或 `deploy_many`。同步任务使用独立的默认池（16 条线程、128 个名额）或具名池。实际执行线程新增 `ExecutorThread::Blocking`。池满返回 `Overloaded`，未注册的名称返回 `BlockingPoolNotFound`。
 - **破坏性变更**　移除 `spawn_ordered_blocking`。在启动时用 `BlockingPoolOptions::with_ordered(true)` 配置同池同 Context 顺序，使用 `ctx.blocking_executor(name)?.spawn(f)?` 提交。详见[阻塞工作](docs/timers-and-config.md#阻塞工作)。
 - **破坏性变更**　阻塞检测默认每秒扫描一次，EventLoop 采用 `with_event_loop_threshold`（2 秒），阻塞池采用 `with_blocking_threshold`（60 秒）。替换原先分开的 poll 和 blocking 阈值。仅在扫描发现持续阻塞时告警。`with_blocked_thread_check_interval(None)` 同时关闭线程采样。
@@ -38,7 +39,7 @@
 - 错误分类跟随枚举改名。按日志字段 `error_kind` 筛选请求超时或拒绝时，使用 `request_timeout` 和 `request_rejected`。
 - TCP 和流传输分别从 `net`、`stream` 导入。TCP 保留原始 I/O 错误，`PipeError<E>` 保留传输和关闭错误。
 - 时间统一用 `tokio::time`。删除框架的定时器、定时回调、句柄和专用取消错误。用 `Vertx::spawn` 提交受管 Future，用 `run_until_stopping` 组合停止信号。
-- **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。移除 `on_message`、`on_request`、`respond` 和 `respond_local`。同步和异步回调都用 `consumer(&address)?.register(...)?`。请求通过 `request.reply(value)` 回复或 `request.fail(code, reason)` 拒绝。手动收取用 `register_receiver` 或 `register_receiver_with_capacity`。
+- **破坏性变更**　EventBus 的消息地址和请求地址统一实现 `eventbus::Address`。移除 `on_message`、`on_request`、`respond` 和 `respond_local`。同步和异步回调都用 `consumer(&address)?.register(...)?`。请求通过 `request.reply(value)` 回复或 `request.fail(code, reason)` 拒绝。手动收件用 `consumer(&address)?.receiver()?`。
 - 消息类型与配置集中到 `vertx_rs::eventbus`，显式请求和回复使用 `Request`、`ReplySender`。地址只描述数据类型，应用在边界转换。字节适配器单独放在 `vertx-rs-codec`。
 - `event_bus.sender(&address)` 支持 `address()`、`with_header`、`with_headers` 和 `with_options`。`send` 和 `try_send` 沿用默认配置，`send_with_options` 只对本次投递整体覆盖配置。
 - **破坏性变更**　EventBus 移除逐消息追踪、阶段计时、批量导出和 `dropped_message_observations`。删除 `message_observation`、`take_message_observer`、`recv_traced` 及相关类型。消费者使用接收任务的日志上下文，跨服务关联可用[业务消息头](examples/deferred_reply.rs)。任务级追踪、异常堆栈和队列统计保留。

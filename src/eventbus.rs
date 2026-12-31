@@ -16,8 +16,8 @@
 //!   Dropping the returned
 //!   [`Subscription`] leaves the callback running. Call [`Subscription::unsubscribe`]
 //!   to remove the route and wait for cleanup.
-//! - [`EventBus::register_receiver`] and [`EventBus::register_receiver_with_capacity`] register a
-//!   [`Receiver`] immediately for manual reads. Dropping it removes the route.
+//! - [`ConsumerBuilder::receiver`] registers a [`Receiver`] immediately for
+//!   manual reads. Dropping it removes the route.
 //!   Both address types select the received [`Address::Item`] at compile time.
 //!
 //! Handlers use the receiving task's tracing context. Messages do not carry
@@ -28,6 +28,7 @@
 //! Use [`EventBus::sender`] for repeated sends and [`EventBus::requester`] for
 //! repeated requests. Both own the address and can carry default headers.
 //! [`Sender::send`] waits for space. [`Sender::try_send`] returns the body on failure.
+//! [`Sender::publish`] broadcasts to all current subscribers without waiting.
 //! [`Requester::with_timeout`] limits queue admission and reply together.
 
 pub use crate::callback::CallbackOutput;
@@ -50,7 +51,7 @@ pub use bus::EventBus;
 pub use consumer::{ConsumerBuilder, Subscription};
 pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
-pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};
+pub use options::{DeliveryOptions, Headers, RequestOptions};
 pub use receiver::Receiver;
 pub use request::{ReplySender, Request, Requester};
 pub(crate) use route::SubscriptionRegistration;

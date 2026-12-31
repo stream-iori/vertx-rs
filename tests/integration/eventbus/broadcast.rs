@@ -1,13 +1,56 @@
-use crate::support::{call_on_context, observe, observe_on_instance, vertx};
+use crate::support::{call_on_context, observe, observe_on_instance, observe_serial, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::Vertx;
 use vertx_rs::diagnostics::DiagnosticsOptions;
-use vertx_rs::eventbus::{
-    ConsumerOptions, DeliveryOptions, MessageAddress, PublishReport, Subscription,
-};
+use vertx_rs::eventbus::{MessageAddress, PublishReport, Subscription};
+
+#[rstest]
+#[tokio::test]
+async fn sender_broadcast_follows_subscribers_and_isolates_header_changes(vertx: Vertx) {
+    const ADDRESS: MessageAddress<u8> = MessageAddress::new("sender.broadcast");
+    let bus = vertx.event_bus();
+    let (first, mut a) = observe_on_instance(&vertx, &ADDRESS).await;
+    let sender = bus.sender(&ADDRESS).with_header("tag", "base");
+    assert_eq!(sender.publish(0).unwrap().enqueued, 1);
+    assert_eq!(a.recv().await.unwrap().into_body(), 0);
+    let (second, mut b) = observe_on_instance(&vertx, &ADDRESS).await;
+    assert_eq!(sender.publish(1).unwrap().enqueued, 2);
+    let (_, mut headers) = a.recv().await.unwrap().into_parts();
+    let other = b.recv().await.unwrap();
+    assert!(std::ptr::eq(
+        headers.get("tag").unwrap(),
+        other.headers().get("tag").unwrap()
+    ));
+    headers.insert("tag", "local");
+    assert_eq!(headers.get("tag"), Some("local"));
+    assert_eq!(other.headers().get("tag"), Some("base"));
+    first.unsubscribe().await.unwrap();
+    let extra = sender.clone().with_header("tag", "extra");
+    assert_eq!(extra.publish(2).unwrap().enqueued, 1);
+    assert!(
+        b.recv()
+            .await
+            .unwrap()
+            .headers()
+            .get_all("tag")
+            .eq(["base", "extra"])
+    );
+    second.unsubscribe().await.unwrap();
+    assert_eq!(sender.publish(3).unwrap(), PublishReport::default());
+    let (_, mut rebound) = observe_on_instance(&vertx, &ADDRESS).await;
+    assert_eq!(sender.publish(4).unwrap().enqueued, 1);
+    let message = rebound.recv().await.unwrap();
+    assert_eq!(*message.body(), 4);
+    assert!(message.headers().iter().eq([("tag", "base")]));
+    vertx.close().await.unwrap();
+    assert!(matches!(
+        sender.publish(5),
+        Err(vertx_rs::VertxError::VertxClosed)
+    ));
+}
 
 #[rstest]
 #[tokio::test]
@@ -29,15 +72,7 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vertx: Vertx) {
     const ADDRESS: MessageAddress<Reading> = MessageAddress::new("typed-broadcast");
     let event_bus = vertx.event_bus();
     let gate = Arc::new(Semaphore::new(0));
-    let (_full, mut full) = observe_on_instance(
-        &vertx,
-        &ADDRESS,
-        ConsumerOptions::new()
-            .with_queue_capacity(1)
-            .with_max_concurrency(1),
-        Some(gate.clone()),
-    )
-    .await;
+    let (_full, mut full) = observe_serial(&vertx, &ADDRESS, 1, gate.clone()).await;
     let clones = Arc::new(AtomicUsize::new(0));
     event_bus
         .publish(
@@ -50,21 +85,18 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vertx: Vertx) {
         .unwrap();
     assert_eq!(full.recv().await.unwrap().body().value, 0);
     clones.store(0, Ordering::SeqCst);
-    let (_ready, mut ready) = observe_on_instance(&vertx, &ADDRESS, Default::default(), None).await;
+    let (_ready, mut ready) = observe_on_instance(&vertx, &ADDRESS).await;
     let reading = |value| Reading {
         value,
         clones: clones.clone(),
     };
     assert_eq!(
         event_bus
-            .publish_with_options(
-                &ADDRESS,
-                reading(1),
-                DeliveryOptions::new()
-                    .with_header("x", "1")
-                    .with_header("y", "2")
-                    .with_header("x", "3"),
-            )
+            .sender(&ADDRESS)
+            .with_header("x", "1")
+            .with_header("y", "2")
+            .with_header("x", "3")
+            .publish(reading(1))
             .unwrap(),
         PublishReport {
             enqueued: 2,
@@ -76,11 +108,9 @@ async fn broadcast_and_round_robin_use_the_same_subscribers(vertx: Vertx) {
     assert_eq!(first.body().value, 1);
     assert!(first.headers().iter().eq(expected));
     let report = event_bus
-        .publish_with_options(
-            &ADDRESS,
-            reading(2),
-            DeliveryOptions::new().with_header("path", "publish"),
-        )
+        .sender(&ADDRESS)
+        .with_header("path", "publish")
+        .publish(reading(2))
         .unwrap();
     assert_eq!(
         report,
@@ -202,8 +232,7 @@ async fn publish_skips_only_full_mailboxes(vertx: Vertx) {
     assert_eq!(observed.recv().await, Some(1));
     assert_eq!(observed.recv().await, Some(2));
 
-    let (_subscription, mut other) =
-        observe_on_instance(&vertx, &ADDRESS, Default::default(), None).await;
+    let (_subscription, mut other) = observe_on_instance(&vertx, &ADDRESS).await;
     assert_eq!(event_bus.publish(&ADDRESS, 3).unwrap().enqueued, 2);
     assert_eq!(observed.recv().await, Some(3));
     assert_eq!(other.recv().await.unwrap().into_body(), 3);
@@ -212,7 +241,10 @@ async fn publish_skips_only_full_mailboxes(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn publish_rechecks_admission_after_reentrant_clone(vertx: Vertx) {
+async fn publish_rechecks_admission_after_reentrant_clone(
+    vertx: Vertx,
+    #[values(false, true)] prebound: bool,
+) {
     // Clone is user code and may revoke the reservation before commit.
     struct Revoke {
         vertx: Vertx,
@@ -238,7 +270,13 @@ async fn publish_rechecks_admission_after_reentrant_clone(vertx: Vertx) {
         vertx: vertx.clone(),
         subscription: subscription.clone(),
     };
-    let report = vertx.event_bus().publish(&A, message).unwrap();
+    let bus = vertx.event_bus();
+    let report = if prebound {
+        bus.sender(&A).publish(message)
+    } else {
+        bus.publish(&A, message)
+    }
+    .unwrap();
     assert_eq!(
         report,
         PublishReport {

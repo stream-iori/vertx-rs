@@ -52,7 +52,7 @@ async fn sender_defaults_apply_to_send_and_try_send_without_requiring_clone(vert
     assert_eq!(sender.address(), INPUT.address());
     assert_eq!(sender.try_send(Reading(0)).unwrap_err().into_inner().0, 0);
 
-    let (_, mut inbox) = observe_on_instance(&vertx, &INPUT, Default::default(), None).await;
+    let (_, mut inbox) = observe_on_instance(&vertx, &INPUT).await;
     let mut headers = Headers::new();
     headers.append("source", "sensor");
     let other = sender.clone().with_headers(headers.clone());
@@ -155,8 +155,7 @@ async fn undeploy_removes_only_its_own_subscribers(vertx: Vertx) {
     let (first, (removed, _)) = start_local(&vertx, register).await;
     let (_second, (_retained, mut retained)) = start_local(&vertx, register).await;
     let event_bus = vertx.event_bus();
-    let (_instance, mut instance) =
-        observe_on_instance(&vertx, &SHARED, Default::default(), None).await;
+    let (_instance, mut instance) = observe_on_instance(&vertx, &SHARED).await;
 
     first.stop().await.unwrap();
 
@@ -185,10 +184,6 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
     let id = vertx
         .deploy(local(move |ctx| async move {
             assert!(matches!(
-                foreign_bus.register_receiver(&FOREIGN),
-                Err(VertxError::ContextMismatch)
-            ));
-            assert!(matches!(
                 foreign_bus.consumer(&FOREIGN),
                 Err(VertxError::ContextMismatch)
             ));
@@ -205,8 +200,7 @@ async fn instance_bus_only_binds_to_contexts_in_the_same_instance(vertx: Vertx) 
         other.event_bus().send(&FOREIGN, 42).await,
         Err(VertxError::NoConsumer(_))
     ));
-    let (_handler, mut observed) =
-        observe_on_instance(&other, &FOREIGN, Default::default(), None).await;
+    let (_handler, mut observed) = observe_on_instance(&other, &FOREIGN).await;
     id.stop().await.unwrap();
     assert!(matches!(
         vertx.event_bus().send(&OWNED, 42).await,
@@ -310,10 +304,6 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
     const LOCAL: RequestAddress<(), u32> = RequestAddress::new("shared.local");
     let event_bus = vertx.event_bus();
     assert!(matches!(
-        event_bus.register_receiver(&PING),
-        Err(VertxError::ContextMismatch)
-    ));
-    assert!(matches!(
         event_bus.consumer(&PING),
         Err(VertxError::ContextMismatch)
     ));
@@ -322,10 +312,6 @@ async fn a_shared_bus_registers_on_the_calling_context(vertx: Vertx) {
         .spawn_blocking(move || {
             assert!(matches!(
                 outside.consumer(&LOCAL),
-                Err(VertxError::ContextMismatch)
-            ));
-            assert!(matches!(
-                outside.register_receiver(&LOCAL),
                 Err(VertxError::ContextMismatch)
             ));
         })

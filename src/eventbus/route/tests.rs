@@ -171,7 +171,8 @@ async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
         async fn start(&mut self, ctx: &crate::EventLoopContext) -> crate::Result<()> {
             let _inbox = ctx
                 .event_bus()
-                .register_receiver(&MessageAddress::<u32>::new("poison"))?;
+                .consumer(&MessageAddress::<u32>::new("poison"))?
+                .receiver()?;
             Ok(())
         }
     }

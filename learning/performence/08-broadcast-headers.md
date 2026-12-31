@@ -6,7 +6,7 @@
 
 ## 先按数据结构算一遍
 
-沿 [publish_with_options](../../src/eventbus/delivery.rs) 找到 [Headers 的定义](../../src/eventbus/options.rs)。
+用 `git show 495f34c:src/eventbus/delivery.rs` 查看这次实验的广播实现。当前 [Headers](../../src/eventbus/options.rs) 已改为写时复制，下面的深拷贝次数只适用于旧版。
 
 ```rust
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

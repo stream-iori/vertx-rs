@@ -221,7 +221,7 @@ async fn rollback_discards_an_escaped_inbox_with_a_different_sender_dispatch(ver
             let event_bus = ctx.event_bus();
             assert!(
                 escape
-                    .send(ctx.event_bus().register_receiver(&INPUT)?)
+                    .send(ctx.event_bus().consumer(&INPUT)?.receiver()?)
                     .is_ok()
             );
             let parent =
@@ -277,7 +277,7 @@ async fn warn_only_delivery_logs_to_the_receiving_task() {
                 tx.take().unwrap().send(()).unwrap();
                 Ok(())
             })?;
-            let mut inbox = ctx.event_bus().register_receiver(&PULL)?;
+            let mut inbox = ctx.event_bus().consumer(&PULL)?.receiver()?;
             ctx.spawn(async move {
                 inbox.recv().await.unwrap().unwrap();
                 tokio::task::yield_now().await;

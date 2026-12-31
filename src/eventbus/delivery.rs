@@ -46,7 +46,7 @@ impl<T> TrySendError<T> {
 /// Reusable typed destination with per-sender delivery defaults.
 /// Clones share the address, keep independent defaults and never pin a subscription.
 /// Sending always observes the current routing table.
-#[must_use = "use send or try_send to deliver a message"]
+#[must_use = "use send, try_send or publish to deliver a message"]
 pub struct Sender<T> {
     event_bus: EventBus,
     address: Arc<str>,
@@ -89,11 +89,21 @@ impl<T: Send + 'static> Sender<T> {
         self
     }
 
-    fn select(&self) -> Result<Arc<QueueSender<Message<T>>>> {
+    // The router clears this flag before adding a second subscriber or
+    // removing the sole subscriber. While set, this is the full route.
+    #[inline]
+    fn sole_target(&self) -> Result<Option<Arc<QueueSender<Message<T>>>>> {
         if let Some(sender) = self.first.upgrade()
             && sender.state.sole.load(Ordering::Acquire)
         {
             self.event_bus.ensure_open()?;
+            return Ok(Some(sender));
+        }
+        Ok(None)
+    }
+
+    fn select(&self) -> Result<Arc<QueueSender<Message<T>>>> {
+        if let Some(sender) = self.sole_target()? {
             return Ok(sender);
         }
         self.event_bus.router().select(
@@ -105,12 +115,27 @@ impl<T: Send + 'static> Sender<T> {
     /// Waits for space and sends with the defaults using [`EventBus::send`] semantics.
     /// Cancelling while waiting drops the body. Use [`Self::try_send`] to recover it on failure.
     pub async fn send(&self, body: T) -> Result<()> {
-        self.send_with_options(body, self.options.clone()).await
+        EventBus::deliver(self.select()?, body, self.options.clone()).await
     }
 
     /// Replaces the defaults for this delivery only. Empty options clear all headers.
     pub async fn send_with_options(&self, body: T, options: DeliveryOptions) -> Result<()> {
         EventBus::deliver(self.select()?, body, options).await
+    }
+
+    /// Broadcasts with the configured headers to all current subscribers.
+    /// Uses [`EventBus::publish`] admission and error semantics.
+    /// Broadcasting does not advance the round-robin cursor.
+    pub fn publish(&self, body: T) -> Result<PublishReport>
+    where
+        T: Clone,
+    {
+        let headers = self.options.headers();
+        if let Some(sender) = self.sole_target()? {
+            return Ok(self.event_bus.publish_to([sender], body, headers));
+        }
+        self.event_bus
+            .broadcast(&MessageAddress::new(&self.address), body, headers)
     }
 
     /// Attempts one delivery with the defaults and returns the original body on failure.
@@ -207,41 +232,41 @@ impl EventBus {
     /// Success does not confirm business processing. Each message is cloned only
     /// after admission; routing and lifecycle errors are returned. An address
     /// with no subscribers produces a report with both counts at zero.
+    /// Use [`Sender::publish`] for broadcasts with headers.
     pub fn publish<T: Clone + Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
     ) -> Result<PublishReport> {
-        self.publish_with_options(address, body, DeliveryOptions::new())
+        self.broadcast(address, body, &Headers::new())
     }
 
-    /// Broadcasts with headers using the same drop policy as [`Self::publish`].
-    pub fn publish_with_options<T: Clone + Send + 'static>(
+    fn broadcast<T: Clone + Send + 'static>(
         &self,
         address: &MessageAddress<'_, T>,
         body: T,
-        options: DeliveryOptions,
+        headers: &Headers,
     ) -> Result<PublishReport> {
         let protocol = address.protocol();
         let address = address.address();
-        let senders = self.router().subscribers::<Message<T>>(address, protocol)?;
-        let mut headers = options.into_headers();
-        let count = senders.len();
+        let senders = self.router().subscribers(address, protocol)?;
+        Ok(self.publish_to(senders, body, headers))
+    }
+
+    fn publish_to<T: Clone + Send + 'static>(
+        &self,
+        senders: impl IntoIterator<Item = Arc<QueueSender<Message<T>>>>,
+        body: T,
+        headers: &Headers,
+    ) -> PublishReport {
         let diagnostics = &self.router().diagnostics;
         let mut report = PublishReport::default();
-        for (index, sender) in senders.into_iter().enumerate() {
+        for sender in senders {
             let Ok(Some(reservation)) = sender.try_reserve() else {
                 report.dropped += 1;
                 continue;
             };
-            // Clone only after admission. The last target can own the original headers.
-            let body = body.clone();
-            let headers = if index + 1 == count {
-                std::mem::take(&mut headers)
-            } else {
-                headers.clone()
-            };
-            let message = Message::new(body, headers);
+            let message = Message::new(body.clone(), headers.clone());
             if reservation.send(message).is_ok() {
                 report.enqueued += 1;
             } else {
@@ -251,7 +276,7 @@ impl EventBus {
         if report.dropped > 0 {
             diagnostics.dropped(report.dropped);
         }
-        Ok(report)
+        report
     }
 
     /// Waits for a typed reply; one default 30-second timeout covers admission and reply.
@@ -260,6 +285,7 @@ impl EventBus {
     /// The [`RequestAddress`] supplies the request and reply types.
     /// Selecting the calling serial handler returns [`VertxError::WouldDeadlock`]
     /// before enqueue. Cycles across subscriptions still require a timeout.
+    /// For custom headers, timeouts or full responses, use [`Self::requester`].
     ///
     /// ```compile_fail,E0308
     /// use vertx_rs::{eventbus::EventBus, Result};
@@ -277,25 +303,8 @@ impl EventBus {
         Req: Send + 'static,
         Resp: Send + 'static,
     {
-        self.request_with_options(address, body, RequestOptions::new())
-            .await
-    }
-
-    /// Requests a typed body with headers and a timeout covering queueing plus reply.
-    /// Moves the supplied headers into the request. To read reply headers, use
-    /// [`Self::requester`] and [`Requester::request_full`](super::Requester::request_full).
-    pub async fn request_with_options<Req, Resp>(
-        &self,
-        address: &RequestAddress<'_, Req, Resp>,
-        body: Req,
-        options: RequestOptions,
-    ) -> Result<Resp>
-    where
-        Req: Send + 'static,
-        Resp: Send + 'static,
-    {
         Ok(self
-            .request_full_with_options(address, body, options)
+            .request_response(address, body, RequestOptions::new())
             .await?
             .into_body())
     }
@@ -303,7 +312,7 @@ impl EventBus {
     /// Requests a full response with explicit headers and timeout.
     /// The timeout covers admission and reply; lifecycle, routing, reply, type and
     /// recipient failures retain their distinct error variants.
-    pub(super) async fn request_full_with_options<Req, Resp>(
+    pub(super) async fn request_response<Req, Resp>(
         &self,
         address: &RequestAddress<'_, Req, Resp>,
         body: Req,

@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use vertx_rs::diagnostics::CloseStage;
-use vertx_rs::eventbus::{ConsumerOptions, RequestAddress, RequestOptions, Requester};
+use vertx_rs::eventbus::{RequestAddress, RequestOptions, Requester};
 use vertx_rs::runtime::BlockingPoolOptions;
 use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
@@ -28,12 +28,10 @@ impl Verticle for Calculator {
             .register(|request| request.reply(true))?;
         let mut gate = self.gate.take();
         let calculator = ctx.blocking_executor("calculator")?;
-        let options = ConsumerOptions::new()
-            .with_queue_capacity(1)
-            .with_max_concurrency(1);
         ctx.event_bus()
             .consumer(&DOUBLE)?
-            .options(options)
+            .queue_capacity(1)
+            .max_concurrency(1)
             .register(move |request| {
                 let n = *request.body();
                 let calculator = calculator.clone();
@@ -102,7 +100,11 @@ async fn cycle(vertx: &Vertx) -> Result<()> {
     }
     let options = RequestOptions::new().with_timeout(Duration::from_millis(25));
     assert!(matches!(
-        event_bus.request_with_options(&DOUBLE, 9, options).await,
+        event_bus
+            .requester(&DOUBLE)
+            .with_options(options)
+            .request(9)
+            .await,
         Err(VertxError::RequestTimeout(_))
     ));
     assert_eq!(vertx.diagnostics_snapshot().waiting_senders, 0);

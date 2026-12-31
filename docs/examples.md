@@ -35,18 +35,18 @@ counter.request(4).await              ──→ total += 4
 
 ## 定时广播
 
-[timers](../examples/timers.rs) 给同一地址注册两个独立邮箱。每隔 10 毫秒广播一次，两个邮箱各收到一份。
+[timers](../examples/timers.rs) 用 `consumer(&HEARTBEAT)?.receiver()?` 创建两个独立邮箱。复用带有 `source=timer` 消息头的 `Sender`，每隔 10 毫秒广播一次。
 
 ```text
-等待 tick → publish(&HEARTBEAT, n) ─┬→ monitor.recv() → n
-                                   └→ audit.recv()   → n
+等待 tick → sender.publish(n) ─┬→ monitor.recv() → n
+                              └→ audit.recv()   → n
 ```
 
 示例只发三次。需要一直运行到部署停止时，见[在部署里启动周期工作](timers-and-config.md#在部署里启动周期工作)。
 
 ## 邮箱满了怎么办
 
-[admission_limits](../examples/admission_limits.rs) 中，文件邮箱只有一个空位。取出文件就会腾出空位，即使文件还没处理完。
+[admission_limits](../examples/admission_limits.rs) 用 `consumer(&FILES)?.queue_capacity(1).receiver()?` 限制文件邮箱只能排队一份。取出文件就会腾出空位，即使文件还没处理完。
 
 ```text
 生产者                            消费者

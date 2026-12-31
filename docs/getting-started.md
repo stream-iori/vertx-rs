@@ -64,7 +64,7 @@ async fn main() -> Result<()> {
 
 同步计算可以像[计数器](../examples/counter.rs)一样直接返回 `request.reply(total)`。需要等待其他服务时，同一个 `register` 也接受[异步回调](../examples/verticle_to_verticle.rs)。
 
-自己控制收件顺序时用 `register_receiver`。在 `start` 中注册邮箱，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[消息通信](eventbus.md)。
+自己控制收件顺序时用 `consumer(&address)?.receiver()?`。在 `start` 中注册邮箱，再用 `ctx.spawn` 启动消费循环并保存任务句柄。直接在 `start` 中等待无限循环会让部署一直处于启动阶段。见[消息通信](eventbus.md)。
 
 ## 2. 选定工作归属
 

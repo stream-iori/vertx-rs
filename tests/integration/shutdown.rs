@@ -171,8 +171,7 @@ async fn close_is_idempotent_cancels_global_resources_and_rejects_work(vertx: Ve
     const EXTERNAL: MessageAddress<()> = MessageAddress::new("external");
     echo(&vertx, &ECHO).await;
     let event_bus = vertx.event_bus();
-    let (external, _) =
-        super::support::observe_on_instance(&vertx, &EXTERNAL, Default::default(), None).await;
+    let (external, _) = super::support::observe_on_instance(&vertx, &EXTERNAL).await;
     let wait = vertx.run_until_stopping(std::future::pending::<()>());
     let (a, b) = tokio::join!(vertx.close(), vertx.close());
     a.unwrap();

@@ -48,11 +48,14 @@ async fn a_live_address_rejects_conflicting_protocols(vertx: Vertx) {
         assert_eq!(consumer.address(), address);
         let subscription = consumer.register(|request| request.reply("ok".to_owned()))?;
         assert!(matches!(
-            event_bus.register_receiver(&MESSAGE),
+            event_bus.consumer(&MESSAGE)?.receiver(),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
-            event_bus.register_receiver_with_capacity(&WRONG_REPLY, 1),
+            event_bus
+                .consumer(&WRONG_REPLY)?
+                .queue_capacity(1)
+                .receiver(),
             Err(VertxError::TypeMismatch(_))
         ));
         assert!(matches!(
@@ -316,16 +319,10 @@ async fn typed_timeout_covers_admission_and_late_replies(vertx: Vertx) {
     started.await.unwrap();
     let reply_timeout = Duration::from_secs(1);
     let admission_timeout = Duration::from_millis(5);
-    let mut first = pin!(event_bus.request_with_options(
-        &FULL,
-        1,
-        RequestOptions::new().with_timeout(reply_timeout)
-    ));
-    let mut second = pin!(event_bus.request_with_options(
-        &FULL,
-        2,
-        RequestOptions::new().with_timeout(admission_timeout)
-    ));
+    let first_client = event_bus.requester(&FULL).with_timeout(reply_timeout);
+    let second_client = event_bus.requester(&FULL).with_timeout(admission_timeout);
+    let mut first = pin!(first_client.request(1));
+    let mut second = pin!(second_client.request(2));
     poll_fn(|cx| {
         assert!(first.as_mut().poll(cx).is_pending());
         assert!(second.as_mut().poll(cx).is_pending());
@@ -445,7 +442,7 @@ async fn unregister_drains_only_one_subscription(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn per_request_options_move_headers_without_copying(vertx: Vertx) {
+async fn reused_requester_shares_headers_without_copying(vertx: Vertx) {
     const ADDRESS: RequestAddress<(), ()> = RequestAddress::new("header");
     let value = String::from("request-42");
     let allocation = value.as_ptr() as usize;
@@ -463,11 +460,9 @@ async fn per_request_options_move_headers_without_copying(vertx: Vertx) {
     .await
     .unwrap();
     let options = RequestOptions::new().with_header("id", value);
-    vertx
-        .event_bus()
-        .request_with_options(&ADDRESS, (), options)
-        .await
-        .unwrap();
+    let requester = vertx.event_bus().requester(&ADDRESS).with_options(options);
+    requester.request(()).await.unwrap();
+    requester.request_full(()).await.unwrap();
     vertx.close().await.unwrap();
 }
 
@@ -589,11 +584,8 @@ async fn explicit_late_reply_leaves_the_subscription_running() {
 
     let event_bus = vertx.event_bus();
     let timeout = Duration::from_secs(30);
-    let mut late = pin!(event_bus.request_with_options(
-        &ADDRESS,
-        1,
-        RequestOptions::new().with_timeout(timeout)
-    ));
+    let client = event_bus.requester(&ADDRESS).with_timeout(timeout);
+    let mut late = pin!(client.request(1));
     assert!(futures::poll!(late.as_mut()).is_pending());
     started.await.unwrap();
     tokio::time::pause();
@@ -712,7 +704,7 @@ async fn requester_owns_its_address_and_resolves_each_call(vertx: Vertx) {
 async fn requester_timeout_closes_the_reply_channel(vertx: Vertx) {
     const JOB: RequestAddress<(), ()> = RequestAddress::new("timeout");
     let (owner, (mut inbox, handle)) = super::support::start_local(&vertx, |ctx| async move {
-        Ok((ctx.event_bus().register_receiver(&JOB)?, ctx.handle()))
+        Ok((ctx.event_bus().consumer(&JOB)?.receiver()?, ctx.handle()))
     })
     .await;
     let limit = Duration::from_millis(20);

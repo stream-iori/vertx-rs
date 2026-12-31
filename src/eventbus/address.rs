@@ -4,7 +4,7 @@ use std::any::TypeId;
 use std::marker::PhantomData;
 
 /// A typed destination for [callback consumers](super::EventBus::consumer)
-/// and [manual receivers](super::EventBus::register_receiver).
+/// and [manual receivers](super::ConsumerBuilder::receiver).
 ///
 /// Only [`MessageAddress`] and [`RequestAddress`] implement this trait.
 /// The address selects the received item without requiring type annotations.
@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 /// use vertx_rs::{Result, eventbus::{Address, EventBus, Receiver}};
 ///
 /// fn inbox<A: Address>(bus: &EventBus, address: &A) -> Result<Receiver<A::Item>> {
-///     bus.register_receiver(address)
+///     bus.consumer(address)?.receiver()
 /// }
 /// ```
 ///

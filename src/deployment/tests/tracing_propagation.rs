@@ -1,13 +1,13 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
-use super::support::{TraceOutput, call_on_context, capture, local, observe_on_instance};
+use super::support::{TraceOutput, call_on_context, capture, local, observe_serial};
 use rstest::rstest;
 
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::diagnostics::ExecutionInfo;
-use vertx_rs::eventbus::{MessageAddress, RequestAddress, RequestOptions};
+use vertx_rs::eventbus::{MessageAddress, RequestAddress};
 use vertx_rs::{Vertx, VertxError};
 
 #[rstest::fixture]
@@ -108,13 +108,7 @@ async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
         let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
         let event_bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
-        let (_handler, mut observed) = observe_on_instance(
-            &vertx,
-            &STAGES,
-            crate::eventbus::ConsumerOptions::new().with_max_concurrency(1),
-            Some(gate.clone()),
-        )
-        .await;
+        let (_handler, mut observed) = observe_serial(&vertx, &STAGES, 256, gate.clone()).await;
         call_on_context(&vertx, |ctx| {
             let context_handle = ctx.handle();
             ctx.event_bus().consumer(&TIMED)?.register(move |request| {
@@ -136,11 +130,9 @@ async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
         }
         event_bus.publish(&STAGES, ()).unwrap();
         let reply = event_bus
-            .request_with_options(
-                &TIMED,
-                (),
-                RequestOptions::new().with_timeout(Duration::from_millis(5)),
-            )
+            .requester(&TIMED)
+            .with_timeout(Duration::from_millis(5))
+            .request(())
             .await;
         assert!(matches!(reply, Err(VertxError::RequestTimeout(_))));
         assert_eq!(vertx.diagnostics_snapshot().request_timeouts, 1);
