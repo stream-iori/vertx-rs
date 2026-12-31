@@ -165,7 +165,6 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
     }
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
     vertx.deploy(Rebind).await.unwrap();
@@ -175,11 +174,7 @@ async fn stale_registration_from_same_deployment_does_not_close_the_new_listener
 #[tokio::test]
 async fn poisoned_registry_rejects_new_listeners_but_releases_bound_ports() {
     use crate::{TcpConnection, Vertx, VertxError};
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let addr = "127.0.0.1:0".parse().unwrap();
     let server = vertx
         .serve_tcp(addr, async |_: TcpConnection<'_>| Ok(()))

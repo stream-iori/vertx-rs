@@ -2,8 +2,6 @@
 #[path = "execution/deployment.rs"]
 mod deployment;
 mod support;
-#[path = "execution/worker.rs"]
-mod worker;
 use std::time::Instant;
 use vertx_rs::eventbus::MessageAddress;
 use vertx_rs::runtime::BlockingPoolOptions;
@@ -32,14 +30,13 @@ impl Verticle for FailedCallbacks {
     }
 }
 
-async fn sample(loops: usize, workers: usize) -> [f64; 6] {
+async fn sample(loops: usize, blocking_threads: usize) -> [f64; 6] {
     let vertx = Vertx::builder()
         .event_loop_threads(loops)
-        .worker_threads(workers)
-        .default_blocking_pool(BlockingPoolOptions::new(workers, N))
+        .default_blocking_pool(BlockingPoolOptions::new(blocking_threads, N))
         .blocking_pool(
             "writer",
-            BlockingPoolOptions::new(workers, N).with_ordered(true),
+            BlockingPoolOptions::new(blocking_threads, N).with_ordered(true),
         )
         .build()
         .unwrap();
@@ -101,27 +98,24 @@ async fn main() {
         support::profile_pause();
         return;
     }
-    if std::env::args().any(|arg| arg == "worker") {
-        return worker::run().await;
-    }
     if std::env::args().any(|arg| arg == "deployment") {
         return deployment::run().await;
     }
     println!(
-        "loops,workers,instance_us,scope_us,blocking_us,ordered_us,deploy_stop_us,error_message_us"
+        "loops,blocking_threads,instance_us,scope_us,blocking_us,ordered_us,deploy_stop_us,error_message_us"
     );
-    for (loops, workers) in [(1, 1), (2, 2), (4, 4)] {
-        sample(loops, workers).await;
+    for (loops, blocking_threads) in [(1, 1), (2, 2), (4, 4)] {
+        sample(loops, blocking_threads).await;
         let mut times = [[0.; 7]; 6];
         for i in 0..7 {
-            for (row, value) in times.iter_mut().zip(sample(loops, workers).await) {
+            for (row, value) in times.iter_mut().zip(sample(loops, blocking_threads).await) {
                 row[i] = value;
             }
         }
         if std::env::var_os("VERTX_BENCH_RAW").is_some() {
-            println!("{loops}/{workers} {times:?}");
+            println!("{loops}/{blocking_threads} {times:?}");
         }
-        print!("{loops},{workers}");
+        print!("{loops},{blocking_threads}");
         for mut row in times {
             row.sort_unstable_by(f64::total_cmp);
             print!(",{:.3}", row[3]);
@@ -134,7 +128,6 @@ async fn main() {
 async fn profile(kind: &str) {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .default_blocking_pool(BlockingPoolOptions::new(1, N))
         .blocking_pool("writer", BlockingPoolOptions::new(1, N).with_ordered(true))
         .build()

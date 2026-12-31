@@ -1,6 +1,6 @@
 //! Synchronous exception handlers, panic isolation and retained cleanup failures.
 
-use super::support::{call_on_context, local, vertx, worker};
+use super::support::{call_on_context, local, vertx};
 use rstest::rstest;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -199,7 +199,6 @@ async fn handler_can_replace_and_clear_itself_without_affecting_other_contexts()
     let fallback = tx.clone();
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .exception_handler(move |_| {
             fallback.send("instance").unwrap();
         })
@@ -273,7 +272,12 @@ async fn blocking_reports_on_its_pool_with_the_original_local_context() {
             assert!(job.await.unwrap_err().is_panic());
             let (info, kind) = reports.try_recv().unwrap();
             assert_eq!(info.context_id, ctx.id());
-            assert!(info.event_loop_id.is_some());
+            assert_eq!(
+                info.event_loop_id,
+                vertx_rs::diagnostics::ExecutionInfo::current()
+                    .unwrap()
+                    .event_loop_id
+            );
             assert_eq!(info.executor_thread, ExecutorThread::Blocking);
             assert_eq!(kind, "panic");
             Ok(())
@@ -293,7 +297,6 @@ async fn logging_preserves_the_original_failure_even_without_diagnostics(#[case]
     let logs = super::support::TraceOutput::default();
     let mut builder = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(false));
     if broken {
         builder = builder.exception_handler(|_| panic!("handler failure"));
@@ -418,11 +421,7 @@ async fn raw_tokio_tasks_cannot_change_a_context_handler() {
 
 #[tokio::test]
 async fn handler_captures_are_released_at_stop_and_close_even_with_a_retained_context_handle() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (tx, mut dropped) = mpsc::unbounded_channel();
     let deploy_tx = tx.clone();
     let deployment = vertx
@@ -461,7 +460,6 @@ async fn destructor_panics_do_not_mask_lifecycle_errors_or_prevent_shutdown() {
     let guard = OnDrop(Some(|| panic!("instance drop")));
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .exception_handler(move |_| {
             let _ = &guard;
         })
@@ -487,22 +485,19 @@ async fn destructor_panics_do_not_mask_lifecycle_errors_or_prevent_shutdown() {
     );
 }
 
-#[rstest]
-#[case::worker(true)]
-#[case::local(false)]
 #[tokio::test]
-async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool) {
+async fn message_failures_are_isolated_and_reported_once() {
     let (vertx, mut fallback) = super::support::reporting_vertx();
     let (tx, mut events) = mpsc::unbounded_channel();
     const ASK: RequestAddress<u32, u32> = RequestAddress::new("fault");
-    macro_rules! register {
-        ($ctx:expr) => {{
-            $ctx.set_exception_handler(move |event| {
+    let d = vertx
+        .deploy(local(move |ctx| async move {
+            ctx.set_exception_handler(move |event| {
                 assert_eq!(event.source, ErrorSource::Message);
                 tx.send((event.execution_info.unwrap(), event.error.clone()))
                     .unwrap();
             })?;
-            $ctx.event_bus()
+            ctx.event_bus()
                 .consumer(&ASK)?
                 .register(|message| match *message.body() {
                     0 => Err(VertxError::other("handler")),
@@ -510,18 +505,9 @@ async fn message_failures_are_isolated_and_reported_once(#[case] on_worker: bool
                     _ => message.reply(42),
                 })?;
             Ok(())
-        }};
-    }
-    let d = if on_worker {
-        vertx
-            .deploy_worker(worker(move |ctx| async move { register!(ctx) }))
-            .await
-    } else {
-        vertx
-            .deploy(local(move |ctx| async move { register!(ctx) }))
-            .await
-    }
-    .unwrap();
+        }))
+        .await
+        .unwrap();
     for n in 0..2 {
         assert!(matches!(
             vertx.event_bus().request(&ASK, n).await,

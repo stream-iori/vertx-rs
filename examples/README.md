@@ -41,7 +41,7 @@ counter.request(4).await → total += 4 → 回复 7
 | 用 EventLoop 的 `register` 共享 `Rc` | [local_state](local_state.rs) | `add` 依次写入 1 和 2，`read` 读到 `[1, 2]` |
 | 同一线程上的不同 Context | [event_loop_affinity](event_loop_affinity.rs) | Context 按 A → B → A 切换，线程相同 |
 | 从应用线程回到原部署 | [context_handle](context_handle.rs) | 回调落在原 Context，停止后拒绝提交 |
-| 两个 Worker 分担计算 | [pipeline](pipeline.rs) | 一个算 3 的平方，另一个算 4 的平方，调用方输出 `3² + 4² = 9 + 16 = 25` |
+| 两个实例分担计算 | [pipeline](pipeline.rs) | 一个算 3 的平方，另一个算 4 的平方，调用方输出 `3² + 4² = 9 + 16 = 25` |
 | 同步工作交给阻塞池 | [spawn_blocking](spawn_blocking.rs) | 同一 Context，执行位置为 EventLoop → Blocking → EventLoop |
 | 按提交顺序执行 | [ordered_blocking](ordered_blocking.rs) | 具名 writer 池在同一 Context 内依次打印 `写入 1`、`写入 2`、`写入 3` |
 
@@ -49,7 +49,7 @@ counter.request(4).await → total += 4 → 回复 7
 
 | 想看什么 | 示例 | 运行结果 |
 |---|---|---|
-| 父部署启动 Worker 子部署 | [deployment_management](deployment_management.rs) | 按 ID 停止 catalog，lookup 随之停止 |
+| 父部署启动子部署 | [deployment_management](deployment_management.rs) | 按 ID 停止 catalog，lookup 随之停止 |
 | 主动拒绝和处理器出错 | [error_handling](error_handling.rs) | 依次得到 400、`ReplyClosed` 和 42，查看传感器故障的行号和调用栈 |
 | 部署失败后回滚 | [deployment_rollback](deployment_rollback.rs) | 打印预期的启动和清理错误，正常退出 |
 | 关闭时等待超时 | [graceful_shutdown](graceful_shutdown.rs) | 清理继续，应用等到线程退出 |

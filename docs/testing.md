@@ -8,37 +8,35 @@
 
 - 同一个 EventLoop 上多 Context 交替 await 不串线；跨 OS 线程 poll 后 TLS 不残留。
 - 普通 Verticle 的框架内构造闭包、start、受管任务、stop 和析构始终位于所属 OS 线程与 Context。
-- Worker 同 Context 最大普通并行 poll 数为 1，不同 Context 可以并行。
 - blocking 保留来源 Context，物理线程为 `Blocking`。默认和具名池互相隔离，满载时返回 `Overloaded`，容量包含排队和运行的任务。
-- 验证单线程阻塞池和有序队列的重入等待。Worker Future 可异步等待 blocking，嵌套提交的句柄能交给外部等待。
-- 阻塞池可等待独立 Worker 上的 Future。验证已完成任务、跨实例及多 Worker 对照。结果析构退出 Context 后仍拒绝在本实例执行线程上等待关闭。
-- Worker 与 blocking 的 ThreadId 集合互不相交，Pending 让出线程、跨线程恢复及 wake 合并不丢通知。
-- Worker 内真实异步 IO、Timer、timeout 可用；取消析构和析构 panic 不破坏线程池或 Context。
+- 验证单线程阻塞池和有序队列的重入等待。EventLoop 上的 Future 可异步等待 blocking，嵌套提交的句柄能交给外部等待。
+- 阻塞池可等待独立 EventLoop 上的 Future。验证已完成任务与跨实例等待。结果析构退出 Context 后仍拒绝在本实例执行线程上等待关闭。
+- EventLoop 与阻塞池的 ThreadId 集合互不相交。验证默认池和具名池各自的限额与回收。
+- 在 EventLoop 上验证真实异步 I/O、Timer 和 timeout。取消与析构 panic 不影响后续任务和 Context。
 - EventLoop 同线程派发不内联；跨线程早到取消、运行中取消及关闭入队竞争不遗失任务结果。
 - 共享 TCP 监听验证同批端口 0 共享、跨批独立分配、单成员多次绑定、部署组地址查询、同端口分流、等待取消和端口重绑。受管 TCP 服务验证端口级连接额度、排空超时和连接析构。
 - [实例测试](../tests/integration/facade.rs)验证克隆共享实例，丢弃创建时的句柄后仍能提交任务，通过另一份句柄显式关闭后所有句柄拒绝提交。后台任务返回业务错误后，部署仍由应用控制。
 - 阻塞作业检查许可随实际作业释放。请求测试分别检查等待准入、等待回复、超时、取消和迟到回复。
 - 部署管理覆盖启动中、运行和停止中，检查禁用诊断时仍可按 ID 停止，名称回调 panic 时无残留。
-- 验证 EventLoop 和 Worker 的 `ctx.event_bus()` 与 `vertx.event_bus()` 共享总线，停止取得句柄的部署不影响其他部署的订阅。
+- 验证 `ctx.event_bus()` 与 `vertx.event_bus()` 共享总线，停止取得句柄的部署不影响其他部署的订阅。
 - 填满邮箱后测试取消等待、停止及同名重绑。等待中的发送不能转投同名新订阅。消息流在错误 Context 读取后回到原 Context，应能取出原消息。
 - 发送句柄覆盖默认消息头、重复键、克隆和单次覆盖。验证 `try_send` 失败时保留原值，显式传入空配置只清空本次消息头。
 - 请求句柄覆盖动态地址、重复请求头、重新选路和超时。调用方丢弃请求后，等待中的 `ReplySender::wait_closed` 必须被唤醒。
 - 用两个独立的请求地址验证请求命中指定部署。等待部署停止后，它的地址返回 `NoConsumer`，其余部署仍可应答。
-- 从外部线程复用 `ctx.handle()` 返回的 `ContextHandle`，检查 EventLoop 的 Context ID 和线程 ID，以及 Worker 的逻辑 Context ID。验证 `vertx.new_context()?` 返回的句柄在创建它的部署停止后仍可提交任务，实例关闭后拒绝提交。Worker 与裸 Tokio 任务不能取得本地执行权限。
-- 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 与单 Worker 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
+- 从外部线程复用 `ctx.handle()` 返回的 `ContextHandle`，检查 EventLoop 的 Context ID 和线程 ID。验证 `vertx.new_context()?` 返回的句柄在创建它的部署停止后仍可提交任务，实例关闭后拒绝提交。阻塞池与裸 Tokio 任务不能取得本地执行权限。
+- 在同一部署内分别用 `vertx.spawn` 和 `ctx.spawn`，停止部署后只保留实例任务。单 EventLoop 下，等待 blocking 时验证心跳、TCP 接收和请求进度。
 - 用受管任务覆盖首次 poll 前的取消、Context 恢复和析构后通知。
 - 验证 `run_until_stopping` 捕获调用时的部署，移出部署后仍按原停止信号退出。
 - TCP 和 Axum 覆盖应用直接启动，并验证未交付的 TCP 启动结果释放监听。Axum 适配测试校验 HTTP handler 在 await 前后保持 Context 和线程，实例排空期间在途请求仍能使用 EventBus 和默认阻塞池。
 - 实例排空验证同端口只暂停选中服务、首次请求优先、跨实例校验和共同期限。覆盖重复句柄、独立和实例截止点交叠、调用方虚拟时钟、等待取消，以及实际清理后的唯一超时结果。
 - 初始化部分失败回收已创建线程。close 成功时所有执行器线程已 join。显式关闭 `Vertx` 时，持有注入句柄的 Verticle 和挂起任务也会清理，持有 `EventBus`、`Receiver`、`Deployment`、任务句柄或 Waker 时，实例仍可关闭。
 - start/stop 错误、panic、取消、关闭、批量回滚和自身撤销均有回归覆盖。
-- 显式开启任务 Span 后，在 Worker 直接提交和 EventLoop 延迟创建任务时注入 Span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
-- 单 Worker 同一 Context 自发送 10,000 条消息，心跳任务应在前 64 条内首次运行。覆盖同步、串行异步、并发异步和途中注销。
-- [消费预算单测](../src/eventbus/budget.rs)直接数唤醒次数和实际读取次数，覆盖连续两批、等待、取消、落选的 `select!` 分支和 EventLoop 直通路径。
+- 显式开启任务 Span 后，在 EventLoop 延迟创建任务时注入 Span 构造 panic。验证批量回滚、父部署停止与关闭竞争能保留错误且不残留登记。
+- 单 EventLoop 内自发送 10,000 条消息，验证消费结束前同一 Context 的心跳能持续推进。覆盖同步、串行异步、并发异步和途中注销。
 - [部署提交单测](../src/vertx/submission.rs)控制登记与提交之间的时序，覆盖命令丢弃、提交失败、panic、父部署停止和实例关闭。
 - 父子部署验证调用时归属、各部署入口拒绝孙部署、跨实例部署、子启动与父停止竞态、子部署等待父部署时返回 `WouldDeadlock` 及清理错误归并。部署组验证共享配置、`begin_stop` 立即通知全组、外部限时等待后继续观察，以及同样的错误保留各自成员 ID。
 - 覆盖构造、poll 和析构生命周期 Future 的 panic，以及原始错误和清理错误同时保留。
-- 验证 `EventLoopBus` 回调跨 await 持有 `Rc` 后仍在原线程和 Context，Worker 通过该句柄创建回调消费者得到 `ContextMismatch`。Rustdoc 分别验证 Worker 和共享总线拒绝捕获 `Rc` 的闭包及跨 await 持有 `Rc` 的 Future。
+- 验证两种入口取得的 `EventBus` 都支持回调跨 await 持有 `Rc`，且线程与 Context 保持不变。拒绝从其他实例、阻塞池或裸 Tokio 任务注册。
 - EventBus 验证同步与异步回调、本地状态、并发上限以及处理单条异常后继续接收。[请求测试](../tests/integration/typed_request.rs)区分 `Ok(())` 和 `reply(())`，检查迟到的回复和拒绝各计数一次，且不触发异常回调。
 - TCP 验证同地址服务的连接错误、后续接收、原始 I/O 错误和 `wait_closed()`。
 - [日志归属测试](../tests/integration/tracing_propagation.rs)验证发送方和接收方使用不同订阅器时，回调、手动收件与取消析构沿用接收任务的 Dispatch。默认沿用应用 Span，任务、blocking、发送和请求均不创建额外 Span。
@@ -53,9 +51,9 @@
 - Rustdoc 验证地址和调用方法匹配、消息体和回复类型、一次性回复。集成测试验证运行时地址名、同名协议冲突、队列容量和广播。
 - 等空位的 `send` 重复轮询只登记一个等待者。丢弃、超时、受管任务取消、注销和实例关闭会释放等待。publish 先获得许可再 Clone。
 - pipe 验证背压、有限 EOF、异步 flush/close、主错与清理错误、!Send/!Unpin、取消析构及 Context/Span 隔离。
-- [阻塞检测测试](../src/deployment/tests/diagnostics.rs)同时阻塞 EventLoop、Worker 和具名阻塞池，检查快照能区分三个任务，独立检查线程能在操作返回前告警，同一次阻塞只告警一次。覆盖[线程记录切换与嵌套](../src/diagnostics/thread.rs)和[任务详情上限与 Waker 转发](../src/diagnostics/task/tests.rs)。
+- [阻塞检测测试](../src/deployment/tests/diagnostics.rs)同时阻塞 EventLoop、默认阻塞池和具名阻塞池，检查快照能区分三个任务，独立检查线程能在操作返回前告警，同一次阻塞只告警一次。覆盖[线程记录切换与嵌套](../src/diagnostics/thread.rs)和[任务详情上限与 Waker 转发](../src/diagnostics/task/tests.rs)。
 - 队列快照区分 queued/reserved/waiting，详情受限；并发关闭/注销后活跃计数归零。
-- 虚拟时间下验证绝对期限和 Burst、Skip、Delay。真实 EventLoop 和 Worker 验证任务归属与协作停止。
+- 虚拟时间下验证绝对期限和 Burst、Skip、Delay。真实 EventLoop 验证任务归属与协作停止。
 - Receiver 覆盖跨 Context 拒绝、取消安全和外部保留句柄。Handler 覆盖默认并发与积压告警、串行自请求、显式限额和迟到回复。
 - 全 workspace 的单测、集成测试、Rustdoc、Clippy 和格式检查通过。跨业务门面的改动实际运行全部核心、Codec 和 Axum 示例。
 - 不以未经测量的性能或完整 Vert.x Core 兼容率作承诺。
@@ -81,14 +79,14 @@ tests/
  └─ integration/
       ├─ support.rs：独立 fixture、Verticle 适配、日志缓冲及可控 Sink
       ├─ configuration.rs / lifecycle.rs / deployment_tree.rs / shutdown.rs
-      ├─ facade.rs / context.rs / worker.rs / blocking.rs
+      ├─ facade.rs / context.rs / blocking.rs
       ├─ blocking/pools.rs：容量、资源隔离、停止和回收
       ├─ eventbus/：delivery、broadcast、consumer、backpressure
       ├─ receiver.rs / typed_request.rs / shared_state.rs / timers.rs
       └─ errors.rs / diagnostics.rs / tracing_propagation.rs / streams.rs
 
 src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
- └─ EventLoop / Worker 内再按调度、取消、关闭及 panic 恢复分组
+ └─ EventLoop 内再按调度、取消、关闭及 panic 恢复分组
 ```
 
 需要直接提交私有 Context 任务的用例放在 `src/deployment/tests/`，通过 `cargo test --lib deployment::tests` 运行。
@@ -102,7 +100,7 @@ src/* 的 #[cfg(test)]：内部不变量，保留在实现所在模块
 |---|---|
 | [delivery](../tests/integration/eventbus/delivery.rs) | 地址、跨部署投递、订阅归属 |
 | [broadcast](../tests/integration/eventbus/broadcast.rs) | 广播、轮询、投递报告和克隆 |
-| [consumer](../tests/integration/eventbus/consumer.rs) | 处理器注册、串行与并发、Worker 调度 |
+| [consumer](../tests/integration/eventbus/consumer.rs) | 处理器注册、串行与并发、EventLoop 上的心跳 |
 | [backpressure](../tests/integration/eventbus/backpressure.rs) | 邮箱满、等待取消和自发送 |
 
 fixture 不使用 `#[once]` 共享 Vertx、Context、runtime 或当前 Dispatch；每例持有独立资源。
@@ -115,7 +113,7 @@ fixture 只消除重复创建，时序、消息、断言和清理保留在测试
 
 - 并发时序使用 channel、barrier 或明确的就绪信号，不仅靠 sleep 碰竞态。
 - 可能造成同步死锁的回归在独立测试子进程执行，父进程设置期限并负责回收。
-- 线程亲和性同时检查实际 `ThreadId` 和 Context；Worker 迁移使用可控的跨线程 poll 验证，不假定执行器必定迁移。
+- 线程亲和性同时检查实际 `ThreadId` 和 Context。跨线程回派前后核对原部署身份。
 - Timer 优先用暂停时间测试；与独立 runtime 配合时明确控制虚拟时间推进，或在关闭前恢复时间。
 - 测试使用小线程池，同时覆盖同 Context 串行与不同 Context 并行。
 - 简单无参数用例可用原生 test，不必强制添加 rstest。
@@ -176,7 +174,7 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 
 `stop_close_ms` 单独统计任务回收以后，停止各部署并关闭实例所用的时间。
 
-`cargo bench --bench execution` 比较 1/1、2/2 和 4/4 的 EventLoop 与 Worker 配置。每组预热一轮，取七轮中位数。默认池和有序池各设置 2000 个名额，任务与 blocking 批量提交 2000 项后等待，部署逐次启动与停止 100 次，消息错误用 2000 条同步 Handler 失败，最后投递一条确认消息并核对完成数量。该组用空异常回调接收错误，包含现场捕获开销，排除终端输出耗时。输出为每项摊销微秒。
+`cargo bench --bench execution` 比较 1/1、2/2 和 4/4 的 EventLoop 线程数与每个阻塞池的线程数配置。每组预热一轮，取七轮中位数。默认池和有序池各设置 2000 个名额，任务与 blocking 批量提交 2000 项后等待，部署逐次启动与停止 100 次，消息错误用 2000 条同步 Handler 失败，最后投递一条确认消息并核对完成数量。该组用空异常回调接收错误，包含现场捕获开销，排除终端输出耗时。输出为每项摊销微秒。
 
 ### EventBus
 
@@ -189,7 +187,7 @@ cargo bench --bench messaging_load
 
 第一条命令只验收公开的 `event_bus.send` 到手动 Receiver 和默认同步 Handler。每个进程的三条路径轮换顺序，预热 2 轮、统计 11 轮各自的吞吐中位数。每轮 15 万条 usize，单外部发送方、一个 EventLoop、一个订阅、容量 256，逐条核对顺序，计时到最后一次接收确认。开启默认诊断，不安装日志订阅器。选择空闲机器，避免同时编译或运行其他基准。
 
-第二条额外对比开关诊断、请求并发 1 和 16、满队列等待取消。第三条的单消息头和多消息头场景在循环外绑定 Sender，循环内逐次传入投递配置。该基准单列预绑定、串行异步、Worker、四发送方、轮询、地址切换、headers、大消息、关闭耗时和尾延迟。测试丢包或顺序错误时基准失败。吞吐折算的单条时间不代表请求延迟。详见[执行记录](../todo/eventbus-performance.md#执行记录)。
+第二条额外对比开关诊断、请求并发 1 和 16、满队列等待取消。第三条的单消息头和多消息头场景在循环外绑定 Sender，循环内逐次传入投递配置。该基准单列预绑定、串行异步、四发送方、轮询、地址切换、headers、大消息、关闭耗时和尾延迟。测试丢包或顺序错误时基准失败。吞吐折算的单条时间不代表请求延迟。详见[执行记录](../todo/eventbus-performance.md#执行记录)。
 
 ### 补充性能场景
 
@@ -197,8 +195,7 @@ cargo bench --bench messaging_load
 
 | `cargo bench --bench` 后的参数 | 测量内容 | 预热 + 采样 |
 |---|---|---|
-| `execution -- deployment` | 1/1、2/2、4/4 三组 EventLoop 与 Worker 线程数。分别串行启动并停止 100 个空 EventLoop 部署和 100 个空 Worker 部署 | 1 + 7 |
-| `execution -- worker` | 1/4/20 个 Worker，每个 Context 提交 1,500 项。短任务、自唤醒、每 16 项混入一次 blocking、阻塞池饱和时的短任务、常驻消费者。任务等待列取各 Context 首次执行等待 p99 的最大值，消费者留空 | 1 + 5 |
+| `execution -- deployment` | 分别配置 1、2、4 条 EventLoop 线程，每轮串行启动并停止 100 个空部署 | 1 + 7 |
 | `runtime -- drivers` | 每条 EventLoop 自唤醒 10,000 次、定时等待 16 次或 UDP 回环 500 次 | 2 + 7 |
 | `runtime -- dispatch` | 一万次外部回派，输出首次 poll 等待 p50/p95/p99、心跳与 UDP 往返次数、最大定时器延迟和关闭时间 | 首轮预热，后 5 轮逐行输出 |
 | `messaging -- explore` | 按正式场景轮换四条路径，另测首次 poll 就绪的异步 Handler | 2 + 11 |

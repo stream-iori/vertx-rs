@@ -1,7 +1,7 @@
 //! Typed, in-process messaging with bounded consumer queues.
 //!
 //! Get the shared [`EventBus`] from [`EventLoopContext::event_bus`](crate::EventLoopContext::event_bus),
-//! [`WorkerContext::event_bus`](crate::WorkerContext::event_bus) or [`Vertx::event_bus`](crate::Vertx::event_bus).
+//! or [`Vertx::event_bus`](crate::Vertx::event_bus).
 //! Send from any thread. Register on a managed Context of the same instance.
 //!
 //! | Address | Send | Received item |
@@ -11,8 +11,8 @@
 //!
 //! # Receiving
 //!
-//! - Call [`EventBus::consumer`] or [`EventLoopBus::consumer`], then `register` on the same
-//!   Context. Only the EventLoop handle accepts non-Send callbacks and futures.
+//! - Call [`EventBus::consumer`] and [`ConsumerBuilder::register`] on the same Context.
+//!   Callbacks and futures can hold non-Send state.
 //!   Dropping the returned
 //!   [`Subscription`] leaves the callback running. Call [`Subscription::unsubscribe`]
 //!   to remove the route and wait for cleanup.
@@ -32,7 +32,7 @@
 
 pub use crate::callback::CallbackOutput;
 mod address;
-mod budget;
+
 mod bus;
 mod consumer;
 mod delivery;
@@ -46,8 +46,8 @@ mod request;
 mod route;
 
 pub use address::{Address, MessageAddress, RequestAddress};
-pub use bus::{EventBus, EventLoopBus};
-pub use consumer::{ConsumerBuilder, EventLoopConsumerBuilder, Subscription};
+pub use bus::EventBus;
+pub use consumer::{ConsumerBuilder, Subscription};
 pub use delivery::{PublishReport, Sender, TrySendError};
 pub use envelope::{Message, Response};
 pub use options::{ConsumerOptions, DeliveryOptions, Headers, RequestOptions};

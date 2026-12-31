@@ -159,11 +159,7 @@ fn a_cached_target_is_revoked_even_if_another_sender_retains_it(event_bus: Event
 #[tokio::test]
 async fn poisoned_route_admission_rejects_subscriptions_and_reports_at_close() {
     use crate::{MessageAddress, Vertx, VertxError};
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let bus = vertx.event_bus();
     let router = bus.router();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

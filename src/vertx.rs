@@ -13,7 +13,7 @@ use crate::diagnostics::{BlockedThreadChecker, Diagnostics};
 use crate::eventloop::EventLoopPool;
 use crate::net::TcpListeners;
 use crate::scope::WorkScope;
-use crate::worker_pool::WorkerPool;
+
 use crate::{DeploymentId, EventBus, Result, TcpServer};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,6 @@ use tokio::sync::watch;
 
 pub(crate) struct Executors {
     pub event_loops: EventLoopPool,
-    pub workers: WorkerPool,
     pub blocking: crate::blocking_pool::BlockingPools,
 }
 
@@ -112,7 +111,7 @@ impl Vertx {
 
     /// Waits for the final shutdown result, even if a request has yet to arrive.
     /// Success means the instance's executor and checker threads have been joined.
-    /// Waiting in this instance's Context or on its EventLoop, Worker or checker threads
+    /// Waiting in this instance's Context or on its EventLoop, blocking or checker threads
     /// returns [`crate::VertxError::WouldDeadlock`].
     pub fn wait_closed(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let inner = self.inner.clone();

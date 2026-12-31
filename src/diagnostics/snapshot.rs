@@ -54,7 +54,7 @@ pub struct TaskSnapshot {
 pub struct ThreadSnapshot {
     /// Physical thread executing the operation.
     pub thread_id: ThreadId,
-    /// Assigned EventLoop for local execution, or `None` for Worker or blocking execution.
+    /// Assigned EventLoop for local execution, or `None` for blocking execution.
     pub event_loop_id: Option<EventLoopId>,
     /// Logical Context of the operation, including the source of blocking work.
     pub context_id: ContextId,
@@ -104,8 +104,7 @@ pub struct QueueSnapshot {
 
 /// Sampling view. Counters include lifecycle drivers and blocking work as tasks;
 /// active_thread_operations lists only in-progress managed poll/drop/blocking operations.
-/// Bare Tokio tasks and time spent waiting for the Worker execution gate are
-/// not monitored. Successful close leaves all active counts at zero.
+/// Bare Tokio tasks are not monitored. Successful close leaves all active counts at zero.
 /// If the detail registry is poisoned, its counts and lists are empty.
 /// Independent counters and thread sampling remain available.
 #[derive(Debug, Clone, Default)]

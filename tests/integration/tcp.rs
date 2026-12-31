@@ -1,4 +1,4 @@
-use super::support::{local, report_on_thread_exit, worker};
+use super::support::{local, report_on_thread_exit};
 use rstest::rstest;
 use std::cell::RefCell;
 use std::future::{Future, pending, poll_fn};
@@ -27,11 +27,7 @@ thread_local! {
 }
 
 fn instance(loops: usize) -> Vertx {
-    Vertx::builder()
-        .event_loop_threads(loops)
-        .worker_threads(1)
-        .build()
-        .unwrap()
+    Vertx::builder().event_loop_threads(loops).build().unwrap()
 }
 
 async fn serve<F, Fut>(
@@ -102,9 +98,7 @@ async fn waiting_echo(
     assert_owner(execution, thread);
     let mut accept = pin!(incoming.accept());
     confirm_pending(accept.as_mut()).await;
-    ready
-        .send((execution.event_loop_id.unwrap(), thread))
-        .unwrap();
+    ready.send((execution.event_loop_id, thread)).unwrap();
     let (socket, peer) = accept.await?;
     assert!(peer.ip().is_loopback());
     assert_owner(execution, thread);
@@ -225,25 +219,6 @@ async fn cancelling_accept_releases_its_place_and_allows_retry(#[case] cancel_he
     request(addr, 0).await;
     candidate.await.unwrap().unwrap();
     peer.await.unwrap().unwrap();
-    vertx.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn worker_rejects_managed_listener_before_binding() {
-    let vertx = instance(1);
-    let reservation = std::net::TcpListener::bind(EPHEMERAL).unwrap();
-    let occupied = reservation.local_addr().unwrap();
-    vertx
-        .deploy_worker(worker(move |_ctx| async move {
-            assert!(vertx_rs::EventLoopContext::try_current().is_err());
-
-            Ok(())
-        }))
-        .await
-        .unwrap();
-    drop(reservation);
-    let rebound = std::net::TcpListener::bind(occupied).unwrap();
-    drop(rebound);
     vertx.close().await.unwrap();
 }
 
@@ -527,7 +502,6 @@ async fn close_wakes_accept_and_drops_socket_owned_by_managed_task() {
 
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(250)),
         )

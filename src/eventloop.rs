@@ -13,7 +13,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
 
 /// Identifies one fixed-thread EventLoop within its Vertx instance.
@@ -133,10 +133,6 @@ impl EventLoopPool {
             error.into_inner()
         });
         std::mem::take(&mut *handles)
-    }
-
-    pub fn driver(&self, id: EventLoopId) -> Handle {
-        self.loops[id.0].driver.clone()
     }
 
     pub fn size(&self) -> usize {

@@ -21,7 +21,6 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
     let vertx = Vertx::builder()
         .event_loop_threads(2)
         .event_loop_cpu_affinity(policy)
-        .worker_threads(1)
         .build()
         .unwrap();
     let records = vertx.diagnostics_snapshot().event_loop_affinities;
@@ -31,7 +30,7 @@ async fn event_loop_placement_matches_managed_tasks_and_survives_close(
         let location = vertx
             .spawn(async {
                 let info = ExecutionInfo::current().unwrap();
-                (info.event_loop_id.unwrap(), std::thread::current().id())
+                (info.event_loop_id, std::thread::current().id())
             })
             .unwrap()
             .await
@@ -114,7 +113,6 @@ async fn queue_diagnostics_are_bounded_and_clear_after_close(#[case] enabled: bo
     const B: MessageAddress<()> = MessageAddress::new("b");
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(
             DiagnosticsOptions::default()
                 .with_enabled(enabled)

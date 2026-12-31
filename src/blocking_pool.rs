@@ -1,18 +1,19 @@
-//! Synchronous jobs have no access to the Worker Future scheduler.
+//! Bounded pools for synchronous jobs, independent of EventLoop threads.
 mod job;
 mod queue;
 mod registry;
+mod thread_group;
 
 pub(crate) use registry::{BlockingPools, PoolConfig, PoolId};
 
 use crate::context::{Context, ThreadIdentity, enter_thread};
 use crate::task::TaskHandle;
-use crate::thread_group::ThreadGroup;
 use crate::{Result, VertxError};
 use queue::Queue;
 use std::mem::DropGuard;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use thread_group::ThreadGroup;
 
 /// A fixed blocking pool. The default has 16 threads and accepts 128 unfinished jobs.
 /// Options are checked together when building the Vertx instance.

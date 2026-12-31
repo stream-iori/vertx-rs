@@ -42,5 +42,3 @@ mod timers;
 mod tracing_propagation;
 #[path = "integration/typed_request.rs"]
 mod typed_request;
-#[path = "integration/worker.rs"]
-mod worker;

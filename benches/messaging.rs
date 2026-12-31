@@ -20,7 +20,6 @@ const ECHO: RequestAddress<usize, usize> = RequestAddress::new("echo");
 async fn sample(enabled: bool, limit: usize) -> [f64; 5] {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(enabled))
         .build()
         .unwrap();

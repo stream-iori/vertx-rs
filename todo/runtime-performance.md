@@ -55,7 +55,7 @@
 
 ## P1 减少 Worker 无效唤醒
 
-[调度器](../src/worker_pool/scheduler.rs)在 Context 已排队时仍会通知线程，重新入队时还会再次通知。`task_finished` 当前每完成一个普通任务都会 `notify_all()`。
+[调度器](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/scheduler.rs)在 Context 已排队时仍会通知线程，重新入队时还会再次通知。`task_finished` 当前每完成一个普通任务都会 `notify_all()`。
 
 上轮在临时源码副本中做了两项改动。每个 Context 批量提交并回收 1500 个返回整数的任务，原版和合并原型各测六个进程。下表为吞吐中位数，单位万任务/s。
 
@@ -70,7 +70,7 @@
 - [x] 先保留共享 FIFO 和每个 Context 的唯一执行权。若竞争仍高，再试有限的连续执行预算，其他 Context 已就绪时及时交还执行权。
 - [x] 检查 poll 中 wake、重复 wake、取消、并发提交与关闭。只有确认共享队列仍是瓶颈后，再评估分片、局部队列或工作窃取。
 
-**验收**　对比通知次数、空唤醒、吞吐和各 Context 的等待 p99。定位 4/4 回退，确认高并发与混合 blocking 无持续退化、无饥饿、无丢失唤醒，单 Worker 也能完成停止和线程 join。见 [Worker 调度约定](../docs/worker-and-futures.md)。
+**验收**　对比通知次数、空唤醒、吞吐和各 Context 的等待 p99。定位 4/4 回退，确认高并发与混合 blocking 无持续退化、无饥饿、无丢失唤醒，单 Worker 也能完成停止和线程 join。见 [Worker 调度约定](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/docs/worker-and-futures.md)。
 
 ## P2 降低 Diagnostics 的调度成本
 
@@ -111,7 +111,7 @@
 
 ## P5 精简受管任务分配和注册
 
-- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](../src/worker_pool/task.rs)，区分 `ctx.spawn`、`context_handle.spawn`、`vertx.spawn` 及两种 blocking 的分配和锁等待。
+- [x] 对照 [Context 提交](../src/context/spawn.rs)、[作用域登记](../src/scope.rs)、[跨线程命令](../src/eventloop/task.rs)和 [Worker 任务](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/task.rs)，区分 `ctx.spawn`、`context_handle.spawn`、`vertx.spawn` 及两种 blocking 的分配和锁等待。
 - [x] 根据分配栈尝试合并控制状态、减少重复装箱。高频回派可复用显式 ContextHandle，保留 `vertx.spawn` 每次选择新 Context 的语义。
 - [x] 若注册表竞争仍明显，对比分片和带代际标识的槽位。覆盖任务先完成后绑定句柄、停止与登记并发、旧句柄迟到取消和槽位复用。
 
@@ -301,7 +301,7 @@ cargo bench --bench execution
 | 场景 | 哪个结果有人等 | 执行器返回的任务句柄 |
 |---|---|---|
 | [EventLoop 部署](../src/vertx/deploy.rs) | [启动通知](../src/vertx/submission.rs)交给部署调用方，停止结果由部署句柄读取 | 提交后即丢弃。跨线程走[命令队列](../src/eventloop/task.rs)，为任务结果创建 `oneshot`。在目标 EventLoop 上直接提交时复用 Tokio 句柄 |
-| [Worker 部署](../src/vertx/deploy.rs) | 同样分别通知启动和停止 | 提交后即丢弃。[Worker](../src/worker_pool/task.rs) 为任务结果创建 `oneshot` |
+| [Worker 部署](../src/vertx/deploy.rs) | 同样分别通知启动和停止 | 提交后即丢弃。[Worker](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/task.rs) 为任务结果创建 `oneshot` |
 | [实例关闭协调任务](../src/vertx/shutdown.rs) | 关闭调用方等待 `close_result`。回收 Worker 线程的作业结果另有等待方 | 协调任务只检查提交是否成功。跨线程提交时有相同的任务结果通道 |
 | [普通任务](../src/task/managed.rs) | 应用通过 `TaskHandle` 等待结果，框架内部也需保留完整错误 | 提交时无法预知调用方何时等待、取消或放弃结果 |
 

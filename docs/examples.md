@@ -79,9 +79,9 @@ send(&RESUME, ()) ──────────────→ 收到指令，�
 
 `max_concurrency(4)` 允许最多四个回调同时在等待，`queue_capacity(8)` 允许另有八条请求排队。调用方用 `Requester::request_full` 同时读取正文和回复头。
 
-## 两个 Worker 分担计算
+## 两个实例分担计算
 
-[pipeline](../examples/pipeline.rs) 先看 `run`。它启动两个 `Calculator` 实例，向同一个地址 `square` 发两个请求。
+[pipeline](../examples/pipeline.rs) 先看 `run`。它用 `deploy_many(2, ...)` 启动两个 `Calculator` 实例，向同一个地址 `square` 发两个请求。
 
 ```text
 request(3) → 一个实例计算 3 × 3 → 回复  9 ─┐
@@ -97,7 +97,7 @@ request(4) → 另一个实例计算 4 × 4 → 回复 16 ─┘
 
 | 示例 | 运行顺序 |
 |---|---|
-| [deployment_management](../examples/deployment_management.rs) | 应用启动 catalog → catalog 用 `ctx.deployment_builder()` 启动 Worker 子部署 lookup → 应用按 ID 停止 catalog → 两个部署都被清理 |
+| [deployment_management](../examples/deployment_management.rs) | 应用启动 catalog → catalog 用 `ctx.deployment_builder()` 启动子部署 lookup → 应用按 ID 停止 catalog → 两个部署都被清理 |
 | [deployment_rollback](../examples/deployment_rollback.rs) | 第一个实例启动成功 → 第二个启动失败 → 第一个回滚又出错 → 应用读到两种错误，两个订阅均已注销 |
 | [graceful_shutdown](../examples/graceful_shutdown.rs) | 业务通知应用 → 应用 `begin_close()` → 等待超时 → 放行清理 → `close().await` 等到所有线程退出 |
 

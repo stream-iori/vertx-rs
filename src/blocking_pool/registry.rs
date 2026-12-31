@@ -19,9 +19,9 @@ pub(crate) struct PoolConfig {
 }
 
 impl PoolConfig {
-    pub fn validate(&self, workers: usize) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let mut names = HashSet::from(["default"]);
-        let mut total = workers;
+        let mut total = 0usize;
         for (name, options) in std::iter::once(("default", self.default)).chain(
             self.named
                 .iter()
@@ -33,7 +33,7 @@ impl PoolConfig {
                 )));
             }
             total = total.checked_add(options.threads).ok_or_else(|| {
-                VertxError::InvalidOptions("Worker and blocking thread counts overflow".into())
+                VertxError::InvalidOptions("Blocking thread counts overflow".into())
             })?;
         }
         for (name, _) in &self.named {
@@ -54,12 +54,12 @@ pub(crate) struct BlockingPools {
 }
 
 impl BlockingPools {
-    pub fn start(config: PoolConfig, instance: u64, workers: usize) -> Result<Self> {
+    pub fn start(config: PoolConfig, instance: u64) -> Result<Self> {
         let mut registry = Self {
             pools: Vec::new(),
             names: HashMap::new(),
         };
-        let mut first_slot = workers;
+        let mut first_slot = 0;
         let default = (Arc::from("default"), config.default);
         for (name, options) in std::iter::once(default).chain(config.named) {
             let id = PoolId(registry.pools.len());

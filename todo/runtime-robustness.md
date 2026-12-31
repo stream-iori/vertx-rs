@@ -89,7 +89,7 @@ deploy ───┬─→ lifecycle     构造、启动、停止、析构
 
 | 维护任务 | 重构前 | 重构后 |
 |---|---|---|
-| 调整 Worker 让出频率 | `Receiver` 判断是否为 Worker，消费循环持有计数器 | 只改 [budget.rs](../src/eventbus/budget.rs)。每个 Worker 订阅持有一个计数器，EventLoop 使用零大小类型 |
+| 调整 Worker 让出频率 | `Receiver` 判断是否为 Worker，消费循环持有计数器 | 只改 [budget.rs](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/eventbus/budget.rs)。每个 Worker 订阅持有一个计数器，EventLoop 使用零大小类型 |
 | 处理提交失败 | `deploy.rs` 同时处理登记锁、提交、panic、通知和组回滚 | [deploy.rs](../src/vertx/deploy.rs) 负责编排与组回滚。直接提交和 EventLoop 延迟构建共用 [Submission::protect](../src/vertx/submission.rs) |
 | 判断等待是否会卡住唯一 Worker | 普通任务和 blocking 各自比较实例与线程数 | 共用 [Active::holds_only_worker](../src/context/blocking.rs)。有序队列自等待仍由 blocking 判断，关闭时的物理线程检查仍由 [shutdown.rs](../src/vertx/shutdown.rs) 负责 |
 
@@ -127,7 +127,7 @@ deploy ───┬─→ lifecycle     构造、启动、停止、析构
 
 整套 Worker 测试波动很大。以 4 Worker、1 Context 的短任务为例，前 5 对变化为 +1.9%，后 5 对为 +9.4%，合并后两版中位数之比却下降 30.4%。仅凭这组数据无法判断重构对整池吞吐的影响。
 
-20 Worker、4 Context 的消费者在两种运行顺序下分别下降 8.4% 和 5.7%。为复查消费者和短任务，在临时目录分别编译[原基准](../benches/execution/worker.rs)的这两个场景，沿用两版优化构建的库。每种负载跑 40 对独立进程，逐对交换新旧版本的先后顺序。项目内的基准和门槛保持原样。
+20 Worker、4 Context 的消费者在两种运行顺序下分别下降 8.4% 和 5.7%。为复查消费者和短任务，在临时目录分别编译[原基准](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/benches/execution/worker.rs)的这两个场景，沿用两版优化构建的库。每种负载跑 40 对独立进程，逐对交换新旧版本的先后顺序。项目内的基准和门槛保持原样。
 
 | 场景及每个 Context 的负载 | 重构前每秒 | 最终每秒 | 中位吞吐变化 | 新版更快的对数 |
 |---|---:|---:|---:|---:|

@@ -1,6 +1,6 @@
 //! Read-only snapshots, bounded details and lifecycle accounting.
 
-use super::support::{TraceOutput, capture, capture_worker, vertx};
+use super::support::{TraceOutput, capture, vertx};
 use rstest::rstest;
 use std::future::Future;
 use std::time::Duration;
@@ -12,7 +12,6 @@ use vertx_rs::{Result, Vertx, VertxError};
 async fn diagnostics_are_bounded_and_counts_follow_actual_task_drop() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(
             DiagnosticsOptions::default()
                 .with_task_details(true)
@@ -88,20 +87,18 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     let vertx = tracing::dispatcher::with_default(&dispatch, || {
         Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 1))
             .blocking_pool("file", crate::runtime::BlockingPoolOptions::new(1, 1))
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_event_loop_threshold(Duration::ZERO)
-                    .with_worker_threshold(Duration::ZERO)
+                    .with_blocking_threshold(Duration::ZERO)
                     .with_blocked_thread_check_interval(Some(Duration::from_millis(5))),
             )
             .build()
             .unwrap()
     });
     let (ctx, execution) = capture(&vertx).await;
-    let (worker_ctx, _) = capture_worker(&vertx).await;
     let (entered, ready) = oneshot::channel();
     let (release, gate) = std::sync::mpsc::channel();
     let task = tracing::dispatcher::with_default(&dispatch, || {
@@ -122,19 +119,16 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
     let poll_warning = |line: &str| line.contains(running) && is_task(line);
     let poll_reported = wait_for_warning(&output, poll_warning).await;
 
-    // Keep all three executors busy. Their diagnostic slots must not overlap.
-    let (release_worker, worker_gate) = std::sync::mpsc::channel();
-    let (started, running_worker) = oneshot::channel();
-    let worker = worker_ctx
-        .context()
-        .unwrap()
-        .spawn(async move {
+    // The default and named pools have disjoint diagnostic slots.
+    let (release_default, default_gate) = std::sync::mpsc::channel();
+    let (started, running_default) = oneshot::channel();
+    let default_job = vertx
+        .spawn_blocking(move || {
             started.send(()).unwrap();
-            worker_gate.recv().unwrap();
-            Ok(())
+            default_gate.recv().unwrap();
         })
         .unwrap();
-    running_worker.await.unwrap();
+    running_default.await.unwrap();
     let (release_file, file_gate) = std::sync::mpsc::channel();
     let file = vertx
         .new_context()
@@ -147,17 +141,17 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
         .unwrap();
 
     let blocking_reported = wait_for_warning(&output, |line| {
-        line.contains(running) && line.contains("operation=\"blocking\"")
+        line.contains(running) && line.contains(&format!("task_id={}", file.id()))
     })
     .await;
     let while_running = output.text();
     let active = vertx.diagnostics_snapshot().active_thread_operations;
-    let task_ids = [task_id, worker.id(), file.id()];
+    let task_ids = [task_id, default_job.id(), file.id()];
     release_file.send(()).unwrap();
-    release_worker.send(()).unwrap();
+    release_default.send(()).unwrap();
     release.send(()).unwrap();
     file.await.unwrap();
-    worker.await.unwrap();
+    default_job.await.unwrap();
     task.await.unwrap();
 
     for id in task_ids {
@@ -194,20 +188,14 @@ async fn diagnostics_reports_blocked_operations_before_they_return() {
 #[case::spawn_local(TaskSubmission::Local)]
 #[case::same_event_loop(TaskSubmission::SameEventLoop)]
 #[case::cross_thread(TaskSubmission::CrossThread)]
-#[case::worker(TaskSubmission::Worker)]
 #[tokio::test]
 async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSubmission) {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_task_details(true))
         .build()
         .unwrap();
-    let (deployment, execution) = if matches!(submission, TaskSubmission::Worker) {
-        capture_worker(&vertx).await
-    } else {
-        capture(&vertx).await
-    };
+    let (deployment, execution) = capture(&vertx).await;
     let (report, observed) = oneshot::channel();
     let (release, wait) = oneshot::channel();
     let owner = vertx.clone();
@@ -244,9 +232,7 @@ async fn handle_and_diagnostics_use_the_same_task_id(#[case] submission: TaskSub
                 .unwrap();
             recv.await.unwrap()
         }
-        TaskSubmission::CrossThread | TaskSubmission::Worker => {
-            deployment.context().unwrap().spawn(task).unwrap()
-        }
+        TaskSubmission::CrossThread => deployment.context().unwrap().spawn(task).unwrap(),
     };
 
     let operation = observed.await.unwrap();
@@ -267,7 +253,6 @@ enum TaskSubmission {
     Local,
     SameEventLoop,
     CrossThread,
-    Worker,
 }
 
 #[tokio::test]
@@ -280,14 +265,13 @@ async fn diagnostics_distinguish_ordered_wait_blocking_queue_and_running_work() 
     async {
         let vertx = Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .default_blocking_pool(
                 crate::runtime::BlockingPoolOptions::new(1, 3).with_ordered(true),
             )
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_task_details(true)
-                    .with_worker_threshold(Duration::ZERO),
+                    .with_blocking_threshold(Duration::ZERO),
             )
             .build()
             .unwrap();

@@ -6,7 +6,6 @@
 |---|---|---|
 | 普通 Verticle 部署后的 start、stop、析构及框架调用的构造闭包 | 部署分配的同一个 OS 线程 | 可持有 Rc/Cell/RefCell，直接传入的对象要求 Send |
 | EventLoop Context 的受管任务 | await 后仍在同一 EventLoop 的 OS 线程 | 支持 !Send Future |
-| Worker Context 的普通执行 | 可以换线程；同 Context 的 poll 和任务析构串行 | Send |
 | spawn_blocking | 独立固定阻塞池，保留来源逻辑 Context | 闭包和结果要求 Send |
 | 裸 tokio::spawn/spawn_local | 遵循 Tokio 自身规则，不继承逻辑 Context | 不受部署任务管理 |
 
@@ -21,7 +20,6 @@ Vertx
  │    └─ Verticle B / Context B
  ├─ EventLoop #1: OS T1 + current-thread runtime + LocalSet
  │    └─ Verticle C / Context C
- ├─ Worker pool：固定 N 个 OS 线程，Context 就绪队列串行派发 Future poll
  ├─ Blocking pools
  │    ├─ default     spawn_blocking 的目标，默认 16 条线程
  │    └─ 具名池      独立线程与容量，可按 Context 保序
@@ -40,7 +38,7 @@ EventLoop 3 → OS 线程 D → CPU 3
 ```
 
 - 读取 CPU 集合失败时，整个实例跳过绑核。单条线程绑定失败时，仅该线程保留继承的 CPU 集合。两种情况都会记录启动告警。
-- 调用线程、框架 Worker 和 blocking 线程的亲和性保持原样。Linux 新线程会继承创建者的 CPU 集合，在已绑核的 EventLoop 中自行创建线程或另一个 Runtime 时要留意这一点。
+- 调用线程和 blocking 线程的亲和性保持原样。Linux 新线程会继承创建者的 CPU 集合，在已绑核的 EventLoop 中自行创建线程或另一个 Runtime 时要留意这一点。
 - 逻辑 CPU 可能共享物理核心。不同实例独立分配，其他进程也能使用这些 CPU。绑核不提供独占，耗时同步工作仍应移到阻塞池。
 - 启动后不跟踪 CPU 热插拔或容器限制变化。通过 [诊断快照](diagnostics.md) 查看启动结果。默认线程数和开关见 [配置说明](timers-and-config.md#eventloop-线程与-cpu-绑定)。
 
@@ -51,13 +49,12 @@ EventLoop 3 → OS 线程 D → CPU 3
 | `vertx.spawn`、`vertx.serve_tcp` | 为此次调用选择实例的 EventLoop | 实例 |
 | `vertx.new_context()?` | 创建独立的 EventLoop Context，返回 `ContextHandle` | 实例 |
 | `EventLoopContext::spawn` | 原 EventLoop，允许 Future 和输出为 `!Send` | 当前 Context |
-| `WorkerContext::spawn` | Worker 池，Future 和输出要求 `Send` | 当前 Context |
 | `ctx.handle().spawn` | 从任意线程向原 Context 提交任务，Future 和输出都要求 `Send` | 原 Context |
 | `ctx.spawn_blocking` | 默认阻塞池，保留来源 ID | 当前 Context |
 | `vertx.spawn_blocking` | 默认阻塞池，独立的来源 ID | 实例 |
 | `ctx.blocking_executor(name)?.spawn` | 指定阻塞池，保留来源 ID | 当前 Context |
 
-普通 Verticle 和 Worker 都能用 `ctx.event_bus()` 访问实例的[共享总线](eventbus.md)。普通 Verticle 从 `ctx.event_bus()` 取得 `EventLoopBus`，回调及 Future 可使用 `Rc`。Worker 和 `vertx.event_bus()` 返回的 `EventBus` 要求回调及 Future 实现 `Send`。通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
+`ctx.event_bus()` 和 `vertx.event_bus()` 取得同一个[共享总线](eventbus.md)。回调及 Future 可使用 `Rc`。通过 `ctx.vertx()` 获得实例句柄。即使从部署内调用，`vertx.spawn` 也独立于该部署。
 
 ### 复用 Context 和新建 Context
 
@@ -66,21 +63,20 @@ ctx.handle()          → ContextHandle → 原 Context，沿用原归属
 vertx.new_context()?  → ContextHandle → 新 EventLoop Context，归实例管理
 ```
 
-- `ctx.handle().id() == ctx.id()`。克隆句柄保留同一 ID 和停止信号。EventLoop 回派保持原 OS 线程，Worker 回派保持逻辑 Context，执行线程可能改变。
+- `ctx.handle().id() == ctx.id()`。克隆句柄保留同一 ID 和停止信号。EventLoop 回派保持原 OS 线程。
 - 在部署中取得的 `ContextHandle` 通过弱引用访问原 Context。持有句柄不会延长部署寿命，部署停止后提交任务返回 `DeploymentUnavailable`。见[跨线程回派示例](../examples/context_handle.rs)。
 - `vertx.new_context()?` 每次创建新的逻辑 Context，`deployment_id()` 为 `None`。同一个句柄可反复提交任务。两个独立 Context 也可能在同一条 EventLoop 线程上执行，见[隔离示例](../examples/event_loop_affinity.rs)。
 - `context_handle.spawn(future)?` 返回单个任务的 `TaskHandle`。通过 `context_handle.spawn_blocking(...)` 提交的同步工作在默认阻塞池执行，保留来源 Context 的 ID。
 
-普通回调内可用 `ContextHandle::try_current()?` 取得当前执行句柄，不创建新 Context。跨线程前用 `ctx.handle()` 保存原目标。需要特定执行器能力时，`EventLoopContext::try_current()` 和 `WorkerContext::try_current()` 只在匹配的普通受管执行中可用。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
+普通回调内可用 `ContextHandle::try_current()?` 取得当前执行句柄，不创建新 Context。跨线程前用 `ctx.handle()` 保存原目标。在受管 EventLoop 回调内可以用 `EventLoopContext::try_current()?` 获取当前 Context。裸 Tokio 任务、同步 blocking、停止清理和其他执行器无法取得相应能力。仅观察身份用 `diagnostics::ExecutionInfo::current()`。
 
 ## Context 隔离
 
 `ContextFuture` 在**每次 poll** 前设置 CURRENT，返回 Pending/Ready 或 panic 时立即恢复。
 ContextGuard 不可 Send，也不跨 await 保存。Future 取消时，在所属执行环境中设置 Context 后析构用户状态。
-Worker 的 Context 就绪队列每次派发一个 poll；Pending 后释放执行权，析构也与普通 poll 互斥。
 同 Context 的其他任务可在该 Future 等待时执行。EventBus 的异步订阅默认可交错轮询任意数量的消息。需要逐条完成时设置 `.max_concurrency(1)`。同一 EventLoop 上的其他订阅也可以在等待期间执行。
 
-Worker 以一次 poll 为调度单位。如果一次 poll 内总能取到消息，其他任务就得继续等。为此，受管 Worker 订阅每取出 64 条消息就主动让出一次，详见[消费循环](eventbus.md#消费循环)。框架无法抢占正在执行的同步回调。
+EventLoop 依靠 Tokio 协作调度。框架无法抢占正在执行的同步回调。
 
 ```text
 poll(A): CURRENT=A → poll user A → restore
@@ -94,15 +90,15 @@ blocking 闭包沿用来源 Context，物理线程属于选定的阻塞池。
 | 字段 | EventLoop 任务 | 它的 blocking 闭包 | await 返回后 |
 |---|---|---|---|
 | `context_id` | 来源 ID | 同一 ID | 同一 ID |
-| `threading_model` | EventLoop | EventLoop | EventLoop |
+| `event_loop_id` | 来源线程的 ID | 同一 ID | 同一 ID |
 | `executor_thread` | EventLoop | Blocking | EventLoop |
 
 EventLoop 在所属线程构造受管包装，并同时校验 poll 与 drop 的线程亲和性。线程私有执行依靠 LocalSet 串行。
-Worker 的执行门覆盖同一 Context 的普通 poll 和 drop。用户析构 panic 时，先恢复 Context、Dispatch、Span 并释放执行门，再由执行器处理 panic。
+用户析构 panic 时，框架先恢复 Context、Dispatch 和 Span，再由执行器处理 panic。
 部署、路由和监听等共享注册状态仍同步处理跨线程准入。
 
 EventLoop 初始化记录实例 ID、EventLoop ID 和实际 ThreadId，受管 poll 校验物理位置。
-Worker 和阻塞池的原生线程启动/退出时设置和清除物理线程类型。
+阻塞池的原生线程启动/退出时设置和清除物理线程类型。
 
 ## EventLoop 直接派发
 
@@ -181,6 +177,22 @@ let addrs = group.tcp_addrs()?;
 
 [网络示例与运行命令](examples.md#tcp-与-http-示例) · [服务关闭](lifecycle.md#关闭实例与服务)
 
+## Future 组合
+
+直接使用已有 futures 库，不定义 Java 风格 Future/Promise 门面：
+
+| 需求 | Rust API | 结束条件 |
+|---|---|---|
+| 全成功 | try_join! / try_join_all | 全成功，或遇错提前返回 |
+| 全结束并收集结果 | join! / join_all | 全部结束，保留逐项 Result |
+| 任意成功 | select_ok | 首次成功；只有全失败才失败 |
+| 任意最先完成 | select! / select_all | 首次结束，无论成功或失败 |
+
+普通 Rust Future 是惰性的，必须被 await/poll 才会推进；组合器不自动创建线程，也不改变当前 Context。
+组合器提前返回并丢弃剩余普通 Future，会停止继续 poll；已提交的外部 IO 不保证被撤销。
+已提交任务独立运行。丢弃 `TaskHandle` 只分离等待者，取消时调用 `abort()` 或停止所属部署。
+select_ok 返回的剩余 Future 由调用方决定继续等待或丢弃。空集合及 Unpin 等约束遵循 futures 原始 API。
+
 ## 相关主题
 
-[生命周期与关闭](lifecycle.md)、[原生 Worker 调度与 Future 组合](worker-and-futures.md)。
+[生命周期与关闭](lifecycle.md)。

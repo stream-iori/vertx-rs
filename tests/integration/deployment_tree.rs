@@ -8,23 +8,21 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::deployment::Deployment;
-use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
-use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
+use vertx_rs::diagnostics::ExecutionInfo;
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[tokio::test]
 async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
     type Events = mpsc::UnboundedSender<&'static str>;
 
-    struct WorkerChild {
+    struct Sibling {
         root: Deployment,
+        execution: Option<ExecutionInfo>,
         events: Events,
     }
-    impl WorkerVerticle for WorkerChild {
-        async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
-            assert_eq!(
-                ExecutionInfo::current().unwrap().threading_model,
-                ThreadingModel::Worker
-            );
+    impl Verticle for Sibling {
+        async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
+            self.execution = Some(ExecutionInfo::current().unwrap());
             assert!(matches!(
                 self.root.wait_stopped().await,
                 Err(VertxError::WouldDeadlock)
@@ -32,13 +30,10 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
             Ok(())
         }
     }
-    impl Drop for WorkerChild {
+    impl Drop for Sibling {
         fn drop(&mut self) {
-            assert_eq!(
-                ExecutionInfo::current().unwrap().threading_model,
-                ThreadingModel::Worker
-            );
-            self.events.send("worker dropped").unwrap();
+            assert_eq!(ExecutionInfo::current(), self.execution);
+            self.events.send("sibling dropped").unwrap();
         }
     }
 
@@ -73,7 +68,12 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         async fn start(&mut self, ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             let events = self.0.clone();
             let root = ctx.deployment().unwrap();
-            ctx.deploy_worker(WorkerChild { root, events }).await?;
+            ctx.deploy(Sibling {
+                root,
+                events,
+                execution: None,
+            })
+            .await?;
             let events = self.0.clone();
             let thread = std::thread::current().id();
             ctx.deployment_builder()
@@ -92,11 +92,7 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
         }
     }
 
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (events, mut observed) = mpsc::unbounded_channel();
     let root = tokio::time::timeout(Duration::from_secs(2), vertx.deploy(Parent(events)))
         .await
@@ -115,14 +111,14 @@ async fn parent_stop_waits_for_direct_children_and_keeps_thread_affinity() {
     root.stop().await.unwrap();
 
     let mut child_events = Vec::new();
-    let mut worker_dropped = false;
+    let mut sibling_dropped = false;
     for _ in 0..3 {
         match observed.try_recv().unwrap() {
-            "worker dropped" => worker_dropped = true,
+            "sibling dropped" => sibling_dropped = true,
             event => child_events.push(event),
         }
     }
-    assert!(worker_dropped);
+    assert!(sibling_dropped);
     assert_eq!(child_events, ["child stop", "child dropped"]);
     assert_eq!(observed.try_recv().unwrap(), "parent stop");
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 0);

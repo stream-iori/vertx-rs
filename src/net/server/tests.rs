@@ -9,7 +9,6 @@ use tokio::sync::mpsc;
 async fn service_applies_a_shorter_instance_deadline_on_its_own_loop() {
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
     let (events, mut connection) = mpsc::unbounded_channel();
@@ -78,7 +77,6 @@ async fn terminal_accept_failure_is_reported_and_retained_after_listener_cleanup
     let (tx, mut errors) = mpsc::unbounded_channel();
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .exception_handler(move |event| {
             let error = event.error;
             let _ = tx.send(error.clone());

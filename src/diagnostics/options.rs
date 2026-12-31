@@ -13,7 +13,7 @@ pub struct DiagnosticsOptions {
     max_queue_details: usize,
     max_task_details: usize,
     event_loop_threshold: Duration,
-    worker_threshold: Duration,
+    blocking_threshold: Duration,
     blocked_thread_check_interval: Option<Duration>,
 }
 
@@ -27,7 +27,7 @@ impl Default for DiagnosticsOptions {
             max_queue_details: 1024,
             max_task_details: 1024,
             event_loop_threshold: Duration::from_secs(2),
-            worker_threshold: Duration::from_secs(60),
+            blocking_threshold: Duration::from_secs(60),
             blocked_thread_check_interval: Some(Duration::from_secs(1)),
         }
     }
@@ -112,15 +112,15 @@ impl DiagnosticsOptions {
         self.event_loop_threshold
     }
 
-    /// Sets the warning threshold for Worker polls, drops and blocking closures.
-    pub fn with_worker_threshold(mut self, threshold: Duration) -> Self {
-        self.worker_threshold = threshold;
+    /// Sets the warning threshold for blocking closures.
+    pub fn with_blocking_threshold(mut self, threshold: Duration) -> Self {
+        self.blocking_threshold = threshold;
         self
     }
 
-    /// Default time limit for a Worker operation is sixty seconds.
-    pub fn worker_threshold(&self) -> Duration {
-        self.worker_threshold
+    /// Default time limit for a blocking closure is sixty seconds.
+    pub fn blocking_threshold(&self) -> Duration {
+        self.blocking_threshold
     }
 
     /// Sets the scan interval. `None` disables thread sampling and warnings.

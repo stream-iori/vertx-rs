@@ -1,12 +1,9 @@
-use super::support::{vertx, worker};
+use super::support::{local, vertx};
 use rstest::rstest;
 use tokio::sync::oneshot;
 use vertx_rs::diagnostics::DiagnosticsOptions;
 use vertx_rs::eventbus::RequestAddress;
-use vertx_rs::{
-    EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError, WorkerContext,
-    WorkerVerticle,
-};
+use vertx_rs::{EventLoopContext, Result, StopContext, Verticle, Vertx, VertxError};
 
 struct Service {
     name: String,
@@ -69,15 +66,15 @@ async fn only_ready_deployments_are_manageable(vertx: Vertx) {
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
-struct Worker;
+struct Indexer;
 
-impl WorkerVerticle for Worker {
+impl Verticle for Indexer {
     fn name(&self) -> &str {
-        assert!(WorkerContext::try_current().is_ok());
+        assert!(EventLoopContext::try_current().is_ok());
         "indexer"
     }
 
-    async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         ctx.event_bus()
             .consumer(&LOOKUP)?
             .register(|request| request.reply(42))?;
@@ -89,17 +86,16 @@ impl WorkerVerticle for Worker {
 async fn management_includes_children_in_id_order_without_diagnostics() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_enabled(false))
         .build()
         .unwrap();
     struct Parent;
     impl Verticle for Parent {
         async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
-            ctx.deploy_worker(Worker).await?;
+            ctx.deploy(Indexer).await?;
             ctx.deployment_builder()
                 .name("backup")
-                .deploy_worker(Worker)
+                .deploy(Indexer)
                 .await?;
             Ok(())
         }
@@ -147,9 +143,9 @@ async fn name_panic_rolls_back_before_start(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn worker_start_cancellation_and_panic_remove_registration(vertx: Vertx) {
+async fn start_cancellation_and_panic_remove_registration(vertx: Vertx) {
     let (report, started) = oneshot::channel();
-    let task = tokio::spawn(vertx.deploy_worker(worker(move |ctx| async move {
+    let task = tokio::spawn(vertx.deploy(local(move |ctx| async move {
         report.send(ctx.deployment().unwrap()).unwrap();
         std::future::pending().await
     })));
@@ -161,9 +157,9 @@ async fn worker_start_cancellation_and_panic_remove_registration(vertx: Vertx) {
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
 
     let failed = vertx
-        .deploy_worker(worker(|_| async { panic!("worker start") }))
+        .deploy(local(|_| async { panic!("service start") }))
         .await;
-    assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason.message == "worker start"));
+    assert!(matches!(failed, Err(VertxError::Panic(reason)) if reason.message == "service start"));
     assert!(vertx.deployments().is_empty());
     assert!(vertx.diagnostics_snapshot().deployments.is_empty());
     vertx.close().await.unwrap();
@@ -189,7 +185,7 @@ async fn explicit_names_override_hooks_and_keep_the_parent(vertx: Vertx) -> Resu
     let parent = vertx
         .deployment_builder()
         .name("parent")
-        .deploy_worker(worker(move |ctx| async move {
+        .deploy(local(move |ctx| async move {
             assert!(
                 send.send((ctx.deployment_builder(), ctx.deployment_builder()))
                     .is_ok()

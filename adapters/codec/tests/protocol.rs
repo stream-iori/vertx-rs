@@ -4,11 +4,7 @@ use vertx_rs_codec::{ByteRequestAdapter, Codec, Utf8Codec};
 
 #[tokio::test]
 async fn default_codecs_validate_input_and_return_encoded_reply() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
 
     const ADDRESS: RequestAddress<String, Vec<u8>> = RequestAddress::new("utf8-to-bytes");
     struct Uppercase;
@@ -71,11 +67,7 @@ async fn default_codecs_validate_input_and_return_encoded_reply() {
 #[tokio::test]
 async fn byte_adapter_preserves_raw_payloads_and_service_rejections() {
     const RAW: RequestAddress<Vec<u8>, Vec<u8>> = RequestAddress::new("raw");
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     struct RawEcho;
     impl Verticle for RawEcho {
         async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {

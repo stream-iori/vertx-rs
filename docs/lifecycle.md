@@ -22,9 +22,9 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
     └─ 失败或取消 ────────────────────────────┘
 ```
 
-- `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployment_builder().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。Worker 对象及生命周期 Future 都要求 `Send`。
+- `vertx.deploy(MyVerticle::new()).await` 把已构造的 `Send` 对象交给 EventLoop，生命周期 Future 可以是 `!Send`。对象本身含有 `Rc` 等线程私有状态时，用 `vertx.deployment_builder().deploy_with_factory(|| MyVerticle::new()).await` 在目标线程创建它。
 - 部署成功时，异步 `start` 已完成。在 `start` 里通过 `consumer(&address)?.register(...)?` 注册的订阅已就绪。 [EventBus 消费循环](eventbus.md#消费循环)
-- `Verticle` 和 `WorkerVerticle` 都要实现 `start`。默认的 `stop` 直接返回成功。框架会先注销受管资源、清理任务并等待子部署停止。业务资源需要异步收尾时，把它保存在结构体字段里，在 [`stop`](../examples/graceful_shutdown.rs) 中等待清理完成。
+- `Verticle` 需要实现 `start`。默认的 `stop` 直接返回成功。框架会先注销受管资源、清理任务并等待子部署停止。业务资源需要异步收尾时，把它保存在结构体字段里，在 [`stop`](../examples/graceful_shutdown.rs) 中等待清理完成。
 - 丢弃已提交部署的等待 Future 会请求停止，后台销毁用户状态和注销资源。start 返回错误或被取消时仍尝试 stop。在框架调用构造闭包、name 或 start 时 panic，框架会跳过用户 stop 并继续清理。
 - 生命周期隔离回调构造、每次 poll 及析构时的 panic。stop 的这些阶段都恢复清理用 Context，保留首次错误及后续清理错误。
 - 从登记部署到生命周期首次轮询，提交方和执行器共同保护这条登记。提交失败、创建任务 span 时 panic 或命令在启动前被丢弃，框架会撤销登记并通知部署等待者、正在停止的父部署和已发起的实例关闭。可展开的 panic 返回 `VertxError::Panic`，若释放未启动的任务也失败，用 `LifecycleFailed` 保留两项错误。
@@ -37,7 +37,7 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | `vertx.deployment(id)` | 同一范围内返回 `Option<Deployment>`，可以直接调用 `stop().await` |
 | `deployment.name()` | 启动前保存的名称，停止后仍可读 |
 
-`vertx.deployment_builder().name("scheduler").deploy(Scheduler)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployment_builder()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。普通和 Worker Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。
+`vertx.deployment_builder().name("scheduler").deploy(Scheduler)` 在提交前保存自定义名称。显式名称优先，跳过对象的 `name()`，纯空白名会被拒绝。批量共用展示名，定位部署用 ID。`ctx.deployment_builder()` 创建时捕获父部署，首次轮询才提交，父部署已停止则拒绝。Verticle 可重写 `fn name(&self) -> &str`，默认是 Rust 类型名。框架在目标 Context 构造完成后、调用 `start` 前取一次名称。
 
 查询不依赖诊断开关，也不会阻止并发停止。观察启动、清理进度用[诊断快照](diagnostics.md)。[部署管理示例](../examples/deployment_management.rs)展示按 ID 停止父部署和等待子部署清理。
 
@@ -66,28 +66,27 @@ Starting → start 成功 → Running → 请求停止 → Stopping → Stopped
 | 调用者 | 结果 |
 |---|---|
 | 任意位置的 `Vertx`，或实例级 Context | 在目标实例创建根部署 |
-| 根部署的 `EventLoopContext` / `WorkerContext` | 创建直接子部署 |
+| 根部署的 `EventLoopContext` | 创建直接子部署 |
 | 子部署的 Context | 返回 `DeploymentDepthExceeded` |
 
 调用时记录归属，首次 poll 才校验、登记和派发。把 Future 移到外部等待仍按原归属处理。原部署已结束时返回 `DeploymentUnavailable`。批量部署把拒绝原因放在 `BatchDeploymentFailed.cause` 中，因深度限制被拒绝时回滚列表为空。 [父子部署示例](examples.md#父子部署与关闭)
 
 ## 部署组
 
-| 入口 | 参数 | 执行位置 |
-| --- | --- | --- |
-| `deploy(verticle)` | 一个已构造的 `Send` 对象 | EventLoop |
-| `deployment_builder().deploy_with_factory(factory)` | 构造一个对象的闭包 | EventLoop |
-| `deploy_worker(verticle)` | 一个已构造的 Worker 对象 | Worker |
-| `deployment_builder().deploy_many(count, factory)` / `deployment_builder().deploy_many_workers(count, factory)` | 成员数及接收序号的构造闭包 | EventLoop / Worker |
+| 入口 | 参数 |
+| --- | --- |
+| `deploy(verticle)` | 一个已构造的 `Send` 对象 |
+| `deployment_builder().deploy_with_factory(factory)` | 构造一个对象的闭包 |
+| `deployment_builder().deploy_many(count, factory)` | 成员数及接收序号的构造闭包 |
 
 批量部署从序号 0 开始，等前一个成员启动成功后再构造下一个。共享配置可由闭包捕获。成员数为 0 时返回 `InvalidOptions`。
 单次部署返回 `Deployment`。批量入口返回 `DeploymentGroup`，支持 `len()`、`iter()`、`members()` 和按值或引用迭代。`ctx.deployment()` 可取得当前部署。
 
-- 同一批 EventLoop 成员在相同 IP 上监听端口 0 时[共享随机端口](execution-model.md#共享-tcp-监听)。`group.tcp_addrs()?` 返回当前成员监听地址的去重排序快照，不含子部署。最后一份登记退出后，该地址从快照消失。
+- 同一批成员在相同 IP 上监听端口 0 时[共享随机端口](execution-model.md#共享-tcp-监听)。`group.tcp_addrs()?` 返回当前成员监听地址的去重排序快照，不含子部署。最后一份登记退出后，该地址从快照消失。
 - `group.begin_stop()` 立即通知所有成员。`group.stop().await` 在首次轮询发起并等待整组清理。`wait_stopped()` 独立观察结果。成员或其直接子部署等待整组会返回 `WouldDeadlock`。
 - 批量部署中任一成员提交或启动失败都会等待回滚，即使只部署一个成员，`BatchDeploymentFailed` 保留启动错误和回滚错误。停止单成员组时直接返回该成员的清理错误，停止多成员组时用 `CleanupFailed` 汇总清理错误。两个汇总入口都按启动顺序用 `DeploymentCleanupFailed` 携带成员 ID 和原始错误。取消启动等待会发出停止请求，由各自作用域继续清理。
 
-[成功批量部署](examples.md#两个-worker-分担计算) · [批量启动失败](../examples/deployment_rollback.rs)
+[成功批量部署](examples.md#两个实例分担计算) · [批量启动失败](../examples/deployment_rollback.rs)
 
 ## 受管任务
 
@@ -122,7 +121,7 @@ T                  → 可为业务自己的 Result               业务
 | `Receiver` 或其消息流 | 注销消费者并丢弃缓冲消息 | 转成流前可调用 `close()` |
 | `TcpListener` | 注销本次监听，最后一个登记退出后释放端口 | 丢弃监听器 |
 | `ReplySender` | 未回复就丢弃时关闭回复通道，仍在等回复的调用方收到 `ReplyClosed` | 用 `send` 或 `fail` 完成请求 |
-| `ConsumerBuilder`、`EventLoopConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 激活 |
+| `ConsumerBuilder` | 仅丢弃配置，尚未注册路由或启动任务 | 在创建它的 Context 上调用 `register` 激活 |
 
 [ping_pong](../examples/ping_pong.rs) 调用 `register` 后丢弃 `Subscription`，订阅仍然有效。手动接收时必须保留 `Receiver`，通常将它移入 `ctx.spawn` 的消费循环。
 
@@ -160,9 +159,9 @@ T                  → 可为业务自己的 Result               业务
 - `vertx.close_with_drain(&services, grace)` 在首次 poll 时发起指定服务的排空，之后关闭实例。传入同一实例的 `TcpServer` 句柄，重复句柄按同一个服务处理。空列表直接走普通关闭，忽略 `grace`。非空列表在校验服务归属后，零期限也走普通关闭。参数校验失败时，实例保持运行，错误由返回的 Future 报告。
 - [实例进入排空阶段](../src/scope/admission.rs)后，选中的服务停止接收连接。在途请求可继续用 EventBus、派发任务和执行 blocking。新部署及监听返回 `VertxDraining`。其他服务在正式关闭时停止。已单独发起排空的服务取两者中较早的截止点。启动排空时以标准单调时钟计算截止点，由所属 EventLoop 驱动定时。实例汇总每个选中服务的最终结果。
 - `vertx.close()` 在首次 poll 时发起普通关闭。首个有效请求选定方式和参数，后续调用观察同一个结果。`CleanupFailed` 汇总服务、根部署及线程回收中的失败。
-- `Vertx::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架用一次性线程回收所有阻塞池和 Worker，EventLoop 在等待期间继续驱动 I/O。阻塞池、Worker、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
+- `Vertx::wait_closed()` 可在关闭发起前开始等待。部署和业务任务清理后，框架用一次性线程回收所有阻塞池，EventLoop 在等待期间继续驱动 I/O。阻塞池、EventLoop 和已启用的阻塞检查线程都完成 join 后，关闭 Future 才返回成功。
 - 实例级任务也使用 `ShutdownOptions::task_drain_timeout()`。调用方可用 `tokio::time::timeout` 限制单次等待。超时或丢弃 Future 后，清理继续。 [默认值与配置](timers-and-config.md#关闭选项)
-- 在本实例的受管执行、EventLoop、Worker、阻塞池或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的执行线程上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
+- 在本实例的受管执行、EventLoop、阻塞池或阻塞检查线程上轮询 `close()`、`wait_closed()` 或 `close_with_drain()` 会返回 `WouldDeadlock`。即使逻辑 Context 已退出，丢弃结果的析构函数仍可能运行在待回收的执行线程上。首次轮询遭拒时不会发起关闭，可用 `begin_close()` 发出请求并由外部等待。
 - `is_work_admission_closed()` 在正式关闭准入时变为 `true`。排空阶段可从诊断中读取 `CloseStage::Draining`。
 
 ### 应用所有权和停止信号

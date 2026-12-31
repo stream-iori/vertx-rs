@@ -1,11 +1,9 @@
 //! Per-poll/drop Dispatch and Span propagation across Contexts and threads.
 
-use super::support::{
-    PipeProbe, ProbeSink, TraceOutput, call_on_context, capture, local, observe_on_instance, worker,
-};
+use super::support::{TraceOutput, call_on_context, capture, local, observe_on_instance};
 use rstest::rstest;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 use vertx_rs::diagnostics::ExecutionInfo;
@@ -16,7 +14,6 @@ use vertx_rs::{Vertx, VertxError};
 fn vertx() -> Vertx {
     Vertx::builder()
         .event_loop_threads(2)
-        .worker_threads(2)
         .diagnostics(crate::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap()
@@ -30,7 +27,6 @@ async fn scoped_tracing_follows_interleaved_contexts_without_span_leaks() {
     let dispatch = output.dispatch();
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(crate::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
@@ -109,11 +105,7 @@ async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
     let output = TraceOutput::default();
     let dispatch = output.dispatch();
     async {
-        let vertx = Vertx::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap();
+        let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
         let event_bus = vertx.event_bus();
         let gate = Arc::new(Semaphore::new(0));
         let (_handler, mut observed) = observe_on_instance(
@@ -182,115 +174,7 @@ async fn timeouts_and_drops_only_count_while_task_failures_still_log() {
         1
     );
     assert!(!text.contains("diagnostic-task-error"));
-    assert!(text.contains("worker_join") && text.contains("event_loop_join"));
-}
-
-#[rstest]
-#[tokio::test]
-async fn scoped_tracing_follows_worker_migration_and_restores_context(vertx: Vertx) {
-    use tracing::Instrument;
-    use tracing::instrument::WithSubscriber;
-    let output = TraceOutput::default();
-    let dispatch = output.dispatch();
-    let (send, receive) = oneshot::channel();
-    let ctx = vertx
-        .deploy_worker(worker(move |_| async move {
-            send.send(ExecutionInfo::current().unwrap()).ok();
-            Ok(())
-        }))
-        .await
-        .unwrap();
-    let execution = receive.await.unwrap();
-    let (send, receive) = oneshot::channel();
-    let mut send = Some(send);
-    let mut first = None;
-    let mut delivered = false;
-    let context_id = execution.context_id;
-    let span = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("worker_probe"));
-    let task = async {
-        ctx.context().unwrap().submit(vertx_rs::stream::pipe_to(
-            futures::stream::poll_fn(move |cx| {
-                if delivered {
-                    return std::task::Poll::Ready(None);
-                }
-                assert_eq!(ExecutionInfo::current().unwrap().context_id, context_id);
-                let current = std::thread::current().id();
-                tracing::info!(thread_id = ?current, "migration probe");
-                if let Some(first) = first {
-                    assert_ne!(first, current);
-                    delivered = true;
-                    std::task::Poll::Ready(Some(Ok(7u32)))
-                } else {
-                    first = Some(current);
-                    send.take()
-                        .unwrap()
-                        .send((current, cx.waker().clone()))
-                        .ok();
-                    std::task::Poll::Pending
-                }
-            }),
-            {
-                let probe = Arc::new(PipeProbe::default());
-                probe.ready.store(true, Ordering::SeqCst);
-                ProbeSink::new(probe)
-            },
-        ))
-    }
-    .instrument(span)
-    .with_subscriber(dispatch)
-    .await
-    .unwrap();
-    let (first, wake) = receive.await.unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let (release, wait) = std::sync::mpsc::channel();
-    let wait = Arc::new(Mutex::new(wait));
-    let (blocked, blocking) = oneshot::channel();
-    let blocked = Arc::new(Mutex::new(Some(blocked)));
-    let mut jobs = Vec::new();
-    // Occupy the original Worker without holding the migrating task's Context.
-    let (left, _) = super::support::capture_worker(&vertx).await;
-    let (right, _) = super::support::capture_worker(&vertx).await;
-    for deployment in [&left, &right] {
-        let (barrier, wait, blocked) = (barrier.clone(), wait.clone(), blocked.clone());
-        jobs.push(
-            deployment
-                .context()
-                .unwrap()
-                .submit(async move {
-                    barrier.wait();
-                    if std::thread::current().id() == first {
-                        blocked.lock().unwrap().take().unwrap().send(()).ok();
-                        wait.lock().unwrap().recv().unwrap();
-                    }
-                })
-                .unwrap(),
-        );
-    }
-    tokio::time::timeout(Duration::from_secs(3), blocking)
-        .await
-        .unwrap()
-        .unwrap();
-    wake.wake();
-    let result = tokio::time::timeout(Duration::from_secs(2), task).await;
-    release.send(()).unwrap();
-    result.unwrap().unwrap().unwrap();
-    for job in jobs {
-        job.await.unwrap();
-    }
-    vertx.close().await.unwrap();
-    let text = output.text();
-    let lines: Vec<_> = text
-        .lines()
-        .filter(|line| line.contains("migration probe"))
-        .collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    for line in lines {
-        assert!(
-            line.contains("worker_probe:") && line.contains(&format!("context_id={context_id}")),
-            "{line}"
-        );
-    }
-    assert!(ExecutionInfo::current().is_none());
+    assert!(text.contains("blocking_join") && text.contains("event_loop_join"));
 }
 
 #[rstest]

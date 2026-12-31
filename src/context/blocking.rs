@@ -102,13 +102,6 @@ blocking_methods!(
     }
 );
 blocking_methods!(
-    crate::WorkerContext,
-    |c: &crate::WorkerContext| -> Result<Context> {
-        c.ctx.check_current()?;
-        Ok(c.ctx.clone())
-    }
-);
-blocking_methods!(
     crate::StopContext,
     |c: &crate::StopContext| -> Result<Context> { Ok(c.0.clone()) }
 );

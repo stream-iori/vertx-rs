@@ -1,4 +1,3 @@
-use super::budget::{EventLoopBudget, ReceiveBudget, WorkerBudget};
 use super::message_processing::HandlerActivity;
 use super::queue::{ConsumerTask, QueueClosure};
 use super::route::SubscriptionRegistration;
@@ -75,7 +74,7 @@ impl Subscription {
 /// Configuration for a subscription that receives messages of type `M`.
 ///
 /// Activate the route on the creating Context with [`Self::register`].
-/// For non-Send callbacks and futures use [`EventLoopConsumerBuilder`].
+/// Handlers stay on the registering EventLoop and may capture non-Send state.
 /// Dropping an unused builder has no effect.
 /// Invalid capacity or concurrency returns [`VertxError::InvalidOptions`] at activation.
 #[must_use = "call register to activate this subscription"]
@@ -89,12 +88,9 @@ pub struct ConsumerBuilder<M> {
 }
 
 impl<M: Send + 'static> ConsumerBuilder<M> {
-    pub(super) fn new(
-        event_bus: &EventBus,
-        owner: crate::ContextId,
-        address: &impl Address<Item = M>,
-    ) -> Result<Self> {
+    pub(super) fn new(event_bus: &EventBus, address: &impl Address<Item = M>) -> Result<Self> {
         let binding = address.binding();
+        let owner = event_bus.registration_context()?.id();
         event_bus.ensure_open()?;
         Ok(Self {
             owner,
@@ -170,7 +166,7 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     }
 
     /// Registers a callback on the current managed Context.
-    /// Both the callback and its future must be Send, even on an EventLoop.
+    /// The callback and its future can hold non-Send state. Messages must be Send.
     ///
     /// The callback returns `Result<()>` directly or through a Future. Messages
     /// start in mailbox order. By default, pending Futures do not delay the next
@@ -209,113 +205,13 @@ impl<M: Send + 'static> ConsumerBuilder<M> {
     /// }
     /// ```
     ///
-    /// ```compile_fail,E0277
-    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
-    /// fn invalid(event_bus: &EventBus) -> Result<()> {
-    ///     let local = std::rc::Rc::new(42);
-    ///     event_bus.consumer(&MessageAddress::<()>::new("work"))?.register(move |_| {
-    ///         println!("{local}");
-    ///         Ok(())
-    ///     })?;
-    ///     Ok(())
-    /// }
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use vertx_rs::{Result, eventbus::{EventBus, MessageAddress}};
-    /// fn invalid(bus: &EventBus) -> Result<()> {
-    ///     bus.consumer(&MessageAddress::<()>::new("work"))?.register(|_| async {
-    ///         let value = std::rc::Rc::new(1);
-    ///         tokio::task::yield_now().await;
-    ///         println!("{value}");
-    ///         Ok(())
-    ///     })?;
-    ///     Ok(())
-    /// }
-    /// ```
-    pub fn register<Output, Mode>(
-        self,
-        mut callback: impl FnMut(M) -> Output + Send + 'static,
-    ) -> Result<Subscription>
-    where
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: Send + 'static,
-    {
-        let context = self.registration_context()?;
-        if context.event_loop_id().is_some() {
-            return self.register_on_event_loop(context, callback);
-        }
-        let (ready, inbox) = oneshot::channel();
-        let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn(run_subscription(
-            inbox,
-            WorkerBudget::default(),
-            callback,
-            self.options.max_concurrency(),
-            Output::IMMEDIATE,
-        ))?;
-        self.activate(&context, ready, task)
-    }
-
-    fn register_on_event_loop<Output, Mode>(
-        self,
-        context: Context,
-        mut callback: impl FnMut(M) -> Output + 'static,
-    ) -> Result<Subscription>
-    where
-        Output: CallbackOutput<(), Mode>,
-        Output::Future: 'static,
-    {
-        let (ready, inbox) = oneshot::channel();
-        let callback = move |message| callback(message).into_callback_future();
-        let task = context.spawn_local(run_subscription(
-            inbox,
-            EventLoopBudget,
-            callback,
-            self.options.max_concurrency(),
-            Output::IMMEDIATE,
-        ))?;
-        self.activate(&context, ready, task)
-    }
-}
-
-/// Configures a subscription whose handler stays on the calling EventLoop.
-/// Dropping an unused builder creates no subscription.
-#[must_use = "call register to activate this subscription"]
-pub struct EventLoopConsumerBuilder<M>(pub(super) ConsumerBuilder<M>);
-
-impl<M: Send + 'static> EventLoopConsumerBuilder<M> {
-    /// Returns the configured address.
-    pub fn address(&self) -> &str {
-        self.0.address()
-    }
-
-    /// Sets mailbox capacity, validated at registration.
-    pub fn queue_capacity(self, capacity: usize) -> Self {
-        Self(self.0.queue_capacity(capacity))
-    }
-
-    /// Limits overlapping handler futures. Set to one for serial processing.
-    pub fn max_concurrency(self, limit: usize) -> Self {
-        Self(self.0.max_concurrency(limit))
-    }
-
-    /// Replaces both settings. Later setters override individual values.
-    pub fn options(self, options: ConsumerOptions) -> Self {
-        Self(self.0.options(options))
-    }
-
-    /// Registers on the creating EventLoop Context, accepting non-Send callbacks and futures.
-    /// Another Context returns [`VertxError::ContextMismatch`]. Configuration, ordering,
-    /// error handling and cleanup follow [`ConsumerBuilder::register`].
-    ///
     /// ```
     /// use std::{cell::Cell, rc::Rc};
-    /// use vertx_rs::{EventLoopContext, Result, eventbus::RequestAddress};
-    /// fn register(ctx: &EventLoopContext) -> Result<()> {
+    /// use vertx_rs::{eventbus::EventBus, Result, eventbus::RequestAddress};
+    /// fn register(bus: &EventBus) -> Result<()> {
     ///     let count = Rc::new(Cell::new(0));
     ///     let address = RequestAddress::<(), u32>::new("count");
-    ///     ctx.event_bus().consumer(&address)?.register(move |request| {
+    ///     bus.consumer(&address)?.register(move |request| {
     ///         let count = Rc::clone(&count);
     ///         async move {
     ///             tokio::task::yield_now().await;
@@ -328,34 +224,40 @@ impl<M: Send + 'static> EventLoopConsumerBuilder<M> {
     /// ```
     pub fn register<Output, Mode>(
         self,
-        callback: impl FnMut(M) -> Output + 'static,
+        mut callback: impl FnMut(M) -> Output + 'static,
     ) -> Result<Subscription>
     where
         Output: CallbackOutput<(), Mode>,
         Output::Future: 'static,
     {
-        let context = self.0.registration_context()?;
-        self.0.register_on_event_loop(context, callback)
+        let context = self.registration_context()?;
+        let (ready, inbox) = oneshot::channel();
+        let callback = move |message| callback(message).into_callback_future();
+        let task = context.spawn_local(run_subscription(
+            inbox,
+            callback,
+            self.options.max_concurrency(),
+            Output::IMMEDIATE,
+        ))?;
+        self.activate(&context, ready, task)
     }
 }
 
 #[inline]
 fn receive<M>(
     inbox: &mut Receiver<M>,
-    budget: &mut impl ReceiveBudget,
     mut cancellation: std::pin::Pin<&mut impl Future<Output = ()>>,
 ) -> impl Future<Output = Option<M>> {
     poll_fn(move |cx| {
         if !inbox.queue.can_start() {
             return Poll::Ready(None);
         }
-        budget.poll_next(cx, |cx| inbox.poll_receive(cx, cancellation.as_mut()))
+        inbox.poll_receive(cx, cancellation.as_mut())
     })
 }
 
 async fn run_subscription<M, F>(
     inbox: oneshot::Receiver<Receiver<M>>,
-    mut budget: impl ReceiveBudget,
     mut callback: impl FnMut(M) -> F,
     max_concurrency: usize,
     immediate: bool,
@@ -371,7 +273,7 @@ where
     let mut cancel = std::pin::pin!(queue.cancelled());
     if immediate || max_concurrency == 1 {
         let result = loop {
-            let Some(message) = receive(&mut inbox, &mut budget, cancel.as_mut()).await else {
+            let Some(message) = receive(&mut inbox, cancel.as_mut()).await else {
                 break inbox.cancellation_result();
             };
             let result = if immediate {
@@ -432,7 +334,7 @@ where
                 }
                 continue;
             }
-            envelope = receive(&mut inbox, &mut budget, no_cancel.as_mut()), if in_flight.len() < max_concurrency => envelope,
+            envelope = receive(&mut inbox, no_cancel.as_mut()), if in_flight.len() < max_concurrency => envelope,
         };
         let Some(message) = envelope else {
             break inbox.cancellation_result();

@@ -27,7 +27,7 @@
 | 队列摘要 | queued_messages 为已入队元素，reserved_slots 为投递时已占用但尚未入队的槽位数，waiting_senders 为等待准入的发送者；详情含地址、消费者/Context/部署 ID 及容量 |
 | 线程当前操作 | 采样最外层的同步操作，记录 OS ThreadId、ContextId、TaskId、物理 EventLoopId、开始时间及 `ThreadOperation::{FuturePoll, FutureDrop, Blocking}` |
 | `event_loop_affinities` | 按 EventLoop 顺序共享启动时的绑定记录，包含空闲线程，关闭实例后仍可读取。诊断关闭时为空 |
-| 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `name` 和 `parent_id`。阶段日志使用 `deployment_name`，构造和命名完成前展示默认名称。查询可停止的部署见[部署管理](lifecycle.md#查询和停止部署)。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`WorkerJoin`、`Closed`、`Failed` |
+| 清理进度 | `DeploymentSnapshot.stage` 使用 `DeploymentStage`，同时提供 `name` 和 `parent_id`。阶段日志使用 `deployment_name`，构造和命名完成前展示默认名称。查询可停止的部署见[部署管理](lifecycle.md#查询和停止部署)。`DiagnosticsSnapshot.close_stage` 使用 `CloseStage`，如 `Draining`、`BlockingJoin`、`Closed`、`Failed` |
 
 用枚举筛选快照，用 `as_str()` 或 `Display` 输出日志用的名称。关闭诊断时，`close_stage` 是 `CloseStage::Disabled`。用 `wait_closed().await` 等待确切的关闭结果和线程回收。部署进入 `Stopped` 后移除记录。
 
@@ -45,7 +45,7 @@
 默认只在任务提交、结束和 blocking 开始运行时更新任务计数，直接使用执行器提供的 Waker。开启任务详情后，只有登记时拿到详情名额的任务才分配阶段状态、包装 Waker 和记录就绪变化。快照按 TaskId 顺序读取。超过上限的存活任务不会补录，采样时活动数多于详情数就设置 `task_details_truncated`。任务销毁时删除详情，晚到的 wake 不复活记录。
 消费者数量指有效路由订阅。作用域清扫、实例关闭和消费任务结束都按订阅 ID 注销。
 收发计数分别写入不同的缓存行，快照采样两者之差并限制在邮箱容量内。Handler 在途数和满队列等计数用原子变量采样。队列详情复制和排序在锁外完成。
-裸 Tokio 任务、用户自建线程及等待 Worker 执行门的时间不在监控范围内。
+裸 Tokio 任务和用户自建线程不在监控范围内。
 
 ### EventBus 积压日志
 
@@ -64,7 +64,7 @@ WARN EventBus handler backlog address=greet context_id=… subscription_id=… i
 | 执行线程 | 同步操作 | 默认告警阈值 |
 |---|---|---:|
 | EventLoop | Future 的 poll、drop | 2 秒 |
-| Worker 和阻塞池 | Worker 的 poll、drop 以及阻塞池的同步闭包 | 60 秒 |
+| 阻塞池 | 默认池和具名池的同步闭包 | 60 秒 |
 
 ```text
 执行线程    写入本线程的任务 ID、操作和开始时间 → 执行用户代码 → 清空活跃标记
@@ -84,7 +84,7 @@ use vertx_rs::{diagnostics::DiagnosticsOptions, Vertx};
 let diagnostics = DiagnosticsOptions::default()
     .with_blocked_thread_check_interval(Some(Duration::from_millis(250)))
     .with_event_loop_threshold(Duration::from_millis(500))
-    .with_worker_threshold(Duration::from_secs(10));
+    .with_blocking_threshold(Duration::from_secs(10));
 let builder = Vertx::builder().diagnostics(diagnostics);
 ```
 
@@ -193,7 +193,7 @@ debug = "line-tables-only"
 | TCP 连接处理失败、接收循环因错误终止 | 单条连接失败不停止服务，终止错误可等 `wait_closed()` | 是 |
 | 自身作用域停止引起的正常取消 | 操作结束或返回取消 | 否 |
 
-通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 或 `WorkerContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离测试](../tests/integration/errors.rs)和[主动拒绝与处理器失败](../examples/error_handling.rs)。
+通过 `Vertx::builder().exception_handler(...)` 配置实例默认回调。在 `EventLoopContext` 上用 `ctx.set_exception_handler(...)?` 覆盖，用 `ctx.clear_exception_handler()?` 恢复默认。只能在所属 Context 正常运行时修改。通过 `ctx.handle().spawn` 回派的任务沿用原设置。通过 `vertx.spawn` 创建的新 Context 独立选择回调。见[回调优先级与 panic 隔离测试](../tests/integration/errors.rs)和[主动拒绝与处理器失败](../examples/error_handling.rs)。
 
 - 回调类型为 `Fn(&ExceptionEvent<'_>) + Send + Sync + 'static`。普通 Verticle 在原 EventLoop 上报告，blocking 在执行闭包的阻塞线程上报告。用 `event.execution_info` 读取实际执行位置。`diagnostics::ExceptionEvent` 还包含实例、部署、Context、任务 ID、部署名、来源 `ErrorSource`、阶段 `ErrorPhase` 和原始 `event.error`。多个 blocking 可以同时进入同一回调。
 - 回调适合计数、通知或 `try_send`。不要等待 I/O、持锁做慢操作或同步等待本 Context。需要可靠的结果时直接等待 `TaskHandle`、`wait_stopped()` 或 `wait_closed()`。
@@ -205,7 +205,7 @@ debug = "line-tables-only"
 [综合示例](../examples/support/mod.rs)默认只记录 WARN 和 ERROR。应用用 `tracing_appender::non_blocking` 把写入交给后台线程，保留 `WorkerGuard` 直到 `vertx.close().await` 完成。
 
 ```text
-EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业务
+EventLoop    过滤 → 格式化 → 尝试入队 → 继续执行业务
                                       ↓
 日志线程                           写入 stderr
 ```
@@ -226,7 +226,7 @@ EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业�
 | `LifecycleFailed { cause, cleanup }` | 保留主错误及后续清理失败，包括 start/stop 和 pipe close，不覆盖首错 |
 | `BatchDeploymentFailed { cause, rollback }` | 批量部署成员提交或启动失败时保留原始错误及回滚错误，包含单成员批次 |
 | `DeploymentCleanupFailed { deployment_id, cause }` | 批量回滚、组停止、父部署清理和实例关闭汇总时标出失败部署，并保留原始错误 |
-| `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理、Worker、阻塞池与 EventLoop 的线程回收错误 |
+| `CleanupFailed` | 多成员组汇总成员清理错误。实例关闭汇总排空、根部署清理、阻塞池与 EventLoop 的线程回收错误 |
 
 带 `cause` 的错误可用标准 `Error::source` 继续查看原始错误。
 任务取消、业务失败、类型错误、请求超时、panic、关闭超时仍保持各自的结构化错误类型。
@@ -240,7 +240,6 @@ EventLoop / Worker    过滤 → 格式化 → 尝试入队 → 继续执行业�
 | 部署、作用域和资源登记 | 拒绝受影响的新登记。清理仍会释放可确认归属的资源，并在停止或关闭结果中保留故障。详见[部署查询](lifecycle.md#查询和停止部署) |
 | 异常处理器 | 回退到框架日志，关闭时释放处理器并报告故障 |
 | 诊断明细 | 登记表中毒后停止读写样本，只按 ID 清理已有记录。原子计数、线程采样、业务请求和任务唤醒仍可继续 |
-| Worker 调度器 | 停止从损坏的队列取任务。内部状态断言仍可能触发 panic，框架不保证修复已经损坏的调度状态 |
 | 阻塞池队列 | 拒绝提交。未开始的闭包在来源 Context 下释放，等待者收到执行错误，实例关闭保留 `blocking_queue` 锁中毒错误 |
 
 诊断登记表不可用时，快照的部署、消费者和队列统计为零，任务、部署和队列明细为空。开启队列明细时，`queue_details_truncated` 为真。此时 `enabled` 仍反映配置，`close_stage` 暂时显示 `Disabled`，实例关闭完成后仍显示 `Closed` 或 `Failed`。判断清理是否完成请等待 `wait_closed().await`。

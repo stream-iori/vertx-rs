@@ -217,7 +217,6 @@ mod tests {
     async fn discarding_an_accepted_driver_before_first_poll_releases_its_registration() {
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .build()
             .unwrap();
         let mut outstanding = None;
@@ -228,7 +227,12 @@ mod tests {
                 DeploymentName::new("test", None),
                 |scope, submission| {
                     outstanding = Some(submission);
-                    let ctx = crate::context::Context::new_worker(&vertx.inner, scope);
+                    let ctx = crate::context::Context::new(
+                        vertx.inner.executors.event_loops.pick(),
+                        &vertx.inner,
+                        Some(scope),
+                        None,
+                    );
                     Ok(ctx.deployment().unwrap())
                 },
             )
@@ -250,7 +254,6 @@ mod tests {
     async fn close_waits_for_a_registered_submission_to_fail(#[case] panics: bool) {
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .build()
             .unwrap();
         let (registered, ready) = oneshot::channel();
@@ -301,7 +304,6 @@ mod tests {
 
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .build()
             .unwrap();
         let parent = vertx.deploy(Parent).await.unwrap();

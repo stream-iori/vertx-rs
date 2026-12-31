@@ -1,17 +1,15 @@
-//! 父部署启动一个 Worker 服务，按 ID 停止父部署时一起清理。
+//! 父部署启动一个查询服务，按 ID 停止父部署时一起清理。
 //! cargo run --example deployment_management
 
 use vertx_rs::eventbus::RequestAddress;
-use vertx_rs::{
-    EventLoopContext, Result, Verticle, Vertx, VertxError, WorkerContext, WorkerVerticle,
-};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx, VertxError};
 
 const LOOKUP: RequestAddress<(), u32> = RequestAddress::new("lookup");
 
 struct Lookup;
 
-impl WorkerVerticle for Lookup {
-    async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
+impl Verticle for Lookup {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         ctx.event_bus()
             .consumer(&LOOKUP)?
             .register(|request| request.reply(42))?;
@@ -26,7 +24,7 @@ impl Verticle for Catalog {
         // 从 ctx 部署，停止 catalog 时会一起停止 lookup。
         ctx.deployment_builder()
             .name("lookup")
-            .deploy_worker(Lookup)
+            .deploy(Lookup)
             .await?;
         Ok(())
     }

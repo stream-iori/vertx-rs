@@ -1,4 +1,4 @@
-use super::{Context, ErrorPhase, ErrorSource, Target};
+use super::{Context, ErrorPhase, ErrorSource};
 use crate::diagnostics::{TaskRecord, TaskStage, ThreadOperation, catch_panic};
 use crate::error::retain_failure;
 use crate::scope::TaskRegistration;
@@ -201,20 +201,7 @@ fn with_execution<T>(
     span: &Span,
     run: impl FnOnce() -> T,
 ) -> T {
-    let _execution = match &ctx.data.target {
-        Target::EventLoop(id) => {
-            assert!(
-                ctx.data.executors.event_loops.check_thread(*id),
-                "EventLoop affinity violated"
-            );
-            None
-        }
-        Target::Worker { execution_gate, .. } => Some(
-            execution_gate
-                .lock()
-                .expect("Worker execution gate poisoned by an internal failure"),
-        ),
-    };
+    assert!(ctx.is_on_event_loop(), "EventLoop affinity violated");
     let _context = ctx.enter();
     let _dispatch = tracing::dispatcher::set_default(dispatch);
     let _span = span.enter();

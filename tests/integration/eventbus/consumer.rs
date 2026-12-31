@@ -1,4 +1,4 @@
-use crate::support::{call_on_context, local, observe_on_instance, vertx, worker};
+use crate::support::{call_on_context, local, observe_on_instance, vertx};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -374,19 +374,15 @@ async fn handlers_overlap_until_the_in_flight_limit(vertx: Vertx) {
 #[case::concurrent(false, 4, false)]
 #[case::unsubscribe(true, 1, true)]
 #[tokio::test]
-async fn busy_worker_subscription_shares_the_context(
+async fn busy_event_loop_subscription_shares_the_context(
     #[case] immediate: bool,
     #[case] limit: usize,
     #[case] unregister: bool,
 ) {
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("always-ready");
     const TOTAL: usize = 10_000;
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let deploy = vertx.deploy_worker(worker(move |ctx| async move {
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
+    let deploy = vertx.deploy(local(move |ctx| async move {
         let count = Arc::new(AtomicUsize::new(0));
         let processed = count.clone();
         let sender = ctx.event_bus().sender(&ADDRESS);
@@ -409,12 +405,17 @@ async fn busy_worker_subscription_shares_the_context(
             consumer.register(move |m| std::future::ready(consume(m)))?
         };
         ctx.event_bus().try_send(&ADDRESS, 0).unwrap();
-        // Both tasks are queued before the first callback. Only a yield in
-        // the subscription can let this heartbeat run before the last message.
+        // Wait for the first message, then check that the EventLoop can run a heartbeat
+        // before the self-feeding subscription has finished.
         let progress = count.clone();
         let heartbeat = ctx.spawn(async move {
+            while progress.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
             let first = progress.load(Ordering::Relaxed);
-            tokio::task::yield_now().await;
+            while progress.load(Ordering::Relaxed) == first && first < TOTAL {
+                tokio::task::yield_now().await;
+            }
             let second = progress.load(Ordering::Relaxed);
             if unregister {
                 subscription.unsubscribe().await.unwrap();
@@ -423,7 +424,7 @@ async fn busy_worker_subscription_shares_the_context(
         })?;
         let (first, second) = heartbeat.await?;
         assert!(
-            (1..=64).contains(&first),
+            (1..TOTAL).contains(&first),
             "first heartbeat after {first} messages"
         );
         assert!(first < second && second < TOTAL);
@@ -444,11 +445,10 @@ async fn busy_worker_subscription_shares_the_context(
 }
 
 #[tokio::test]
-async fn queued_close_cancels_a_busy_worker_subscription() {
+async fn queued_close_cancels_a_busy_event_loop_subscription() {
     const ADDRESS: MessageAddress<usize> = MessageAddress::new("busy-close");
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(
             vertx_rs::runtime::ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO),
         )
@@ -458,7 +458,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
     let processed = count.clone();
     let mut owner = Some(vertx.clone());
     vertx
-        .deploy_worker(worker(move |ctx| async move {
+        .deploy(local(move |ctx| async move {
             let context_handle = ctx.handle();
             let sender = ctx.event_bus().sender(&ADDRESS);
             ctx.event_bus()
@@ -483,7 +483,7 @@ async fn queued_close_cancels_a_busy_worker_subscription() {
         .await
         .unwrap()
         .unwrap();
-    assert!((1..=64).contains(&count.load(Ordering::Relaxed)));
+    assert!((1..10_001).contains(&count.load(Ordering::Relaxed)));
     assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
 }

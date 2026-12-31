@@ -1,12 +1,10 @@
-use crate::{ContextId, DeploymentId, EventLoopId, ThreadingModel};
+use crate::{ContextId, DeploymentId, EventLoopId};
 
 /// Physical executor thread running the current operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutorThread {
     /// An EventLoop with a fixed OS thread.
     EventLoop(EventLoopId),
-    /// A thread polling Worker futures.
-    Worker,
     /// A thread in a default or named blocking pool.
     Blocking,
 }
@@ -18,11 +16,9 @@ pub struct ExecutionInfo {
     pub context_id: ContextId,
     /// Owning deployment. Instance-level work has no deployment ID.
     pub deployment_id: Option<DeploymentId>,
-    /// Logical execution model of the source context.
-    pub threading_model: ThreadingModel,
-    /// EventLoop assigned to the source context, when it has one.
-    pub event_loop_id: Option<EventLoopId>,
-    /// Physical thread type, which can differ from the logical model during blocking work.
+    /// EventLoop assigned to the source Context, including during blocking work.
+    pub event_loop_id: EventLoopId,
+    /// Physical thread type, which can differ from the source EventLoop during blocking work.
     pub executor_thread: ExecutorThread,
 }
 

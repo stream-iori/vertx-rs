@@ -7,7 +7,6 @@
 | 任务位置 | 到期后在哪里继续执行 |
 |---|---|
 | 普通部署、同一 Context 上的 `ctx.spawn` | 原 EventLoop 线程，可跨 await 保留 `Rc` |
-| WorkerVerticle 及其受管任务 | 共享 Worker 池，保留逻辑 Context，物理线程可以改变 |
 | 外层应用、裸 `tokio::spawn` | 由调用方或 Tokio 调度。不会自动加入部署或继承逻辑 Context |
 
 ## 选择等待方式
@@ -53,13 +52,12 @@ fn heartbeat(ctx: &EventLoopContext) -> Result<TaskHandle<()>> {
 |---|---|
 | EventLoop 线程数 | Linux 默认按可用并行度创建，其他平台取两倍。可用 `event_loop_threads` 覆盖 |
 | EventLoop CPU 绑定 | Linux 默认 `CpuAffinity::Auto`，其他平台默认 `CpuAffinity::Disabled` |
-| Worker 线程数 | 4，`worker_threads(n)` 仅控制 Worker Future |
 | 默认阻塞池 | 16 条线程，最多 128 个未完成任务，允许并行 |
 | 具名阻塞池 | 按配置额外创建，每个池独立限制线程和任务总数 |
 | 消费者邮箱容量 | 256 条，可用 `ConsumerOptions::with_queue_capacity` 配置 |
 | 消费者处理顺序 | 同步回调逐条执行。异步默认不限并发，`with_max_concurrency(1)` 逐条完成 |
 | 请求 timeout | 30 秒 |
-| [阻塞检测](diagnostics.md#阻塞检测) | 每秒扫描一次，EventLoop 阈值 2 秒，Worker 和 blocking 阈值 60 秒 |
+| [阻塞检测](diagnostics.md#阻塞检测) | 每秒扫描一次，EventLoop 阈值 2 秒，blocking 阈值 60 秒 |
 
 ## EventLoop 线程与 CPU 绑定
 
@@ -94,7 +92,6 @@ vertx.close().await?;
 use vertx_rs::{Vertx, runtime::BlockingPoolOptions};
 
 let vertx = Vertx::builder()
-    .worker_threads(4)
     .default_blocking_pool(BlockingPoolOptions::new(16, 128))
     .blocking_pool("writer", BlockingPoolOptions::new(2, 32).with_ordered(true))
     .build()?;
@@ -147,4 +144,4 @@ Cargo.lock 沿用库项目的忽略策略；这里记录最低版本，不承诺
 
 ## 相关主题
 
-[执行模型与 Context](execution-model.md)、[原生 Worker 调度与 Future 组合](worker-and-futures.md)。
+[执行模型与 Context](execution-model.md)、[Future 组合](execution-model.md#future-组合)。

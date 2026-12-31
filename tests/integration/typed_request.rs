@@ -1,6 +1,6 @@
 //! Type-safe request routing, backpressure and subscription lifecycle.
 
-use super::support::{call_on_context, local, vertx, worker};
+use super::support::{call_on_context, local, vertx};
 use rstest::rstest;
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
@@ -373,20 +373,16 @@ fn echo(request: Request<u32, u32>) -> Result<()> {
 }
 
 #[rstest]
-#[case::event_loop(false)]
-#[case::worker(true)]
 #[tokio::test]
-async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vertx: Vertx) {
+async fn unregister_drains_only_one_subscription(vertx: Vertx) {
     const CANCEL: RequestAddress<(), ()> = RequestAddress::new("cancel");
     const KEEP: RequestAddress<u32, u32> = RequestAddress::new("keep");
     let (ready_tx, ready_rx) = oneshot::channel();
     let (started, entered) = oneshot::channel();
     let (release, gate) = oneshot::channel();
     let (destroyed, mut destruction) = oneshot::channel();
-    macro_rules! register {
-        ($ctx:expr) => {{
-            let ctx = $ctx;
-
+    vertx
+        .deploy(local(move |ctx| async move {
             drop(ctx.event_bus().consumer(&KEEP)?.register(echo)?);
             let mut signals = Some((started, destroyed, gate));
             let handle = ctx
@@ -404,19 +400,9 @@ async fn unregister_drains_only_one_subscription(#[case] on_worker: bool, vertx:
                     }
                 })?;
             ready_tx.send(handle).map_err(|_| VertxError::ReplyClosed)
-        }};
-    }
-    if on_worker {
-        vertx
-            .deploy_worker(worker(move |ctx| async move { register!(ctx) }))
-            .await
-            .unwrap();
-    } else {
-        vertx
-            .deploy(local(move |ctx| async move { register!(ctx) }))
-            .await
-            .unwrap();
-    }
+        }))
+        .await
+        .unwrap();
     let handle = ready_rx.await.unwrap();
     let event_bus = vertx.event_bus();
     assert_eq!(event_bus.request(&KEEP, 1).await.unwrap(), 1);

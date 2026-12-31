@@ -1,6 +1,6 @@
-use super::{Context, ErrorSource, Target};
+use super::{Context, ErrorSource};
 use crate::task::TaskHandle;
-use crate::{ManagedTask, Result, TaskId, VertxError};
+use crate::{ManagedTask, Result, TaskId};
 use std::future::Future;
 
 impl Context {
@@ -30,7 +30,22 @@ impl Context {
         F: Future<Output = Result<T>> + 'static,
         T: 'static,
     {
-        self.ensure_current_event_loop_context()?;
+        self.check_current()?;
+        self.spawn_on_loop(id, source, future)
+    }
+
+    // A ContextHandle can target another Context on the same loop.
+    // Only the local API requires the caller to own the target Context.
+    fn spawn_on_loop<F, T>(
+        &self,
+        id: TaskId,
+        source: ErrorSource,
+        future: F,
+    ) -> Result<ManagedTask<T>>
+    where
+        F: Future<Output = Result<T>> + 'static,
+        T: 'static,
+    {
         let registration = self.scope().register_task(id)?;
         let mut frame = self.frame(id);
         frame.source = source;
@@ -45,23 +60,10 @@ impl Context {
         F: Future<Output = Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        if let Some(id) = self.event_loop_id()
-            && !(self.data.executors.event_loops.check_thread(id)
-                && Self::with_current(|current| current.is_some()))
-        {
+        if !(self.is_on_event_loop() && Self::with_current(|current| current.is_some())) {
             return self.spawn_pinned(move || future);
         }
-        let id = TaskId::next();
-        let registration = self.scope().register_task(id)?;
-        let task = self
-            .clone()
-            .track_future(self.frame(id), registration, future);
-        let handle = match self.data.target {
-            Target::EventLoop(_) => ManagedTask::from_tokio(id, tokio::task::spawn_local(task)),
-            Target::Worker { .. } => self.spawn_worker(id, task)?,
-        };
-        self.scope().attach_task(id, handle.abort_handle());
-        Ok(handle)
+        self.spawn_on_loop(TaskId::next(), ErrorSource::Task, future)
     }
 
     pub(crate) fn spawn_pinned<F, Fut, T>(&self, factory: F) -> Result<ManagedTask<T>>
@@ -70,7 +72,7 @@ impl Context {
         Fut: Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
-        let loop_id = self.event_loop_id().ok_or(VertxError::ContextMismatch)?;
+        let loop_id = self.event_loop_id();
         let id = TaskId::next();
         let registration = self.scope().register_task(id)?;
         let frame = self.frame(id);
@@ -84,19 +86,5 @@ impl Context {
             })?;
         self.scope().attach_task(id, handle.abort_handle());
         Ok(handle)
-    }
-
-    pub(crate) fn spawn_worker<F, T>(&self, id: TaskId, task: F) -> Result<ManagedTask<T>>
-    where
-        F: Future<Output = Result<T>> + Send + 'static,
-        T: Send + 'static,
-    {
-        let Target::Worker { driver, .. } = &self.data.target else {
-            unreachable!("worker task requires a Worker Context");
-        };
-        self.data
-            .executors
-            .workers
-            .spawn(id, self.id(), driver.clone(), task)
     }
 }

@@ -206,6 +206,6 @@ impl EventLoopContext {
 
 | 类型 | 获取内部 Context 的方式 |
 |---|---|
-| `EventLoopContext`、`WorkerContext` | 先检查当前执行环境，再克隆内部 Context |
+| `EventLoopContext` | 先检查当前执行环境，再克隆内部 Context |
 | `ContextHandle` | 调用 `resolve()`，检查能否取得原来的 Context |
 | `StopContext` | 克隆包装的 Context，保留停止回调的清理权限 |

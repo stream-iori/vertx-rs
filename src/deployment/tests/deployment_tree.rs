@@ -1,13 +1,13 @@
 //! Ownership of direct child deployments and multi-instance batches.
 
-use super::support::{capture, local, vertx, worker};
+use super::support::{capture, local, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use vertx_rs::deployment::Deployment;
-use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
+use vertx_rs::diagnostics::ExecutionInfo;
 use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[rstest]
@@ -29,19 +29,14 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(vertx: Vertx) 
     let child_id = child.id();
     let invoked = Arc::new(AtomicBool::new(false));
     let local_invoked = invoked.clone();
-    let worker_invoked = invoked.clone();
 
-    let (pending, local_pending, worker_pending, local_batch, worker_batch) = child
+    let (pending, local_pending, local_batch) = child
         .context()
         .unwrap()
         .spawn(async move {
             let local_factory = move || {
                 local_invoked.store(true, Ordering::Relaxed);
                 local(|_| async { Ok(()) })
-            };
-            let worker_factory = move || {
-                worker_invoked.store(true, Ordering::Relaxed);
-                worker(|_| async { Ok(()) })
             };
             Ok((
                 crate::EventLoopContext::try_current()?
@@ -50,36 +45,23 @@ async fn child_cannot_submit_deployments_even_when_polled_outside(vertx: Vertx) 
                     .deployment_builder()
                     .deploy_with_factory(local_factory.clone()),
                 crate::EventLoopContext::try_current()?
-                    .deploy_worker(worker(|_| async { panic!("unexpected child start") })),
-                crate::EventLoopContext::try_current()?
                     .deployment_builder()
                     .deploy_many(2, move |_| local_factory()),
-                crate::EventLoopContext::try_current()?
-                    .deployment_builder()
-                    .deploy_many_workers(2, move |_| worker_factory()),
             ))
         })
         .unwrap()
         .await
         .unwrap();
 
-    for error in [
-        pending.await.unwrap_err(),
-        local_pending.await.unwrap_err(),
-        worker_pending.await.unwrap_err(),
-    ] {
+    for error in [pending.await.unwrap_err(), local_pending.await.unwrap_err()] {
         assert!(matches!(error, VertxError::DeploymentDepthExceeded(id) if id == child_id));
     }
-    for error in [
-        local_batch.await.unwrap_err(),
-        worker_batch.await.unwrap_err(),
-    ] {
-        assert!(
-            matches!(error, VertxError::BatchDeploymentFailed { cause, rollback }
+    let error = local_batch.await.unwrap_err();
+    assert!(
+        matches!(error, VertxError::BatchDeploymentFailed { cause, rollback }
                 if matches!(*cause, VertxError::DeploymentDepthExceeded(id) if id == child_id)
                     && rollback.is_empty())
-        );
-    }
+    );
     assert!(!invoked.load(Ordering::Relaxed));
     assert_eq!(vertx.diagnostics_snapshot().active_deployments, 2);
     parent.stop().await.unwrap();
@@ -128,11 +110,7 @@ async fn a_child_can_deploy_a_root_on_a_different_instance(vertx: Vertx) {
         .unwrap()
         .await
         .unwrap();
-    let other = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let other = Vertx::builder().event_loop_threads(1).build().unwrap();
     let target = other.clone();
     let independent = child
         .context()
@@ -186,7 +164,7 @@ async fn stopping_parent_cancels_a_child_still_starting(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn worker_group_shares_config_and_rejects_member_waits(vertx: Vertx) {
+async fn deployment_group_shares_config_and_rejects_member_waits(vertx: Vertx) {
     let (parent, _) = capture(&vertx).await;
     let (ready, mut members) = mpsc::unbounded_channel();
 
@@ -197,10 +175,10 @@ async fn worker_group_shares_config_and_rejects_member_waits(vertx: Vertx) {
         .spawn(async move {
             let pending = crate::EventLoopContext::try_current()?
                 .deployment_builder()
-                .deploy_many_workers(2, move |index| {
+                .deploy_many(2, move |index| {
                     let config = config.clone();
                     let ready = ready.clone();
-                    worker(move |_| async move {
+                    local(move |_| async move {
                         let execution = ExecutionInfo::current().unwrap();
                         ready.send((index, config, execution)).unwrap();
                         Ok(())
@@ -216,8 +194,6 @@ async fn worker_group_shares_config_and_rejects_member_waits(vertx: Vertx) {
     assert_eq!([first_index, second_index], [0, 1]);
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(*a, 42);
-    assert_eq!(first.threading_model, ThreadingModel::Worker);
-    assert_eq!(second.threading_model, ThreadingModel::Worker);
     assert_ne!(first.context_id, second.context_id);
     assert_eq!(first.deployment_id, Some(group.members()[0].id()));
     for member in group.members() {
@@ -268,11 +244,7 @@ async fn group_stop_requests_all_members_and_can_be_awaited_after_timeout() {
     }
 
     let grace = Duration::from_secs(1);
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (entering, mut stopping) = mpsc::unbounded_channel();
     let exit = Arc::new(tokio::sync::Semaphore::new(0));
     let gate = exit.clone();

@@ -88,7 +88,6 @@ fn modes() -> [(&'static str, DiagnosticsOptions); 3] {
 async fn sample(loops: usize, options: DiagnosticsOptions, tasks: usize) -> [Duration; 4] {
     let vertx = Vertx::builder()
         .event_loop_threads(loops)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_secs(5)),
         )

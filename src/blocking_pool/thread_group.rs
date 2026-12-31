@@ -1,5 +1,4 @@
-//! Fixed OS threads shared by the two executors' lifecycle code.
-//! Each executor owns its queue, stop signal and scheduling policy.
+//! Startup, rollback and shutdown of one blocking pool’s threads.
 use crate::diagnostics::{panic_error, thread_entry};
 use crate::error::retain_failure;
 use crate::{Result, VertxError};
@@ -8,14 +7,13 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::Duration;
 use tokio::sync::Notify;
 
-pub(crate) struct ThreadGroup {
+pub(super) struct ThreadGroup {
     handles: Mutex<Vec<JoinHandle<()>>>,
-    count: usize,
     exited: Arc<Notify>,
 }
 
 impl ThreadGroup {
-    pub fn start(
+    pub(super) fn start(
         name: &str,
         count: usize,
         run: impl FnOnce(usize) + Clone + Send + 'static,
@@ -54,16 +52,11 @@ impl ThreadGroup {
         }
         Ok(Self {
             handles: Mutex::new(handles),
-            count,
             exited,
         })
     }
 
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    pub fn thread_ids(&mut self) -> impl Iterator<Item = ThreadId> + '_ {
+    pub(super) fn thread_ids(&mut self) -> impl Iterator<Item = ThreadId> + '_ {
         self.handles
             .get_mut()
             .expect("new thread group is still exclusively owned")
@@ -72,7 +65,7 @@ impl ThreadGroup {
     }
 
     // Join from outside the pool. A thread may still be running TLS destructors.
-    pub fn join(&self) -> Vec<VertxError> {
+    pub(super) fn join(&self) -> Vec<VertxError> {
         let threads = std::mem::take(
             &mut *self
                 .handles
@@ -94,7 +87,7 @@ impl ThreadGroup {
     }
 
     // Fallback when the external join thread cannot be started.
-    pub async fn wait_for_exit(&self) {
+    pub(super) async fn wait_for_exit(&self) {
         loop {
             let notified = self.exited.notified();
             if self
@@ -120,10 +113,10 @@ mod tests {
 
     #[test]
     fn join_retains_thread_failures() {
-        let group = ThreadGroup::start("join-failure", 1, |_| panic!("worker join failure"), || {})
+        let group = ThreadGroup::start("join-failure", 1, |_| panic!("thread join failure"), || {})
             .unwrap();
         assert!(
-            matches!(&group.join()[..], [VertxError::Panic(s)] if s.message == "worker join failure")
+            matches!(&group.join()[..], [VertxError::Panic(s)] if s.message == "thread join failure")
         );
         assert_eq!(group.handles.lock().unwrap().len(), 0);
     }

@@ -287,7 +287,6 @@ async fn overlapping_tcp_drains_record_the_earliest_deadline_once(
 ) {
     let vertx = Vertx::builder()
         .event_loop_threads(2)
-        .worker_threads(1)
         .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();

@@ -44,7 +44,7 @@
 ### 方案
 
 1. 在[任务登记](../src/scope.rs)时检查准入。提交被拒撤销登记，先停止后补挂 AbortHandle 时仍需取消任务。
-2. [ContextFuture](../src/context/future.rs) 和 [Worker 完成路径](../src/worker_pool/task.rs) 保证任务结果在用户状态析构后交付。
+2. [ContextFuture](../src/context/future.rs) 和 [Worker 完成路径](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/task.rs) 保证任务结果在用户状态析构后交付。
 3. 开始停止时封闭准入，锁外取消、注销资源、唤醒观察者。等待子部署和 blocking 后执行 stop、析构并等待清理作业。构造或 start panic 跳过用户 stop。
 4. [批量部署](../src/vertx/deploy.rs) 负责本批回滚。应用发起的多个独立根部署由应用决定停止顺序，也可通过 [`vertx.close().await`](../src/vertx.rs) 整体关闭。
 5. 启动失败与回滚失败沿用已有聚合错误。汇总子部署、根部署与批量成员的清理错误时，用 [DeploymentCleanupFailed](../src/error.rs) 携带部署 ID。关闭成功以[执行器完成 join](../src/vertx/shutdown.rs) 为准。
@@ -123,8 +123,8 @@
 
 | 资源 | 框架取证 | 当前边界与建议 |
 |---|---|---|
-| 异步任务 | [EventLoop 命令通道](../src/eventloop/thread.rs)、[Worker 队列](../src/worker_pool/scheduler.rs) | 跨线程命令无界，Worker 存活任务和就绪队列没有业务上限。生产者应先取许可再 spawn，避免先生成无限个等许可的任务 |
-| 阻塞作业 | [有序队列](../src/context/blocking.rs)、[共享池](../src/worker_pool/scheduler.rs) | 有序只约束顺序，普通 Worker 和 blocking 共享线程。按业务类别在提交前限额，许可值移进闭包 |
+| 异步任务 | [EventLoop 命令通道](../src/eventloop/thread.rs)、[Worker 队列](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/scheduler.rs) | 跨线程命令无界，Worker 存活任务和就绪队列没有业务上限。生产者应先取许可再 spawn，避免先生成无限个等许可的任务 |
+| 阻塞作业 | [有序队列](../src/context/blocking.rs)、[共享池](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/scheduler.rs) | 有序只约束顺序，普通 Worker 和 blocking 共享线程。按业务类别在提交前限额，许可值移进闭包 |
 | 消息 | [消费者配置](../src/eventbus/options.rs)、[等待与预留](../src/eventbus/queue.rs) | 默认每订阅 256 个槽、回调并发 1。已出队处理、预留槽、正在等空位的生产者分开计算。容量按条数，未限制字节 |
 | 请求 | [请求投递](../src/eventbus/delivery.rs)、[回复取消](../src/eventbus/request.rs) | 默认 30 秒覆盖排队和回复。请求方等待量无全局上限，超时不撤回已入队请求。下游生产路径只用单向唤醒，尚无证据要求新增请求调度器 |
 

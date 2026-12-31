@@ -6,21 +6,19 @@ use std::io;
 use std::sync::Mutex;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle, ThreadId};
-use tokio::runtime::{Handle, Runtime};
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
 
 struct Ready {
     thread: ThreadId,
-    driver: Handle,
     affinity_error: Option<io::Error>,
 }
 
 pub(super) struct EventLoop {
     pub(super) admission: Mutex<Option<UnboundedSender<Box<dyn Command>>>>,
     pub(super) thread: ThreadId,
-    pub(super) driver: Handle,
     stop: CancellationToken,
 }
 
@@ -48,7 +46,6 @@ impl EventLoop {
         handles.push(handle);
         let Ready {
             thread,
-            driver,
             affinity_error,
         } = startup
             .recv()
@@ -56,7 +53,6 @@ impl EventLoop {
         let event_loop = Self {
             admission: Mutex::new(Some(sender)),
             thread,
-            driver,
             stop,
         };
         Ok((event_loop, affinity_error))
@@ -96,7 +92,6 @@ fn run(
     if ready
         .send(Ok(Ready {
             thread: thread::current().id(),
-            driver: runtime.handle().clone(),
             affinity_error,
         }))
         .is_err()

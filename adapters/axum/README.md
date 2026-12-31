@@ -21,7 +21,7 @@ use vertx_rs::{Result, Vertx};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let vertx = Vertx::builder().event_loop_threads(1).worker_threads(2).build()?;
+    let vertx = Vertx::builder().event_loop_threads(1).build()?;
     let router = Router::new().route("/", get(|| async { "hello" }));
     let addr = ([127, 0, 0, 1], 0).into();
     let server = match vertx_rs_axum::serve_axum(&vertx, addr, router).await {
@@ -47,7 +47,7 @@ cargo run --manifest-path tests/downstream/Cargo.toml
 ```
 
 - 用 `serve_axum_with_options` 配置连接上限。部署内用 `serve_axum_local` 绑定当前 EventLoop，自定义连接上限用 `serve_axum_local_with_options`。连接错误由服务的 Context 异常回调处理，缺省时用实例的 `VertxBuilder::exception_handler`，都未设置时用 `tracing` 记录。HTTP 响应状态由 Router 处理。
-- 用 `server.close(grace).await` 单独停止服务，或把服务交给 `vertx.close_with_drain` 一起排空。排空期间，在途请求仍可使用 EventBus、Worker 和阻塞池。
+- 用 `server.close(grace).await` 单独停止服务，或把服务交给 `vertx.close_with_drain` 一起排空。排空期间，在途请求仍可使用 EventBus 和阻塞池。
 - [独立应用](https://github.com/stream-iori/vertx-rs/tree/main/tests/downstream) 演示并发 HTTP 请求、消息背压和关闭验证。
 
 采用 Apache-2.0 许可证。

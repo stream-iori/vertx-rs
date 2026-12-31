@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 
 impl Vertx {
     fn create_event_loop_context(&self) -> Context {
-        Context::new_event_loop(
+        Context::new(
             self.inner.executors.event_loops.pick(),
             &self.inner,
             None,
@@ -104,11 +104,6 @@ impl Vertx {
     /// Returns the configured number of EventLoops, each with one OS thread.
     pub fn event_loop_thread_count(&self) -> usize {
         self.inner.executors.event_loops.size()
-    }
-
-    /// Returns the number of OS threads dedicated to Worker futures.
-    pub fn worker_thread_count(&self) -> usize {
-        self.inner.executors.workers.threads()
     }
 
     /// Starts an instance-level TCP service with the default connection budget.
@@ -231,7 +226,6 @@ mod tests {
     async fn dropping_an_unclaimed_startup_result_releases_the_bound_listener() {
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .build()
             .unwrap();
 

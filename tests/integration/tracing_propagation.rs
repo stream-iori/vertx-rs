@@ -44,7 +44,6 @@ async fn span_creation_can_reenter_deployment_admission() {
 
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
@@ -264,11 +263,7 @@ async fn warn_only_delivery_logs_to_the_receiving_task() {
     }
     const PUSH: MessageAddress<()> = MessageAddress::new("warn.push");
     const PULL: MessageAddress<()> = MessageAddress::new("warn.pull");
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let sender = TraceOutput::default();
     let receiver = TraceOutput::default();
     let send_dispatch = warn(&sender);
@@ -312,19 +307,13 @@ async fn warn_only_delivery_logs_to_the_receiving_task() {
 }
 
 #[tokio::test]
-async fn task_span_panic_rolls_back_direct_and_deferred_deployments() {
+async fn task_span_panic_rolls_back_deployments() {
     // Isolate tracing callsite registration from other tests installing dispatchers.
     if !super::support::in_test_subprocess(
-        "tracing_propagation::task_span_panic_rolls_back_direct_and_deferred_deployments",
+        "tracing_propagation::task_span_panic_rolls_back_deployments",
     ) {
         return;
     }
-    check_span_rollback(false).await;
-    check_span_rollback(true).await;
-}
-
-async fn check_span_rollback(on_worker: bool) {
-    use super::support::worker;
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::prelude::*;
     use vertx_rs::VertxError;
@@ -347,23 +336,15 @@ async fn check_span_rollback(on_worker: bool) {
 
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(vertx_rs::diagnostics::DiagnosticsOptions::default().with_task_spans(true))
         .build()
         .unwrap();
     let dispatch = tracing_subscriber::registry().with(FailSpan(AtomicUsize::new(0), 1));
     let result = async {
-        if on_worker {
-            vertx
-                .deployment_builder()
-                .deploy_many_workers(2, |_| worker(|_| async { Ok(()) }))
-                .await
-        } else {
-            vertx
-                .deployment_builder()
-                .deploy_many(2, |_| local(|_| async { Ok(()) }))
-                .await
-        }
+        vertx
+            .deployment_builder()
+            .deploy_many(2, |_| local(|_| async { Ok(()) }))
+            .await
     }
     .with_subscriber(dispatch)
     .await;
@@ -381,16 +362,10 @@ async fn check_span_rollback(on_worker: bool) {
         drop(cleanup);
         Ok(())
     };
-    let failure = async {
-        if on_worker {
-            vertx.deploy_worker(worker(move |_| cleanup)).await
-        } else {
-            vertx.deploy(local(move |_| cleanup)).await
-        }
-    }
-    .with_subscriber(dispatch)
-    .await
-    .unwrap_err();
+    let failure = async { vertx.deploy(local(move |_| cleanup)).await }
+        .with_subscriber(dispatch)
+        .await
+        .unwrap_err();
     assert!(
         matches!(failure, VertxError::LifecycleFailed { cause, cleanup }
             if matches!(cause.as_ref(), VertxError::Panic(failure) if failure.message == "deployment span failed")

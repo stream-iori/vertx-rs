@@ -74,11 +74,7 @@ async fn deploy_local(
 }
 
 async fn graceful() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(2)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(2).build().unwrap();
     vertx.deploy(Echo).await.unwrap();
     let options =
         TcpServerOptions::default().with_max_connections_per_address(NonZeroUsize::new(8).unwrap());
@@ -103,7 +99,7 @@ async fn graceful() {
                         let after = ExecutionInfo::current().unwrap();
                         assert_eq!(before.context_id, after.context_id);
                         assert_eq!(std::thread::current().id(), thread);
-                        format!("{response}:{peer}:{:?}", after.event_loop_id.unwrap())
+                        format!("{response}:{peer}:{:?}", after.event_loop_id)
                     }
                 },
             ),
@@ -122,12 +118,7 @@ async fn graceful() {
 
     let router = Router::new().route(
         "/",
-        get(|| async {
-            format!(
-                "{:?}",
-                ExecutionInfo::current().unwrap().event_loop_id.unwrap()
-            )
-        }),
+        get(|| async { format!("{:?}", ExecutionInfo::current().unwrap().event_loop_id) }),
     );
     let (second, second_execution) = deploy_local(&vertx, addr, router, options).await;
     assert_ne!(
@@ -146,15 +137,12 @@ async fn graceful() {
     let mut response = String::new();
     client.read_to_string(&mut response).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200 "));
-    let id = first_execution.event_loop_id.unwrap();
+    let id = first_execution.event_loop_id;
     assert!(response.ends_with(&format!("pong:{peer}:{id:?}")));
     closing.await.unwrap();
 
     let response = support::request(addr).await.unwrap();
-    assert_eq!(
-        response,
-        format!("{:?}", second_execution.event_loop_id.unwrap())
-    );
+    assert_eq!(response, format!("{:?}", second_execution.event_loop_id));
     second.close(grace).await.unwrap();
     vertx.close().await.unwrap();
 }
@@ -168,11 +156,7 @@ async fn http_drain_keeps_context_and_event_bus_alive() {
 
 #[tokio::test]
 async fn draining_the_instance_keeps_event_bus_and_blocking_pool_available_for_http() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     vertx.deploy(Echo).await.unwrap();
     let state = Arc::new(RequestState {
         entered: Semaphore::new(0),
@@ -243,11 +227,7 @@ async fn draining_the_instance_keeps_event_bus_and_blocking_pool_available_for_h
 
 #[tokio::test]
 async fn application_can_serve_a_router_without_deploying_a_verticle() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let router = Router::new().route(
         "/",
         get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
@@ -293,7 +273,6 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
     let (tx, mut errors) = mpsc::unbounded_channel();
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .exception_handler(move |event| {
             let error = event.error;
             let _ = tx.send(error.clone());
@@ -329,11 +308,7 @@ async fn http_connection_panic_emits_a_tcp_error_and_router_keeps_serving() {
 
 #[tokio::test]
 async fn local_server_uses_its_deployment_and_releases_the_port_on_stop() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (ready, started) = tokio::sync::oneshot::channel();
     struct LocalRoute(Option<oneshot::Sender<TcpServer>>);
 

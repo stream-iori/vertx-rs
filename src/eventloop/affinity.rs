@@ -5,7 +5,7 @@ use crate::diagnostics::{AffinityStatus, EventLoopAffinity, lifecycle_log};
 use std::io;
 use std::thread::ThreadId;
 
-/// CPU placement for EventLoop threads. Worker and blocking threads are unaffected.
+/// CPU placement for EventLoop threads. Blocking threads are unaffected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CpuAffinity {
     /// Leave scheduling to the OS. The default pool size is twice the available

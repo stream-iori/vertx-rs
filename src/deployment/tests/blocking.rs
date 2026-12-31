@@ -1,6 +1,6 @@
 //! Default blocking pool, admission and non-preemptible work.
 
-use super::WorkerDropProbe;
+use super::BlockingDropProbe;
 use super::support::capture;
 use crate::blocking_pool::PoolId;
 use std::sync::Arc;
@@ -12,7 +12,6 @@ use vertx_rs::{Vertx, VertxError};
 async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 2))
         .build()
         .unwrap();
@@ -34,7 +33,7 @@ async fn queued_blocking_operation_is_skipped_after_scope_cancellation() {
     let executed = Arc::new(AtomicUsize::new(0));
     let count = executed.clone();
     let dropped = Arc::new(AtomicUsize::new(0));
-    let probe = WorkerDropProbe {
+    let probe = BlockingDropProbe {
         thread: crate::ExecutorThread::Blocking,
         id: deployment.id(),
         dropped: dropped.clone(),

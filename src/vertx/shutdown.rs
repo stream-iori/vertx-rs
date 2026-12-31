@@ -119,7 +119,6 @@ impl VertxInner {
                 deployment.work.unregister_resources();
                 deployment.work.abort_tasks();
             }
-            self.executors.workers.begin_stop();
             self.executors.blocking.begin_stop();
             self.executors.event_loops.begin_stop();
             let checker = self
@@ -212,8 +211,8 @@ impl VertxInner {
         let diagnostics = &self.services.diagnostics;
         diagnostics.close_stage(CloseStage::Blocking);
         root.wait_blocking().await;
-        diagnostics.close_stage(CloseStage::WorkerJoin);
-        errors.extend(shutdown_workers(&self.executors, start_join_thread).await);
+        diagnostics.close_stage(CloseStage::BlockingJoin);
+        errors.extend(shutdown_blocking_pools(&self.executors, start_join_thread).await);
 
         errors.extend(self.services.exceptions.finish());
         errors.extend(self.lock_failures());
@@ -236,7 +235,7 @@ impl VertxInner {
         if self.executors.event_loops.owns_current_thread()
             || Context::with_current(|current| current.is_some_and(|ctx| ctx.belongs_to(self)))
             || matches!(thread_identity(),
-                Some(ThreadIdentity::Worker(id, _) | ThreadIdentity::Blocking { instance: id, .. } | ThreadIdentity::BlockedThreadChecker(id))
+                Some(ThreadIdentity::Blocking { instance: id, .. } | ThreadIdentity::BlockedThreadChecker(id))
                     if id == instance
             )
         {
@@ -260,19 +259,17 @@ fn start_join_thread(executors: Arc<Executors>) -> Result<oneshot::Receiver<Vec<
     std::thread::Builder::new()
         .name("vertx-rs-join".into())
         .spawn(move || {
-            let mut errors = executors.blocking.join_threads();
-            errors.extend(executors.workers.join_threads());
+            let errors = executors.blocking.join_threads();
             let _ = tx.send(errors);
         })
         .map_err(|error| VertxError::other(format!("failed to start join thread: {error}")))?;
     Ok(rx)
 }
 
-async fn shutdown_workers(
+async fn shutdown_blocking_pools(
     executors: &Arc<Executors>,
     start: impl FnOnce(Arc<Executors>) -> Result<oneshot::Receiver<Vec<VertxError>>>,
 ) -> Vec<VertxError> {
-    executors.workers.begin_stop();
     executors.blocking.begin_stop();
     let failure = match start(executors.clone()) {
         Ok(joined) => match joined.await {
@@ -285,7 +282,6 @@ async fn shutdown_workers(
     let mut errors = vec![failure];
     executors.blocking.wait_for_exit().await;
     errors.extend(executors.blocking.join_threads());
-    errors.extend(executors.workers.shutdown().await);
     errors
 }
 
@@ -299,7 +295,7 @@ fn roots(deployments: &HashMap<DeploymentId, Arc<DeploymentScope>>) -> Vec<Arc<D
 
 #[cfg(test)]
 mod tests {
-    use super::shutdown_workers;
+    use super::shutdown_blocking_pools;
     use crate::{DiagnosticsOptions, MessageAddress, VertxError};
     use std::cell::RefCell;
     use std::time::Duration;
@@ -344,7 +340,6 @@ mod tests {
         }
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .default_blocking_pool(crate::runtime::BlockingPoolOptions::new(1, 1))
             .blocking_pool("file", crate::runtime::BlockingPoolOptions::new(1, 1))
             .build()
@@ -366,25 +361,8 @@ mod tests {
                 .unwrap();
             exits.push(ended);
         }
-        let (worker, worker_exited) = oneshot::channel();
-        executors
-            .workers
-            .spawn(
-                crate::TaskId::next(),
-                crate::ContextId(1),
-                tokio::runtime::Handle::current(),
-                async move {
-                    EXIT.with(|slot| *slot.borrow_mut() = Some(worker));
-                    Ok(())
-                },
-            )
-            .unwrap()
-            .await
-            .unwrap();
-        exits.push(worker_exited);
-
         let error = VertxError::other("injected join thread start failure");
-        let errors = shutdown_workers(executors, |_| Err(error)).await;
+        let errors = shutdown_blocking_pools(executors, |_| Err(error)).await;
         assert!(
             matches!(&errors[..], [VertxError::Other(failure)] if failure.message == "injected join thread start failure")
         );
@@ -411,7 +389,6 @@ mod tests {
                 let _ = &guard;
             })
             .event_loop_threads(1)
-            .worker_threads(1)
             .diagnostics(
                 DiagnosticsOptions::default()
                     .with_blocked_thread_check_interval(Some(Duration::from_secs(60))),
@@ -443,12 +420,7 @@ mod tests {
         assert!(vertx.is_work_admission_closed());
         assert!(vertx.inner.blocked_thread_checker.lock().unwrap().is_none());
         assert!(matches!(
-            vertx.inner.executors.workers.spawn(
-                crate::TaskId::next(),
-                crate::ContextId(1),
-                tokio::runtime::Handle::current(),
-                async { Ok(()) }
-            ),
+            vertx.spawn_blocking(|| ()),
             Err(VertxError::VertxClosed)
         ));
         assert_eq!(vertx.diagnostics_snapshot().active_consumers, 0);
@@ -483,6 +455,6 @@ mod tests {
                 .as_ref(),
             Some(Ok(()))
         ));
-        assert!(vertx.inner.executors.workers.shutdown().await.is_empty());
+        assert!(vertx.inner.executors.blocking.join_threads().is_empty());
     }
 }

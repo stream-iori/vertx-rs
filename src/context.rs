@@ -13,7 +13,7 @@ pub use exception_handler::{ErrorPhase, ErrorSource, ExceptionEvent};
 pub(crate) use exception_handler::{ExceptionHandler, ExceptionHandlers};
 pub(crate) use future::TaskResult;
 pub(crate) use public::until_stop;
-pub use public::{ContextHandle, EventLoopContext, StopContext, WorkerContext};
+pub use public::{ContextHandle, EventLoopContext, StopContext};
 
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::Diagnostics;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Weak};
 
 pub(crate) struct ContextData {
     id: ContextId,
-    target: Target,
+    event_loop_id: EventLoopId,
     executors: Arc<Executors>,
     services: Arc<InstanceServices>,
     lifetime: Arc<InstanceLifetime>,
@@ -37,16 +37,7 @@ pub(crate) struct ContextData {
     has_exception_handler: AtomicBool,
 }
 
-enum Target {
-    EventLoop(EventLoopId),
-    Worker {
-        driver: tokio::runtime::Handle,
-        execution_gate: std::sync::Mutex<()>,
-    },
-}
-
-/// Logical execution context. Its kind is independent of the physical thread
-/// used by `spawn_blocking`. Framework tasks restore it for each poll.
+/// Logical identity restored on each poll and retained by blocking jobs.
 #[derive(Clone)]
 pub(crate) struct Context {
     data: Arc<ContextData>,
@@ -71,8 +62,8 @@ impl Context {
         self.data.id
     }
 
-    fn new(
-        target: Target,
+    pub(crate) fn new(
+        event_loop_id: EventLoopId,
         vertx: &Arc<VertxInner>,
         deployment: Option<Arc<DeploymentScope>>,
         group_id: Option<ResourceId>,
@@ -80,7 +71,7 @@ impl Context {
         Self {
             data: Arc::new(ContextData {
                 id: ContextId(NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed)),
-                target,
+                event_loop_id,
                 executors: vertx.executors.clone(),
                 services: vertx.services.clone(),
                 lifetime: vertx.lifetime.clone(),
@@ -91,28 +82,6 @@ impl Context {
             }),
             cleanup: false,
         }
-    }
-
-    pub(crate) fn new_event_loop(
-        id: EventLoopId,
-        vertx: &Arc<VertxInner>,
-        deployment: Option<Arc<DeploymentScope>>,
-        group_id: Option<ResourceId>,
-    ) -> Self {
-        Self::new(Target::EventLoop(id), vertx, deployment, group_id)
-    }
-
-    pub(crate) fn new_worker(vertx: &Arc<VertxInner>, scope: Arc<DeploymentScope>) -> Self {
-        let loops = &vertx.executors.event_loops;
-        Self::new(
-            Target::Worker {
-                driver: loops.driver(loops.pick()),
-                execution_gate: std::sync::Mutex::new(()),
-            },
-            vertx,
-            Some(scope),
-            None,
-        )
     }
 
     pub(crate) fn scope(&self) -> &Arc<WorkScope> {
@@ -178,11 +147,8 @@ impl Context {
         c
     }
 
-    pub(crate) fn event_loop_id(&self) -> Option<EventLoopId> {
-        match self.data.target {
-            Target::EventLoop(id) => Some(id),
-            Target::Worker { .. } => None,
-        }
+    pub(crate) fn event_loop_id(&self) -> EventLoopId {
+        self.data.event_loop_id
     }
 
     pub(crate) fn deployment_id(&self) -> Option<DeploymentId> {

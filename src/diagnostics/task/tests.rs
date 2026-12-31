@@ -50,7 +50,6 @@ async fn poisoned_diagnostics_do_not_block_requests_or_runtime_close() {
     const PING: RequestAddress<(), i32> = RequestAddress::new("ping");
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
     crate::error::poison(&vertx.inner.services.diagnostics.state);

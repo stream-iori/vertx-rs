@@ -1,6 +1,6 @@
 //! Logical context isolation, physical thread affinity and managed dispatch.
 
-use super::support::{call_on_context, capture, capture_worker, vertx};
+use super::support::{call_on_context, capture, vertx};
 use rstest::rstest;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,11 +58,7 @@ async fn raw_tokio_task_can_dispatch_to_its_own_event_loop(vertx: Vertx) {
 
 #[tokio::test]
 async fn same_eventloop_send_spawn_switches_context_without_running_inline() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (first, _) = capture(&vertx).await;
     let (second, _) = capture(&vertx).await;
     let first_id = Some(first.id());
@@ -115,11 +111,7 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (ctx, _) = capture(&vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
@@ -163,13 +155,11 @@ async fn queued_cross_thread_abort_preserves_target_context_during_destruction()
 enum Submission {
     Local,
     CrossThread,
-    Worker,
 }
 
 #[rstest]
 #[case::local(Submission::Local)]
 #[case::cross_thread(Submission::CrossThread)]
-#[case::worker(Submission::Worker)]
 #[tokio::test]
 async fn cancel_during_poll_preserves_ready_result(
     #[case] submission: Submission,
@@ -212,13 +202,6 @@ async fn cancel_during_poll_preserves_ready_result(
             .unwrap()
             .spawn(task)
             .unwrap(),
-        Submission::Worker => capture_worker(&vertx)
-            .await
-            .0
-            .context()
-            .unwrap()
-            .spawn(task)
-            .unwrap(),
     };
     started.await.unwrap();
     handle.abort();
@@ -230,5 +213,76 @@ async fn cancel_during_poll_preserves_ready_result(
         None => assert!(matches!(result, Err(VertxError::TaskCancelled))),
     }
     dropped.try_recv().unwrap();
+    vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn future_combinations_preserve_context_and_keep_spawned_tasks_independent() {
+    use futures::{FutureExt, future};
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
+    let (ctx, _) = capture(&vertx).await;
+    let owner = ctx.clone();
+    ctx.context()
+        .unwrap()
+        .spawn(async move {
+            let id = ExecutionInfo::current().unwrap().deployment_id;
+            let futures = (0..3u8).map(|n| async move {
+                tokio::task::yield_now().await;
+                assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                Ok::<_, VertxError>(n)
+            });
+            assert_eq!(future::try_join_all(futures).await?, vec![0, 1, 2]);
+            let outcomes = future::join_all(vec![
+                future::ready(Ok::<_, VertxError>(1)),
+                future::ready(Err(VertxError::other("expected"))),
+            ])
+            .await;
+            assert!(outcomes[0].is_ok());
+            assert!(outcomes[1].is_err());
+            let (value, remaining) = future::select_ok(vec![
+                future::ready(Err::<u8, _>(VertxError::other("first failed"))).boxed(),
+                async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+                    Ok(42u8)
+                }
+                .boxed(),
+            ])
+            .await?;
+            assert_eq!(value, 42);
+            drop(remaining);
+            assert!(
+                future::select_ok(vec![future::ready(Err::<u8, _>(VertxError::other(
+                    "all failed"
+                )))])
+                .await
+                .is_err()
+            );
+
+            // Fail-fast drops a handle, but the submitted task remains managed.
+            let (entered, started) = oneshot::channel();
+            let (release, wait) = oneshot::channel();
+            let (done, finished) = oneshot::channel();
+            let child = owner.context().unwrap().spawn(async move {
+                entered.send(()).ok();
+                wait.await.unwrap();
+                done.send(()).ok();
+                Ok(())
+            })?;
+            started.await.unwrap();
+            let result = future::try_join(
+                future::ready(Err::<(), _>(VertxError::other("fail fast"))),
+                child,
+            )
+            .await;
+            assert!(result.is_err());
+            release.send(()).ok();
+            finished.await.unwrap();
+            assert_eq!(ExecutionInfo::current().unwrap().deployment_id, id);
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
     vertx.close().await.unwrap();
 }

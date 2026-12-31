@@ -4,7 +4,7 @@
 
 ## 项目边界与文档入口
 
-Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x 5 的单进程执行核心。
+Rust Future + 固定线程的 EventLoop 和独立阻塞池 + Tokio IO 驱动实现 Vert.x 5 的单进程执行核心。
 
 - 范围及模块设计见 [docs/index.md](docs/index.md)，仅按任务需要扩展能力。
 - 版本、Edition、MSRV 和依赖特性以 [Cargo.toml](Cargo.toml) 为准，不擅自提高 MSRV。
@@ -39,12 +39,12 @@ Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x
 - 调用方能处理的失败用 `Result`，正常缺失用 `Option`。优先用所有权消除无效状态。只有能说明代码为何保证条件成立时才用 `expect`，写明依据。
 - 生命周期和资源注册表锁中毒时拒绝新增工作，返回 `VertxError::LockPoisoned { component }`。组件名用固定字符串，不带用户数据。
 - 清理时仅取回仍能确认归属的资源。先释放锁，再析构、唤醒和通知。保留首错并追加清理错误，禁止统一忽略或清除锁中毒标记。
-- 诊断失败时允许丢失样本，确保任务唤醒、业务结果和清理仍可推进。Worker 调度状态损坏时保留内部断言，禁止从损坏的队列继续调度。
+- 诊断失败时允许丢失样本，确保任务唤醒、业务结果和清理仍可推进。
 
 ### API 职责与资源归属
 
 - 应用创建 `Vertx`，决定部署顺序、业务就绪与故障处理，在退出时显式等待 `vertx.close().await`。框架负责单次部署的启动和回滚、资源清理与线程回收。`vertx.deploy` 创建根部署，`ctx.deploy` 沿用当前归属。部署管理按 ID 查询，业务名称只用于展示。向原 Context 跨线程回派用 `ctx.handle()` 或在受管回调中用 `ContextHandle::try_current()?`，创建独立的实例级 Context 用 `vertx.new_context()?`。这些入口均返回 `ContextHandle`。
-- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。回调统一用 `register`。通过 `EventLoopContext::event_bus` 注册时可以捕获 `Rc`，Worker 和共享 `EventBus` 要求回调及 Future 实现 `Send`。
+- 用 `vertx.event_bus()` 获取共享总线。发送可跨线程，注册绑定当前实例的受管 Context。复用地址用 `Sender` 或 `Requester`，预留许可绑定已选订阅，消息流保留原 Context 校验。回调统一用 `register`。回调及其 Future 可以捕获 `Rc`，消息和回复必须满足 `Send + 'static`。
 - 常用操作直接调用，高级配置用 Builder。配置对象用 `with_xxx(value)` 设置，`xxx()` 读取。内部共用注册和校验逻辑，避免重复入口。
 - 有资源归属的类型在 Rustdoc 中明确 Drop 的效果和等待清理的方法。见[资源释放表](docs/lifecycle.md#丢弃句柄时会发生什么)。
 
@@ -54,14 +54,14 @@ Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x
 
 - 类型和 trait 用 `UpperCamelCase`，模块、函数、变量和字段用 `snake_case`，常量用 `SCREAMING_SNAKE_CASE`。
 - 同一概念统一用词。优先用 `runtime`、`vertx`、`ctx`、`context_handle`、`event_bus`、`message`、`request`、`reply_sender`、`deployment`、`subscription`。保留 `ctx`、`id`、`io`、`tcp` 等通用缩写，避免 `vx`、`h`、`msg_obs_rx` 等需要猜的简写。
-- 按作用域补足信息。短循环里用 `for worker in workers` 即可。跨函数传递或同类对象并存时，写清用途、来源或归属。省去重复的类型信息，如用 `name` 代替 `name_string`。
+- 按作用域补足信息。短循环里用 `for pool in pools` 即可。跨函数传递或同类对象并存时，写清用途、来源或归属。省去重复的类型信息，如用 `name` 代替 `name_string`。
 
 | 场景 | 命名规则 | 示例 |
 |---|---|---|
 | 对象与角色 | 用具体名词，按角色区分同类对象，避免 `data`、`handle`、`ctx1`、`ctx2` | `message_body`、`vertx`、`parent_ctx`、`child_ctx` |
 | 布尔值 | 用肯定式表达状态、存在性、能力或意图，读起来像判断条件 | `is_closed`、`has_consumer`、`can_retry`、`should_stop` |
-| 集合与数量 | 集合用复数，数量用 `_count`，上限用 `max_` | `workers`、`worker_count`、`max_connections` |
-| 索引与标识 | 用 `_index` 表示位置，`_id` 表示身份 | `worker_index`、`context_id` |
+| 集合与数量 | 集合用复数，数量用 `_count`，上限用 `max_` | `pools`、`pool_count`、`max_connections` |
+| 索引与标识 | 用 `_index` 表示位置，`_id` 表示身份 | `pool_index`、`context_id` |
 | 时间 | 区分时间点、截止时间和时长。整数写明单位，`Duration` 直接写用途 | `started_at`、`drain_deadline`、`timeout_ms`、`drain_timeout` |
 | 结果与错误 | 写清所属操作。用 `?` 取出成功值后，按实际对象命名 | `close_result`、`cleanup_error`、`let deployment = vertx.deploy(verticle).await?;` |
 | 函数与方法 | 动作用动词，访问器写明返回的对象。结合调用方阅读，省去重复信息 | `ctx.handle()`、`ctx.vertx()`、`deployment.stop()` |
@@ -75,18 +75,18 @@ Rust Future + 独立的 Worker 与阻塞线程池 + Tokio IO 驱动实现 Vert.x
 
 - EventLoop 上的普通 Verticle 保持 OS 线程亲和性，支持 `!Send` 状态与 Future。跨线程回派复用捕获的 Context，提交不内联 poll。
 - Context、Span、Dispatch 按每次 poll/drop 设置和恢复，覆盖失败与取消路径，guard 不跨 await；区分逻辑 Context 与物理线程。
-- Worker 只执行 Future。同一 Context 的普通 poll/drop 互斥，异步等待释放执行权。同步阻塞或长 CPU 计算交给独立 BlockingPool。
+- EventLoop 上的 Future 挂起时，其他任务可以继续执行。同步阻塞或长 CPU 计算交给独立 BlockingPool。
 - 默认与具名阻塞池各自限额，计入运行、就绪和有序等待的任务。只在同池同 Context 内保序。StopContext 复用这些池和限额，线程回收独立于业务队列。
 - 停止与资源准入原子协调；完成通知晚于用户状态析构。部署失败、取消及回滚均需清理并保留原始与清理错误。
 - 显式等待关闭，成功返回前完成线程 join；拒绝等待自身。取消不能抢占同步代码或中断已开始的 blocking，Drop 不替代异步清理。
-- 调用用户回调、取消 token 或释放可能触发 Waker 的资源前释放注册表锁；执行门仅保持保证串行所需的同步范围。
+- 调用用户回调、取消 token 或释放可能触发 Waker 的资源前释放注册表锁。
 
 具体语义见 [执行模型](docs/execution-model.md)、[生命周期](docs/lifecycle.md)、[消息通信](docs/eventbus.md)、[流传输](docs/streams.md)和[诊断](docs/diagnostics.md)。
 
 ## 测试与验证
 
 先运行相关测试，按修改风险补回归用例；编写规则见 [测试指南](docs/testing.md)。
-单 EventLoop 和单 Worker 的回归测试应覆盖等待 I/O、定时器和 blocking 时消息与心跳仍能推进。
+单 EventLoop 的回归测试应覆盖等待 I/O、定时器和 blocking 时消息与心跳仍能推进。
 Rust 行为或公共 API 变更完成后执行：
 
 ```sh

@@ -7,7 +7,6 @@
 应用                     决定部署顺序、任务退出策略和关闭时机
 └─ Vertx                 实例级任务、根部署、共享 EventBus、显式关闭
    ├─ EventLoopContext   固定 EventLoop 线程，可跨 await 持有 Rc
-   ├─ WorkerContext      共享 Worker 池，同一 Context 的 poll 和析构互斥
    ├─ ContextHandle      从任意线程向指定 Context 提交任务
    └─ BlockingExecutor   在默认或具名阻塞池执行同步闭包，保留来源 Context
 ```
@@ -78,7 +77,7 @@ async fn main() -> Result<()> {
 
 ## 如何选 API
 
-应用用 `vertx.event_bus()`，普通 Verticle 和 Worker 在 `start` 中用 `ctx.event_bus()`。两者获取同一实例的共享总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
+应用用 `vertx.event_bus()`，Verticle 在 `start` 中用 `ctx.event_bus()`。两者获取同一实例的共享总线。发送可以跨线程，注册消费者时自动绑定当前受管 Context。
 
 ### 消息通信
 
@@ -101,7 +100,7 @@ async fn main() -> Result<()> {
 | 按地址收消息，单个任务独占状态 | 在 `start` 调用 `event_bus.register_receiver(&address)?`，在同一 Context 的任务中循环 `recv` 或使用 [`into_stream()`](examples/message_stream.rs) |
 | 重复发送到一个地址 | `let sender = event_bus.sender(&address);`，循环内用 `sender.send(value).await?` |
 | 跨服务关联业务日志 | 应用在 headers 里传递 [`correlation-id`](examples/deferred_reply.rs)，接收方在自己的任务中记录日志 |
-| 处理器捕获 `Rc` 等本地状态 | 用 [EventLoop 的 `ctx.event_bus().consumer(&address)?.register(...)?`](examples/local_state.rs)。Worker 和 `vertx.event_bus()` 要求回调及 Future 实现 `Send` |
+| 处理器捕获 `Rc` 等本地状态 | 用 [EventLoop 的 `ctx.event_bus().consumer(&address)?.register(...)?`](examples/local_state.rs)，也可以在同一 Context 通过 `vertx.event_bus()` 注册 |
 | 延后回复、返回 headers | 从 `Request` 取出一次性的 `ReplySender`，可[感知调用方超时](examples/request_timeout.rs) |
 | 字节协议 | 可选的 `vertx-rs-codec` 适配器负责在边界编解码 |
 
@@ -113,7 +112,7 @@ async fn main() -> Result<()> {
 | 具名部署 | `vertx.deployment_builder().name("scheduler").deploy(Scheduler).await?` |
 | 周期工作、超时 | 在受管任务里使用 `tokio::time`，用 `ctx.wait_for_stop_signal()` 等待停止信号 |
 | 查看和停止部署 | [`vertx.deployments()` 和 `vertx.deployment(id)`](examples/deployment_management.rs) 返回可停止的部署句柄 |
-| 启动 Worker 子部署 | [`ctx.deployment_builder().name("lookup").deploy_worker(Lookup)`](examples/deployment_management.rs)，`WorkerVerticle` 和生命周期 Future 都满足 `Send` |
+| 启动子部署 | [`ctx.deployment_builder().name("lookup").deploy(Lookup)`](examples/deployment_management.rs)，停止父部署时一起清理 |
 | 从外部线程回派 | 保存 `let context_handle = ctx.handle();`，在其他线程调用 `context_handle.spawn(...)`。见[跨线程回派](examples/context_handle.rs) |
 | 多个独立于部署的任务共享一个 Context | 用 `vertx.new_context()?` 创建一次，复用返回的 `ContextHandle` 提交任务 |
 | 限制排队数量 | [文件与指令分开收](examples/admission_limits.rs)，文件队列满时拒绝新文件，仍可接收继续指令 |

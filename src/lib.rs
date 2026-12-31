@@ -19,11 +19,9 @@ mod scope;
 pub mod stream;
 /// Managed tasks and cancellation.
 pub mod task;
-mod thread_group;
-mod threading_model;
+
 mod verticle;
 mod vertx;
-mod worker_pool;
 
 /// Instance construction and shutdown settings.
 pub mod runtime {
@@ -34,7 +32,7 @@ pub mod runtime {
 }
 pub(crate) use callback::CallbackOutput;
 pub(crate) use context::ContextId;
-pub use context::{ContextHandle, EventLoopContext, StopContext, WorkerContext};
+pub use context::{ContextHandle, EventLoopContext, StopContext};
 pub(crate) use deployment::{Deployment, DeploymentId};
 pub(crate) use deployment_group::DeploymentGroup;
 pub(crate) use diagnostics::{DiagnosticsOptions, DiagnosticsSnapshot};
@@ -44,8 +42,8 @@ pub(crate) use eventloop::EventLoopId;
 pub(crate) use execution_info::{ExecutionInfo, ExecutorThread};
 pub(crate) use net::{TcpConnection, TcpListener, TcpServer, TcpServerOptions};
 pub(crate) use task::{ManagedTask, TaskId};
-pub(crate) use threading_model::ThreadingModel;
-pub use verticle::{Verticle, WorkerVerticle};
+
+pub use verticle::Verticle;
 pub(crate) use vertx::ShutdownOptions;
 pub use vertx::Vertx;
 #[cfg(test)]

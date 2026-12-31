@@ -44,7 +44,7 @@ impl Context {
     /// Listens on an address shared by deployments in this Vertx instance.
     ///
     /// Call this from this exact Context on its assigned EventLoop.
-    /// A live Worker Context or a different Context returns
+    /// A different Context returns
     /// [`VertxError::ContextMismatch`]. Registering twice in one deployment
     /// on the same address returns [`VertxError::InvalidOptions`].
     /// Port zero shares an ephemeral listener between members of one batch.
@@ -71,7 +71,7 @@ async fn open_tcp(
     addr: SocketAddr,
     mode: ListenMode,
 ) -> Result<(TcpListener, Option<Arc<PortBudget>>)> {
-    ctx.ensure_current_event_loop_context()?;
+    ctx.check_current()?;
     ctx.scope().instance_admission().ensure_open_for_ingress()?;
     if let ListenMode::Managed(limit) = mode {
         PortBudget::validate_limit(limit)?;
@@ -367,7 +367,7 @@ impl TcpListeners {
     ) -> Result<(TcpListener, Option<Arc<PortBudget>>)> {
         loop {
             let binding = self.binding.lock().await;
-            ctx.ensure_current_event_loop_context()?;
+            ctx.check_current()?;
             let registration = if requested.port() == 0 && ctx.group_id().is_none() {
                 Registration::Unbound
             } else {
@@ -417,7 +417,7 @@ impl TcpListeners {
         mode: ListenMode,
         mut socket: Option<(SocketAddr, TokioTcpListener)>,
     ) -> Result<Registration> {
-        ctx.ensure_current_event_loop_context()?;
+        ctx.check_current()?;
         let scope = ctx.scope();
         scope.with_admission(|mut admission| {
             let mut state = self.state.lock().map_err(|_| VertxError::LockPoisoned {

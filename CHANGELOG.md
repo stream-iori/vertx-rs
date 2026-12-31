@@ -6,12 +6,11 @@
 
 - **破坏性变更**　实例级阻塞执行器改用 `vertx.new_context()?.blocking_executor(name)?`。已有 Context 直接调用 `ctx.blocking_executor(name)?`，启动配置仍用 `VertxBuilder::blocking_pool`。
 - **破坏性变更**　手动收件改用 `register_receiver` 或 `register_receiver_with_capacity`。等待请求方放弃回复改用 `ReplySender::wait_closed`。
-- **破坏性变更**　部署配置入口改为 `deployment_builder()`，批量部署 Worker 用 `deploy_many_workers()`。进程级 panic 退出策略改用 `diagnostics::enable_process_abort_on_panic()`。
+- **破坏性变更**　部署配置入口改为 `deployment_builder()`，批量部署用 `deploy_many()`。进程级 panic 退出策略改用 `diagnostics::enable_process_abort_on_panic()`。
 - **破坏性变更**　需要回复头时使用 `Requester::request_full`，带消息头发送使用 `Sender::send_with_options`。保留 `EventBus::request_with_options`，单次传入的请求头可直接移交给接收方。
-- **破坏性变更**　Worker 仅调度 Future，默认 4 条线程。同步任务使用独立的默认池（16 条线程、128 个名额）或具名池。实际执行线程新增 `ExecutorThread::Blocking`。池满返回 `Overloaded`，未注册的名称返回 `BlockingPoolNotFound`。
+- **破坏性变更**　移除 `WorkerVerticle`、`WorkerContext`、Worker 池和线程数配置。所有部署固定在 EventLoop 上，改用 `deploy` 或 `deploy_many`。同步任务使用独立的默认池（16 条线程、128 个名额）或具名池。实际执行线程新增 `ExecutorThread::Blocking`。池满返回 `Overloaded`，未注册的名称返回 `BlockingPoolNotFound`。
 - **破坏性变更**　移除 `spawn_ordered_blocking`。在启动时用 `BlockingPoolOptions::with_ordered(true)` 配置同池同 Context 顺序，使用 `ctx.blocking_executor(name)?.spawn(f)?` 提交。详见[阻塞工作](docs/timers-and-config.md#阻塞工作)。
-
-- **破坏性变更**　阻塞检测默认每秒扫描一次，EventLoop 采用 `with_event_loop_threshold`（2 秒），Worker 与 blocking 统一采用 `with_worker_threshold`（60 秒）。替换原先分开的 poll 和 blocking 阈值。仅在扫描发现持续阻塞时告警。`with_blocked_thread_check_interval(None)` 同时关闭线程采样。
+- **破坏性变更**　阻塞检测默认每秒扫描一次，EventLoop 采用 `with_event_loop_threshold`（2 秒），阻塞池采用 `with_blocking_threshold`（60 秒）。替换原先分开的 poll 和 blocking 阈值。仅在扫描发现持续阻塞时告警。`with_blocked_thread_check_interval(None)` 同时关闭线程采样。
 - **破坏性变更**　删除快照的 `ready_tasks`。默认直接使用执行器 Waker，就绪阶段仅在启用 `with_task_details(true)` 且有采集名额时可见。框架生成的任务 Span 需用 `with_task_spans(true)` 开启，应用 Span 和 Dispatch 继续传播。
 - 移除逐任务调度、管道收尾日志，以及请求超时和广播丢弃的逐次 WARN。保留请求错误、广播报告和累计计数。
 - **破坏性变更**　`VertxError::Panic`、`JoinError::Panic`、`VertxError::Other` 和 `VertxError::DeploymentStartFailed` 携带 `diagnostics::Failure`。用 `VertxError::other(...)` 和 `VertxError::deployment_start_failed(...)` 创建错误。`Io` 和 `TcpIo` 保留原始错误和转换现场。用 `VertxError::trace()` 查看位置和调用栈。
@@ -19,17 +18,18 @@
 - **破坏性变更**　任务句柄由 `JoinHandle<T>` 改名为 `vertx_rs::task::TaskHandle<T>`，不保留旧别名。显式导入和类型标注需更新，等待和取消行为保持不变。
 - 新增 `VertxError::LockPoisoned { component }`，可通过 `kind() == "lock_poisoned"` 识别。部署注册表中毒后拒绝新部署，查询仍返回能验证为运行中的部署，实例关闭结果包含该故障。
 - 新增 `ContextHandle::try_current()`。
-- **破坏性变更**　移除 `DeploymentBuilder::start` 和 `start_worker`。服务统一实现 `Verticle` 或 `WorkerVerticle`，通过 `deploy` 或 `deploy_worker` 部署。需要配置名称时使用 `deployment_builder().name(...)`，显式名称会跳过对象命名回调。
+- **破坏性变更**　移除 `DeploymentBuilder::start` 和 `start_worker`。服务统一实现 `Verticle`，通过 `deploy` 部署。需要配置名称时使用 `deployment_builder().name(...)`，显式名称会跳过对象命名回调。
 - 业务就绪、任务退出和重试策略由应用管理。任务结果通过 `TaskHandle` 返回，异常回调保留任务 ID 和部署名，移除仅用于监督的任务名。
 - 异常回调改收 `&ExceptionEvent<'_>`，默认错误日志省略原始错误正文。聚合清理错误时保留部署 ID。诊断快照新增 `waiting_replies`。
-- `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 和 `WorkerVerticle` 可定义业务名称，部署句柄和诊断快照均可读取。
+- `vertx.deployments()` 和 `vertx.deployment(id)` 只返回已启动且尚未开始停止的部署句柄。`Verticle` 可定义业务名称，部署句柄和诊断快照均可读取。
 - EventBus 新增可复用的 `Requester` 和 `Receiver::into_stream`。请求可用 `into_reply_sender` 或 `into_body_and_reply` 拆分，`ReplySender` 支持 `is_closed` 和 `wait_closed`。
 - 应用通过 `Vertx::try_new()?` 或 `Vertx::builder().build()?` 直接获得可克隆的实例。移除独立的运行时所有者和应用托管入口。应用在成功和错误路径都要显式等待 `vertx.close().await` 或 `vertx.close_with_drain(...).await`。丢弃句柄只释放引用。
-- **破坏性变更**　删除 `register_local`，消费者统一用 `register`。`EventLoopContext::event_bus()` 返回 `EventLoopBus`，其 `consumer()` 返回 `EventLoopConsumerBuilder`，支持 `!Send` 回调及 Future。Worker 和 Vertx 仍返回 `EventBus`，回调及 Future 仍要求 `Send`。
-- `deployment_builder().deploy_many` 和 `deployment_builder().deploy_many_workers` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
+- **破坏性变更**　消费者统一用 `EventBus::consumer` 和 `ConsumerBuilder::register`。移除 `register_local` 和 EventLoop 专用总线类型，两种入口都支持捕获 `Rc`。
+- **破坏性变更**　移除 `ThreadingModel` 和 `ExecutorThread::Worker`。`ExecutionInfo.event_loop_id` 直接返回来源 EventLoop ID。关闭阶段 `WorkerJoin` 改为 `BlockingJoin`，阻塞检测阈值读取改用 `blocking_threshold()`。
+- `deployment_builder().deploy_many` 的成员提交或启动失败统一返回 `BatchDeploymentFailed`，单成员批次也保留 `cause` 和空的 `rollback`。
 - Axum 适配器新增 `serve_axum_local`，使用默认 TCP 配置在当前 EventLoop 启动服务。
 - `DiagnosticsOptions`、`ShutdownOptions` 和 `PipeOptions` 统一使用 `with_xxx(value)` 配置、`xxx()` 读取。
-- `Vertx` 管理实例工作，`EventLoopContext` 和 `WorkerContext` 管理部署任务、消费者与子部署。停止时使用 `StopContext`。
+- `Vertx` 管理实例工作，`EventLoopContext` 管理部署任务、消费者与子部署。停止时使用 `StopContext`。
 - `ctx.handle()` 取得原 Context 的句柄，`vertx.new_context()?` 创建独立的实例级 Context。两者都返回 `vertx_rs::ContextHandle`，支持跨线程提交任务，用 `id()` 读取逻辑身份。
 - 单个部署返回 `Deployment`，批量入口返回可迭代的 `DeploymentGroup`。
 - `spawn` 接受任意 Future 输出，返回 `Result<TaskHandle<T>>`。`spawn_blocking` 立即提交，默认并行。

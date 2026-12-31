@@ -1,8 +1,8 @@
-//! 两个 Worker 分别计算 3² 和 4²，调用方把结果相加。
+//! 两个计算服务实例分别计算 3² 和 4²，调用方把结果相加。
 //! cargo run --example pipeline
 
 use vertx_rs::eventbus::RequestAddress;
-use vertx_rs::{Result, Vertx, WorkerContext, WorkerVerticle};
+use vertx_rs::{EventLoopContext, Result, Verticle, Vertx};
 
 const SQUARE: RequestAddress<u32, u32> = RequestAddress::new("square");
 
@@ -10,7 +10,7 @@ async fn run(vertx: &Vertx) -> Result<()> {
     // 两个实例监听同一个地址，EventBus 轮流把请求交给它们。
     let group = vertx
         .deployment_builder()
-        .deploy_many_workers(2, |index| Calculator { id: index + 1 })
+        .deploy_many(2, |index| Calculator { id: index + 1 })
         .await?;
 
     // 一起发出两个请求，等两份回复都到了再相加。
@@ -27,9 +27,8 @@ struct Calculator {
     id: usize,
 }
 
-impl WorkerVerticle for Calculator {
-    async fn start(&mut self, ctx: &WorkerContext) -> Result<()> {
-        // Worker 也用 register，回调和返回的 Future 都要满足 Send。
+impl Verticle for Calculator {
+    async fn start(&mut self, ctx: &EventLoopContext) -> Result<()> {
         let id = self.id;
         ctx.event_bus()
             .consumer(&SQUARE)?

@@ -27,7 +27,6 @@ async fn ping(socket: &UdpSocket, value: u8) {
 async fn drive(loops: usize, options: DiagnosticsOptions, work: Work) -> f64 {
     let vertx = Vertx::builder()
         .event_loop_threads(loops)
-        .worker_threads(1)
         .diagnostics(options)
         .build()
         .unwrap();
@@ -129,7 +128,6 @@ pub(super) async fn dispatch(producers: usize, burst: usize, close_early: bool) 
     const N: usize = 10_000;
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(ShutdownOptions::default().with_task_drain_timeout(Duration::ZERO))
         .build()
         .unwrap();

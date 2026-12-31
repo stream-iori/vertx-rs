@@ -9,20 +9,20 @@
 | 能力 | Vert.x 5 | vertx-rs |
 |---|---|---|
 | EventLoop 线程亲和性 | 普通 Verticle 在分配的 EventLoop 线程上执行 | 同样保持 OS 线程亲和性，Verticle 和本地 Future 可以持有 `!Send` 状态 |
-| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，普通部署和 Worker 分别使用 `EventLoopContext`、`WorkerContext` |
+| 业务入口与 Context | `Vertx` 提供实例服务，`Context` 可用于派发和保存局部数据 | `Vertx` 提供实例服务，部署使用 `EventLoopContext` |
 | 外部派发 | `Vertx.runOnContext` 派发回调并返回 `void`，持有 `Context` 时可以向其派发 | `ctx.handle()` 复用原 Context，`vertx.new_context()?` 创建独立 Context。两者都返回 `ContextHandle`，调用 `spawn` 提交 `Send` 任务并取得 `TaskHandle` |
-| Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 同一 Context 的普通 `poll` 和析构串行，可以换线程。Worker Verticle 和 Future 要求 `Send` |
+| Worker 普通执行 | 同一个 Worker Verticle 实例串行执行，可以换线程 | 不支持 Worker 部署。异步逻辑用 Verticle，同步阻塞调用交给独立阻塞池 |
 | blocking 执行 | `executeBlocking` 默认按来源 Context 有序，传 `false` 可并行 | `spawn_blocking` 立即提交，默认允许并行。`with_ordered(true)` 在同一池内按 Context 保序 |
 | 内部 blocking 池 | 框架单独使用内部池处理文件系统、TLS 等操作 | 停止回调复用业务阻塞池。关闭时临时线程负责回收执行池 |
-| 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | Worker Future 共享固定线程池。同步闭包可以选择具名阻塞池 |
-| 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop、Worker 和 blocking 设置告警阈值 |
-| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 和 `deploy_worker` 接受已构造的对象，`deployment_builder().deploy_with_factory` 在目标 EventLoop 构造。单次部署返回 `Deployment`，批量部署返回 `DeploymentGroup`，可按 ID [查询和停止部署](lifecycle.md#查询和停止部署) |
+| 命名 Worker 池与虚拟线程 | 支持命名 `WorkerExecutor` 和 Java 虚拟线程部署 | 同步闭包可以选择具名阻塞池 |
+| 阻塞线程检查 | 可配置检查间隔及 EventLoop、Worker 的执行耗时阈值 | 可启用独立检查线程，为 EventLoop 和 blocking 设置告警阈值 |
+| 部署入口与结果 | `deployVerticle` 接受实例、工厂、类或名称，成功返回部署 ID | `deploy` 接受已构造的对象，`deployment_builder().deploy_with_factory` 在目标 EventLoop 构造。单次部署返回 `Deployment`，批量部署返回 `DeploymentGroup`，可按 ID [查询和停止部署](lifecycle.md#查询和停止部署) |
 | 父子部署 | 按部署 Context 建立父子关系，可逐级嵌套 | 当前保留一层直接子部署。深度、停止与回滚见[父子部署对照](#父子部署对照) |
-| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deployment_builder().deploy_many` / `deployment_builder().deploy_many_workers` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
+| 多实例与配置 | `DeploymentOptions` 设置实例数和 JSON 配置，一次部署返回一个 ID。部分启动失败时回滚本批 | `deployment_builder().deploy_many` 接收实例数并把序号传给构造闭包，配置由闭包捕获。成员按顺序创建并启动，本批失败时回滚 |
 | 异步启停与关闭 | `undeploy`、`close` 和 TCP `shutdown` 在调用时发起，Future 返回最终结果 | 异步操作首次 poll 发起，`begin_*` 立即发起，`wait_stopped` / `wait_closed` 只观察。关闭成功时线程已 join |
 | 消息投递 | `send` 单发并返回 `EventBus`，`publish` 广播，`request` 等回复。 [Vert.x EventBus](https://vertx.io/docs/5.2.3/apidocs/io/vertx/core/eventbus/EventBus.html) | `send().await` 等消息进入选中的邮箱。`publish` 返回入队和丢弃计数，`request` 共用同一超时等待入队和回复 |
 | 地址与消息类型 | 字符串地址，消费者以 `Message<T>` 读取消息体 | `MessageAddress<T>` 和 `RequestAddress<Req, Resp>` 约束投递方式、消息体和回复体。地址名支持常量和运行时字符串，重复使用可创建 `Sender` 或 `Requester` |
-| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer(&address)?.register(...)?` 注册同步或异步回调，用 `request.reply(...)` 回复。异步回调默认不限并发。`EventLoopBus` 允许 `!Send` 回调及 Future，`EventBus` 要求 `Send` |
+| 消费者 | `MessageConsumer` 提供 `handler`、`processor`，以及 `pause`、`resume` 和 `fetch` 控制投递 | `consumer(&address)?.register(...)?` 注册同步或异步回调，用 `request.reply(...)` 回复。异步回调默认不限并发。回调和 Future 允许 `!Send`，消息和回复要求 `Send` |
 | EventBus 消息体 | 本地投递调用 `MessageCodec.transform`，跨节点由 codec 编解码 | 直接移动 Rust 值，应用在边界转换。字节协议使用独立的 `vertx-rs-codec` 包 |
 | 流与背压 | `ReadStream`、`WriteStream`、`Pipe` 用于流控制和传输 | `pipe_to` 连接通用 `Stream` 和 `Sink`。`Receiver::into_stream` 可直接作为源。逐条 `send().await` 将邮箱背压传回上游。 [流传输](streams.md) |
 | 共享 TCP 监听 | 同一主机的相同正端口共享固定端口，0 独立分配，相同负数共享随机端口 | 固定地址共享。同一批 `deploy_many` 的成员在相同 IP 上用 0 [共享随机端口](execution-model.md#共享-tcp-监听)，跨批独立分配 |

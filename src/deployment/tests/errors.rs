@@ -1,20 +1,16 @@
 //! Task panic observation on both execution models.
 
-use super::support::{capture, capture_worker};
-use rstest::rstest;
+use super::support::capture;
+
 use tokio::sync::mpsc;
 use vertx_rs::diagnostics::ErrorSource;
 use vertx_rs::{Vertx, VertxError};
 
-#[rstest]
-#[case::event_loop(false)]
-#[case::worker(true)]
 #[tokio::test]
-async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] worker: bool) {
+async fn task_handle_and_exception_handler_observe_the_same_failure() {
     let (tx, mut events) = mpsc::unbounded_channel();
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .exception_handler(move |event| {
             assert_eq!(event.source, ErrorSource::Task);
             tx.send((event.execution_info, event.task_id, event.error.clone()))
@@ -22,11 +18,7 @@ async fn task_handle_and_exception_handler_observe_the_same_failure(#[case] work
         })
         .build()
         .unwrap();
-    let (deployment, execution) = if worker {
-        capture_worker(&vertx).await
-    } else {
-        capture(&vertx).await
-    };
+    let (deployment, execution) = capture(&vertx).await;
     let task = deployment
         .context()
         .unwrap()

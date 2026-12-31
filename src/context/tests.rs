@@ -1,62 +1,8 @@
-use super::{Context, ContextId, TaskResult, ThreadIdentity, enter_thread, thread_identity};
+use super::{Context, ContextId, ThreadIdentity, enter_thread, thread_identity};
 use crate::deployment::DeploymentScope;
-use crate::{DeploymentId, EventLoopId, Result, TaskId, VertxError};
-use std::future::Future;
+use crate::{DeploymentId, EventLoopId, Result, VertxError};
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll};
 
-#[tokio::test]
-async fn context_restored_when_send_future_moves_between_os_threads() {
-    let vertx = crate::Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(2)
-        .build()
-        .unwrap();
-    let scope = Arc::new(DeploymentScope::new(
-        DeploymentId::next(),
-        &vertx.inner.lifetime.scope,
-        crate::deployment::DeploymentName::new("test", None),
-    ));
-    let ctx = Context::new_worker(&vertx.inner, scope);
-    let id = ctx.deployment_id();
-    let mut polls = 0;
-    let mut future = Box::pin(
-        ctx.wrap(
-            TaskId::next(),
-            futures::future::poll_fn(move |_| {
-                assert_eq!(Context::current().unwrap().deployment_id(), id);
-                polls += 1;
-                if polls == 2 {
-                    Poll::Ready(TaskResult::Finished(Ok(())))
-                } else {
-                    Poll::Pending
-                }
-            }),
-        )
-        .unwrap(),
-    );
-    let mut threads = Vec::new();
-    for n in 0..2 {
-        future = std::thread::spawn(move || {
-            assert!(Context::current().is_none());
-            let waker = futures::task::noop_waker();
-            let mut cx = TaskContext::from_waker(&waker);
-            assert_eq!(future.as_mut().poll(&mut cx).is_ready(), n == 1);
-            assert!(Context::current().is_none());
-            (future, std::thread::current().id())
-        })
-        .join()
-        .map(|(f, t)| {
-            threads.push(t);
-            f
-        })
-        .unwrap();
-    }
-    assert_ne!(threads[0], threads[1]);
-    drop(future);
-    assert!(Context::current().is_none());
-    vertx.close().await.unwrap();
-}
 #[rstest::rstest]
 #[case::normal_return(false)]
 #[case::unwind(true)]
@@ -64,22 +10,16 @@ async fn context_restored_when_send_future_moves_between_os_threads() {
 async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool) {
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
-    let make = || {
-        Context::new_worker(
-            &vertx.inner,
-            Arc::new(DeploymentScope::new(
-                DeploymentId::next(),
-                &vertx.inner.lifetime.scope,
-                crate::deployment::DeploymentName::new("test", None),
-            )),
-        )
-    };
+    let make = || Context::new(EventLoopId(0), &vertx.inner, None, None);
     let (outer, inner) = (make(), make());
     let event_loop = ThreadIdentity::EventLoop(1, EventLoopId(0));
-    let worker = ThreadIdentity::Worker(2, 0);
+    let blocking = ThreadIdentity::Blocking {
+        instance: 2,
+        pool: crate::blocking_pool::PoolId::DEFAULT,
+        slot: 0,
+    };
     assert!(Context::current().is_none());
     assert!(thread_identity().is_none());
     {
@@ -90,9 +30,9 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _inner = inner.enter();
             assert!(thread_identity() == Some(event_loop));
-            let _worker = enter_thread(worker);
+            let _blocking = enter_thread(blocking);
             assert!(Context::current().unwrap().same(&inner));
-            assert!(thread_identity() == Some(worker));
+            assert!(thread_identity() == Some(blocking));
             if unwind {
                 std::panic::panic_any("guard test");
             }
@@ -112,28 +52,23 @@ async fn nested_guards_restore_context_and_thread_identity(#[case] unwind: bool)
     assert!(thread_identity().is_none());
     vertx.close().await.unwrap();
 }
-#[rstest::rstest]
-#[case::event_loop(false)]
-#[case::worker(true)]
 #[tokio::test]
-async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] worker: bool) {
+async fn user_destructor_panic_restores_context() {
     struct PanicDrop {
         context: ContextId,
-        worker: bool,
     }
     impl Drop for PanicDrop {
         fn drop(&mut self) {
             assert_eq!(Context::current().unwrap().id(), self.context);
-            assert_eq!(
-                matches!(thread_identity(), Some(ThreadIdentity::Worker(..))),
-                self.worker
-            );
+            assert!(matches!(
+                thread_identity(),
+                Some(ThreadIdentity::EventLoop(..))
+            ));
             panic!("injected user destructor panic");
         }
     }
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
     let scope = Arc::new(DeploymentScope::new(
@@ -141,16 +76,9 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
         &vertx.inner.lifetime.scope,
         crate::deployment::DeploymentName::new("test", None),
     ));
-    let ctx = if worker {
-        Context::new_worker(&vertx.inner, scope)
-    } else {
-        Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope), None)
-    };
+    let ctx = Context::new(EventLoopId(0), &vertx.inner, Some(scope), None);
     let (ready, started) = tokio::sync::oneshot::channel();
-    let probe = PanicDrop {
-        context: ctx.id(),
-        worker,
-    };
+    let probe = PanicDrop { context: ctx.id() };
     let task = ctx
         .spawn(async move {
             let _probe = probe;
@@ -161,16 +89,6 @@ async fn user_destructor_panic_releases_an_unpoisoned_execution_gate(#[case] wor
     started.await.unwrap();
     task.abort();
     assert!(matches!(task.await, Err(VertxError::Panic(_))));
-    if let super::Target::Worker {
-        execution_gate: gate,
-        ..
-    } = &ctx.data.target
-    {
-        assert!(
-            !gate.is_poisoned(),
-            "user panic must not poison the Worker execution gate"
-        );
-    }
     let id = ctx.id();
     ctx.spawn(async move {
         assert_eq!(Context::current().unwrap().id(), id);
@@ -189,7 +107,6 @@ async fn registration_and_stop_share_one_admission_transaction() {
     const RACE: crate::MessageAddress<()> = crate::MessageAddress::new("race");
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(2)
         .build()
         .unwrap();
     for _ in 0..50 {
@@ -198,18 +115,19 @@ async fn registration_and_stop_share_one_admission_transaction() {
             &vertx.inner.lifetime.scope,
             crate::deployment::DeploymentName::new("test", None),
         ));
-        let ctx = Context::new_worker(&vertx.inner, scope.clone());
+        let ctx = Context::new(EventLoopId(0), &vertx.inner, Some(scope.clone()), None);
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let c = ctx.clone();
         let b = barrier.clone();
-        let register = std::thread::spawn(move || {
-            b.wait();
-            let _entered = c.enter();
-            crate::WorkerContext::try_current()?
-                .event_bus()
-                .consumer(&RACE)?
-                .register(|_| Ok(()))
-        });
+        let register = c
+            .spawn(async move {
+                b.wait();
+                crate::EventLoopContext::try_current()?
+                    .event_bus()
+                    .consumer(&RACE)?
+                    .register(|_| Ok(()))
+            })
+            .unwrap();
         let c = ctx.clone();
         let b = barrier.clone();
         let stop = std::thread::spawn(move || {
@@ -217,7 +135,7 @@ async fn registration_and_stop_share_one_admission_transaction() {
             c.scope().begin_stop();
             c.scope().unregister_resources();
         });
-        let result = register.join().unwrap();
+        let result = register.await;
         stop.join().unwrap();
         // Check the route before awaiting the handler or dropping its handle.
         assert!(matches!(
@@ -240,7 +158,6 @@ async fn registration_and_stop_share_one_admission_transaction() {
 async fn rejected_dispatch_releases_its_task_registration() {
     let vertx = crate::Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .build()
         .unwrap();
     let scope = Arc::new(DeploymentScope::new(
@@ -248,7 +165,7 @@ async fn rejected_dispatch_releases_its_task_registration() {
         &vertx.inner.lifetime.scope,
         crate::deployment::DeploymentName::new("test", None),
     ));
-    let ctx = Context::new_event_loop(EventLoopId(0), &vertx.inner, Some(scope.clone()), None);
+    let ctx = Context::new(EventLoopId(0), &vertx.inner, Some(scope.clone()), None);
     let (completion, mut joined) = tokio::sync::watch::channel(None);
     vertx
         .inner
@@ -269,7 +186,6 @@ async fn rejected_dispatch_releases_its_task_registration() {
         "rejected dispatch left pending tracked work"
     );
     assert_eq!(vertx.diagnostics_snapshot().active_tasks, 0);
-    assert!(vertx.inner.executors.workers.shutdown().await.is_empty());
     vertx.inner.executors.blocking.begin_stop();
     assert!(vertx.inner.executors.blocking.join_threads().is_empty());
 }

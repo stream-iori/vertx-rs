@@ -15,7 +15,6 @@ async fn typed_send_waits_for_capacity_and_drop_releases_the_waiter() {
     const REQUEST: RequestAddress<Reading, u32> = RequestAddress::new("typed-reading");
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_queue_details(true))
         .build()
         .unwrap();

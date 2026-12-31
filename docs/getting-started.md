@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
 
 `vertx.deploy(Double).await?` 会等 `Double::start` 完成。此时消费者已注册，可以发请求。`service.stop().await` 会等框架注销消费者。只用到受管资源时，可以省略 `stop`。如果还要等待业务数据写完，在 [`Verticle::stop`](../examples/graceful_shutdown.rs) 里处理。
 
-[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployment_builder().name("lookup").deploy_worker(Lookup)` 启动 Worker 子部署，再用 `vertx.deployments()` 查看已启动的部署。
+[部署管理示例](../examples/deployment_management.rs)用 `ctx.deployment_builder().name("lookup").deploy(Lookup)` 启动子部署，再用 `vertx.deployments()` 查看已启动的部署。
 
 ```text
 服务启动   consumer(&DOUBLE)? → register(...) 注册一次
@@ -78,7 +78,7 @@ async fn main() -> Result<()> {
 
 `ctx.vertx()` 显式访问实例。`vertx.deploy(...)` 创建根部署，`ctx.deploy(...)` 创建子部署。服务用 `ctx.event_bus()` 注册消费者，应用用 `vertx.event_bus()` 向同一总线发消息。订阅跟随注册时的 Context。
 
-普通 Verticle 用 `ctx.event_bus().consumer(&address)?.register(...)?` 就能捕获 `Rc`。Worker 和 `vertx.event_bus()` 要求回调及 Future 实现 `Send`。详见[消费循环](eventbus.md#消费循环)和[本地状态示例](../examples/local_state.rs)。
+Verticle 用 `ctx.event_bus().consumer(&address)?.register(...)?` 就能捕获 `Rc`。在同一受管 Context 内通过 `vertx.event_bus()` 注册也可以。详见[消费循环](eventbus.md#消费循环)和[本地状态示例](../examples/local_state.rs)。
 
 ## 3. 处理任务结果
 

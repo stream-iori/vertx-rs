@@ -134,7 +134,6 @@ mod tests {
         use std::time::Duration;
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .default_blocking_pool(
                 crate::runtime::BlockingPoolOptions::new(1, 2).with_ordered(true),
             )

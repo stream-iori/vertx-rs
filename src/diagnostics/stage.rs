@@ -51,8 +51,8 @@ pub enum CloseStage {
     Deployments,
     /// Waiting for remaining instance-level blocking work.
     Blocking,
-    /// Stopping and joining Worker and blocking pool threads.
-    WorkerJoin,
+    /// Stopping and joining blocking pool threads.
+    BlockingJoin,
     /// Stopping and joining EventLoop threads.
     EventLoopJoin,
     /// Shutdown completed successfully and executor threads were joined.
@@ -70,7 +70,7 @@ impl CloseStage {
             Self::Draining => "draining",
             Self::Deployments => "deployments",
             Self::Blocking => "blocking",
-            Self::WorkerJoin => "worker_join",
+            Self::BlockingJoin => "blocking_join",
             Self::EventLoopJoin => "event_loop_join",
             Self::Closed => "closed",
             Self::Failed => "failed",

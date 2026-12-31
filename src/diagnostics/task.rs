@@ -9,7 +9,6 @@ use std::time::Instant;
 
 pub(super) const SHARDS: usize = 8;
 
-// Each task keeps the same shard even when a different Worker resumes it.
 #[derive(Default)]
 #[repr(align(128))]
 pub(super) struct Counts {

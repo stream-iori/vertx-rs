@@ -1,5 +1,5 @@
 //! Mailbox ownership, cancellation and request handling.
-use super::support::{start_local, vertx, worker};
+use super::support::{local, start_local, vertx};
 use rstest::rstest;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -72,11 +72,11 @@ async fn only_the_registering_context_can_poll_and_cancelled_recv_preserves_mess
 
 #[rstest]
 #[tokio::test]
-async fn worker_can_handoff_to_a_managed_task_and_stop_a_pending_recv(vertx: Vertx) {
+async fn consumer_can_handoff_to_a_managed_task_and_stop_a_pending_recv(vertx: Vertx) {
     const ECHO: RequestAddress<u32, u32> = RequestAddress::new("echo");
     let (send, done) = oneshot::channel();
     let deployment = vertx
-        .deploy_worker(worker(move |ctx| async move {
+        .deploy(local(move |ctx| async move {
             let event_bus = ctx.event_bus();
             let mut inbox = ctx.event_bus().register_receiver(&ECHO)?;
             ctx.spawn(async move {

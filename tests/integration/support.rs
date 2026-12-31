@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vertx_rs::deployment::Deployment;
 use vertx_rs::diagnostics::ExecutionInfo;
-use vertx_rs::eventbus::{EventLoopConsumerBuilder, Message, RequestAddress, Subscription};
+use vertx_rs::eventbus::{ConsumerBuilder, Message, RequestAddress, Subscription};
 use vertx_rs::runtime::ShutdownOptions;
-use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[fixture]
 pub(super) fn vertx() -> Vertx {
@@ -18,7 +18,6 @@ pub(super) fn vertx() -> Vertx {
 fn vertx_builder() -> vertx_rs::runtime::VertxBuilder {
     Vertx::builder()
         .event_loop_threads(2)
-        .worker_threads(2)
         .default_blocking_pool(vertx_rs::runtime::BlockingPoolOptions::new(2, 128))
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(250)),
@@ -56,7 +55,7 @@ pub(super) async fn call_on_context<T: Send + 'static>(
 }
 
 pub(super) fn observe<T: Send + 'static>(
-    consumer: EventLoopConsumerBuilder<Message<T>>,
+    consumer: ConsumerBuilder<Message<T>>,
     gate: Option<Arc<Semaphore>>,
 ) -> Result<Observed<T>> {
     let (sent, received) = mpsc::unbounded_channel();
@@ -160,25 +159,6 @@ where
     }
 }
 
-pub(super) struct Worker<F>(Option<F>);
-
-pub(super) fn worker<F, Fut>(f: F) -> Worker<F>
-where
-    F: FnOnce(vertx_rs::WorkerContext) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    Worker(Some(f))
-}
-impl<F, Fut> WorkerVerticle for Worker<F>
-where
-    F: FnOnce(vertx_rs::WorkerContext) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
-        self.0.take().unwrap()(vertx_rs::WorkerContext::try_current()?).await
-    }
-}
-
 pub(super) async fn start_local<T, F, Fut>(vertx: &Vertx, setup: F) -> (Deployment, T)
 where
     T: Send + 'static,
@@ -223,19 +203,6 @@ pub(super) async fn echo(
         }))
         .await
         .unwrap()
-}
-
-pub(super) async fn capture_worker(vertx: &Vertx) -> (Deployment, ExecutionInfo) {
-    let (tx, rx) = oneshot::channel();
-    let deployment = vertx
-        .deploy_worker(worker(move |_| async move {
-            tx.send(ExecutionInfo::current().expect("managed start"))
-                .ok();
-            Ok(())
-        }))
-        .await
-        .unwrap();
-    (deployment, rx.await.unwrap())
 }
 
 #[derive(Clone, Default)]

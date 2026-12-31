@@ -2,6 +2,8 @@
 
 [返回目录](README.md) · [下一篇，诊断分片](02-diagnostics.md)
 
+> 本文记录旧版 Worker 调度器的性能实验。复现时请使用 `9fb221a`，当前版本已移除该调度器和对应基准。
+
 **发通知前先问，叫醒的线程能做什么工作？** 同一个 Worker Context 的普通任务只能串行执行。即使它积压了 1,500 个任务，同一时刻也只有一个 Worker 可以执行它们。
 
 ## 从反常的曲线找到通知位置
@@ -14,7 +16,7 @@
 | 4 | 33.12 | 110.43 |
 | 20 | 5.17 | 103.28 |
 
-原实现从 4 个线程增加到 20 个，业务并行度没变，吞吐却大幅下跌。沿着 [Scheduler](../../src/worker_pool/scheduler.rs) 的 `enqueue → run_lane → task_finished` 搜索 `notify_one` 和 `notify_all`，再追到 `next_dispatch` 里等待条件变量的地方。
+原实现从 4 个线程增加到 20 个，业务并行度没变，吞吐却大幅下跌。沿着 [Scheduler](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/scheduler.rs) 的 `enqueue → run_lane → task_finished` 搜索 `notify_one` 和 `notify_all`，再追到 `next_dispatch` 里等待条件变量的地方。
 
 ```text
 一个任务完成 → notify_all → 多个线程醒来，轮流取得调度锁
@@ -93,4 +95,4 @@ cargo bench --locked --bench execution -- worker
 cargo test --lib worker_pool::tests
 ```
 
-[公平性与关闭测试](../../src/worker_pool/tests.rs) · [Worker 调度约定](../../docs/worker-and-futures.md) · [阶段数据](../../todo/runtime-performance.md#p1-worker)
+[公平性与关闭测试](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/src/worker_pool/tests.rs) · [Worker 调度约定](https://github.com/stream-iori/vertx-rs/blob/9fb221ac521f1db769768691d54ee8ba69714afc/docs/worker-and-futures.md) · [阶段数据](../../todo/runtime-performance.md#p1-worker)

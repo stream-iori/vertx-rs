@@ -1,6 +1,6 @@
 //! Deployment readiness, rollback, cancellation and resource ownership.
 
-use super::support::{Local, capture, capture_worker, echo, local, vertx, worker};
+use super::support::{Local, capture, echo, local, vertx};
 use rstest::rstest;
 use std::future::Future;
 use std::pin::Pin;
@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use vertx_rs::deployment::DeploymentId;
 use vertx_rs::diagnostics::ExecutionInfo;
 use vertx_rs::eventbus::{EventBus, MessageAddress, RequestAddress, Subscription};
-use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 const CALLBACK_FAULT: MessageAddress<()> = MessageAddress::new("callback_fault");
 
@@ -91,16 +91,6 @@ impl Verticle for CallbackFault {
     }
 }
 
-impl WorkerVerticle for CallbackFault {
-    fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> impl Future<Output = Result<()>> + Send {
-        self.start_callback(&ctx.event_bus())
-    }
-
-    fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> impl Future<Output = Result<()>> + Send {
-        self.stop_callback()
-    }
-}
-
 #[rstest]
 #[case::start_construction(Fault::StartConstruction, "start construction", 0, false)]
 #[case::batch_start_drop(Fault::StartDrop, "start future destructor", 0, true)]
@@ -113,7 +103,6 @@ async fn lifecycle_contains_panics_outside_future_poll(
     #[case] message: &str,
     #[case] expected_stops: usize,
     #[case] batch: bool,
-    #[values(false, true)] worker: bool,
 ) {
     let stops = Arc::new(AtomicUsize::new(0));
     let count = stops.clone();
@@ -122,19 +111,14 @@ async fn lifecycle_contains_panics_outside_future_poll(
         handler: None,
         stops: count.clone(),
     };
-    let deployment = match (worker, batch) {
-        (false, false) => vertx.deploy(factory()).await,
-        (true, false) => vertx.deploy_worker(factory()).await,
-        (false, true) => vertx
+    let deployment = if batch {
+        vertx
             .deployment_builder()
             .deploy_many(1, move |_| factory())
             .await
-            .map(|g| g.members()[0].clone()),
-        (true, true) => vertx
-            .deployment_builder()
-            .deploy_many_workers(1, move |_| factory())
-            .await
-            .map(|g| g.members()[0].clone()),
+            .map(|g| g.members()[0].clone())
+    } else {
+        vertx.deploy(factory()).await
     };
     let result = match deployment {
         Ok(deployment) => deployment.stop().await,
@@ -357,11 +341,8 @@ async fn start_failure_and_factory_panic_clean_resources(vertx: Vertx) {
     vertx.close().await.unwrap();
 }
 
-#[rstest]
-#[case::event_loop(false)]
-#[case::worker(true)]
 #[tokio::test]
-async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: bool) {
+async fn start_panic_skips_stop_and_drops_before_deploy_returns() {
     struct PanicStart {
         stopped: Arc<AtomicBool>,
         dropped: Arc<AtomicBool>,
@@ -376,39 +357,20 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
             Ok(())
         }
     }
-    impl WorkerVerticle for PanicStart {
-        async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
-            panic!("start panicked");
-        }
-
-        async fn stop(&mut self, _ctx: &vertx_rs::StopContext) -> Result<()> {
-            self.stopped.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
     impl Drop for PanicStart {
         fn drop(&mut self) {
             self.dropped.store(true, Ordering::SeqCst);
         }
     }
 
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let stopped = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
     let verticle = PanicStart {
         stopped: stopped.clone(),
         dropped: dropped.clone(),
     };
-    let result = if worker {
-        vertx.deploy_worker(verticle).await
-    } else {
-        vertx.deploy(verticle).await
-    };
+    let result = vertx.deploy(verticle).await;
     assert!(
         matches!(result, Err(VertxError::Panic(failure)) if failure.message == "start panicked")
     );
@@ -416,11 +378,7 @@ async fn start_panic_skips_stop_and_drops_before_deploy_returns(#[case] worker: 
     assert!(dropped.load(Ordering::SeqCst));
 
     // The next start on the same executor follows the failed driver's final poll.
-    if worker {
-        capture_worker(&vertx).await;
-    } else {
-        capture(&vertx).await;
-    }
+    capture(&vertx).await;
     vertx.close().await.unwrap();
 }
 
@@ -565,26 +523,6 @@ async fn undeploy_waits_for_inflight_message_to_be_dropped(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn worker_failed_start_waits_for_its_resource_cleanup(vertx: Vertx) {
-    const WORKER_START: MessageAddress<()> = MessageAddress::new("worker-start");
-    let result = vertx
-        .deploy_worker(worker(|ctx| async move {
-            ctx.event_bus()
-                .consumer(&WORKER_START)?
-                .register(|_| Ok(()))?;
-            Err(VertxError::deployment_start_failed("worker startup failed"))
-        }))
-        .await;
-    assert!(matches!(result, Err(VertxError::DeploymentStartFailed(_))));
-    assert!(matches!(
-        vertx.event_bus().send(&WORKER_START, ()).await,
-        Err(VertxError::NoConsumer(_))
-    ));
-    vertx.close().await.unwrap();
-}
-
-#[rstest]
-#[tokio::test]
 async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vertx: Vertx) {
     const CANCEL_GROUP: MessageAddress<()> = MessageAddress::new("cancel-group");
     struct Instance {
@@ -650,7 +588,6 @@ async fn cancelling_multi_instance_deploy_rolls_back_prior_instances(vertx: Vert
 async fn batch_start_failure_preserves_the_cause_for_any_size(
     vertx: Vertx,
     #[values(1, 2)] count: usize,
-    #[values(false, true)] use_workers: bool,
 ) {
     let start = move |index| {
         if index + 1 == count {
@@ -659,21 +596,12 @@ async fn batch_start_failure_preserves_the_cause_for_any_size(
             Ok(())
         }
     };
-    let result = if use_workers {
-        vertx
-            .deployment_builder()
-            .deploy_many_workers(count, move |index| {
-                worker(move |_| async move { start(index) })
-            })
-            .await
-    } else {
-        vertx
-            .deployment_builder()
-            .deploy_many(count, move |index| {
-                local(move |_| async move { start(index) })
-            })
-            .await
-    };
+    let result = vertx
+        .deployment_builder()
+        .deploy_many(count, move |index| {
+            local(move |_| async move { start(index) })
+        })
+        .await;
     let Err(VertxError::BatchDeploymentFailed { cause, rollback }) = result else {
         panic!("unexpected batch result: {result:?}");
     };

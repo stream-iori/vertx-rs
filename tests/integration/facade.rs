@@ -1,6 +1,4 @@
-use super::support::{
-    call_on_context, capture, local, observe, report_on_thread_exit, vertx, worker,
-};
+use super::support::{call_on_context, capture, local, observe, report_on_thread_exit, vertx};
 use rstest::rstest;
 use std::future::pending;
 use std::net::Ipv4Addr;
@@ -84,12 +82,8 @@ async fn new_context_handle_outlives_the_creating_deployment(vertx: Vertx) {
 }
 
 #[tokio::test]
-async fn one_loop_keeps_timer_messages_and_io_live_while_the_worker_is_busy() {
-    let vertx = Vertx::builder()
-        .worker_threads(1)
-        .event_loop_threads(1)
-        .build()
-        .unwrap();
+async fn one_loop_keeps_timer_messages_and_io_live_during_blocking_work() {
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     const ECHO: vertx_rs::eventbus::RequestAddress<u32, u32> =
         vertx_rs::eventbus::RequestAddress::new("progress");
     let (release, wait) = std::sync::mpsc::channel();
@@ -216,7 +210,6 @@ async fn close_drains_instance_tasks_and_consumers_independently_of_deployments(
     const INSTANCE: MessageAddress<u32> = MessageAddress::new("instance");
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .diagnostics(DiagnosticsOptions::default().with_task_details(true))
         .build()
         .unwrap();
@@ -322,11 +315,7 @@ async fn instance_close_releases_resources_obtained_from_current() {
 #[tokio::test]
 async fn retained_subscription_does_not_prevent_event_loop_shutdown() {
     const RETAINED: MessageAddress<()> = MessageAddress::new("retained");
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (report, exited) = oneshot::channel();
     let consumer = call_on_context(&vertx, move |ctx| {
         report_on_thread_exit(report);
@@ -348,10 +337,10 @@ async fn retained_subscription_does_not_prevent_event_loop_shutdown() {
 
 #[rstest]
 #[tokio::test]
-async fn worker_context_handle_preserves_identity_without_extending_the_deployment(vertx: Vertx) {
+async fn context_handle_preserves_identity_without_extending_the_deployment(vertx: Vertx) {
     let (send, receive) = oneshot::channel();
     let service = vertx
-        .deploy_worker(super::support::worker(move |ctx| async move {
+        .deploy(local(move |ctx| async move {
             send.send((ctx.handle(), ExecutionInfo::current().unwrap()))
                 .ok();
             Ok(())
@@ -363,7 +352,7 @@ async fn worker_context_handle_preserves_identity_without_extending_the_deployme
     let job = std::thread::spawn(move || {
         incoming
             .spawn(async move {
-                let ctx = vertx_rs::WorkerContext::try_current().unwrap();
+                let ctx = vertx_rs::EventLoopContext::try_current().unwrap().handle();
                 assert_eq!(ctx.id(), execution.context_id);
                 assert_eq!(
                     vertx_rs::ContextHandle::try_current().unwrap().id(),
@@ -485,11 +474,11 @@ async fn current_handle_requires_an_active_context(vertx: Vertx) {
 
 #[rstest]
 #[tokio::test]
-async fn worker_inherits_parent_and_propagates_errors(vertx: Vertx) {
+async fn child_inherits_parent_and_propagates_errors(vertx: Vertx) {
     let (parent, child) = super::support::start_local(&vertx, |ctx| async move {
-        ctx.deploy_worker(worker(|ctx| async move {
+        ctx.deploy(local(|ctx| async move {
             tokio::task::yield_now().await;
-            assert_eq!(ctx.id(), vertx_rs::WorkerContext::try_current()?.id());
+            assert_eq!(ctx.id(), vertx_rs::EventLoopContext::try_current()?.id());
             Ok(())
         }))
         .await
@@ -499,12 +488,12 @@ async fn worker_inherits_parent_and_propagates_errors(vertx: Vertx) {
     child.wait_stopped().await.unwrap();
 
     let failed = vertx
-        .deploy_worker(worker(|_| async {
-            Err(VertxError::other("worker startup failed"))
+        .deploy(local(|_| async {
+            Err(VertxError::other("child startup failed"))
         }))
         .await;
     assert!(
-        matches!(failed, Err(VertxError::Other(failure)) if failure.message == "worker startup failed")
+        matches!(failed, Err(VertxError::Other(failure)) if failure.message == "child startup failed")
     );
     vertx.close().await.unwrap();
 }

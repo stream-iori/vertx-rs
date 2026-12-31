@@ -1,13 +1,11 @@
-use super::lifecycle::{drive_local, drive_worker};
+use super::lifecycle::drive;
 use super::submission::PendingDeployment;
 use super::{Vertx, VertxInner};
 use crate::context::Context;
 use crate::deployment::DeploymentName;
 use crate::deployment_group::{begin_stop_all, cleanup_failures};
 use crate::scope::ResourceId;
-use crate::{
-    Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError, WorkerVerticle,
-};
+use crate::{Deployment, DeploymentGroup, DeploymentId, Result, TaskId, Verticle, VertxError};
 use std::any::type_name;
 use std::future::Future;
 use std::mem::DropGuard;
@@ -34,20 +32,11 @@ macro_rules! deployment_methods {
             ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V> {
                 self.deployment_builder().deploy(verticle)
             }
-
-            /// Starts a Worker Verticle. See [`DeploymentBuilder::deploy_worker`].
-            pub fn deploy_worker<V: WorkerVerticle>(
-                &self,
-                verticle: V,
-            ) -> impl Future<Output = Result<Deployment>> + Send + 'static + use<V> {
-                self.deployment_builder().deploy_worker(verticle)
-            }
         }
     };
 }
 deployment_methods!(Vertx, vertx => vertx, None);
 deployment_methods!(crate::EventLoopContext, ctx => ctx.vertx(), ctx.deployment_id());
-deployment_methods!(crate::WorkerContext, ctx => ctx.vertx(), ctx.deployment_id());
 
 impl Vertx {
     /// Returns stoppable handles for running root and child deployments in ID order.
@@ -115,26 +104,11 @@ impl DeploymentBuilder {
         V: Verticle,
     {
         self.instance()?
-            .submit_local(
+            .submit_verticle(
                 self.parent,
                 None,
                 DeploymentName::new(type_name::<V>(), self.name),
                 factory,
-            )?
-            .wait_ready()
-            .await
-    }
-
-    /// Worker version of [`Self::deploy`]. The Verticle and its futures are Send.
-    pub async fn deploy_worker<V>(self, verticle: V) -> Result<Deployment>
-    where
-        V: WorkerVerticle,
-    {
-        self.instance()?
-            .submit_worker(
-                self.parent,
-                DeploymentName::new(type_name::<V>(), self.name),
-                move || verticle,
             )?
             .wait_ready()
             .await
@@ -159,32 +133,9 @@ impl DeploymentBuilder {
         let factory = Arc::new(factory);
         let submissions = (0..count).map(|index| {
             let factory = factory.clone();
-            self.instance()?.submit_local(
+            self.instance()?.submit_verticle(
                 self.parent,
                 Some(group_id),
-                DeploymentName::new(type_name::<V>(), self.name.clone()),
-                move || factory(index),
-            )
-        });
-        deploy_group(submissions).await
-    }
-
-    /// Worker version of [`Self::deploy_many`]. Each member has its own execution.
-    pub async fn deploy_many_workers<F, V>(
-        self,
-        count: usize,
-        factory: F,
-    ) -> Result<DeploymentGroup>
-    where
-        F: Fn(usize) -> V + Send + Sync + 'static,
-        V: WorkerVerticle,
-    {
-        self.instance()?;
-        let factory = Arc::new(factory);
-        let submissions = (0..count).map(|index| {
-            let factory = factory.clone();
-            self.instance()?.submit_worker(
-                self.parent,
                 DeploymentName::new(type_name::<V>(), self.name.clone()),
                 move || factory(index),
             )
@@ -207,7 +158,7 @@ impl DeploymentBuilder {
 }
 
 impl VertxInner {
-    fn submit_local<F, V>(
+    fn submit_verticle<F, V>(
         self: &Arc<Self>,
         parent_id: Option<DeploymentId>,
         group_id: Option<ResourceId>,
@@ -221,36 +172,16 @@ impl VertxInner {
         let loops = &self.executors.event_loops;
         self.submit_deployment(parent_id, name, |scope, submission| {
             let loop_id = loops.pick();
-            let ctx = Context::new_event_loop(loop_id, self, Some(scope), group_id);
+            let ctx = Context::new(loop_id, self, Some(scope), group_id);
             let deployment = ctx.deployment().expect("deployment context");
             let task_id = TaskId::next();
             loops.spawn_pinned(loop_id, task_id, move || async move {
                 // Frame creation is deferred to the owning EventLoop.
                 let task = submission.protect(|submission| {
-                    ctx.wrap(task_id, drive_local(ctx.clone(), factory, submission))
+                    ctx.wrap(task_id, drive(ctx.clone(), factory, submission))
                 })?;
                 task.await
             })?;
-            Ok(deployment)
-        })
-    }
-
-    fn submit_worker<F, V>(
-        self: &Arc<Self>,
-        parent_id: Option<DeploymentId>,
-        name: DeploymentName,
-        factory: F,
-    ) -> Result<PendingDeployment>
-    where
-        F: FnOnce() -> V + Send + 'static,
-        V: WorkerVerticle,
-    {
-        self.submit_deployment(parent_id, name, |scope, submission| {
-            let ctx = Context::new_worker(self, scope);
-            let deployment = ctx.deployment().expect("deployment context");
-            let task_id = TaskId::next();
-            let future = ctx.wrap(task_id, drive_worker(ctx.clone(), factory, submission))?;
-            ctx.spawn_worker(task_id, future)?;
             Ok(deployment)
         })
     }

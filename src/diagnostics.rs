@@ -3,7 +3,6 @@
 pub use crate::context::{ContextId, ErrorPhase, ErrorSource, ExceptionEvent};
 pub use crate::eventloop::EventLoopId;
 pub use crate::execution_info::{ExecutionInfo, ExecutorThread};
-pub use crate::threading_model::ThreadingModel;
 
 mod blocked_thread_checker;
 mod failure;

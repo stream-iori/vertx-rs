@@ -138,7 +138,7 @@ pub(super) type RequestTypes<Req, Resp> = PhantomData<fn(Req, Resp) -> (Req, Res
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<()> {
-/// let vertx = Vertx::builder().event_loop_threads(1).worker_threads(1).build()?;
+/// let vertx = Vertx::builder().event_loop_threads(1).build()?;
 /// let result = async {
 ///     vertx.deploy(LengthService).await?;
 ///     vertx.event_bus().request(&LENGTH, String::from("rust")).await

@@ -76,7 +76,6 @@ mod dispatch {
     async fn callback_submission_distinguishes_a_closed_scope_from_an_executor_failure() {
         let vertx = crate::Vertx::builder()
             .event_loop_threads(1)
-            .worker_threads(1)
             .build()
             .unwrap();
         let admission = &vertx.inner.executors.event_loops.loops[0].admission;
@@ -206,7 +205,7 @@ mod shutdown {
         let pool = EventLoopPool::new(1, 2004, AffinityPlan::Disabled).unwrap();
         let exited = Arc::new(AtomicUsize::new(0));
         let probe = exited.clone();
-        let driver = pool.driver(EventLoopId(0));
+
         let (entered, started) = oneshot::channel();
         let task = pool
             .spawn_pinned(EventLoopId(0), TaskId::next(), move || {
@@ -214,13 +213,15 @@ mod shutdown {
                 let mut entered = Some(entered);
                 futures::future::poll_fn(move |cx| {
                     if let Some(entered) = entered.take() {
-                        entered.send(cx.waker().clone()).ok();
+                        entered
+                            .send((cx.waker().clone(), tokio::runtime::Handle::current()))
+                            .ok();
                     }
                     Poll::<Result<()>>::Pending
                 })
             })
             .unwrap();
-        let wake = started.await.unwrap();
+        let (wake, driver) = started.await.unwrap();
         let abort = task.abort_handle().clone();
         finish(&pool).await;
         assert_eq!(exited.load(Ordering::SeqCst), 1);

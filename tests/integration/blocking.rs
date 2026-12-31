@@ -146,7 +146,6 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
     #[case] ordered: bool,
 ) {
     let vertx = Vertx::builder()
-        .worker_threads(1)
         .default_blocking_pool(BlockingPoolOptions::new(1, 2).with_ordered(ordered))
         .event_loop_threads(1)
         .build()
@@ -195,33 +194,15 @@ async fn abort_skips_an_unstarted_closure_and_does_not_interrupt_a_running_one(
 }
 
 #[rstest]
-#[case::only_worker(1, false)]
-#[case::spare_worker(2, false)]
-#[case::other_instance(1, true)]
+#[case::same_instance(false)]
+#[case::other_instance(true)]
 #[tokio::test]
-async fn blocking_wait_for_worker_future_checks_the_target_pool(
-    #[case] workers: usize,
-    #[case] cross_instance: bool,
-) {
+async fn blocking_can_wait_for_an_event_loop_task(#[case] cross_instance: bool) {
     use futures::FutureExt;
-    let build = || {
-        Vertx::builder()
-            .event_loop_threads(1)
-            .worker_threads(workers)
-            .build()
-            .unwrap()
-    };
+    let build = || Vertx::builder().event_loop_threads(1).build().unwrap();
     let vertx = build();
     let other = cross_instance.then(build);
-    let (send, recv) = oneshot::channel();
-    vertx
-        .deploy_worker(super::support::worker(move |ctx| async move {
-            send.send(ctx.handle()).ok();
-            Ok(())
-        }))
-        .await
-        .unwrap();
-    let context_handle = recv.await.unwrap();
+    let context_handle = vertx.new_context().unwrap();
     let (release, wait) = oneshot::channel();
     let mut job = context_handle
         .spawn(async move {
@@ -242,10 +223,14 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
     release.send(()).unwrap();
     assert_eq!(job.await.unwrap(), 42);
 
-    // A completed task no longer needs its Worker.
     let completed = context_handle.spawn(async { 7 }).unwrap();
-    context_handle.spawn(async {}).unwrap().await.unwrap();
-    assert!(completed.is_finished());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !completed.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let result = vertx
         .spawn_blocking(move || futures::executor::block_on(completed))
         .unwrap()
@@ -255,5 +240,57 @@ async fn blocking_wait_for_worker_future_checks_the_target_pool(
     if let Some(other) = other {
         other.close().await.unwrap();
     }
+    vertx.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn event_loops_and_blocking_use_disjoint_fixed_thread_sets() {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    let vertx = Vertx::builder()
+        .event_loop_threads(2)
+        .default_blocking_pool(vertx_rs::runtime::BlockingPoolOptions::new(2, 4))
+        .build()
+        .unwrap();
+    let threads = Arc::new(Mutex::new(HashSet::new()));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let mut deployments = Vec::new();
+    for _ in 0..2 {
+        let (task_vertx, threads, barrier) = (vertx.clone(), threads.clone(), barrier.clone());
+        deployments.push(tokio::spawn(async move {
+            task_vertx
+                .deploy(super::support::local(move |_| async move {
+                    threads.lock().unwrap().insert(std::thread::current().id());
+                    barrier.wait();
+                    Ok(())
+                }))
+                .await
+        }));
+    }
+    for deployment in deployments {
+        deployment.await.unwrap().unwrap();
+    }
+    let blocking_threads = Arc::new(Mutex::new(HashSet::new()));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let jobs = (0..2).map(|_| {
+        let (barrier, threads) = (barrier.clone(), blocking_threads.clone());
+        vertx
+            .spawn_blocking(move || {
+                threads.lock().unwrap().insert(std::thread::current().id());
+                barrier.wait();
+            })
+            .unwrap()
+    });
+    for result in futures::future::join_all(jobs).await {
+        result.unwrap();
+    }
+    assert_eq!(threads.lock().unwrap().len(), 2);
+    assert_eq!(blocking_threads.lock().unwrap().len(), 2);
+    assert!(
+        threads
+            .lock()
+            .unwrap()
+            .is_disjoint(&blocking_threads.lock().unwrap())
+    );
     vertx.close().await.unwrap();
 }

@@ -45,11 +45,7 @@ async fn native_ticks_can_borrow_local_state_and_stop_without_reporting_errors()
 
 #[tokio::test]
 async fn captured_scope_wins_a_tie_even_when_first_polled_elsewhere() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (first, wait) = start_local(&vertx, |ctx| async move {
         Ok(ctx.run_until_stopping(async { panic!("operation polled after stop") }))
     })
@@ -127,11 +123,7 @@ async fn external_spawn_is_managed_and_can_finish_the_current_iteration(vertx: V
 async fn cross_instance_spawn_tracks_the_target_and_a_private_signal_finishes_the_iteration(
     vertx: Vertx,
 ) {
-    let target = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let target = Vertx::builder().event_loop_threads(1).build().unwrap();
     let destination = target.clone();
     let (quit, finish) = oneshot::channel();
     let (entered, running) = oneshot::channel();

@@ -9,13 +9,12 @@ use tokio::sync::oneshot;
 use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
 use vertx_rs::eventbus::{MessageAddress, RequestAddress};
 use vertx_rs::runtime::ShutdownOptions;
-use vertx_rs::{Result, Verticle, Vertx, VertxError, WorkerVerticle};
+use vertx_rs::{Result, Verticle, Vertx, VertxError};
 
 #[tokio::test]
 async fn close_wait_timeout_leaves_cooperative_task_drain_running() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_secs(5)),
         )
@@ -63,7 +62,6 @@ async fn timing_out_the_stop_wait_preserves_cleanup_and_its_context() {
     }
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(2)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(15)),
         )
@@ -495,10 +493,10 @@ async fn blocking_admitted_during_stop_can_be_awaited_by_an_external_task(vertx:
 }
 
 #[tokio::test]
-async fn single_worker_stop_can_await_default_pool_cleanup() {
-    struct StopWorker(Option<oneshot::Sender<()>>);
-    impl WorkerVerticle for StopWorker {
-        async fn start(&mut self, _ctx: &vertx_rs::WorkerContext) -> Result<()> {
+async fn single_loop_stop_can_await_default_pool_cleanup() {
+    struct Cleanup(Option<oneshot::Sender<()>>);
+    impl Verticle for Cleanup {
+        async fn start(&mut self, _ctx: &vertx_rs::EventLoopContext) -> Result<()> {
             Ok(())
         }
         async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> Result<()> {
@@ -516,13 +514,9 @@ async fn single_worker_stop_can_await_default_pool_cleanup() {
             Ok(())
         }
     }
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (done, finished) = oneshot::channel();
-    vertx.deploy_worker(StopWorker(Some(done))).await.unwrap();
+    vertx.deploy(Cleanup(Some(done))).await.unwrap();
     vertx.close().await.unwrap();
     finished.await.unwrap();
 }
@@ -633,13 +627,7 @@ async fn disabled_close_branches_do_not_change_admission() {
 async fn abandoned_blocking_output_cannot_wait_for_its_own_pool_to_exit() {
     use futures::FutureExt;
     use std::mem::DropGuard;
-    let build = || {
-        Vertx::builder()
-            .event_loop_threads(1)
-            .worker_threads(1)
-            .build()
-            .unwrap()
-    };
+    let build = || Vertx::builder().event_loop_threads(1).build().unwrap();
     let vertx = build();
     let other = build();
     let other_wait = other.wait_closed();

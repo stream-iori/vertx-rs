@@ -138,7 +138,6 @@ async fn main() -> Result<()> {
     for _ in 0..10 {
         let vertx = Vertx::builder()
             .event_loop_threads(2)
-            .worker_threads(2)
             .default_blocking_pool(BlockingPoolOptions::new(1, 8))
             .blocking_pool("calculator", BlockingPoolOptions::new(2, 8))
             .build()?;

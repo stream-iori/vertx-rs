@@ -1,5 +1,5 @@
 //! Capacity, isolation and lifetime of named blocking pools.
-use super::super::support::{start_local, worker};
+use super::super::support::{local, start_local};
 use rstest::rstest;
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
@@ -14,7 +14,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 fn builder() -> VertxBuilder {
     Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .default_blocking_pool(BlockingPoolOptions::new(1, 1))
 }
 
@@ -44,11 +43,11 @@ fn validates_the_whole_configuration_before_startup() {
 }
 
 #[tokio::test]
-async fn saturated_default_pool_leaves_worker_requests_and_event_loop_timers_running() {
+async fn saturated_default_pool_leaves_requests_and_event_loop_timers_running() {
     const PING: RequestAddress<(), u32> = RequestAddress::new("ping");
     let vertx = builder().build().unwrap();
     vertx
-        .deploy_worker(worker(|ctx| async move {
+        .deploy(local(|ctx| async move {
             ctx.event_bus()
                 .consumer(&PING)?
                 .register(|request| request.reply(42))?;

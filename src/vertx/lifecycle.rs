@@ -3,15 +3,14 @@ use crate::context::{Context, ErrorPhase, ErrorSource, TaskResult};
 use crate::deployment::DeploymentScope;
 use crate::diagnostics::{DeploymentStage, catch_panic};
 use crate::error::retain_failure;
-use crate::{Result, Verticle, VertxError, WorkerVerticle};
+use crate::{Result, Verticle, VertxError};
 use futures::future::join_all;
 use std::future::{Future, poll_fn};
 use std::sync::Arc;
 use std::task::Poll;
 use tokio_util::sync::CancellationToken;
 
-// The drivers share bookkeeping while the compiler checks Send independently.
-pub(super) async fn drive_local<V: Verticle>(
+pub(super) async fn drive<V: Verticle>(
     ctx: Context,
     factory: impl FnOnce() -> V,
     submission: Arc<Submission>,
@@ -44,47 +43,13 @@ pub(super) async fn drive_local<V: Verticle>(
     lifecycle.finish()
 }
 
-pub(super) async fn drive_worker<V: WorkerVerticle>(
-    ctx: Context,
-    factory: impl FnOnce() -> V,
-    submission: Arc<Submission>,
-) -> TaskResult<()> {
-    let (vertx, ready) = match submission.start() {
-        Ok(started) => started,
-        Err(error) => return TaskResult::Finished(Err(error)),
-    };
-    let mut lifecycle = Lifecycle::new(&ctx, ready);
-    if let Some(mut verticle) = lifecycle.create(factory) {
-        let service = crate::WorkerContext::new(ctx.clone(), vertx);
-        let startup = lifecycle
-            .start(|| {
-                lifecycle.scope.name.resolve(|| verticle.name());
-                verticle.start(&service)
-            })
-            .await;
-        let run_stop = startup.runs_stop();
-        lifecycle.quiesce_after_start(startup).await;
-        if run_stop {
-            let stop_ctx = lifecycle.stop_context();
-            let cleanup = crate::StopContext(stop_ctx.clone());
-            lifecycle.stop(&stop_ctx, || verticle.stop(&cleanup)).await;
-        }
-        lifecycle.destroy(verticle);
-        lifecycle.wait_for_stop_work().await;
-    } else {
-        lifecycle.quiesce().await;
-    }
-    lifecycle.finish()
-}
-
 enum CallbackOutcome {
     Returned(Result<()>),
     Panicked(VertxError),
     Cancelled,
 }
 
-// The lifecycle driver owns the execution gate. Switch the logical Context
-// inside that gate for each operation, including the stop future's destructor.
+// Restore the logical Context for every operation, including stop future destruction.
 async fn invoke<F: Future<Output = Result<()>>>(
     ctx: &Context,
     callback: impl FnOnce() -> F,

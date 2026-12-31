@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 pub(super) struct Threads {
     origin: Instant,
     event_loops: Box<[Slot]>,
-    workers: Box<[Slot]>,
+    blocking_threads: Box<[Slot]>,
 }
 
 #[repr(align(128))]
@@ -30,7 +30,7 @@ impl Diagnostics {
     pub(crate) fn register_threads(
         &self,
         event_loops: &[EventLoopAffinity],
-        workers: impl Iterator<Item = ThreadId>,
+        blocking_threads: impl Iterator<Item = ThreadId>,
     ) {
         if !self.options.enabled() || self.options.blocked_thread_check_interval().is_none() {
             return;
@@ -41,7 +41,7 @@ impl Diagnostics {
                 .iter()
                 .map(|entry| Slot::new(entry.thread_id, Some(entry.event_loop_id)))
                 .collect(),
-            workers: workers.map(|id| Slot::new(id, None)).collect(),
+            blocking_threads: blocking_threads.map(|id| Slot::new(id, None)).collect(),
         });
     }
 
@@ -55,12 +55,11 @@ impl Diagnostics {
             ThreadIdentity::EventLoop(instance, id) if instance == self.instance => {
                 threads.event_loops.get(id.0)?
             }
-            ThreadIdentity::Worker(instance, index)
-            | ThreadIdentity::Blocking {
+            ThreadIdentity::Blocking {
                 instance,
                 slot: index,
                 ..
-            } if instance == self.instance => threads.workers.get(index)?,
+            } if instance == self.instance => threads.blocking_threads.get(index)?,
             _ => return None,
         };
         slot.enter(threads.origin, record, operation)
@@ -71,7 +70,7 @@ impl Diagnostics {
             threads
                 .event_loops
                 .iter()
-                .chain(&threads.workers)
+                .chain(&threads.blocking_threads)
                 .filter_map(move |slot| {
                     let (generation, snapshot) = slot.sample(threads.origin)?;
                     Some((slot, generation, snapshot))
@@ -100,7 +99,7 @@ impl Diagnostics {
         if snapshot.event_loop_id.is_some() {
             self.options.event_loop_threshold()
         } else {
-            self.options.worker_threshold()
+            self.options.blocking_threshold()
         }
     }
 }
@@ -188,10 +187,14 @@ mod tests {
     fn only_the_outer_operation_is_timed_and_each_run_can_warn_once() {
         let diagnostics = Diagnostics::new(
             1,
-            DiagnosticsOptions::default().with_worker_threshold(Duration::ZERO),
+            DiagnosticsOptions::default().with_blocking_threshold(Duration::ZERO),
         );
         diagnostics.register_threads(&[], std::iter::once(std::thread::current().id()));
-        let _worker = enter_thread(ThreadIdentity::Worker(1, 0));
+        let _blocking = enter_thread(ThreadIdentity::Blocking {
+            instance: 1,
+            pool: crate::blocking_pool::PoolId::DEFAULT,
+            slot: 0,
+        });
         let outer = diagnostics.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
         let inner = diagnostics.task(TaskId::next(), ContextId(2), None, TaskStage::Ready);
         for _ in 0..2 {
@@ -214,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_do_not_mix_consecutive_operations_on_a_busy_worker() {
+    fn samples_do_not_mix_consecutive_operations_on_a_busy_blocking_thread() {
         let diagnostics = Diagnostics::new(1, DiagnosticsOptions::default());
         let first = diagnostics.task(TaskId::next(), ContextId(1), None, TaskStage::Ready);
         let second = diagnostics.task(TaskId::next(), ContextId(2), None, TaskStage::Ready);
@@ -222,8 +225,12 @@ mod tests {
         let second_id = second.id;
         let owner = diagnostics.clone();
         let (started, wait) = std::sync::mpsc::sync_channel(0);
-        let worker = std::thread::spawn(move || {
-            let _worker = enter_thread(ThreadIdentity::Worker(1, 0));
+        let blocking = std::thread::spawn(move || {
+            let _blocking = enter_thread(ThreadIdentity::Blocking {
+                instance: 1,
+                pool: crate::blocking_pool::PoolId::DEFAULT,
+                slot: 0,
+            });
             owner.register_threads(&[], std::iter::once(std::thread::current().id()));
             started.send(()).unwrap();
             for _ in 0..10_000 {
@@ -232,7 +239,7 @@ mod tests {
             }
         });
         wait.recv().unwrap();
-        while !worker.is_finished() {
+        while !blocking.is_finished() {
             for sample in diagnostics.active_operations() {
                 let expected = if sample.task_id == first_id {
                     (ContextId(1), ThreadOperation::FuturePoll)
@@ -243,7 +250,7 @@ mod tests {
                 assert_eq!((sample.context_id, sample.operation), expected);
             }
         }
-        worker.join().unwrap();
+        blocking.join().unwrap();
         assert!(diagnostics.active_operations().next().is_none());
     }
 

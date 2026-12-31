@@ -1,6 +1,6 @@
 use super::Context;
 use crate::eventloop::EventLoopId;
-use crate::{ExecutionInfo, ExecutorThread, Result, TaskId, ThreadingModel, VertxError};
+use crate::{ExecutionInfo, ExecutorThread, Result, TaskId, VertxError};
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::mem::DropGuard;
@@ -9,7 +9,6 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ThreadIdentity {
     EventLoop(u64, EventLoopId),
-    Worker(u64, usize),
     Blocking {
         instance: u64,
         pool: crate::blocking_pool::PoolId,
@@ -59,15 +58,17 @@ impl Context {
 
     pub(super) fn active() -> Result<Self> {
         Self::current()
-            .filter(|ctx| {
-                !ctx.cleanup && !matches!(thread_identity(), Some(ThreadIdentity::Blocking { .. }))
-            })
+            .filter(|ctx| !ctx.cleanup && ctx.is_on_event_loop())
             .ok_or(VertxError::ContextMismatch)
     }
 
     pub(crate) fn check_current(&self) -> Result<()> {
         self.ensure_accepting_work()?;
-        if !Self::active()?.same(self) {
+        if !self.is_on_event_loop()
+            || !Self::with_current(|current| {
+                current.is_some_and(|ctx| !ctx.cleanup && ctx.same(self))
+            })
+        {
             return Err(VertxError::ContextMismatch);
         }
         Ok(())
@@ -76,7 +77,6 @@ impl Context {
     pub(crate) fn execution_info(&self) -> Option<ExecutionInfo> {
         let thread = match thread_identity()? {
             ThreadIdentity::EventLoop(_, id) => ExecutorThread::EventLoop(id),
-            ThreadIdentity::Worker(..) => ExecutorThread::Worker,
             ThreadIdentity::Blocking { .. } => ExecutorThread::Blocking,
             ThreadIdentity::BlockedThreadChecker(_) => return None,
         };
@@ -84,29 +84,16 @@ impl Context {
         Some(ExecutionInfo {
             context_id: self.id(),
             deployment_id: self.deployment_id(),
-            threading_model: if event_loop_id.is_some() {
-                ThreadingModel::EventLoop
-            } else {
-                ThreadingModel::Worker
-            },
             event_loop_id,
             executor_thread: thread,
         })
     }
 
     pub(crate) fn is_on_event_loop(&self) -> bool {
-        self.event_loop_id()
-            .is_some_and(|id| self.data.executors.event_loops.check_thread(id))
-    }
-
-    pub(crate) fn ensure_current_event_loop_context(&self) -> Result<()> {
-        self.ensure_accepting_work()?;
-        if self.is_on_event_loop()
-            && Self::with_current(|current| current.is_some_and(|current| self.same(current)))
-        {
-            return Ok(());
-        }
-        Err(VertxError::ContextMismatch)
+        self.data
+            .executors
+            .event_loops
+            .check_thread(self.event_loop_id())
     }
 
     pub(crate) fn enter(&self) -> ContextGuard {

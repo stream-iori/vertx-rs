@@ -23,7 +23,6 @@ pub(super) fn options(max: usize) -> TcpServerOptions {
 pub(super) fn instance() -> Vertx {
     Vertx::builder()
         .event_loop_threads(2)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_secs(1)),
         )

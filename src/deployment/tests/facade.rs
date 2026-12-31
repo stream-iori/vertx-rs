@@ -1,19 +1,14 @@
 use super::support::report_on_thread_exit;
-use rstest::rstest;
+
 use std::future::pending;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread, ThreadingModel};
+use vertx_rs::diagnostics::{ExecutionInfo, ExecutorThread};
 use vertx_rs::runtime::ShutdownOptions;
-use vertx_rs::{Result, Verticle, Vertx, WorkerVerticle};
+use vertx_rs::{Result, Verticle, Vertx};
 
-#[rstest]
-#[case::event_loop(ThreadingModel::EventLoop)]
-#[case::worker(ThreadingModel::Worker)]
 #[tokio::test]
-async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
-    #[case] model: ThreadingModel,
-) {
+async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles() {
     struct Service {
         retained: Option<Vertx>,
         ready: Option<oneshot::Sender<Vertx>>,
@@ -59,15 +54,6 @@ async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
             self.cleanup(ctx).await
         }
     }
-    impl WorkerVerticle for Service {
-        async fn start(&mut self, ctx: &vertx_rs::WorkerContext) -> Result<()> {
-            self.start_task(ctx.vertx(), ctx.deployment().unwrap())
-        }
-
-        async fn stop(&mut self, ctx: &vertx_rs::StopContext) -> Result<()> {
-            self.cleanup(ctx).await
-        }
-    }
     impl Drop for Service {
         fn drop(&mut self) {
             self.destroyed.take().unwrap().send(()).ok();
@@ -76,7 +62,6 @@ async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
 
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(100)),
         )
@@ -94,11 +79,7 @@ async fn explicit_close_stops_deployments_and_tasks_holding_injected_handles(
         destroyed: Some(destroyed),
         exited: Some(exited),
     };
-    let deployment = match model {
-        ThreadingModel::EventLoop => vertx.deploy(service).await,
-        ThreadingModel::Worker => vertx.deploy_worker(service).await,
-    }
-    .unwrap();
+    let deployment = vertx.deploy(service).await.unwrap();
     let timeout = Duration::from_secs(5);
     let observer = tokio::time::timeout(timeout, started)
         .await

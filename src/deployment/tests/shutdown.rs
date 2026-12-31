@@ -1,30 +1,20 @@
 //! Stop/close ordering, deadlines, joins and deadlock rejection.
 
-use super::support::{capture, capture_worker, report_on_thread_exit};
-use rstest::rstest;
+use super::support::{capture, report_on_thread_exit};
+
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use vertx_rs::diagnostics::{ExecutionInfo, ThreadingModel};
+use vertx_rs::diagnostics::ExecutionInfo;
 use vertx_rs::runtime::ShutdownOptions;
 use vertx_rs::{Result, Vertx, VertxError};
 
-#[rstest]
-#[case::event_loop(ThreadingModel::EventLoop)]
-#[case::worker(ThreadingModel::Worker)]
 #[tokio::test]
-async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel) {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let (deployment, _) = match model {
-        ThreadingModel::EventLoop => capture(&vertx).await,
-        ThreadingModel::Worker => capture_worker(&vertx).await,
-    };
+async fn managed_task_signals_application_to_close() {
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
+    let (deployment, execution) = capture(&vertx).await;
     let mut observer = Box::pin(vertx.wait_closed());
     assert!(futures::poll!(&mut observer).is_pending());
     assert!(!vertx.is_work_admission_closed());
@@ -36,7 +26,7 @@ async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel
         .context()
         .unwrap()
         .spawn(async move {
-            assert_eq!(ExecutionInfo::current().unwrap().threading_model, model);
+            assert_eq!(ExecutionInfo::current(), Some(execution));
             assert!(matches!(observer.await, Err(VertxError::WouldDeadlock)));
             assert!(!task_vertx.is_work_admission_closed());
             report_on_thread_exit(report);
@@ -59,16 +49,15 @@ async fn managed_task_signals_application_to_close(#[case] model: ThreadingModel
 }
 
 #[tokio::test]
-async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup() {
+async fn stalled_event_loop_does_not_prevent_close_timeout_or_later_cleanup() {
     let vertx = Vertx::builder()
         .event_loop_threads(1)
-        .worker_threads(1)
         .shutdown_options(
             ShutdownOptions::default().with_task_drain_timeout(Duration::from_millis(15)),
         )
         .build()
         .unwrap();
-    let (ctx, _) = capture_worker(&vertx).await;
+    let (ctx, _) = capture(&vertx).await;
     let (entered, started) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     ctx.context()
@@ -91,11 +80,7 @@ async fn saturated_worker_pool_does_not_prevent_close_timeout_or_later_cleanup()
 
 #[tokio::test]
 async fn raw_tokio_task_on_owned_eventloop_cannot_wait_for_its_own_close() {
-    let vertx = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (ctx, _) = capture(&vertx).await;
     let observer = vertx.wait_closed();
     let inside = vertx.clone();
@@ -135,11 +120,7 @@ async fn close_joins_every_eventloop_even_with_retained_contexts_and_task_handle
     thread_local! {
         static EXIT_COUNT: RefCell<Option<ExitCount>> = const { RefCell::new(None) };
     }
-    let vertx = Vertx::builder()
-        .event_loop_threads(2)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let vertx = Vertx::builder().event_loop_threads(2).build().unwrap();
     let exited = Arc::new(AtomicUsize::new(0));
     let mut contexts = Vec::new();
     let mut tasks = Vec::new();
@@ -178,16 +159,8 @@ async fn close_joins_every_eventloop_even_with_retained_contexts_and_task_handle
 
 #[tokio::test]
 async fn eventloop_can_await_close_of_a_different_vertx_instance() {
-    let first = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let second = Vertx::builder()
-        .event_loop_threads(1)
-        .worker_threads(1)
-        .build()
-        .unwrap();
+    let first = Vertx::builder().event_loop_threads(1).build().unwrap();
+    let second = Vertx::builder().event_loop_threads(1).build().unwrap();
     let (ctx, _) = capture(&first).await;
     let id = Some(ctx.id());
     let target = second.clone();

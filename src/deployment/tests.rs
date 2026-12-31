@@ -19,20 +19,19 @@ mod streams;
 mod tcp_server;
 mod timers;
 mod tracing_propagation;
-mod worker;
 
 use crate::{DeploymentId, ExecutionInfo, ExecutorThread};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct WorkerDropProbe {
+struct BlockingDropProbe {
     thread: ExecutorThread,
     id: DeploymentId,
     dropped: Arc<AtomicUsize>,
     panic: bool,
 }
 
-impl Drop for WorkerDropProbe {
+impl Drop for BlockingDropProbe {
     fn drop(&mut self) {
         assert_eq!(
             ExecutionInfo::current().unwrap().executor_thread,
@@ -43,6 +42,6 @@ impl Drop for WorkerDropProbe {
             Some(self.id)
         );
         self.dropped.fetch_add(1, Ordering::SeqCst);
-        assert!(!self.panic, "worker destructor panic");
+        assert!(!self.panic, "blocking destructor panic");
     }
 }
